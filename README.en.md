@@ -329,7 +329,7 @@ bash scripts/selftest.sh                   # Installer / uninstall / merger / pu
 node scripts/verify-session-compat.mjs     # 10 synthetic legacy-session checks + negative controls
 ```
 
-> These commands require a **full git clone** (`scripts/` contains 51 files in the repo; the npm tarball ships only runtime/diagnostic files per `package.json` `files`). `cordis.patch.yml` is generated via `npm run build` (`scripts/compose-bundle-patch.mjs`), and `lib/` / `vendor/` mirrors are synced by `sync-lib.mjs` and `sync-fl-bash.mjs` — never edit derived files by hand. See [CONTRIBUTING.md](CONTRIBUTING.md).
+> These commands require a **full git clone** (`scripts/` contains 51 files in the repo; the npm tarball ships only runtime/diagnostic files per `package.json` `files`). `cordis.patch.yml` is generated via `npm run build` (`scripts/compose-bundle-patch.mjs`), and `lib/` / `vendor/` mirrors are synced by `sync-lib.mjs` and `sync-fl-bash.mjs` — never edit derived files by hand. See [CONTRIBUTING.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/CONTRIBUTING.md).
 
 ---
 
