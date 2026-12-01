@@ -266,7 +266,7 @@ function adoptForeignRows(text) {
           // 数组里只剩注释（或什么都不剩）：摘掉 - insert: 行本身；注释提到顶层，不连坐删除
           drop.add(i);
           for (const k of survives) {
-            if (isCommentLine(bare(k))) lines[k] = bare(k).trimStart() + '\n';
+            if (isCommentLine(bare(k))) lines[k] = bare(k).trimStart() + eol;
           }
         }
       }
@@ -285,11 +285,13 @@ function adoptForeignRows(text) {
 }
 
 let raw = fs.existsSync(patchPath) ? fs.readFileSync(patchPath, 'utf8') : '[]\n';
+// 第六轮审计 P1-C10：Windows 记事本等编辑器可能写入 UTF-8 BOM（\uFEFF），/^\s/ 会把 BOM 当缩进误拒（exit 3）。
+if (raw.charCodeAt(0) === 0xFEFF) raw = raw.slice(1);
 const eol = detectEol(raw);
-// 旧托管块 / 旧裸行里出现过 -lite → 这次升级要带一行兼容行（除非显式 --no-legacy-lite）
+// 旧托管块 / 旧裸行里出现过 -lite → 这次升级要带一行兼容行（除非显式 --no-legacy-lite 或 --remove）
 const hadLegacyLite = /preset-flash-lean-ptc-v3-lite/.test(raw);
 const keepLegacyLite = hadLegacyLite && !flag('--no-legacy-lite');
-if (hadLegacyLite) {
+if (hadLegacyLite && !flag('--remove')) {
   console.log(keepLegacyLite
     ? '检测到旧安装写过 flash-lean-ptc-v3-lite：本次会额外写一行兼容行（脚本安装没有别名层，否则那些会话会打不开）'
     : '检测到旧安装写过 flash-lean-ptc-v3-lite，但已按 --no-legacy-lite 跳过兼容行');
@@ -356,7 +358,7 @@ try {
   process.exit(1);
 }
 
-if (!flag('--check') && !looksLikeYamlArray(out)) {
+if (!looksLikeYamlArray(out)) {
   console.error('✖ 生成的结果不是块状数组 YAML，已中止（未写入任何内容）。');
   console.error('  请备份该文件后贴到 issue 里 —— 这类损坏我们宁可拒绝，也不写半个文件。');
   process.exit(3);

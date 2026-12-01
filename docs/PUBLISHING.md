@@ -4,7 +4,7 @@
 
 ## 发版前必跑：`npm run verify:full`
 
-`npm run verify` 是第一步（12 个检查串联：sync-lib / 核心行 / 会话兼容 / YAML / 结构 / 文本审计 / 基准防泄漏 / 版本一致 / 兼容闸门 / 基准表 / bash 3.2 / ps1）。CI 还会跑 `selftest.sh`（断言 README 必须有 `### v<当前版本>` 小节）、`selftest-integration.sh`、装完再校验的 `verify-presets`、`alias-vs-config`、`verify-release-hygiene` 等
+`npm run verify` 是第一步（13 个检查串联：sync-lib / sync-fl-bash / 核心行 / 会话兼容 / YAML / 结构 / 文本审计 / 基准防泄漏 / 版本一致 / 兼容闸门 / 基准表 / bash 3.2 / ps1）。CI 还会跑 `selftest.sh`（断言 README 必须有 `### v<当前版本>` 小节）、`selftest-integration.sh`、装完再校验的 `verify-presets`、`alias-vs-config`、`verify-release-hygiene` 等
 —— 0.3.2 就因只跑 `verify` 而两次「本地绿、CI 红」。
 
 两步容易混：`lint-presets.mjs` 查的是**预设文本**（规则编号 / 缩进 / 自相矛盾 / 平台路径）加**代码块里的版本引用**与 `marketplace/plugin.json` 的版本；`package.json` / lock / 版本表 / 各文件 git tag 引用这类「版本真源」对账在 `verify-versions.mjs` 里。

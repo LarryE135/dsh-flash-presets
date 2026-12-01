@@ -18,7 +18,7 @@ fs.mkdirSync(path.join(root, "outside"));
 let linkOk = true;
 try { fs.symlinkSync(path.join(root, "outside"), path.join(ws, "link"), process.platform === "win32" ? "junction" : "dir"); } catch (error) { linkOk = false; }
 // tmpdir 指向不存在的目录：本测试的临时目录本身在 os.tmpdir() 下，不能让「临时目录豁免」把它们都放过
-const L = { cwd: ws, workspace: ws, platform: process.platform === "win32" ? "win32" : "linux", tmpdir: path.join(root, "no-such-tmp") };
+const L = { cwd: ws, workspace: ws, platform: process.platform, tmpdir: path.join(root, "no-such-tmp") };
 const W = { cwd: "C:\\w\\proj", workspace: "C:\\w\\proj", platform: "win32", tmpdir: "C:\\Users\\u\\AppData\\Local\\Temp", followLinks: false };
 // 用户此前用无害写法批准过的类
 const APPROVED = new Set(["ls", "echo", "cat", "rm [>]", "cp [>]", "mv [>]", "git", "python3", "python", "perl", "ruby", "node", "awk", "sed", "cd+ls", "chmod [>]", "ln [>]", "tar [>]", "sort", "uniq", "touch [>]", "echo [>]", "ls [>]", "npm", "make", "find", "tee [>]", "head+ls [|]", "cat+python [|]", "echo+python [|]", "cd+echo [>]", "cd+touch [>]", "zip [>]", "unzip [>]"]);

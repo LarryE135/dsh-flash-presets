@@ -54,7 +54,13 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add badges/downloads.json
-          git commit -m "chore(badge): npm downloads $(date -u +%F)"
+          # 第六轮 P1-C5：若下载量恰好回落到 main 上冻结的旧值，origin/badges 有变化但相对 HEAD 无 staged diff；
+          # 此时用 --allow-empty 仍能把 HEAD 里的当前文件推回 badges，不再退出 1。
+          if git diff --cached --quiet; then
+            git commit --allow-empty -m "chore(badge): npm downloads $(date -u +%F) (sync back to main value)"
+          else
+            git commit -m "chore(badge): npm downloads $(date -u +%F)"
+          fi
           # 只推 badges：main 开了必过状态检查且无绕过，直推会被 GH013 拒绝。
           # 该分支只放这一个 JSON，允许强推，也就不需要 rebase 重试那套。
           for attempt in 1 2 3 4 5; do

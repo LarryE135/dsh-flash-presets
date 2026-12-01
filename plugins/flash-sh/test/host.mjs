@@ -25,7 +25,7 @@ const ok = (cond, label, extra = "") => {
   }
 };
 
-const bin = process.env.FLASH_SH_TEST_BIN;
+const bin = process.env.FLASH_SH_TEST_BIN ? path.resolve(process.env.FLASH_SH_TEST_BIN) : "";
 if (!bin || !fs.existsSync(bin)) {
   console.log("host 自测：跳过（未设置 FLASH_SH_TEST_BIN 或文件不存在）");
   process.exit(process.env.FLASH_SH_REQUIRE_BIN === "1" ? 1 : 0);

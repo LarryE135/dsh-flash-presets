@@ -55,38 +55,56 @@ gh_() {
 
 if command -v gh >/dev/null 2>&1; then
   RUNS_JSON="$(mktemp)"
-  if gh_ run list --commit "$(git rev-parse "$TAG^{commit}")" --limit 30 --json conclusion,status,event >"$RUNS_JSON" 2>/dev/null; then
-    if grep -qE '"conclusion":"(failure|cancelled|timed_out|action_required|startup_failure)"' "$RUNS_JSON"; then
-      rm -f "$RUNS_JSON"
-      fail "标签提交的 CI 有失败/取消/超时的 run" "等 main 的 CI 绿了再打标签；红灯下发版正是 0.2.9 犯过的错"
-    fi
-    COMPLETED="$(grep -c '"status":"completed"' "$RUNS_JSON" 2>/dev/null || true)"
-    if [ "${COMPLETED:-0}" = "0" ]; then
-      rm -f "$RUNS_JSON"
-      fail "标签提交上找不到任何已完成的 CI run（无法证明它是绿的）" \
-        "等这个 tag 的 verify / pack 跑完再发；确要跳过：ALLOW_UNKNOWN_CI=1 bash scripts/publish.sh"
-    fi
-    if grep -qE '"status":"(queued|in_progress|pending|waiting|requested)"' "$RUNS_JSON"; then
-      rm -f "$RUNS_JSON"
-      if [ "${ALLOW_UNKNOWN_CI:-0}" = "1" ]; then
-        echo "⚠ 标签提交的 CI 还有未完成的 run，已按 ALLOW_UNKNOWN_CI=1 跳过"
-      else
-        fail "标签提交的 CI 还有未完成的 run（现在发版等于赌它绿）" \
-          "等跑完再发；确要跳过：ALLOW_UNKNOWN_CI=1 bash scripts/publish.sh"
-      fi
-    else
-      echo "标签提交的 CI：${COMPLETED} 个 run 已完成，无失败/取消"
-    fi
+  if gh_ run list --workflow verify.yml --commit "$(git rev-parse "$TAG^{commit}")" --limit 30 --json conclusion,status,event,name >"$RUNS_JSON" 2>/dev/null; then
+    CI_RC=0
+    CI_MSG="$(node -e '
+const fs = require("fs");
+const runs = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+if (!Array.isArray(runs)) { console.error("invalid-json"); process.exit(2); }
+if (runs.length === 0) { console.error("empty"); process.exit(3); }
+const pending = runs.filter((r) => r.status !== "completed");
+if (pending.length > 0) { console.error("pending:" + [...new Set(pending.map((r) => r.status))].join(",")); process.exit(4); }
+const bad = runs.filter((r) => !["success", "skipped", "neutral"].includes(r.conclusion));
+if (bad.length > 0) { console.error("bad:" + [...new Set(bad.map((r) => r.conclusion || "null"))].join(",")); process.exit(5); }
+const ok = runs.filter((r) => r.conclusion === "success");
+if (ok.length === 0) { console.error("no-success"); process.exit(6); }
+console.log(ok.length);
+' "$RUNS_JSON" 2>&1)" || CI_RC=$?
+    rm -f "$RUNS_JSON"
+    case "$CI_RC" in
+      0) echo "标签提交的 CI（verify.yml）：${CI_MSG} 个 run 已通过，无失败/取消" ;;
+      5) fail "标签提交的 verify.yml CI 有失败/取消/超时的 run（${CI_MSG}）" "等 main 的 CI 绿了再打标签；红灯下发版正是 0.2.9 犯过的错" ;;
+      3|6)
+        if [ "${ALLOW_UNKNOWN_CI:-0}" = "1" ]; then
+          echo "⚠ 标签提交上找不到已通过的 verify.yml run（${CI_MSG}），已按 ALLOW_UNKNOWN_CI=1 跳过"
+        else
+          fail "标签提交上找不到任何已通过的 verify.yml CI run（${CI_MSG}，无法证明它是绿的）" \
+            "等这个 tag 的 verify.yml 跑完再发；确要跳过：ALLOW_UNKNOWN_CI=1 bash scripts/publish.sh"
+        fi ;;
+      4)
+        if [ "${ALLOW_UNKNOWN_CI:-0}" = "1" ]; then
+          echo "⚠ 标签提交的 verify.yml CI 还有未完成的 run（${CI_MSG}），已按 ALLOW_UNKNOWN_CI=1 跳过"
+        else
+          fail "标签提交的 verify.yml CI 还有未完成的 run（${CI_MSG}，现在发版等于赌它绿）" \
+            "等跑完再发；确要跳过：ALLOW_UNKNOWN_CI=1 bash scripts/publish.sh"
+        fi ;;
+      *)
+        if [ "${ALLOW_UNKNOWN_CI:-0}" = "1" ]; then
+          echo "⚠ 无法解析 verify.yml CI 状态（${CI_MSG}），已按 ALLOW_UNKNOWN_CI=1 跳过"
+        else
+          fail "无法解析 verify.yml CI 状态（${CI_MSG}）" \
+            "确认 gh 已登录、代理可用后重试；确要跳过：ALLOW_UNKNOWN_CI=1 bash scripts/publish.sh"
+        fi ;;
+    esac
   else
     rm -f "$RUNS_JSON"
     if [ "${ALLOW_UNKNOWN_CI:-0}" = "1" ]; then
-      echo "⚠ 查询标签提交的 CI 失败，已按 ALLOW_UNKNOWN_CI=1 跳过"
+      echo "⚠ 查询标签提交的 verify.yml CI 失败，已按 ALLOW_UNKNOWN_CI=1 跳过"
     else
-      fail "查询标签提交的 CI 状态失败（gh run list 出错）" \
+      fail "查询标签提交的 verify.yml CI 状态失败（gh run list 出错）" \
         "确认 gh 已登录、代理可用后重试；确要跳过：ALLOW_UNKNOWN_CI=1 bash scripts/publish.sh"
     fi
   fi
-  rm -f "$RUNS_JSON"
 elif [ "${ALLOW_UNKNOWN_CI:-0}" = "1" ]; then
   echo "⚠ 没装 gh，无法核对标签 CI，已按 ALLOW_UNKNOWN_CI=1 跳过"
 else
@@ -95,74 +113,68 @@ else
 fi
 
 
-# ④ 远端 main 不能有本地没有的提交（否则 Release 与用户拉到的 main 不一致）
+# ④ 远端 main 祖先核对（第六轮 P1-C13：移至 DRY_RUN 与 git push tag 之前，保证 dry-run 完整演练所有阻断闸）
+git remote get-url origin >/dev/null 2>&1 || git remote add origin "$REMOTE" 2>/dev/null || true
 if git remote get-url origin >/dev/null 2>&1; then
-  git fetch -q origin main 2>/dev/null || true
+  git fetch -q origin main 2>/dev/null || fail "取不到远端 main（git fetch origin main 失败）" "检查网络 / 凭据后重试；核对不了就不发"
   if git rev-parse -q --verify origin/main >/dev/null 2>&1; then
     git merge-base --is-ancestor origin/main HEAD || fail "远端 main 有本地没有的提交" "先 git pull --rebase origin main（解决冲突）再重试；没对齐就不要发版"
+    AHEAD="$(git rev-list --count origin/main..HEAD 2>/dev/null || echo 0)"
+    if [ "${AHEAD:-0}" != "0" ]; then
+      fail "本地有 $AHEAD 个提交不在 origin/main 上（main 受分支保护，直推会被拒）" \
+        "改走 PR：git switch -c <branch> && git push -u origin <branch>，等四个必过检查绿了再合进 main，然后重跑本脚本"
+    fi
+    git merge-base --is-ancestor "$(git rev-parse "$TAG^{commit}")" origin/main || \
+      fail "标签 ${TAG}（$(git rev-parse --short "$TAG^{commit}")）指向的提交不在远端 main 上" \
+        "先经 PR 合进 main，再在 main 的那个提交上打 tag；不要发孤儿提交"
   fi
 fi
-
-git remote get-url origin >/dev/null 2>&1 || git remote add origin "$REMOTE" 2>/dev/null || true
 
 # 硬规则：远端已有的同名 tag 不得移动。
 # 第二轮审计 N1-1：v0.2.6 一晚被移过 5 次，同一个版本号对应了 6 个提交，按 tag 安装的用户
 # 锁文件各不相同，却都叫 0.2.6。要重发请升版本号，不要 force-push 标签。
 # 第三轮审计 R1-1：原来的 ALLOW_TAG_MOVE 逃生阀没有任何约束力（脚本的 push 不带 -f，开了阀也推不上去），
 # 真正能拦住移动的是 GitHub 的 tag 规则集。这里改成 fail-closed：查不到远端就拒绝执行。
-if ! remote_tags="$(git ls-remote --tags origin "refs/tags/$TAG" 2>/dev/null)"; then
+if ! remote_tags="$(git ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}" 2>/dev/null)"; then
   echo "✖ 无法查询远端标签 ${TAG}（网络或权限问题）—— 查不到就不敢发，避免覆盖已发布的版本。" >&2
   exit 1
 fi
 if [ -n "$remote_tags" ]; then
   # 两个发布脚本的分工：publish-npm.sh 先推 tag 再发 npm，publish.sh 随后建 Release。
   # 所以「远端已有同名 tag」本身不是错误 —— 只有它指向别的提交（想移动已发布的版本）才是。
-  remote_sha="$(printf '%s\n' "$remote_tags" | awk '{print $1}' | head -1)"
-  local_sha="$(git rev-parse "$TAG" 2>/dev/null || true)"
-  if [ -n "$local_sha" ] && [ "$remote_sha" = "$local_sha" ]; then
+  remote_commit="$(printf '%s\n' "$remote_tags" | awk '/\^\{\}$/{print $1; found=1} END{if(!found) exit 1}' 2>/dev/null || printf '%s\n' "$remote_tags" | awk 'NR==1{print $1}')"
+  local_commit="$(git rev-parse "$TAG^{commit}" 2>/dev/null || true)"
+  if [ -n "$local_commit" ] && [ "$remote_commit" = "$local_commit" ]; then
     echo "✓ 远端标签 $TAG 已存在且指向本地同一提交（publish-npm.sh 推的），继续建 Release。"
   else
-    echo "✖ 远端标签 $TAG 指向别的提交（$remote_sha ≠ ${local_sha}）—— 已发布的版本号不得复用。" >&2
+    echo "✖ 远端标签 $TAG 指向别的提交（$remote_commit ≠ ${local_commit}）—— 已发布的版本号不得复用。" >&2
     echo "  升版本号（package.json / README / CHANGELOG）后重新打标签再跑。" >&2
     exit 1
   fi
 fi
-echo "前置守卫通过（版本 ${PKG_VERSION}，标签在 HEAD 历史上，远端标签未被移动）"
+
+# ⑤ npm 必须先发（第六轮 P1-C13：移至 DRY_RUN 与 git push tag 之前，避免先推 tag 后因 npm 未上线失败）
+# 判定一律走 node scripts/verify-published.mjs（内部用 npm view）：直连 registry 会命中边缘缓存，别自写探测。
+if [ "${ALLOW_MISSING_NPM:-0}" != "1" ] && command -v node >/dev/null 2>&1; then
+  if ! node scripts/verify-published.mjs --version "$PKG_VERSION" --timeout 8 --quiet >/dev/null 2>&1; then
+    fail "npm 上查不到 ${PKG_VERSION}（Release 会给出装不到的版本）" \
+      "先跑 bash scripts/publish-npm.sh（发布 + 复核），再回来建 Release" \
+      "确实只发 git、不发 npm：ALLOW_MISSING_NPM=1 bash scripts/publish.sh"
+  fi
+  echo "npm 侧已确认 ${PKG_VERSION} 生效"
+fi
+
+echo "前置守卫通过（版本 ${PKG_VERSION}，标签在 origin/main 与 HEAD 上，远端标签未被移动）"
 if [ -n "${RELEASE_NOTES:-${1:-}}" ] && [ ! -s "${RELEASE_NOTES:-${1:-}}" ]; then
   fail "Release 说明文件不存在或为空：${RELEASE_NOTES:-${1:-}}" "推送前就检查，免得 tag 推上去了 Release 却建不出来"
 fi
-if [ "$DRY_RUN" = "1" ]; then echo "DRY_RUN=1：只做检查（含远端标签检查），不推送、不发 npm、不建 Release。"; exit 0; fi
+if [ "$DRY_RUN" = "1" ]; then echo "DRY_RUN=1：全部前置守卫通过（含 CI / origin/main / 远端标签 / npm 检查），不推送、不建 Release。"; exit 0; fi
 
 if command -v gh >/dev/null 2>&1 && gh_ auth status >/dev/null 2>&1; then
   gh_ repo view "$GH_USER/$REPO" >/dev/null 2>&1 || \
     gh_ repo create "$GH_USER/$REPO" --"$VISIBILITY" --description "DSH agent presets tuned for token efficiency (lite 13 rules / balance 3 rules)"
-  # main 开了分支保护（ruleset「protect main」：禁止删除 / 禁止非快进 / 四个必过检查，无绕过）：
-  # 带新提交直推 main 会被 GitHub 拒绝。发版前确认这些提交已经通过 PR 合进 main，这里只做幂等推送。
-  if git remote get-url origin >/dev/null 2>&1 && git rev-parse -q --verify origin/main >/dev/null 2>&1; then
-    AHEAD="$(git rev-list --count origin/main..HEAD 2>/dev/null || echo 0)"
-    if [ "${AHEAD:-0}" != "0" ]; then
-      fail "本地有 $AHEAD 个提交不在 origin/main 上（main 受分支保护，直推会被拒）" \
-        "改走 PR：git switch -c <branch> && git push -u origin <branch>，等四个必过检查绿了再合进 main，然后重跑本脚本"
-    fi
-  fi
-  # 不再 `git push -u origin main`（推的是本地 main 分支而不是 HEAD：本地 main 落后时被当成非快进拒绝，
-  # 脚本在推 tag / 建 Release 之前中止）。main 只经 PR 合入；这里只核对「tag 指向的提交已在远端 main 上」。
-  git fetch -q origin main 2>/dev/null || fail "取不到远端 main（git fetch origin main 失败）" "检查网络 / 凭据后重试；核对不了就不发"
-  git merge-base --is-ancestor "$(git rev-parse "$TAG^{commit}")" origin/main || \
-    fail "标签 ${TAG}（$(git rev-parse --short "$TAG^{commit}")）指向的提交不在远端 main 上" \
-      "先经 PR 合进 main，再在 main 的那个提交上打 tag；不要发孤儿提交"
+  # 不再 `git push -u origin main`（main 受分支保护，只经 PR 合入；上面已核对 tag 在 origin/main 上）。
   git push origin "$TAG"
-
-  # ⑤ npm 必须先发（2026-11-12 审计 D2）：Release 早于 npm，会让正文里的安装命令指向一个装不到的版本。
-  # 判定一律走 node scripts/verify-published.mjs（内部用 npm view）：直连 registry 会命中边缘缓存，别自写探测。
-  if [ "${ALLOW_MISSING_NPM:-0}" != "1" ] && command -v node >/dev/null 2>&1; then
-    if ! node scripts/verify-published.mjs --version "$PKG_VERSION" --timeout 8 --quiet >/dev/null 2>&1; then
-      fail "npm 上查不到 ${PKG_VERSION}（Release 会给出装不到的版本）" \
-        "先跑 bash scripts/publish-npm.sh（发布 + 复核），再回来建 Release" \
-        "确实只发 git、不发 npm：ALLOW_MISSING_NPM=1 bash scripts/publish.sh"
-    fi
-    echo "npm 侧已确认 ${PKG_VERSION} 生效"
-  fi
   mkdir -p dist
   # 打 tag 而不是 HEAD：HEAD 与 tag 不一致时附件就对不上（第三轮审计 R1-1 之⑤）。
   # 每次重打：复用 dist/ 里的旧附件会让 Release 内容与 tag 悄悄不一致（第六轮审计 U3-7）。

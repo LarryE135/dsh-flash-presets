@@ -167,6 +167,47 @@ const v3Bare = (v3 === null ? "" : v3[1]).replace(/^    /gm, "");
   check("重装幂等：第二次逐字节相同", r2.after === r1.after, "");
 }
 
+/* ⑩ 第六轮审计 P1-C10：UTF-8 BOM 补丁文件必须能正常安装，不被误判成缩进根数组（exit 3） */
+{
+  const bomText = "\uFEFF# win notepad bom\r\n[]\r\n";
+  const r = run(bomText, [], "utf8-bom");
+  check("UTF-8 BOM：exit 0", r.code === 0, "exit=" + r.code + " " + r.err.trim().slice(0, 60));
+  check("UTF-8 BOM：写入 v3 预设", idCount(r.after.replace(/\r\n/g, "\n"), "flash-lean-ptc-v3") === 1, "");
+  check("UTF-8 BOM：YAML 合法", verifyOk(r.verifyCode), "verify=" + r.verifyCode);
+}
+
+/* ⑪ 第六轮审计 P2：--check 也必须走 looksLikeYamlArray 结构闸 */
+{
+  const file = join(dir, "check-bad.yml");
+  const badText = "  - id: preset-flash-lean-ptc-v3\n    name: '@deepseek-ai/dsh-agent-preset'\n";
+  writeFileSync(file, badText);
+  let code = 0;
+  try {
+    execFileSync(process.execPath, [MERGE, "--patch", file, "--presets-dir", PRESETS, "--check"], { stdio: ["ignore", "pipe", "pipe"] });
+  } catch (e) {
+    code = e.status === null ? -1 : e.status;
+  }
+  check("--check 非法缩进根序列：exit 3", code === 3, "exit=" + code);
+  check("--check 非法缩进根序列：不改原文件", readFileSync(file, "utf8") === badText, "");
+}
+
+/* ⑫ 第六轮审计 P2：CRLF 下注释提升不混入裸 LF，且 --remove 不打印「会额外写兼容行」 */
+{
+  const CR = String.fromCharCode(13);
+  const LF = String.fromCharCode(10);
+  const text = ["- insert:", "    # 独立注释", "    - id: preset-flash-lean-ptc-v3",
+    "      name: '@deepseek-ai/dsh-agent-preset'", "      config:", "        id: flash-lean-ptc-v3", ""].join(CR + LF);
+  const r = run(text, ["--remove"], "crlf-hoist-comment");
+  const lfOnly = r.after.split(LF).slice(0, -1).some((s) => !s.endsWith(CR));
+  check("CRLF 注释提升：没有混入裸 LF", lfOnly === false, "");
+  check("CRLF 注释提升：保留原注释", /独立注释/.test(r.after), "");
+
+  const liteFile = join(dir, "remove-lite-msg.yml");
+  writeFileSync(liteFile, "- insert:\n    - id: preset-flash-lean-ptc-v3-lite\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: flash-lean-ptc-v3-lite\n");
+  const out = execFileSync(process.execPath, [MERGE, "--patch", liteFile, "--presets-dir", PRESETS, "--remove"], { encoding: "utf8" });
+  check("--remove 不误报会写兼容行", !/本次会额外写一行兼容行/.test(out), out.trim().slice(0, 80));
+}
+
 const pass = rows.filter((r) => r.ok).length;
 console.log("merge-presets 回归：" + pass + "/" + rows.length);
 for (const r of rows) console.log((r.ok ? "PASS " : "FAIL ") + r.name + (r.extra ? "  [" + r.extra + "]" : ""));

@@ -70,7 +70,7 @@ function rosterFromDump(text) {
   // 内建预设由上游 web 组合包提供，dump 里不一定逐条出现（精简 home、或只挂部分行时就没有）。
   // 它们的定义来自上游包本身，不可能「缺失」，所以先并进来 —— 否则内建预设的会话会被报成孤儿。
   const ids = new Set(BUILTIN);
-  const lines = text.split('\n');
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
   let name = null;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];

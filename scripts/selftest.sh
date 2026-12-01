@@ -176,11 +176,12 @@ step "升级路径：旧 -lite 会话 / 使用者自加行"
 #     （以前这里要求「路径里带 profiles 就必须含 v3」，于是 bundle 装法与任何自加行都被判失败）
 UP1="$TMP/up1"; mkdir -p "$UP1/profiles/web"
 printf -- "- insert:\n    - id: preset-flash-lean-ptc-v3b\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: flash-lean-ptc-v3b\n" > "$UP1/profiles/web/cordis.patch.yml"
-if node scripts/verify-yaml.mjs "$UP1/profiles/web/cordis.patch.yml" >"$TMP/up1.log" 2>&1; then
-  ok "只有自加行的 profile 补丁通过 verify-yaml"
-else
-  bad "只有自加行的 profile 补丁被 verify-yaml 判失败"; tail -4 "$TMP/up1.log"
-fi
+_up1rc=0; node scripts/verify-yaml.mjs "$UP1/profiles/web/cordis.patch.yml" >"$TMP/up1.log" 2>&1 || _up1rc=$?
+case "$_up1rc" in
+  0) ok "只有自加行的 profile 补丁通过 verify-yaml" ;;
+  2) ok "只有自加行的 profile 补丁跳过 verify-yaml（未装 js-yaml）" ;;
+  *) bad "只有自加行的 profile 补丁被 verify-yaml 判失败"; tail -4 "$TMP/up1.log" ;;
+esac
 
 # (b) 旧托管块 / 旧裸行里有 -lite → 脚本安装要多写一行兼容行，且校验通过（T0-1）
 UP2="$TMP/up2"; mkdir -p "$UP2/profiles/web"
@@ -192,8 +193,12 @@ grep -q "id: flash-lean-ptc-v3-lite" "$UP2/profiles/web/cordis.patch.yml" \
   && ok "兼容行 id 就是 flash-lean-ptc-v3-lite（旧会话才解析得到）" || bad "兼容行 id 不对"
 grep -q "order: 99" "$UP2/profiles/web/cordis.patch.yml" \
   && ok "兼容行 order=99（排在两张卡后面，不影响默认选择）" || bad "兼容行 order 不是 99"
-node scripts/verify-yaml.mjs "$UP2/profiles/web/cordis.patch.yml" >"$TMP/up2v.log" 2>&1 \
-  && ok "升级后补丁通过 verify-yaml（兼容行不被当成外来行）" || bad "升级后补丁未通过 verify-yaml"
+_up2rc=0; node scripts/verify-yaml.mjs "$UP2/profiles/web/cordis.patch.yml" >"$TMP/up2v.log" 2>&1 || _up2rc=$?
+case "$_up2rc" in
+  0) ok "升级后补丁通过 verify-yaml（兼容行不被当成外来行）" ;;
+  2) ok "升级后补丁跳过 verify-yaml（未装 js-yaml）" ;;
+  *) bad "升级后补丁未通过 verify-yaml"; tail -4 "$TMP/up2v.log" ;;
+esac
 
 # (c) 全新安装不该多出兼容行
 UP3="$TMP/up3"; mkdir -p "$UP3/profiles/web"; printf '[]\n' > "$UP3/profiles/web/cordis.patch.yml"
@@ -238,9 +243,10 @@ if (exec 3<>/dev/tcp/127.0.0.1/10808) 2>/dev/null; then WANT="proxy=http://127.0
 [ "$GOT" = "$WANT" ] && ok "gh_ 的环境前缀随端口有无切换（当前期望 ${WANT}）" \
   || bad "gh_ 环境前缀不对：拿到 [$GOT]，期望 [$WANT]"
 
-step "merge-presets 认领/卸载回归（第四轮 P0）"
+step "merge-presets 认领/卸载回归（第四轮 P0 + 第六轮补强）"
 if node scripts/test-merge-presets.mjs >"$TMP/merge.log" 2>&1; then
-  ok "merger 的 24 个回归用例全过"
+  _mc="$(grep -oE '[0-9]+/[0-9]+' "$TMP/merge.log" | head -1 || echo '全部')"
+  ok "merger 回归用例全过（${_mc}）"
 else
   bad "merger 回归用例失败"
   grep -E '^FAIL' "$TMP/merge.log" | head -4

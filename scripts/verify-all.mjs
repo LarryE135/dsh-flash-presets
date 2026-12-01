@@ -9,19 +9,25 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+const IS_WIN = process.platform === "win32";
+const NPM_BIN = IS_WIN ? "npm.cmd" : "npm";
 const hasBash = spawnSync("bash", ["-c", "true"]).status === 0;
 const results = [];
 
 const run = (label, cmd, args, env) => {
   process.stdout.write("\n\u001b[36m▶ " + label + "\u001b[0m\n");
-  const r = spawnSync(cmd, args, { stdio: "inherit", env: { ...process.env, ...(env || {}) } });
+  const r = spawnSync(cmd, args, {
+    stdio: "inherit",
+    shell: IS_WIN && /\.(cmd|bat)$/i.test(cmd),
+    env: { ...process.env, ...(env || {}) },
+  });
   const ok = r.status === 0;
   results.push({ label, ok });
   return ok;
 };
 
-// 1) 权威闸门（12 个检查串联：sync-lib / 核心行 / 会话兼容 / YAML / 结构 / 文本审计 / 基准防泄漏 / 版本 / 兼容闸门 / 基准表 / bash3.2 / ps1）
-run("npm run verify", "npm", ["run", "verify"]);
+// 1) 权威闸门（13 个检查串联：sync-lib / sync-fl-bash / 核心行 / 会话兼容 / YAML / 结构 / 文本审计 / 基准防泄漏 / 版本 / 兼容闸门 / 基准表 / bash3.2 / ps1）
+run("npm run verify", NPM_BIN, ["run", "verify"]);
 
 // 2) 别名表 × 合成配置
 run("别名表 × 合成配置", "node", ["tools/probe/alias-vs-config.mjs", "--composed"]);

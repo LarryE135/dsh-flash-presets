@@ -18,9 +18,9 @@ import { loadAliasMap } from '../../lib/preset-alias.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const arg = process.argv[2];
-const text = !arg || arg === '--composed'
+const text = (!arg || arg === '--composed'
   ? readFileSync(join(ROOT, 'cordis.patch.yml'), 'utf8')
-  : readFileSync(arg, 'utf8');
+  : readFileSync(arg, 'utf8')).replace(/\r\n/g, '\n');
 
 const map = loadAliasMap();
 if (!map) {

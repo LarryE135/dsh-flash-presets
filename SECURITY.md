@@ -13,18 +13,31 @@ Expect an acknowledgement within 7 days, and a fix or a documented mitigation wi
 
 ## What this package can and cannot do
 
-Installing dsh-flash-presets adds @deepseek-ai/dsh-agent-preset rows to the target DSH profile
+Installing dsh-flash-presets adds @deepseek-ai/dsh-agent-preset rows and runtime components to the target DSH profile
 through a Cordis bundle patch (cordis.patch.yml) plus preset YAML. It does not patch host source
 at runtime and does not read credentials; it reads a session header only to resolve the
-workspace directory (never message content). Two capabilities are worth stating
+workspace directory (never message content). Three runtime capabilities are worth stating
 plainly:
 
-- `lib/delivery-gate.js` (off by default) spawns the workspace acceptance script when a turn stops
-  (`verify.sh` through `bash` on Linux/macOS, `verify.ps1` through `pwsh` on Windows; the
-  interpreter follows the file extension, and a missing interpreter skips the gate instead of failing it).
-  script runs with your user privileges, outside DSH's sandbox and approval flow.
-- `lib/client.js` (the plan-mode panel) talks to the local DSH web server over `fetch()` on
-  `127.0.0.1`. It makes no third-party network requests.
+- `lib/fl-bash-row.js` / `lib/fl-bash.js` (**on by default on Windows x64 since 0.3.4**; skipped on
+  macOS, Linux, and Windows ARM64) registers the `fl_bash` shell tool backed by the bundled
+  `vendor/win32-x64/flash-sh.exe` binary. Commands execute **outside DSH's file sandbox** with your
+  user privileges. Protection relies on `approval: "sandboxed"` (default: prompts for approval in
+  every non-full-access session and fails closed if approval cannot be obtained), per-session
+  category memory that refuses to cache dangerous, out-of-workspace (realpath-checked), UNC/device,
+  inline-eval, env-mutating, or unparseable commands, and environment sanitization that strips
+  credential-like variables and credentialed URLs before spawning the child process. To disable
+  `fl-bash`, switch off the `fl-bash` component in the DSH Plugins page, set
+  `- id: fl-bash` with `config: { enabled: false }` in `cordis.patch.yml`, or set `DSH_FL_BASH=0`.
+- `lib/delivery-gate.js` (**off by default**) spawns a workspace-contained acceptance script when a
+  turn stops (`verify.sh` on Linux/macOS; `verify.ps1` via `pwsh` / `powershell.exe` on Windows;
+  the interpreter follows the file extension, symlinks escaping the workspace are refused, and a
+  missing interpreter skips the gate instead of failing it). The script runs with your user
+  privileges, outside DSH's sandbox and approval flow.
+- `lib/client.js` (the plan-mode panel) and the local HTTP routes (`/api/plan-mode/*`,
+  `/api/flash-presets/core`) talk only to the local DSH web server on loopback (`127.0.0.1` /
+  `localhost` / `[::1]`) with Host / same-origin checks and CSRF headers on writes. They make no
+  third-party network requests.
 
 Uninstalling restores the profile's previous dependency, bundle and patch layers.
 

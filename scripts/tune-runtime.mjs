@@ -108,19 +108,20 @@ function checkB(dir, profile) {
   const f = path.join(dir, 'cordis.patch.yml');
   const text = fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '';
   if (via === true) return { ok: true, file: f, text, source: 'dump-config' };
+  if (via === false) return { ok: false, file: f, text, source: 'dump-config' };
   const ok = /executionMode:\s*persistent-in-memory/.test(text);
-  return { ok, file: f, text, source: via === null ? 'patch 文件（dump 不可用）' : 'dump-config' };
+  return { ok, file: f, text, source: 'patch 文件（dump 不可用）' };
 }
 
 function applyB(dir, st, profile) {
   if (st.ok) return 'already';
   let body = (st.text || '').replace(/\s*$/, '');
-  // 空补丁层常见写法是字面量 `[]`（flow 数组）：直接追加 block sequence 会变成非法 YAML，
+  // 空补丁层常见写法是字面量 `[]` 或 `[ ]`（flow 数组）：直接追加 block sequence 会变成非法 YAML，
   // 必须先把这行空数组去掉。
-  if (/^\s*\[\]\s*$/.test(body.split('\n').pop() ?? '')) {
-    const lines = body.split('\n');
-    lines.pop();
-    body = lines.join('\n').replace(/\s*$/, '');
+  const bodyLines = body.split(/\r?\n/);
+  if (/^\s*\[\s*\]\s*$/.test(bodyLines[bodyLines.length - 1] ?? '')) {
+    bodyLines.pop();
+    body = bodyLines.join('\n').replace(/\s*$/, '');
   }
   const next = (body ? body + '\n' : '') + BLOCK + '\n';
   const original = st.text ?? '';
@@ -150,12 +151,12 @@ function revertB(dir, st) {
   let next = text.slice(0, start) + text.slice(end);
   // 撤块之后如果只剩注释/空行，补回 `[]`：DSH 要求补丁文件是顶层数组，
   // 注释-only 会被解析成 undefined，整个 profile 起不来（第三轮审计 R1-2）。
-  const hasEntry = next.split(String.fromCharCode(10)).some((l) => l.trim() && !l.trim().startsWith('#'));
+  const hasEntry = next.split(/\r?\n/).some((l) => l.trim() && !l.trim().startsWith('#'));
   if (!hasEntry) next = next.replace(/\s+$/, '') + (next.trim() ? String.fromCharCode(10) : '') + '[]' + String.fromCharCode(10);
   const bak = backup(st.file);
   fs.writeFileSync(st.file, next);
   const left = fs.readFileSync(st.file, 'utf8');
-  return left.indexOf(MARK) >= 0 ? 'failed (残块未删净，备份 ' + path.basename(bak) + ')' : 'reverted';
+  return left.indexOf(MARK) >= 0 ? 'failed (残块未删净' + (bak ? '，备份 ' + path.basename(bak) : '') + ')' : 'reverted';
 }
 
 // A 已改由插件提供（0.2.6 起）：glob/grep 的定义对象由插件（0.3.4 起是 flash-presets 行）的
@@ -199,6 +200,7 @@ if (only && !dirs.length) {
 }
 
 let missing = 0;
+let failed = 0;
 const rows = [];
 for (const dir of dirs) {
   const name = path.basename(dir);
@@ -206,6 +208,7 @@ for (const dir of dirs) {
   const a = checkA(dir);
   const bAction = REVERT ? revertB(dir, b) : (APPLY ? applyB(dir, b, name) : (b.ok ? 'ok' : 'MISSING'));
   const aAction = APPLY ? applyA(dir, a) : (a.ok ? 'ok（插件 ' + (a.version ?? '?') + '）' : (a.version === null ? 'n/a（未装插件）' : 'MISSING'));
+  if (String(bAction).startsWith('failed')) failed++;
   if (!b.ok) missing++;
   if (!a.ok && a.version !== null) missing++;   // 该 profile 根本没装 fs-search 时不计入缺口
   rows.push({ name, B: bAction, A: aAction, aCount: a.ok ? 2 : 0 });
@@ -214,7 +217,11 @@ for (const dir of dirs) {
 const pad = (s, n) => String(s).padEnd(n);
 console.log(pad('profile', 12) + pad('B 常驻运行时', 16) + pad('A 只读并发', 26) + 'isConcurrencySafe');
 for (const r of rows) console.log(pad(r.name, 12) + pad(r.B, 16) + pad(r.A, 14) + r.aCount);
-if (!APPLY && missing) {
+if (failed > 0) {
+  console.error('\n✖ 有 ' + failed + ' 项操作失败（详见上表）。');
+  process.exit(1);
+}
+if (!APPLY && !REVERT && missing) {
   console.log('\n有 ' + missing + ' 项未就位；加 --apply 落地（会先备份）。');
   process.exit(1);
 }
