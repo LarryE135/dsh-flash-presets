@@ -207,12 +207,12 @@ export function sha256File(file) {
 }
 
 // ── 子进程环境脱敏 ───────────────────────────────────────────────────────────────────────────
-// 名字里的凭据字样（不分大小写）。_PAT / _AUTH 按「词」匹配：不误伤 *_PATH（NODE_PATH、LD_LIBRARY_PATH）与 GIT_AUTHOR_*。
-const SECRET_NAME = /KEY|PASSWORD|PASSWD|SECRET|TOKEN|CREDENTIAL|COOKIE|JWT|(^|_)PAT($|_)|(^|_)AUTH(?!OR(_|$))/i;
+// 名字里的凭据字样（不分大小写）。_PAT / _PASS / _PWD / _AUTH 按「词」匹配：不误伤 *_PATH（NODE_PATH、LD_LIBRARY_PATH）、PWD、OLDPWD 与 GIT_AUTHOR_*。
+const SECRET_NAME = /KEY|PASSWORD|PASSWD|SECRET|TOKEN|CREDENTIAL|COOKIE|JWT|OAUTH|(^|_)PASS($|_)|_PWD($|_)|(^|_)PAT($|_)|(^|_)AUTH(?!OR(_|$))/i;
 // 整个前缀都不传：DSH 自己的、云 / 代码托管 / 包管理的配置（里面常夹带凭据或会改变子进程行为）
 const SECRET_PREFIX = /^(DSH_|AWS_|GITHUB_|GH_|NPM_CONFIG_|YARN_NPM_|AZURE_DEVOPS_)/i;
-// 值是带账号密码的 URL（postgres://u:p@h、https://u:p@proxy）
-const URL_WITH_CREDENTIALS = /[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:[^/\s@]+@/i;
+// 值是带凭据的 URL（postgres://u:p@h、https://u:p@proxy、https://ghp_xxx@github.com/...）
+const URL_WITH_CREDENTIALS = /[a-z][a-z0-9+.-]*:\/\/[^/\s@]+@/i;
 
 /** 这个环境变量会不会被 childEnv 剥掉（doctor / 测试用）。 */
 export function isSecretEnv(name, value = "") {
@@ -269,17 +269,18 @@ const SED_LEGACY_DANGER = /(^|[;\n{}])\s*([0-9$,]+|\/[^/]*\/)?\s*!?\s*[ewWrR](\s
 const INTERPRETER_RE = /^(python[\d.]*|pythonw[\d.]*|py|pypy[\d.]*|node|nodejs|deno|bun|ts-node|tsx|ruby[\d.]*|irb|jruby|perl[\d.]*|php[\d.]*|lua[\d.]*|luajit|tclsh[\d.]*|wish[\d.]*|rscript|r|julia|osascript|jshell|groovy|scala|kotlin|kotlinc|swift|csi|jrunscript|cscript|wscript|mshta|awk|gawk|mawk|nawk)$/;
 const AWKS = new Set(["awk", "gawk", "mawk", "nawk"]);
 // 改变权限 / 链接 / 系统状态 / 网络 / 进程 / 补丁：每次都问
-const ALWAYS_DANGEROUS = new Set(["dd", "mkfs", "format", "diskpart", "fdisk", "parted", "mount", "umount", "reg", "regedit", "regsvr32", "rundll32", "msiexec", "certutil", "bitsadmin", "shutdown", "reboot", "halt", "poweroff", "kill", "killall", "pkill", "taskkill", "tskill", "setx", "schtasks", "sc", "net", "netsh", "icacls", "cacls", "takeown", "attrib", "bcdedit", "chsh", "crontab", "systemctl", "service", "launchctl", "curl", "wget", "ssh", "scp", "sftp", "rsync", "nc", "ncat", "netcat", "socat", "telnet", "ftp", "tftp", "chmod", "chown", "chgrp", "chattr", "setfacl", "xattr", "ln", "mklink", "junction", "patch", "mshta", "wscript", "cscript", "explorer", "invoke-expression", "iex", "useradd", "userdel", "usermod", "passwd", "visudo", "apt", "apt-get", "yum", "dnf", "pacman", "brew", "choco", "winget", "scoop", "robocopy", "xcopy"]);
+const ALWAYS_DANGEROUS = new Set(["dd", "mkfs", "format", "diskpart", "fdisk", "parted", "mount", "umount", "reg", "regedit", "regsvr32", "rundll32", "msiexec", "certutil", "bitsadmin", "shutdown", "reboot", "halt", "poweroff", "kill", "killall", "pkill", "taskkill", "tskill", "setx", "schtasks", "sc", "net", "net1", "netsh", "fsutil", "subst", "msbuild", "pcalua", "icacls", "cacls", "takeown", "attrib", "bcdedit", "chsh", "crontab", "systemctl", "service", "launchctl", "curl", "wget", "ssh", "scp", "sftp", "rsync", "nc", "ncat", "netcat", "socat", "telnet", "ftp", "tftp", "chmod", "chown", "chgrp", "chattr", "setfacl", "xattr", "ln", "mklink", "junction", "patch", "mshta", "wscript", "cscript", "explorer", "invoke-expression", "iex", "useradd", "userdel", "usermod", "passwd", "visudo", "apt", "apt-get", "yum", "dnf", "pacman", "brew", "choco", "winget", "scoop", "pip", "pip3", "uv", "robocopy", "xcopy"]);
 const WRITE_ALL_ARGS = new Set(["touch", "mkdir", "rm", "rmdir", "tee", "truncate", "unlink", "shred", "del", "erase", "rd", "mv", "move", "ren", "rename"]);
 const WRITE_LAST_ARG = new Set(["cp", "copy", "install"]);
 // 按名字给变量赋值的内建命令：给下面这些变量赋值会改变之后命令的查找 / 执行方式
 const ASSIGNING_BUILTINS = new Set(["export", "declare", "typeset", "local", "readonly", "read", "printf", "mapfile", "readarray", "let", "getopts", "unset"]);
 const DANGER_VAR = /^(PATH|PATHEXT|COMSPEC|IFS|ENV|BASH_ENV|BASH_LOADABLES_PATH|SHELLOPTS|BASHOPTS|PS4|PROMPT_COMMAND|CDPATH|GLOBIGNORE|HOME|USERPROFILE|TMPDIR|TEMP|TMP|EDITOR|VISUAL|PAGER|MANPAGER|BROWSER|LESSOPEN|LESSCLOSE|LD_\w*|DYLD_\w*|NODE_OPTIONS|NODE_PATH|NODE_REPL_EXTERNAL_MODULE|PYTHON\w*|PERL\w*|RUBY\w*|GEM_\w*|GIT_\w*|NPM_CONFIG_\w*|SSH_\w*|BASH_FUNC_\w*)$/i;
+const ARITH_ASSIGN_RE = /\b([A-Za-z_][A-Za-z0-9_]*)\s*(?:[+\-*/%&|^]|<<|>>)?=(?!=)|\b([A-Za-z_][A-Za-z0-9_]*)\s*(?:\+\+|--)|(?:\+\+|--)\s*([A-Za-z_][A-Za-z0-9_]*)\b/g;
 
 /** 把命令切成词与运算符（理解引号与反斜杠；只为分类，不做展开）。 */
 function lex(command) {
   const tokens = [];
-  const flags = { substitution: false, heredoc: false, unbalanced: false, background: false };
+  const flags = { substitution: false, heredoc: false, unbalanced: false, background: false, complexArith: false };
   let i = 0;
   let inCond = false;
   // 命令位：本条简单命令还没出现过普通词（只出现过 if/then/do/!/{ 这类保留字）。和 bash / flash-sh parser.rs 一样，
@@ -301,7 +302,7 @@ function lex(command) {
       word = null;
     }
   };
-  const ensure = () => { if (word === null) word = { text: "", bare: "", quoted: false, dollar: false, start: i }; return word; };
+  const ensure = () => { if (word === null) word = { text: "", bare: "", quoted: false, dollar: false, ansiEscape: false, start: i }; return word; };
   while (i < s.length) {
     const c = s[i];
     if (c === "\\") {
@@ -313,7 +314,7 @@ function lex(command) {
       continue;
     }
     if (c === "$" && s[i + 1] === "'") {
-      // ANSI-C 引号 $'...'：支持 \' \\ 等转义，防止 $'\'' 与 bash 词法脱同步
+      // ANSI-C 引号 $'...'：解码常见转义以便后续参数/子命令/脚本检查识别 $'\x2de' 等，并对十六进制/八进制/控制转义标 ansiEscape
       const w = ensure();
       w.quoted = true;
       w.dollar = true;
@@ -322,7 +323,45 @@ function lex(command) {
       let closed = false;
       while (i < s.length) {
         const d = s[i];
-        if (d === "\\" && i + 1 < s.length) { w.text += "\\" + s[i + 1]; i += 2; continue; }
+        if (d === "\\" && i + 1 < s.length) {
+          const e = s[i + 1];
+          if (e === "'" || e === '"' || e === "\\" || e === "?") { w.text += e; i += 2; continue; }
+          if (e === "n") { w.text += "\n"; i += 2; continue; }
+          if (e === "r") { w.text += "\r"; i += 2; continue; }
+          if (e === "t") { w.text += "\t"; i += 2; continue; }
+          if (e === "a") { w.text += "\x07"; w.ansiEscape = true; i += 2; continue; }
+          if (e === "b") { w.text += "\x08"; w.ansiEscape = true; i += 2; continue; }
+          if (e === "e" || e === "E") { w.text += "\x1b"; w.ansiEscape = true; i += 2; continue; }
+          if (e === "f") { w.text += "\x0c"; w.ansiEscape = true; i += 2; continue; }
+          if (e === "v") { w.text += "\x0b"; w.ansiEscape = true; i += 2; continue; }
+          w.ansiEscape = true;
+          if (e === "x") {
+            const hm = /^[0-9a-fA-F]{1,2}/.exec(s.slice(i + 2));
+            if (hm) { w.text += String.fromCharCode(parseInt(hm[0], 16)); i += 2 + hm[0].length; continue; }
+          } else if (e === "u" || e === "U") {
+            const maxLen = e === "u" ? 4 : 8;
+            const hm = new RegExp("^[0-9a-fA-F]{1," + maxLen + "}").exec(s.slice(i + 2));
+            if (hm) {
+              const cp = parseInt(hm[0], 16);
+              if (cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff)) w.text += String.fromCodePoint(cp);
+              else w.text += "\\" + e + hm[0];
+              i += 2 + hm[0].length;
+              continue;
+            }
+          } else if (e >= "0" && e <= "7") {
+            const om = /^[0-7]{1,3}/.exec(s.slice(i + 1));
+            if (om) { w.text += String.fromCharCode(parseInt(om[0], 8) & 0xff); i += 1 + om[0].length; continue; }
+          } else if (e === "c" && i + 2 < s.length) {
+            const ctrl = s[i + 2];
+            if (ctrl === "'" || ctrl === "\\") { flags.unbalanced = true; }
+            w.text += String.fromCharCode(ctrl.toUpperCase().charCodeAt(0) ^ 0x40);
+            i += 3;
+            continue;
+          }
+          w.text += "\\" + e;
+          i += 2;
+          continue;
+        }
         if (d === "'") { closed = true; i += 1; break; }
         w.text += d;
         i += 1;
@@ -346,7 +385,15 @@ function lex(command) {
       let closed = false;
       while (i < s.length) {
         const d = s[i];
-        if (d === "\\" && i + 1 < s.length) { w.text += s[i + 1]; i += 2; continue; }
+        if (d === "\\" && i + 1 < s.length) {
+          // POSIX / bash / flash-sh：双引号内反斜杠只转义 " \ $ ` 与续行 \n，其余原样保留反斜杠（防止 "C:\Windows\win.ini" 剥离 \）
+          const next = s[i + 1];
+          if (next === "\n") { i += 2; continue; }
+          if (next === '"' || next === "\\" || next === "$" || next === "`") { w.text += next; i += 2; continue; }
+          w.text += "\\" + next;
+          i += 2;
+          continue;
+        }
         if (d === '"') { closed = true; i += 1; break; }
         if (d === "`" || (d === "$" && s[i + 1] === "(")) flags.substitution = true;
         if (d === "$") w.dollar = true;
@@ -371,6 +418,8 @@ function lex(command) {
     // 算术复合命令 (( ... ))：里面的 > < 不是重定向
     // 照 flash-sh parser.rs try_arith_command / parse_arith_until_close：第一个深度为 1 的 ")" 后面不是 ")" 就不是算术，
     // 而是嵌套子 shell（bash 实测 ((echo hi);(echo there)) 两条都执行）→ 退回普通词法，这个 "(" 按运算符处理。
+    // 若 (( ... )) 内含引号/反斜杠/注释符，或闭合 )) 后面紧跟非分隔符词（如 ((echo "))echo "); sh -c ...），
+    // 一律标记 complexArith（每次都问）并退回嵌套子 shell 词法，避免引号失步。
     const forArith = lastWord !== null && !lastWord.quoted && lastWord.text === "for" && tokens[tokens.length - 1] === lastWord;
     if (word === null && !inCond && (cmdPos || forArith) && c === "(" && s[i + 1] === "(") {
       let j = i + 2;
@@ -378,8 +427,10 @@ function lex(command) {
       let closed = false;
       let nested = false;
       let sub = false;
+      let hasQuoteOrEsc = false;
       while (j < s.length) {
         const ch = s[j];
+        if (ch === '"' || ch === "'" || ch === "\\" || (ch === "#" && (j === i + 2 || /[\s;(]/.test(s[j - 1])))) hasQuoteOrEsc = true;
         if (ch === "`") sub = true;
         else if (ch === "$" && s[j + 1] === "(") sub = true;
         else if (ch === "(") depth += 1;
@@ -392,6 +443,11 @@ function lex(command) {
           depth -= 1;
         }
         j += 1;
+      }
+      const badFollow = closed && j < s.length && !/[\s;&|()<>#]/.test(s[j]) && !/^\d+[<>]/.test(s.slice(j));
+      if (hasQuoteOrEsc || badFollow) {
+        flags.complexArith = true;
+        nested = true;
       }
       if (!nested) {
         if (sub) flags.substitution = true;
@@ -477,7 +533,9 @@ export function commandNames(text, raw = text) {
 
 const isMsysDrive = (p) => /^\/[a-zA-Z](\/|$)/.test(p);
 const isUncLike = (p) => /^[\\/]{2}/.test(p);
-const WIN_DEVICE = /^(con|prn|aux|com\d|lpt\d|conin\$|conout\$)(\.[^\\/]*)?$/i;
+const hasUncRef = (text) => /(^|=|^-[a-zA-Z])[\\/]{2}[^\\/\s]/.test(text);
+const WIN_DEVICE = /^(con|prn|aux|com\d|lpt\d|conin\$|conout\$)([.:][^\\/]*)?$/i;
+const hasArgExpansion = (w) => Boolean(w && (w.dollar || w.ansiEscape || expansionOf(w).includes("brace")));
 
 /** 最深的已存在祖先做 realpath，再接上剩下的部分；任何异常返回 undefined（调用方按外部算）。 */
 function realpathLoose(abs, P) {
@@ -532,10 +590,10 @@ export function isOutsideWorkspace(target, { cwd, workspace, platform = process.
   return !realRoots.some((r) => inside(r, realAbs));
 }
 
-/** 带展开的写目标取「确定的前缀」：花括号 / $ / ~、或 glob 所在的那一段以 . 或 [ 开头（可能匹配 ..）→ undefined（无法判定）。 */
+/** 带展开的写目标取「确定的前缀」：花括号 / $ / ~、或 glob 所在的那一段以 . 或 [ 开头（可能匹配 ..）、或中间目录段含 glob（可能匹配符号链接目录）→ undefined（无法判定）。 */
 function globTargetPrefix(word) {
   const kinds = expansionOf(word);
-  if (kinds.includes("brace") || kinds.includes("$") || kinds.includes("~")) return undefined;
+  if (kinds.includes("brace") || kinds.includes("$") || kinds.includes("~") || word.ansiEscape) return undefined;
   if (!kinds.includes("glob")) return word.text;
   const parts = word.text.split(/[\\/]/);
   const bareParts = (word.bare ?? "").split(/[\\/]/);
@@ -543,6 +601,7 @@ function globTargetPrefix(word) {
   for (let k = 0; k < parts.length; k++) {
     const b = bareParts[k] ?? "";
     if (/[*?[]/.test(b) || /[@!+*?]\(/.test(b)) {
+      if (k < parts.length - 1) return undefined; // 中间目录通配（如 sub/*/pwn.txt）可能命中符号链接/联接点逃出工作区
       if (/^[.[]/.test(parts[k]) || parts[k] === "") return undefined;
       return out.length ? out.join("/") : ".";
     }
@@ -551,10 +610,10 @@ function globTargetPrefix(word) {
   return word.text;
 }
 
-// 以 - 开头（含 '-rf' 这种整体加引号的：bash 去引号后照样当选项传给命令）才算选项
-const isFlag = (w) => w.text.startsWith("-") && w.text !== "-" && /^["']?-/.test(w.raw ?? w.text);
+// 解引号 / 去转义后以 - 开头（含 \-e、''-c、'-rf' 等：bash / flash-sh 都按选项传给命令）即算选项
+const isFlag = (w) => w.text.startsWith("-") && w.text !== "-";
 
-const PYTHON_DANGER_MODS = new Set(["timeit", "code", "pdb", "cprofile", "profile", "trace", "runpy", "pip", "http.server", "webbrowser", "ensurepip", "pydoc", "doctest", "smtpd", "ftplib", "zipapp", "idlelib"]);
+const PYTHON_DANGER_MODS = new Set(["timeit", "code", "pdb", "cprofile", "profile", "trace", "runpy", "pip", "http.server", "webbrowser", "ensurepip", "pydoc", "doctest", "smtpd", "ftplib", "zipapp", "idlelib", "json.tool", "zipfile", "tarfile", "gzip", "compileall", "py_compile", "lib2to3", "site"]);
 
 /**
  * 照 flash-sh applets/awk.rs lex() 把 awk 程序里的字符串换成 ""、/re/ 字面量换成 //、去掉 # 注释，其余原样。
@@ -675,7 +734,7 @@ function sedScriptDangerous(prog) {
       if (i >= n) return true;
       const delim = prog[i];
       i += 1;
-      if (!skipDelim(delim)) return true;
+      if (!skipDelim(delim, cmd === "s")) return true; // y 的源集不是正则，没有方括号表达式
       if (!skipDelim(delim, false)) return true; // 替换段 / y 的目标集：没有方括号表达式
       if (cmd === "s") {
         while (i < n && prog[i] !== ";" && prog[i] !== "\n" && prog[i] !== "}" && prog[i] !== "#") {
@@ -712,6 +771,7 @@ export function classifyCommand(command, ctx = {}) {
   if (flags.substitution) why("command substitution $(...) / `...` / <(...)");
   if (flags.heredoc) why("here-document");
   if (flags.unbalanced) why("unbalanced quotes");
+  if (flags.complexArith) why("complex or ambiguous (( ... )) expression");
   const heads = new Set();
   const features = new Set();
   if (flags.background) features.add("&");
@@ -739,13 +799,17 @@ export function classifyCommand(command, ctx = {}) {
   let funcDef = /(^|[\s;&|({])function\s+[A-Za-z_]/.test(command) || /(^|[\s;&|({])[^\s;&|(){}<>'"`$]+\s*\(\s*\)/.test(command);
   let sawArith = false;
   for (const seg of segments) {
+    // Windows 上任意位置的 UNC 路径（命令头、输入重定向 <、[[ ]]、for 列表、--opt=//... 等）都会触发 SMB 外连，整段统一拦
+    if (plat === "win32" && seg.some((t) => t.type === "word" && hasUncRef(t.text))) {
+      why("touches a network share or device path (UNC)");
+    }
     // 先收重定向目标
     const words = [];
     for (let k = 0; k < seg.length; k++) {
       const t = seg[k];
       if (t.type === "arith") {
         // (( PATH=1 )) 等算术赋值碰到危险变量仍需确认
-        for (const m of t.text.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*(?:[+\-*/%&|^]|<<|>>)?=(?!=)|\b([A-Za-z_][A-Za-z0-9_]*)\s*(?:\+\+|--)|(?:\+\+|--)\s*([A-Za-z_][A-Za-z0-9_]*)\b/g)) {
+        for (const m of t.text.matchAll(ARITH_ASSIGN_RE)) {
           const nm = m[1] || m[2] || m[3];
           if (nm && DANGER_VAR.test(nm)) why("arithmetic assigns " + nm + " (changes how commands are found or run)");
         }
@@ -781,7 +845,13 @@ export function classifyCommand(command, ctx = {}) {
     if (w >= words.length) continue;
     const hw = words[w];
     const head0 = hw.text;
-    if ((head0 === "for" || head0 === "select") && !hw.quoted) continue; // for x in …：后面的词不是命令
+    if ((head0 === "for" || head0 === "select") && !hw.quoted) {
+      const loopVar = words[w + 1];
+      if (loopVar && (DANGER_VAR.test(loopVar.text) || hasArgExpansion(loopVar))) {
+        why(head0 + " assigns " + loopVar.text + " (changes how commands are found or run)");
+      }
+      continue;
+    }
     if (head0 === "[[" && !hw.quoted) {
       heads.add("[[");
       if (STORED_SUBST.test(command) && words.slice(w + 1).some((x) => /^-(eq|ne|lt|le|gt|ge)$/.test(x.text))) why("[[ arithmetic comparison may evaluate a command substitution stored in a variable");
@@ -796,7 +866,6 @@ export function classifyCommand(command, ctx = {}) {
     heads.add(head);
     const argsW = words.slice(w + 1);
     const args = argsW.map((x) => x.text);
-    if (plat === "win32" && argsW.some((a) => /^[\\/]{2}[^\\/]/.test(a.text))) why("touches a network share or device path (UNC)");
     const headExp = expansionOf(hw);
     if (hw.dollar) why("command name comes from a variable");
     else if (headExp.length && head0 !== "[") why("command name uses shell expansion (" + headExp.join(", ") + ")");
@@ -807,18 +876,58 @@ export function classifyCommand(command, ctx = {}) {
     if (is(ALWAYS_DANGEROUS)) why(lc + " is always confirmed");
     // 按名字赋值的内建命令碰到危险变量
     if (is(ASSIGNING_BUILTINS)) {
-      const assigned = lc === "printf" ? argsW.filter((a, k) => (k > 0 && argsW[k - 1].text === "-v") || /^-v.+/.test(a.text)) : argsW;
-      const isNameref = (lc === "declare" || lc === "typeset" || lc === "local") && args.some((a) => /^-[a-zA-Z]*n/.test(a));
-      for (const a of assigned) {
-        const rawText = lc === "printf" && /^-v.+/.test(a.text) ? a.text.slice(2) : a.text;
-        const nm = rawText.replace(/^-+[A-Za-z]*\s*/, "").replace(/(\[.*)?\+?=.*$/s, "");
-        if (DANGER_VAR.test(nm)) why(lc + " assigns " + nm + " (changes how commands are found or run)");
-        if (isNameref && a.text.includes("=")) {
-          const rhs = a.text.slice(a.text.indexOf("=") + 1).replace(/\[.*$/, "");
-          if (DANGER_VAR.test(rhs)) why(lc + " -n aliases " + rhs + " (changes how commands are found or run)");
+      if (lc === "let") {
+        if (STORED_SUBST.test(command)) why("let may evaluate a command substitution stored in a variable");
+        for (const a of argsW) {
+          if (hasArgExpansion(a)) why("let expression uses shell expansion");
+          for (const m of a.text.matchAll(ARITH_ASSIGN_RE)) {
+            const nm = m[1] || m[2] || m[3];
+            if (nm && DANGER_VAR.test(nm)) why("let assigns " + nm + " (changes how commands are found or run)");
+          }
         }
+      } else {
+        const isNameref = (lc === "declare" || lc === "typeset" || lc === "local") && argsW.some((a) => isFlag(a) && /^-[a-zA-Z]*n/.test(a.text));
+        if (isNameref) why(lc + " -n creates a nameref (can alias PATH or other sensitive variables)");
+        if (lc === "printf") {
+          for (let k = 0; k < argsW.length; k++) {
+            const a = argsW[k];
+            if (!a.quoted && a.text === "--") break;
+            if (hasArgExpansion(a)) { why("printf options use shell expansion"); break; }
+            if (a.text === "-v") { if (hasArgExpansion(argsW[k + 1])) why("printf -v target uses shell expansion"); k += 1; continue; }
+            if (!isFlag(a)) break;
+          }
+        } else if (lc === "read" || lc === "mapfile" || lc === "readarray" || lc === "getopts" || lc === "unset") {
+          if (argsW.some(hasArgExpansion)) why(lc + " arguments use shell expansion");
+        } else {
+          // export / declare / typeset / local / readonly：只检查选项位和变量名（= 左侧），不误伤 export FOO="$BAR"
+          let dd = false;
+          for (const a of argsW) {
+            if (!dd && !a.quoted && a.text === "--") { dd = true; continue; }
+            if (!dd && isFlag(a)) {
+              if (hasArgExpansion(a)) why(lc + " options use shell expansion");
+              continue;
+            }
+            const eq = a.text.indexOf("=");
+            if (eq < 0) {
+              if (hasArgExpansion(a)) why(lc + " variable name uses shell expansion");
+            } else {
+              const rawEq = (a.raw ?? a.text).indexOf("=");
+              const lhsRaw = rawEq >= 0 ? (a.raw ?? a.text).slice(0, rawEq) : a.text.slice(0, eq);
+              const lhsBare = (a.bare ?? "").slice(0, eq);
+              if (a.ansiEscape || /[$`]/.test(lhsRaw) || /\{[^}]*(,|\.\.)[^}]*\}/.test(lhsBare)) {
+                why(lc + " variable name uses shell expansion");
+              }
+            }
+          }
+        }
+        const assigned = lc === "printf" ? argsW.filter((a, k) => (k > 0 && argsW[k - 1].text === "-v") || /^-v.+/.test(a.text)) : argsW;
+        for (const a of assigned) {
+          const rawText = lc === "printf" && /^-v.+/.test(a.text) ? a.text.slice(2) : a.text;
+          const nm = rawText.replace(/^-+[A-Za-z]*\s*/, "").replace(/(\[.*)?\+?=.*$/s, "");
+          if (DANGER_VAR.test(nm)) why(lc + " assigns " + nm + " (changes how commands are found or run)");
+        }
+        if ((lc === "mapfile" || lc === "readarray") && args.some((a) => /^-[a-zA-Z]*C/.test(a))) why(lc + " -C runs a callback");
       }
-      if ((lc === "mapfile" || lc === "readarray") && args.some((a) => /^-[a-zA-Z]*C/.test(a))) why(lc + " -C runs a callback");
     }
     // 位置参数（-- 之后都是位置参数）
     const positional = [];
@@ -833,53 +942,109 @@ export function classifyCommand(command, ctx = {}) {
     // 解释器：只认「解释器 + 脚本文件（+ 参数）」；内联代码、从 stdin 读代码、预加载模块 → 每次都问
     if (names.some((n) => INTERPRETER_RE.test(n)) && !is(SHELLS)) {
       const isAwk = is(AWKS);
+      const isPython = /^(python[\d.]*|pythonw[\d.]*|py|pypy[\d.]*)$/.test(lc);
+      const isPhp = /^php[\d.]*$/.test(lc);
+      const isRuby = /^(ruby[\d.]*|jruby)$/.test(lc);
       let script;
       let inline = false;
       let sawUnknownValOpt = false;
+      const awkProgs = [];
       for (let k = 0; k < argsW.length; k++) {
         const a = argsW[k];
         const x = a.text;
         if (!a.quoted && x === "--") {
-          if (script === undefined && argsW[k + 1]) script = argsW[k + 1];
+          if (isAwk) {
+            if (awkProgs.length === 0 && argsW[k + 1]) {
+              if (hasArgExpansion(argsW[k + 1])) inline = true;
+              awkProgs.push(argsW[k + 1]);
+            }
+          } else if (script === undefined && argsW[k + 1]) {
+            if (hasArgExpansion(argsW[k + 1])) inline = true;
+            script = argsW[k + 1];
+          }
           break;
         }
-        if (isFlag(a)) {
-          if (isAwk) {
-            if (/^-(f|-file|E|-exec|l|-load|i|-include)/.test(x)) inline = true; // 程序在文件里 / 加载扩展：看不见
-            if (/^-[vF]$|^--(assign|field-separator)$/.test(x)) k += 1;
+        if (isAwk) {
+          if (isFlag(a)) {
+            if (hasArgExpansion(a)) { inline = true; break; }
+            if (/^-(f|-file|E|-exec|l|-load|i|-include)/.test(x)) { inline = true; break; }
+            if (x === "-e" || x === "--source") {
+              const prog = argsW[k + 1];
+              if (!prog || hasArgExpansion(prog)) { inline = true; break; }
+              awkProgs.push(prog);
+              k += 1;
+              continue;
+            }
+            if (/^-e(.+)$/s.test(x)) { awkProgs.push(valueWord(x.slice(2))); continue; }
+            if (x.startsWith("--source=")) { awkProgs.push(valueWord(x.slice(9))); continue; }
+            if (/^-[vF]$|^--(assign|field-separator)$/.test(x)) {
+              const val = argsW[k + 1];
+              if (!val || hasArgExpansion(val)) { inline = true; break; }
+              k += 1;
+            }
             continue;
           }
-          if (/^--?(eval|print|command|exec|require|import|loader|experimental-loader|input-type|interactive|encodedcommand)\b/i.test(x)) { inline = true; break; }
-          if (x !== "-m" && /^-[A-Za-z]*[ceEprM]/.test(x)) { inline = true; break; }
-          const mm = /^-([A-Za-z]*?)m(.*)$/s.exec(x);
-          if (mm && !x.startsWith("--") && /^[bBdEhiIOPqsSuvx]*$/.test(mm[1])) {
-            // -m mod、-mmod，以及 python 无参选项簇里的 m：-Im pip、-sm http.server
-            const modName = mm[2] === "" ? argsW[k + 1]?.text : mm[2];
-            script = mm[2] === "" ? argsW[k + 1] : a;
-            const mn = (modName ?? "").toLowerCase();
-            if (!modName || PYTHON_DANGER_MODS.has(mn) || [...PYTHON_DANGER_MODS].some((d) => mn.startsWith(d + "."))) inline = true;
-            break;
+          if (awkProgs.length === 0) {
+            if (hasArgExpansion(a)) { inline = true; break; }
+            awkProgs.push(a);
           }
-          if (/^-[WXQI]$/.test(x)) { k += 1; continue; }
-          if (x.startsWith("--") && !x.includes("=") && !/^--(version|help|check|no-warnings|trace-warnings|inspect|experimental-.*)$/i.test(x)) {
-            sawUnknownValOpt = true; // 如 node --title foo -e ...：下一个词可能是选项值，不能提前 break
+          continue;
+        }
+        if (hasArgExpansion(a)) { inline = true; break; }
+        if (isFlag(a)) {
+          if (/^--?(eval|print|command|exec|require|import|loader|experimental-loader|input-type|interactive|encodedcommand|run|process-begin|process-code|process-end|process-file|define|zend-extension|server)\b/i.test(x)) { inline = true; break; }
+          if (isPhp && /^-[A-Za-z]*[rRBEFacdzS]/.test(x)) { inline = true; break; }
+          if (isRuby && (x === "-C" || /^-C(.+)$/.test(x))) {
+            const dir = x === "-C" ? argsW[k + 1] : valueWord(x.slice(2));
+            if (dir === undefined || hasArgExpansion(dir) || outsideFor(globTargetPrefix(dir) ?? "$", cwds)) why(lc + " -C points outside the workspace");
+            if (x === "-C") k += 1;
+            continue;
+          }
+          if (isPython) {
+            if (x !== "-m" && /^-[A-Za-z]*[ceEprM]/.test(x)) { inline = true; break; }
+            const mm = /^-([A-Za-z]*?)m(.*)$/s.exec(x);
+            if (mm && !x.startsWith("--") && /^[bBdEhiIOPqsSuvx]*$/.test(mm[1])) {
+              // -m mod、-mmod，以及 python 无参选项簇里的 m：-Im pip、-sm http.server
+              const modWord = mm[2] === "" ? argsW[k + 1] : a;
+              const modName = mm[2] === "" ? argsW[k + 1]?.text : mm[2];
+              script = modWord;
+              const mn = (modName ?? "").toLowerCase();
+              if (!modName || hasArgExpansion(modWord) || PYTHON_DANGER_MODS.has(mn) || [...PYTHON_DANGER_MODS].some((d) => mn.startsWith(d + "."))) inline = true;
+              break;
+            }
+          } else {
+            if (/^-[A-Za-z]*[ceEprmM]/.test(x)) { inline = true; break; }
+          }
+          if (/^-[WXQIC]$/.test(x)) {
+            if (hasArgExpansion(argsW[k + 1])) { inline = true; break; }
+            k += 1;
+            continue;
+          }
+          if (x.startsWith("--")) {
+            if (!x.includes("=") && !/^--(version|help|check|no-warnings|trace-warnings|no-deprecation|throw-deprecation|pending-deprecation|frozen-intrinsics|enable-source-maps|isolated|verbose|quiet)$/i.test(x)) {
+              sawUnknownValOpt = true; // 如 node --title foo -e ...、--experimental-default-type module -e ...
+            }
+          } else if (!/^-[vVhBuSOqdbwTt]+$/.test(x) && /^-[A-Za-z]$/.test(x)) {
+            sawUnknownValOpt = true; // 未知单字母短选项可能消费下一个参数
           }
           continue;
         }
         if (sawUnknownValOpt) {
           sawUnknownValOpt = false;
-          if (script === undefined) script = a;
           continue;
         }
         script = a;
         break;
       }
-      if (isAwk && !inline && script !== undefined) {
-        const prog = script.text;
-        const stripped = awkStripLiterals(prog);
+      if (isAwk && awkProgs.length > 0) script = awkProgs[0];
+      if (isAwk && !inline && awkProgs.length > 0) {
         const external = lc !== "awk"; // gawk / mawk / nawk 可能是外部程序，词法细节不保证与 flash-sh 一致
-        if (stripped === undefined || external) { if (AWK_DANGER.test(prog) || AWK_DANGER.test(stripped ?? "")) inline = true; }
-        else if (AWK_DANGER.test(stripped)) inline = true;
+        for (const pw of awkProgs) {
+          const prog = pw.text;
+          const stripped = awkStripLiterals(prog);
+          if (stripped === undefined || external) { if (AWK_DANGER.test(prog) || AWK_DANGER.test(stripped ?? "")) inline = true; }
+          else if (AWK_DANGER.test(stripped)) inline = true;
+        }
       }
       const onlyInfo = args.length > 0 && args.every((a) => /^(--?version|-V|--help|-h|-v)$/.test(a));
       if (/^(deno|bun)$/.test(lc) && script && /^(eval|repl|x)$/.test(script.text)) inline = true;
@@ -887,31 +1052,44 @@ export function classifyCommand(command, ctx = {}) {
       else if (script === undefined && !onlyInfo) why(lc + " reads its program from stdin or a hidden source");
     }
     if (/^(rm|del|erase|rd|rmdir)$/.test(lc) || names.includes("rm")) {
+      if (argsW.some(hasArgExpansion)) why(lc + " arguments use shell expansion");
       if (args.some((a) => /^-[a-zA-Z]*[rRf]/.test(a) || /^--(recursive|force|no-preserve-root)/.test(a) || /^\/[sSqQ]$/.test(a))) why("recursive/forced delete (" + lc + " " + args.filter((a) => a.startsWith("-") || a.startsWith("/")).join(" ") + ")");
     }
-    if (lc === "find" && args.some((a) => /^-(delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)$/.test(a))) why("find -delete/-exec/-fprint");
+    if (lc === "find") {
+      if (argsW.some(hasArgExpansion)) why("find arguments use shell expansion");
+      if (args.some((a) => /^-(delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)$/.test(a))) why("find -delete/-exec/-fprint");
+    }
     if (lc === "sed") {
-      if (args.some((a) => /^-[a-zA-Z]*f/.test(a) || a.startsWith("--file"))) why("sed program from a file");
+      if (argsW.some(hasArgExpansion)) why("sed arguments use shell expansion");
+      if (args.some((a) => /^-[a-hj-zA-Z]*f/.test(a) || a.startsWith("--file"))) why("sed program from a file");
       const scripts = [];
       for (let k = 0; k < argsW.length; k++) {
         const ak = args[k];
-        if (/^-[a-zA-Z]*e$/.test(ak) || ak === "--expression") { if (argsW[k + 1]) scripts.push(args[k + 1]); k += 1; }
-        else if (/^-[a-zA-Z]*e(.+)$/.test(ak)) scripts.push(ak.replace(/^-[a-zA-Z]*e/, ""));
+        if (!argsW[k].quoted && ak === "--") break;
+        // -i 后的剩余字符都是备份后缀（如 -iex），绝不是 -e x；只在 i 之前出现 e 才按 -e 解析
+        if (/^-[a-hj-zA-Z]*e$/.test(ak) || ak === "--expression") { if (argsW[k + 1]) scripts.push(args[k + 1]); k += 1; }
+        else if (/^-[a-hj-zA-Z]*e(.+)$/.test(ak)) scripts.push(ak.replace(/^-[a-hj-zA-Z]*e/, ""));
         else if (ak.startsWith("--expression=")) scripts.push(ak.slice(13));
       }
       if (scripts.length === 0 && positional[0]) scripts.push(positional[0].text);
       if (scripts.some((p) => sedScriptDangerous(p) || SED_LEGACY_DANGER.test(p))) why("sed program can run commands or write files (e/w)");
     }
     if (lc === "git") {
-      // git 的全局选项：-C <dir>、-c k=v、--git-dir/--work-tree/--exec-path …
+      if (argsW.some(hasArgExpansion)) why("git arguments use shell expansion");
+      // git 的全局选项：-C <dir>、-c k=v、--git-dir/--work-tree/--exec-path/--attr-source …；未知全局选项一律 fail-closed
+      const GIT_GLOBAL_NOARG = /^(-p|--paginate|-P|--no-pager|--no-replace-objects|--bare|--literal-pathspecs|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs|--no-optional-locks|--no-lazy-fetch|--no-advice|-v|--version|-h|--help|--html-path|--man-path|--info-path)$/;
       let k = 0;
       const dirs = [];
       while (k < args.length) {
         const a = args[k];
         if (a === "-C") { dirs.push(argsW[k + 1]); k += 2; continue; }
         if (/^-C(.+)$/.test(a)) { dirs.push(valueWord(a.slice(2))); k += 1; continue; }
-        if (a === "-c" || /^-c.+/.test(a) || a.startsWith("--config-env")) { why("git -c / --config-env can make git run arbitrary commands"); k += a === "-c" ? 2 : 1; continue; }
-        const m = /^--(git-dir|work-tree|exec-path|namespace|super-prefix)(=(.*))?$/.exec(a);
+        if (a === "-c" || /^-c.+/.test(a) || a === "--config-env" || a.startsWith("--config-env=")) {
+          why("git -c / --config-env can make git run arbitrary commands");
+          k += (a === "-c" || a === "--config-env") ? 2 : 1;
+          continue;
+        }
+        const m = /^--(git-dir|work-tree|exec-path|namespace|super-prefix|attr-source)(=(.*))?$/.exec(a);
         if (m) {
           const val = m[2] !== undefined ? valueWord(m[3]) : argsW[k + 1];
           if (m[1] === "exec-path" && (m[2] !== undefined || argsW[k + 1])) why("git --exec-path runs helpers from another directory");
@@ -919,19 +1097,24 @@ export function classifyCommand(command, ctx = {}) {
           k += m[2] !== undefined ? 1 : 2;
           continue;
         }
-        if (a.startsWith("-")) { k += 1; continue; }
+        if (a.startsWith("-")) {
+          if (!GIT_GLOBAL_NOARG.test(a)) why("git unknown global option " + a);
+          k += 1;
+          continue;
+        }
         break;
       }
       for (const d of dirs) {
         if (d === undefined || outsideFor(globTargetPrefix(d) ?? "$", cwds)) why("git operates on a directory outside the workspace");
       }
       const sub = args[k];
+      const subArgsW = argsW.slice(k + 1);
       const rest = args.slice(k + 1);
       const has = (re) => rest.some((a) => re.test(a));
       const danger =
         sub === "push" || sub === "clean" || sub === "filter-branch" || sub === "filter-repo" || sub === "send-email" ||
         sub === "daemon" || sub === "instaweb" || sub === "credential" || sub === "restore" || sub === "prune" ||
-        sub === "difftool" || sub === "mergetool" ||
+        sub === "difftool" || sub === "mergetool" || sub === "shell" ||
         (sub === "reset" && has(/^--(hard|merge|keep)$/)) ||
         (sub === "checkout" && has(/^(--|\.|-f|--force|-B|--ours|--theirs|-p|--patch)$/)) ||
         (sub === "switch" && has(/^(-f|--force|--discard-changes|-C|--force-create)$/)) ||
@@ -946,21 +1129,52 @@ export function classifyCommand(command, ctx = {}) {
         (sub === "update-ref" && has(/^(-d|--stdin)$/)) ||
         (sub === "reflog" && has(/^(expire|delete)$/)) ||
         (sub === "gc" && has(/^--prune/)) ||
-        (sub === "worktree" && has(/^(remove|prune)$/)) ||
+        (sub === "worktree" && has(/^(add|remove|prune|move)$/)) ||
         (sub === "remote" && has(/^(add|set-url|remove|rm|rename)$/)) ||
-        (sub === "apply" && has(/^(--unsafe-paths|--directory(=.*)?)$/));
+        (sub === "apply" && has(/^(--unsafe-paths|--directory(=.*)?)$/)) ||
+        ((sub === "diff" || sub === "log" || sub === "show") && has(/^--ext-diff$/));
       if (danger) why("git " + sub + " (destructive, remote or runs other programs)");
       const remoteish = /^(clone|fetch|pull|ls-remote|archive|submodule)$/.test(sub ?? "");
-      if (has(/^--(upload-pack|receive-pack)(=.*)?$/) || (remoteish && has(/^(-u|--exec)(=.*)?$/)) || ((sub === "clone" || sub === "init") && has(/^(-c|--config|--template)(=.*)?$/)) || rest.some((a) => /^ext::/i.test(a))) why("git option that runs other programs or loads foreign config");
+      if (has(/^--(upload-pack|receive-pack)(=.*)?$/) || (remoteish && has(/^-u(?![-])|^--exec(=.*)?$/)) || ((sub === "clone" || sub === "init") && has(/^-c(?![-])|^--(config|template)(=.*)?$/)) || rest.some((a) => /^ext::/i.test(a))) why("git option that runs other programs or loads foreign config");
+      if (sub === "archive" || sub === "diff" || sub === "format-patch" || sub === "checkout-index") {
+        for (let m = 0; m < subArgsW.length; m++) {
+          const sa = subArgsW[m].text;
+          if (!subArgsW[m].quoted && sa === "--") break;
+          if ((sub === "archive" && (sa === "-o" || sa === "--output")) || (sub === "diff" && sa === "--output") || (sub === "format-patch" && (sa === "-o" || sa === "--output-directory")) || (sub === "checkout-index" && sa === "--prefix")) {
+            if (subArgsW[m + 1]) { addTarget(subArgsW[m + 1]); features.add(">"); } else why("git " + sub + " output option without target");
+            m += 1;
+          } else if (sub === "archive" && /^-o(.+)$/.test(sa)) { addTargetText(sa.slice(2)); features.add(">"); }
+          else if ((sub === "archive" || sub === "diff") && sa.startsWith("--output=")) { addTargetText(sa.slice(9)); features.add(">"); }
+          else if (sub === "format-patch" && /^-o(.+)$/.test(sa)) { addTargetText(sa.slice(2)); features.add(">"); }
+          else if (sub === "format-patch" && sa.startsWith("--output-directory=")) { addTargetText(sa.slice(19)); features.add(">"); }
+          else if (sub === "checkout-index" && sa.startsWith("--prefix=")) { addTargetText(sa.slice(9)); features.add(">"); }
+        }
+        if (sub === "format-patch" && !has(/^--stdout$/)) { features.add(">"); addTargetText("."); }
+      }
+      if (sub === "bundle" && rest[0] === "create") {
+        const bTarget = subArgsW.slice(1).find((sa) => !isFlag(sa));
+        features.add(">");
+        if (bTarget) addTarget(bTarget); else why("git bundle create without target");
+      }
       if (sub === "clone" || sub === "init") {
-        const subArgs = argsW.slice(k + 1);
         const pos = [];
         const CLONE_VAL_OPTS = /^(-b|--branch|-o|--origin|-j|--jobs|--depth|--shallow-since|--shallow-exclude|--reference|--reference-if-able|--separate-git-dir|--filter|--server-option|-u|--upload-pack|-c|--config|--template|--initial-branch|--object-format)$/;
         let dd = false;
-        for (let m = 0; m < subArgs.length; m++) {
-          const sa = subArgs[m];
+        for (let m = 0; m < subArgsW.length; m++) {
+          const sa = subArgsW[m];
           if (!dd && !sa.quoted && sa.text === "--") { dd = true; continue; }
           if (!dd && isFlag(sa)) {
+            if (sa.text === "--separate-git-dir") {
+              features.add(">");
+              if (subArgsW[m + 1]) addTarget(subArgsW[m + 1]); else why("git --separate-git-dir without target");
+              m += 1;
+              continue;
+            }
+            if (sa.text.startsWith("--separate-git-dir=")) {
+              features.add(">");
+              addTargetText(sa.text.slice(19));
+              continue;
+            }
             if (CLONE_VAL_OPTS.test(sa.text)) m += 1;
             continue;
           }
@@ -971,16 +1185,33 @@ export function classifyCommand(command, ctx = {}) {
       }
     }
     // make / npm / pnpm / yarn / cargo / cmake / go 换目录或换入口文件
-    const DIR_OPTS = { make: /^(-C|--directory|-f|--file|--makefile)(=(.*))?$/, npm: /^(--prefix|-C|--dir|--cwd)(=(.*))?$/, cargo: /^(--manifest-path|-C)(=(.*))?$/, cmake: /^(-B|-S|-C)(=(.*))?$/, go: /^(-C)(=(.*))?$/ };
+    const DIR_OPTS = {
+      make: { split: /^(-C|--directory|-f|--file|--makefile)(=(.*))?$/, attach: /^(-[Cf])(.+)$/ },
+      npm: { split: /^(--prefix|-C|--dir|--cwd)(=(.*))?$/, attach: /^(-C)(.+)$/ },
+      cargo: { split: /^(--manifest-path|-C)(=(.*))?$/, attach: /^(-C)(.+)$/ },
+      cmake: { split: /^(-B|-S|-C)(=(.*))?$/, attach: /^(-[BSC])(.+)$/ },
+      go: { split: /^(-C)(=(.*))?$/, attach: /^(-C)(.+)$/ },
+    };
     const family = /^(make|gmake|mingw32-make|nmake)$/.test(lc) ? "make" : /^(npm|pnpm|yarn|bun)$/.test(lc) ? "npm" : /^(cargo|cmake|go)$/.test(lc) ? lc : undefined;
     if (family !== undefined) {
-      for (let k = 0; k < args.length; k++) {
-        const m = DIR_OPTS[family].exec(args[k]);
-        if (!m) continue;
-        const val = m[2] !== undefined ? valueWord(m[3]) : argsW[k + 1];
-        if (val === undefined || outsideFor(globTargetPrefix(val) ?? "$", cwds)) why(lc + " " + m[1] + " points outside the workspace");
+      for (let k = 0; k < argsW.length; k++) {
+        if (!argsW[k].quoted && args[k] === "--") break;
+        if (hasArgExpansion(argsW[k])) why(lc + " arguments use shell expansion");
+        const m = DIR_OPTS[family].split.exec(args[k]);
+        if (m) {
+          const val = m[2] !== undefined ? valueWord(m[3]) : argsW[k + 1];
+          if (val === undefined || outsideFor(globTargetPrefix(val) ?? "$", cwds)) why(lc + " " + m[1] + " points outside the workspace");
+          continue;
+        }
+        const ma = DIR_OPTS[family].attach.exec(args[k]);
+        if (ma) {
+          const val = valueWord(ma[2]);
+          if (outsideFor(globTargetPrefix(val) ?? "$", cwds)) why(lc + " " + ma[1] + " points outside the workspace");
+        }
       }
+      if (family === "make" && args.some((a) => /^(-E|--eval)(=.*)?$/.test(a))) why(lc + " --eval runs arbitrary makefile code");
       const p0 = positional[0] ? positional[0].text : "";
+      if (family === "npm" && (args.some((a) => a === "-g" || a === "--global" || /^--location=global$/i.test(a)) || (lc === "yarn" && p0 === "global"))) why(lc + " global install modifies outside the workspace");
       if ((lc === "npm" && /^(exec|x)$/.test(p0)) || ((lc === "pnpm" || lc === "yarn") && p0 === "dlx") || (lc === "bun" && p0 === "x")) why(lc + " " + p0 + " downloads and runs a package");
     }
     // 写文件参数
@@ -988,6 +1219,7 @@ export function classifyCommand(command, ctx = {}) {
     if (is(WRITE_ALL_ARGS)) {
       pushPositional(positional); // mv 的源也会被删掉，所以 mv 的每个参数都算写
     } else if (is(WRITE_LAST_ARG)) {
+      if (argsW.some(hasArgExpansion)) why(lc + " arguments use shell expansion");
       const tIdx = args.findIndex((a) => /^-[a-zA-Z]*t/.test(a) || a === "--target-directory" || a.startsWith("--target-directory="));
       if (tIdx >= 0) {
         const a = args[tIdx];
@@ -996,49 +1228,138 @@ export function classifyCommand(command, ctx = {}) {
         else if (argsW[tIdx + 1]) addTarget(argsW[tIdx + 1]);
         else why(lc + " -t without a directory");
         features.add(">");
-      } else if (positional.length > 0) pushPositional([positional[positional.length - 1]]);
+      } else if (positional.length > 0) {
+        const dest = positional[positional.length - 1];
+        if (expansionOf(dest).includes("glob")) why(lc + " destination uses glob expansion");
+        pushPositional([dest]);
+      }
     } else if (lc === "sed" && args.some((a) => /^-[a-zA-Z]*i/.test(a) || a.startsWith("--in-place"))) {
-      const hasScriptFlag = args.some((a) => /^-[a-zA-Z]*[ef]/.test(a) || a.startsWith("--expression") || a.startsWith("--file"));
+      const hasScriptFlag = args.some((a) => /^-[a-hj-zA-Z]*[ef]/.test(a) || a.startsWith("--expression") || a.startsWith("--file"));
       pushPositional(hasScriptFlag ? positional : positional.slice(1));
       features.add(">");
-    } else if (lc === "sort") {
+    } else if (lc === "sort" || lc === "shuf") {
+      if (argsW.some(hasArgExpansion)) why(lc + " arguments use shell expansion");
       for (let k = 0; k < args.length; k++) {
-        if (args[k] === "-o" || args[k] === "--output") { if (argsW[k + 1]) addTarget(argsW[k + 1]); features.add(">"); }
+        if (args[k] === "-o" || args[k] === "--output") { if (argsW[k + 1]) addTarget(argsW[k + 1]); else why(lc + " -o without a target"); features.add(">"); }
         else if (/^-o./.test(args[k])) { addTargetText(args[k].slice(2)); features.add(">"); }
         else if (args[k].startsWith("--output=")) { addTargetText(args[k].slice(9)); features.add(">"); }
       }
-    } else if (lc === "uniq" && positional.length >= 2) {
-      pushPositional([positional[1]]);
-    } else if (lc === "tar" || lc === "bsdtar") {
-      const cluster = args.find((a) => /^[a-zA-Z]+$/.test(a)) ?? "";
-      if (args.some((a) => /^(-P|--absolute-names|--overwrite|--unlink-first|--to-command(=.*)?)$/.test(a))) why("tar option that writes through absolute paths or runs commands");
-      let dirSet = false;
+    } else if (lc === "uniq") {
+      if (argsW.some(hasArgExpansion)) why("uniq arguments use shell expansion");
+      if (positional.length >= 2) pushPositional([positional[1]]);
+    } else if (lc === "split") {
+      if (argsW.some(hasArgExpansion)) why("split arguments use shell expansion");
+      if (positional.length >= 2) pushPositional([positional[1]]);
+      else { addTargetText("."); features.add(">"); }
+    } else if (lc === "mktemp") {
+      if (argsW.some(hasArgExpansion)) why("mktemp arguments use shell expansion");
       for (let k = 0; k < args.length; k++) {
-        if (args[k] === "-C" || args[k] === "--directory") { if (argsW[k + 1]) addTarget(argsW[k + 1]); dirSet = true; }
-        else if (/^-C(.+)$/.test(args[k])) { addTargetText(args[k].slice(2)); dirSet = true; }
-        else if (args[k].startsWith("--directory=")) { addTargetText(args[k].slice(12)); dirSet = true; }
+        if (args[k] === "-p" || args[k] === "--tmpdir") { if (argsW[k + 1]) addTarget(argsW[k + 1]); else why("mktemp -p without a directory"); k += 1; }
+        else if (/^-p(.+)$/.test(args[k])) addTargetText(args[k].slice(2));
+        else if (args[k].startsWith("--tmpdir=")) addTargetText(args[k].slice(9));
       }
-      const creating = /[cru]/.test(cluster) || args.some((a) => /^-[a-zA-Z]*[cru]/.test(a) || /^--(create|append|update)$/.test(a));
+      if (positional[0]) addTarget(positional[0]);
+      features.add(">");
+    } else if (lc === "tar" || lc === "bsdtar") {
+      if (argsW.some(hasArgExpansion)) why(lc + " arguments use shell expansion");
+      let dirSet = false;
+      let creating = false;
+      let archiveFile;
+      let startIdx = 0;
+      if (argsW[0] && !isFlag(argsW[0]) && /^[a-zA-Z]+$/.test(args[0])) {
+        // 旧式无短横选项簇（如 tar xCf /outside a.tar、tar cf out.tar .）：带参选项按顺序消费后续参数
+        const cluster = args[0];
+        startIdx = 1;
+        if (/[PIF]/.test(cluster)) why("tar option that writes through absolute paths or runs commands");
+        if (/[cru]/.test(cluster)) creating = true;
+        let argPos = 1;
+        for (const ch of cluster) {
+          if (ch === "C") {
+            dirSet = true;
+            if (argsW[argPos]) addTarget(argsW[argPos]); else why("tar -C without a directory");
+            argPos += 1;
+          } else if (ch === "f") {
+            archiveFile = argsW[argPos];
+            argPos += 1;
+          } else if ("bTXsLVgG".includes(ch)) {
+            argPos += 1;
+          }
+        }
+      }
+      for (let k = startIdx; k < argsW.length; k++) {
+        const aw = argsW[k];
+        const a = aw.text;
+        if (!aw.quoted && a === "--") break;
+        if (!isFlag(aw)) continue;
+        if (a.startsWith("--")) {
+          if (/^--(absolute-names|overwrite|unlink-first|to-command|use-compress-program|checkpoint-action|rsh-command|rmt-command|info-script|new-volume-script)(=.*)?$/.test(a)) {
+            why("tar option that writes through absolute paths or runs commands");
+          } else if (a === "--directory") {
+            dirSet = true;
+            if (argsW[k + 1]) { addTarget(argsW[k + 1]); k += 1; } else why("tar --directory without a directory");
+          } else if (a.startsWith("--directory=")) {
+            dirSet = true;
+            addTargetText(a.slice(12));
+          } else if (a === "--file") {
+            archiveFile = argsW[k + 1];
+            k += 1;
+          } else if (a.startsWith("--file=")) {
+            archiveFile = valueWord(a.slice(7));
+          } else if (/^--(create|append|update)$/.test(a)) {
+            creating = true;
+          }
+          continue;
+        }
+        // 短选项簇（如 -xPf、-xCf /outside、-xC/outside、-cf/etc/x、-I cmd）
+        for (let j = 1; j < a.length; j++) {
+          const ch = a[j];
+          if (ch === "P" || ch === "I" || ch === "F") {
+            why("tar option that writes through absolute paths or runs commands");
+            break;
+          }
+          if (ch === "c" || ch === "r" || ch === "u") creating = true;
+          else if (ch === "C") {
+            dirSet = true;
+            const restC = a.slice(j + 1);
+            if (restC) {
+              addTargetText(restC);
+              // 兼容部分实现把 -xCf /outside 视为 -x -C /outside -f：若残余是短选项字母，顺带检查下一个参数
+              if (/^[a-zA-Z]+$/.test(restC) && argsW[k + 1]) addTarget(argsW[k + 1]);
+            } else if (argsW[k + 1]) {
+              addTarget(argsW[k + 1]);
+              k += 1;
+            } else {
+              why("tar -C without a directory");
+            }
+            break;
+          } else if (ch === "f") {
+            const restF = a.slice(j + 1);
+            if (restF) archiveFile = valueWord(restF);
+            else { archiveFile = argsW[k + 1]; k += 1; }
+            break;
+          }
+        }
+      }
       if (creating) {
-        const fIdx = args.findIndex((a) => /^-[a-zA-Z]*f/.test(a) || a === "--file" || a.startsWith("--file="));
-        if (fIdx >= 0) {
-          const fa = args[fIdx];
-          if (fa.startsWith("--file=")) addTargetText(fa.slice(7));
-          else if (/^-[a-zA-Z]*f(.+)$/.test(fa)) addTargetText(fa.replace(/^-[a-zA-Z]*f/, ""));
-          else if (argsW[fIdx + 1]) addTarget(argsW[fIdx + 1]);
-        } else if (/f/.test(cluster)) { const p = positional.find((a) => a.text !== cluster); if (p) addTarget(p); }
+        if (archiveFile) addTarget(archiveFile);
       } else if (!dirSet) addTargetText(".");
       features.add(">");
     } else if (lc === "unzip" || lc === "7z" || lc === "7za") {
+      if (argsW.some(hasArgExpansion)) why(lc + " arguments use shell expansion");
       for (let k = 0; k < args.length; k++) {
-        if (args[k] === "-d") { if (argsW[k + 1]) addTarget(argsW[k + 1]); }
+        if (args[k] === "-d") { if (argsW[k + 1]) addTarget(argsW[k + 1]); else why(lc + " -d without a directory"); }
         else if (/^-d(.+)$/.test(args[k])) addTargetText(args[k].slice(2));
         else if (/^-o./.test(args[k])) addTargetText(args[k].slice(2));
       }
+      if ((lc === "7z" || lc === "7za") && positional.length >= 2 && /^[aud]$/i.test(positional[0].text)) {
+        addTarget(positional[1]);
+      }
       features.add(">");
     } else if (lc === "zip") {
+      if (argsW.some(hasArgExpansion)) why("zip arguments use shell expansion");
       if (positional[0]) pushPositional([positional[0]]);
     } else if (lc === "cd" || lc === "pushd" || lc === "popd" || lc === "chdir") {
+      if (argsW.some(hasArgExpansion)) why(lc + " arguments use shell expansion");
       // 改变之后各段的工作目录
       const dest = lc === "popd" ? undefined : positional[0];
       const destText = dest === undefined ? undefined : globTargetPrefix(dest);
@@ -1262,19 +1583,13 @@ export function spillUsage() {
 
 function spillDir() {
   if (spillState.dir !== undefined) return spillState.dir;
-  if (spillState.dirError !== undefined) throw spillState.dirError;
-  try {
-    spillState.dir = fs.mkdtempSync(path.join(os.tmpdir(), SPILL_PREFIX));
-    try { fs.chmodSync(spillState.dir, 0o700); } catch (error) {}
-    // 宿主进程退出时删掉本进程自己的 spill 目录（只删 spill 日志与空目录；别的 DSH 进程各有各的 mkdtemp 目录，互不影响）。
-    // 进程被强杀时来不及删的，下次启动由 cleanupStaleSpills 按 24 小时清掉（0.1.2 实机报告 P3）。
-    const own = spillState.dir;
-    process.once("exit", () => { try { removeSpillDir(own); } catch (error) {} });
-    return spillState.dir;
-  } catch (error) {
-    spillState.dirError = error;
-    throw error;
-  }
+  spillState.dir = fs.mkdtempSync(path.join(os.tmpdir(), SPILL_PREFIX));
+  try { fs.chmodSync(spillState.dir, 0o700); } catch (error) {}
+  // 宿主进程退出时删掉本进程自己的 spill 目录（只删 spill 日志与空目录；别的 DSH 进程各有各的 mkdtemp 目录，互不影响）。
+  // 进程被强杀时来不及删的，下次启动由 cleanupStaleSpills 按 24 小时清掉（0.1.2 实机报告 P3）。
+  const own = spillState.dir;
+  process.once("exit", () => { try { removeSpillDir(own); } catch (error) {} });
+  return spillState.dir;
 }
 
 const SPILL_FILE = /^([0-9a-f]{32}|\d+-\d+-\d+-[0-9a-f]{6})\.(stdout|stderr)\.log$/;
@@ -1356,12 +1671,32 @@ export class Capture {
   }
   get truncated() { return this.total > this.limit; }
   openSpill() {
+    if (spillState.used >= SPILL_TOTAL_CAP) {
+      this.spillCapped = true;
+      return;
+    }
     try {
-      const dir = spillDir();
-      spillState.seq += 1;
-      // 文件名只含 128 位随机数（不带 pid / 时间 / 序号，猜不到）；目录本身是 mkdtemp 的 0700 目录，文件用 O_EXCL 0600 新建
-      this.file = path.join(dir, crypto.randomBytes(16).toString("hex") + "." + this.label + ".log");
-      this.fd = fs.openSync(this.file, "wx", 0o600);
+      const openInDir = () => {
+        const dir = spillDir();
+        spillState.seq += 1;
+        // 文件名只含 128 位随机数（不带 pid / 时间 / 序号，猜不到）；目录本身是 mkdtemp 的 0700 目录，文件用 O_EXCL 0600 新建
+        const file = path.join(dir, crypto.randomBytes(16).toString("hex") + "." + this.label + ".log");
+        return { file, fd: fs.openSync(file, "wx", 0o600) };
+      };
+      let opened;
+      try {
+        opened = openInDir();
+      } catch (error) {
+        // 长跑进程超过 24h 后，若其他进程的 cleanupStaleSpills 删掉了本进程的空 spill 目录，重新创建并重试一次
+        if (error && error.code === "ENOENT") {
+          spillState.dir = undefined;
+          opened = openInDir();
+        } else {
+          throw error;
+        }
+      }
+      this.file = opened.file;
+      this.fd = opened.fd;
       const head = Buffer.concat(this.pre);
       this.write(head);
     } catch (error) {
@@ -1459,6 +1794,7 @@ function killTree(child, how) {
       k.on("error", direct);
       // taskkill 失败（拒绝访问等）时退回直接杀；进程已经退出时它返回 128，再 kill 一次也无害
       k.on("exit", (code) => { if (code !== 0) direct(); });
+      if (typeof k.unref === "function") k.unref();
       return;
     } catch (error) {
       direct();
@@ -1485,7 +1821,7 @@ function ensureStandbyExitHook() {
   standbyExitHooked = true;
   process.once("exit", () => {
     for (const p of [...ACTIVE_STANDBY_POOLS]) {
-      try { p.dispose(); } catch (error) {}
+      try { p.dispose(true); } catch (error) {}
     }
   });
 }
@@ -1564,6 +1900,7 @@ export class StandbyPool {
     this.probeState = this.isBundled ? "ok" : "idle"; // "idle" | "probing" | "ok" | "unsupported"
     this.probeChild = null;
     this.probeTimer = undefined;
+    this.probeGen = 0;
     this.slot = null;
     this.warmTimer = undefined;
     this.unsupported = false;
@@ -1578,6 +1915,7 @@ export class StandbyPool {
   probeVersion() {
     if (!this.enabled || this.disposed || this.unsupported || this.probeState !== "idle") return;
     this.probeState = "probing";
+    const gen = ++this.probeGen;
     let child;
     try {
       child = spawn(this.bin, ["--version"], {
@@ -1599,7 +1937,7 @@ export class StandbyPool {
       done = true;
       if (this.probeTimer !== undefined) { clearTimeout(this.probeTimer); this.probeTimer = undefined; }
       if (this.probeChild === child) this.probeChild = null;
-      if (this.disposed) return;
+      if (this.disposed || this.probeGen !== gen) return;
       if (ok) {
         this.probeState = "ok";
         this.warm();
@@ -1703,7 +2041,8 @@ export class StandbyPool {
     };
     entry.onStdinError = () => {};
     entry.onError = () => drop(true);
-    entry.onExit = (code) => drop(!entry.ready || (code !== 0 && code !== null));
+    // 已收到 FSHR 握手（entry.ready=true）后被外部强杀不代表二进制不支持 --standby，不再永久置 unsupported
+    entry.onExit = () => drop(!entry.ready);
     child.stdin.on("error", entry.onStdinError);
     child.stdout.on("data", entry.onReadyData);
     child.on("error", entry.onError);
@@ -1752,13 +2091,26 @@ export class StandbyPool {
     this.hits += 1;
     return child;
   }
-  evict() {
+  evict(sync = false) {
+    const stopChild = (ch) => {
+      if (!ch || ch.exitCode !== null || ch.signalCode !== null) return;
+      if (sync) {
+        if (process.platform !== "win32" && typeof ch.pid === "number") {
+          try { process.kill(-ch.pid, "SIGKILL"); return; } catch (error) {}
+        }
+        try { ch.kill("SIGKILL"); } catch (error) {}
+      } else {
+        killTree(ch, "SIGTERM");
+      }
+    };
     if (this.warmTimer !== undefined) { clearTimeout(this.warmTimer); this.warmTimer = undefined; }
     if (this.probeTimer !== undefined) { clearTimeout(this.probeTimer); this.probeTimer = undefined; }
+    this.probeGen += 1;
+    if (this.probeState === "probing") this.probeState = "idle";
     if (this.probeChild) {
       const pc = this.probeChild;
       this.probeChild = null;
-      try { if (pc.exitCode === null) killTree(pc, "SIGTERM"); } catch (error) {}
+      try { stopChild(pc); } catch (error) {}
     }
     const entry = this.slot;
     this.slot = null;
@@ -1771,12 +2123,12 @@ export class StandbyPool {
     if (entry.onError) child.removeListener("error", entry.onError);
     if (entry.onExit) child.removeListener("exit", entry.onExit);
     try { child.stdin.end(); } catch (error) {}
-    try { if (child.exitCode === null) killTree(child, "SIGTERM"); } catch (error) {}
+    try { stopChild(child); } catch (error) {}
   }
-  dispose() {
+  dispose(sync = false) {
     this.disposed = true;
     ACTIVE_STANDBY_POOLS.delete(this);
-    this.evict();
+    this.evict(sync);
   }
 }
 
@@ -1806,6 +2158,9 @@ export function spawnExitCode(code, spawnError, killedBy = null) {
  * 立刻切为 NUL / /dev/null），不向命令传递 stdin。
  */
 export function runFlashSh(bin, { command, cwd, timeoutMs, maxOutputBytes, signal, env, graceMs = GUARD_GRACE_MS, closeDeadlineMs = CLOSE_DEADLINE_MS, standbyPool = null }) {
+  if (signal?.aborted) {
+    return Promise.resolve({ exitCode: 130, stdout: "", stderr: "", timedOut: false, truncated: false, error: "cancelled" });
+  }
   return new Promise((resolve) => {
     // 按实际毫秒传（1600 ms → "1.6"），不再向上取整成整秒：exe 的提示是 "timed out after 1.6s"（0.1.2 实机报告 P5）
     const secs = timeoutSeconds(timeoutMs);
@@ -1909,8 +2264,8 @@ export function runFlashSh(bin, { command, cwd, timeoutMs, maxOutputBytes, signa
       if (stuck) problems.push(stuck);
       for (const c of [out, err]) {
         if (c.truncated && c.spillError) problems.push("could not save the full " + c.label + " (" + c.spillError + ")");
-        else if (c.truncated && c.spillCapped) problems.push("full " + c.label + " saved only up to the " + (SPILL_TOTAL_CAP >> 20) + " MB spill cap");
         else if (c.truncated && !c.file) problems.push("full " + c.label + " not saved (spill cap reached)");
+        else if (c.truncated && c.spillCapped) problems.push("full " + c.label + " saved only up to the " + (SPILL_TOTAL_CAP >> 20) + " MB spill cap");
       }
       if (problems.length) result.error = problems.join("; ");
       resolve(result);
@@ -1999,10 +2354,10 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
       const workspace = await resolveCwd(ctx, exec);
       const base = workspace ?? process.cwd();
       const cwd = resolveWorkdir(a.workdir, base, workspace);
+      await gate(ctx, cfg, exec, a.command, { cwd, workspace }, memory, log);
       let isDir = false;
       try { isDir = (await fs.promises.stat(cwd)).isDirectory(); } catch (error) {}
       if (!isDir) throw new Error("fl_bash: workdir is not an existing directory: " + cwd);
-      await gate(ctx, cfg, exec, a.command, { cwd, workspace }, memory, log);
       return runFlashSh(bin, { command: a.command, cwd, timeoutMs, maxOutputBytes: cfg.maxOutputBytes, signal: exec.signal, env: childEnv(process.env), standbyPool });
     },
   };
@@ -2080,10 +2435,13 @@ export function registryKey(registry) {
   return SHARED_REGISTRY_KEY;
 }
 
+// 旧包 dsh-flash-sh（工具名 flash_sh）的 claim 没有 toolName 字段；按工具名分桶，避免跨工具名互相让位
+const claimTool = (x) => (x && typeof x.toolName === "string" ? x.toolName : "flash_sh");
+
 /** 在同一个工具注册表上的候选里选出应持有 fl_bash 的那个，并让其余的让位。 */
 function elect(key) {
   const c = coordinator();
-  const mine = c.claims.filter((x) => x.key === key);
+  const mine = c.claims.filter((x) => x.key === key && claimTool(x) === TOOL_NAME);
   if (mine.length === 0) return;
   const winner = mine.slice().sort((a, b) => b.priority - a.priority || a.seq - b.seq)[0];
   for (const x of mine) if (x !== winner && x.active) x.deactivate(winner);
@@ -2094,7 +2452,7 @@ function elect(key) {
 /** 供测试 / doctor：当前各候选的状态。 */
 export function claimsSnapshot(registry) {
   const key = registry === undefined ? undefined : registryKey(registry);
-  return coordinator().claims.filter((x) => key === undefined || x.key === key).map((x) => ({ owner: x.owner, priority: x.priority, active: x.active, waiting: x.waiting }));
+  return coordinator().claims.filter((x) => (key === undefined || x.key === key) && claimTool(x) === TOOL_NAME).map((x) => ({ owner: x.owner, priority: x.priority, active: x.active, waiting: x.waiting }));
 }
 
 /**
@@ -2110,6 +2468,9 @@ export function presetsRowHint(ctx) {
         seen = true;
         const row = group.data.find((o) => o && (o.id === "fl-bash" || o.name === "dsh-flash-presets/fl-bash"));
         if (row) return row.disabled === true ? "disabled" : "present";
+        // 旧版（预览版 / 0.3.4 之前）的 presets 挂在 id: flash-sh 或 flash-presets.config.flashSh 下
+        const legacy = group.data.find((o) => o && (o.id === "flash-sh" || (o.id === "flash-presets" && o.config && typeof o.config === "object" && o.config.flashSh !== undefined)));
+        if (legacy) return legacy.disabled === true ? "disabled" : "present";
       }
       const up = group.ctx && group.ctx.fiber && group.ctx.fiber.entry;
       group = up ? up.parent : undefined;
@@ -2177,6 +2538,7 @@ export function createPlugin({ owner = "fl-bash" } = {}) {
     let yieldedTo;
     const claim = {
       owner,
+      toolName: TOOL_NAME,
       priority: meta.priority,
       seq: c.seq,
       registry,
@@ -2230,7 +2592,7 @@ export function createPlugin({ owner = "fl-bash" } = {}) {
     let released = false;
     const intent = presetsIntent();
     const onChange = () => { if (!joined && !released && readyToJoin()) join("presets " + (presetsClaimed() ? "claimed fl_bash" : "will not provide fl_bash")); };
-    const presetsClaimed = () => c.claims.some((x) => x.owner === "dsh-flash-presets" && x.key === key);
+    const presetsClaimed = () => c.claims.some((x) => x.owner === "dsh-flash-presets" && x.key === key && claimTool(x) === TOOL_NAME);
     const readyToJoin = () => {
       if (isPresets || presetsClaimed()) return true;
       const st = intent.state;

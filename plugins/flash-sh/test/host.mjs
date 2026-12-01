@@ -49,6 +49,9 @@ try {
 console.log("host 自测（cordis + dsh-tools " + toolsVersion + "，flash-sh = " + bin + "）");
 
 const savedEnv = { ...process.env };
+delete process.env.DSH_FL_BASH;
+delete process.env.DSH_FL_BASH_BIN;
+delete process.env.DSH_FL_BASH_ANY_PLATFORM;
 delete process.env.DSH_FLASH_SH;
 delete process.env.DSH_FLASH_SH_BIN;
 process.env.DSH_FLASH_SH_ANY_PLATFORM = "1";

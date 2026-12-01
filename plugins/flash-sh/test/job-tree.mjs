@@ -13,7 +13,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const srcBin = process.argv[2] || process.env.FLASH_SH_TEST_BIN || path.join(here, "..", "vendor", "win32-x64", "flash-sh.exe");
+const srcBin = path.resolve(process.argv[2] || process.env.FLASH_SH_TEST_BIN || path.join(here, "..", "vendor", "win32-x64", "flash-sh.exe"));
 if (!fs.existsSync(srcBin)) {
   if (process.env.FLASH_SH_REQUIRE_BIN) {
     console.error("job-tree：找不到 " + srcBin);

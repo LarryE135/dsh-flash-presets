@@ -10,7 +10,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const bin = process.argv[2] || process.env.FLASH_SH_TEST_BIN || path.join(here, "..", "vendor", "win32-x64", "flash-sh.exe");
+const bin = path.resolve(process.argv[2] || process.env.FLASH_SH_TEST_BIN || path.join(here, "..", "vendor", "win32-x64", "flash-sh.exe"));
 if (!fs.existsSync(bin)) {
   console.log("read 回归：跳过（找不到 " + bin + "）");
   process.exit(process.env.FLASH_SH_REQUIRE_BIN === "1" ? 1 : 0);
