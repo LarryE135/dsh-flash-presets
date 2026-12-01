@@ -210,13 +210,21 @@ $profilePkgText = Read-TextFile (Join-Path $profileDir 'package.json')
 if ($null -ne $profilePkgText) {
   try {
     $profilePkg = $profilePkgText | ConvertFrom-Json
-    $deps = $profilePkg.dependencies
-    if ($null -ne $deps -and ($deps.PSObject.Properties.Name -contains $PackageName)) {
+    $depsProp = $profilePkg.PSObject.Properties['dependencies']
+    $deps = if ($null -ne $depsProp) { $depsProp.Value } else { $null }
+    if ($null -ne $deps -and $null -ne $deps.PSObject.Properties[$PackageName]) {
       $viaManager = $true
-      Write-Info ('profile package.json 依赖：' + $PackageName + ' = ' + $deps.$PackageName)
+      Write-Info ('profile package.json 依赖：' + $PackageName + ' = ' + $deps.PSObject.Properties[$PackageName].Value)
     }
     $bundles = @()
-    if ($profilePkg.PSObject.Properties.Name -contains 'dsh' -and $null -ne $profilePkg.dsh -and $profilePkg.dsh.PSObject.Properties.Name -contains 'profile' -and $null -ne $profilePkg.dsh.profile) { $bundles = @($profilePkg.dsh.profile.bundles) }
+    $dshProp = $profilePkg.PSObject.Properties['dsh']
+    if ($null -ne $dshProp -and $null -ne $dshProp.Value) {
+      $profProp = $dshProp.Value.PSObject.Properties['profile']
+      if ($null -ne $profProp -and $null -ne $profProp.Value) {
+        $bProp = $profProp.Value.PSObject.Properties['bundles']
+        if ($null -ne $bProp -and $null -ne $bProp.Value) { $bundles = @($bProp.Value) }
+      }
+    }
     $bundleActive = ($bundles -contains $PackageName)
     $presetsBundle = ($bundles -contains 'dsh-flash-presets')
     if ($bundleActive) { Write-Ok '已作为组合包启用（dsh.profile.bundles 含 fl-bash）' }
@@ -242,7 +250,7 @@ if ($null -ne $pkgJson) {
 if ([string]::IsNullOrEmpty($BinPath)) {
   if ($env:DSH_FL_BASH_BIN) { $BinPath = $env:DSH_FL_BASH_BIN; Write-Info ('使用 DSH_FL_BASH_BIN：' + $BinPath) }
   elseif ($env:DSH_FLASH_SH_BIN) { $BinPath = $env:DSH_FLASH_SH_BIN; Write-Info ('使用 DSH_FLASH_SH_BIN（旧名）：' + $BinPath) }
-  elseif (($null -eq $pkgJson) -and $presetsBundled) { $BinPath = Join-Path $presetsDir 'vendor\win32-x64\flash-sh.exe' }
+  elseif ($presetsBundled -and ($presetsBundle -or $null -eq $pkgJson)) { $BinPath = Join-Path $presetsDir 'vendor\win32-x64\flash-sh.exe' }
   else { $BinPath = Join-Path $pkgDir 'vendor\win32-x64\flash-sh.exe' }
 }
 if (Test-Path -LiteralPath $BinPath -PathType Leaf) {
@@ -374,22 +382,31 @@ if ($presetsInstalled) {
   } else {
     $pDisabledRow = $false
     $ownOverride = $false
-    $legacyEnabled = $null
+    $legacyFlashShEnabled = $null
+    $legacyPresetsFlashShEnabled = $null
     foreach ($layer in $layers) {
       $lt = Read-TextFile $layer.Path
       foreach ($r in (Find-PatchRows $lt 'fl-bash')) {
         if ($r.Kind -ne 'override') { continue }
         if ($r.Disabled -eq 'true') { $pDisabledRow = $true }
-        if ($null -ne $r.Enabled) { $pEnabled = $r.Enabled; $ownOverride = $true; Write-Info ($layer.Label + ' 第 ' + $r.Line + ' 行：fl-bash.config.enabled=' + $r.Enabled) }
+        elseif ($r.Disabled -eq 'false') { $pDisabledRow = $false }
+        if ($r.HasConfig) {
+          $ownOverride = $true
+          if ($null -ne $r.Enabled) { $pEnabled = $r.Enabled; Write-Info ($layer.Label + ' 第 ' + $r.Line + ' 行：fl-bash.config.enabled=' + $r.Enabled) }
+          else { $pEnabled = 'true'; Write-Info ($layer.Label + ' 第 ' + $r.Line + ' 行：fl-bash.config 已覆写（未写 enabled，沿用默认 true）') }
+        }
       }
-      # 旧写法：flash-presets 行的 config.flashSh、预览版行 id flash-sh；启动时由 fl-bash 组件行读回（id: fl-bash 上的写法优先）
-      foreach ($r in (Find-SectionEnabled $lt 'flash-presets' 'flashSh')) {
-        if ($r.Kind -eq 'override' -and $null -ne $r.Enabled) { $legacyEnabled = $r.Enabled; Write-Warn2 ($layer.Label + ' 第 ' + $r.Line + ' 行：旧写法 flash-presets.config.flashSh.enabled=' + $r.Enabled + '（仍会生效，建议改写到 id: fl-bash 的 config.enabled）') }
-      }
+      # 旧写法：flash-presets 行的 config.flashSh ＞ 预览版行 id flash-sh（与 lib/fl-bash-row.js 一致；id: fl-bash 上的写法优先）
       foreach ($r in (Find-PatchRows $lt 'flash-sh')) {
-        if ($r.Kind -eq 'override' -and $null -ne $r.Enabled) { $legacyEnabled = $r.Enabled; Write-Warn2 ($layer.Label + ' 第 ' + $r.Line + ' 行：旧行 id flash-sh 的 enabled=' + $r.Enabled + '（仍会生效，建议改写到 id: fl-bash）') }
+        if ($r.Kind -ne 'override') { continue }
+        if ($r.Disabled -eq 'true') { $legacyFlashShEnabled = 'false'; Write-Warn2 ($layer.Label + ' 第 ' + $r.Line + ' 行：旧行 id flash-sh 的 disabled=true（建议改写到 id: fl-bash）') }
+        elseif ($null -ne $r.Enabled) { $legacyFlashShEnabled = $r.Enabled; Write-Warn2 ($layer.Label + ' 第 ' + $r.Line + ' 行：旧行 id flash-sh 的 enabled=' + $r.Enabled + '（建议改写到 id: fl-bash）') }
+      }
+      foreach ($r in (Find-SectionEnabled $lt 'flash-presets' 'flashSh')) {
+        if ($r.Kind -eq 'override' -and $null -ne $r.Enabled) { $legacyPresetsFlashShEnabled = $r.Enabled; Write-Warn2 ($layer.Label + ' 第 ' + $r.Line + ' 行：旧写法 flash-presets.config.flashSh.enabled=' + $r.Enabled + '（建议改写到 id: fl-bash 的 config.enabled）') }
       }
     }
+    $legacyEnabled = if ($null -ne $legacyPresetsFlashShEnabled) { $legacyPresetsFlashShEnabled } else { $legacyFlashShEnabled }
     if ((-not $ownOverride) -and ($null -ne $legacyEnabled)) { $pEnabled = $legacyEnabled }
     if (-not $presetsBundle) { Write-Warn2 'dsh-flash-presets 已安装但没有被选为组合包' }
     if ($pDisabledRow) { Write-Warn2 'fl-bash 整行被 disabled: true 关掉了' }

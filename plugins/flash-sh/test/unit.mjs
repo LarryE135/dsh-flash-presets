@@ -421,6 +421,13 @@ if (process.platform !== "win32") {
   ok(kept.every((k) => k in e), "childEnv 保留 *_PATH、GIT_AUTHOR_*、PWD、不带账号密码的代理", JSON.stringify(Object.keys(e)));
   const gone = ["AWS_REGION", "AWS_PROFILE", "aws_access_key_id", "GITHUB_WORKSPACE", "GITHUB_PAT", "GH_ENTERPRISE_TOKEN", "NPM_CONFIG_REGISTRY", "NPM_CONFIG__AUTH", "npm_config_//registry.npmjs.org/:_authToken", "AZURE_DEVOPS_EXT_PAT", "MY_PAT", "PAT", "DOCKER_AUTH_CONFIG", "X_AUTHORIZATION", "SSH_AUTH_SOCK", "CI_JOB_JWT", "SESSION_COOKIE", "DATABASE_URL", "HTTPS_PROXY"];
   ok(gone.every((k) => !(k in e)), "childEnv 去掉 AWS_* / GITHUB_* / GH_* / NPM_CONFIG_*（不分大小写）/ *_PAT / *_AUTH* / JWT / COOKIE / 值里带账号密码的 URL", JSON.stringify(gone.filter((k) => k in e)));
+  // 第六轮审计 P2-5：*_PASS、*_PWD（不含 PWD/OLDPWD）、*OAUTH*、单 token URL（不含路径里的 @scope）
+  const e2 = mod.childEnv({
+    PWD: "/w", OLDPWD: "/old", COMPASS: "north", PKG_URL: "https://example.com/@scope/pkg",
+    DB_PASS: "p", REDIS_PWD: "p", MY_OAUTH_CLIENT: "o", GIT_URL: "https://ghp_secret@github.com/org/repo.git",
+  });
+  ok(["PWD", "OLDPWD", "COMPASS", "PKG_URL"].every((k) => k in e2), "childEnv 保留 PWD / OLDPWD / COMPASS / 路径含 @scope 的 URL", JSON.stringify(Object.keys(e2)));
+  ok(["DB_PASS", "REDIS_PWD", "MY_OAUTH_CLIENT", "GIT_URL"].every((k) => !(k in e2)), "childEnv 去掉 *_PASS / *_PWD / *OAUTH* / 单 token URL", JSON.stringify(Object.keys(e2)));
 }
 {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "flash-sh-spill2-"));
@@ -531,6 +538,9 @@ if (process.platform !== "win32") {
   const standalonePlugin = mod.default;
   ok(standalonePlugin.name === "fl-bash" && typeof presetsPlugin.apply === "function" && presetsPlugin.Config === mod.Config, "createPlugin 返回完整插件对象（name / inject / Config / apply）");
   const saved = { ...process.env };
+  delete process.env.DSH_FL_BASH;
+  delete process.env.DSH_FL_BASH_BIN;
+  delete process.env.DSH_FL_BASH_ANY_PLATFORM;
   delete process.env.DSH_FLASH_SH;
   delete process.env.DSH_FLASH_SH_BIN;
   for (const order of ["standalone-first", "presets-first"]) {
@@ -797,6 +807,112 @@ if (process.platform === "win32" && fs.existsSync(mod.DEFAULT_BIN)) {
     fs.rmSync(d1, { recursive: true, force: true });
     fs.rmSync(d2, { recursive: true, force: true });
   }
+}
+
+// ── 第六轮审计回归：P1-F3 预中止 signal、P1-F5 跨工具名协调器、P2-1 StandbyPool、P2-2 Spill 上限/目录恢复、P3-2 审批前不 stat ──
+{
+  // P1-F3：预中止 signal 不得启动进程也不得消耗 standbyPool
+  const ac = new AbortController();
+  ac.abort();
+  let took = 0;
+  const fakePool = { take() { took += 1; return null; }, scheduleWarm() {} };
+  const rAbort = await mod.runFlashSh(process.platform === "win32" && fs.existsSync(mod.DEFAULT_BIN) ? mod.DEFAULT_BIN : process.execPath, {
+    command: "echo EXECUTED_DESPITE_ABORT",
+    cwd: os.tmpdir(),
+    timeoutMs: 5000,
+    maxOutputBytes: 4096,
+    signal: ac.signal,
+    standbyPool: fakePool,
+  });
+  ok(rAbort.exitCode === 130 && rAbort.stdout === "" && rAbort.error === "cancelled" && took === 0, "P1-F3：预中止 AbortSignal 立即返回 cancelled，不取 standby 也不启动子进程", JSON.stringify(rAbort));
+
+  // P1-F5：旧包 dsh-flash-sh（无 toolName 字段，工具名 flash_sh）的 claim 不压制 fl_bash；presetsRowHint 兼容旧行且不误判已禁用的 fl-bash
+  const coord = mod.coordinator();
+  const fakeReg = {
+    layers: {},
+    tools: new Map(),
+    get(n) { return this.tools.get(n); },
+    register(d) { this.tools.set(d.name, d); return () => this.tools.delete(d.name); },
+  };
+  const legacyClaim = {
+    owner: "dsh-flash-presets", priority: 2, seq: 0, registry: fakeReg, key: fakeReg.layers, active: true, waiting: false,
+    activate() {}, deactivate() {}, yieldTo() {}, label: "legacy dsh-flash-sh",
+  };
+  coord.claims.push(legacyClaim);
+  const savedIntent = mod.presetsIntent().state;
+  mod.setPresetsIntent("none");
+  const effects = [];
+  const fakeCtx = { get: (n) => (n === "tools" ? fakeReg : undefined), effect(fn) { const d = fn(); effects.push(d); return d; } };
+  try {
+    mod.default.apply(fakeCtx, { enabled: true, allowNonWindows: true, binPath: process.execPath });
+    ok(fakeReg.tools.has("fl_bash"), "P1-F5：旧包 dsh-flash-sh（无 toolName）的 claim 不阻止 fl_bash 注册");
+  } finally {
+    for (const d of effects) d();
+    const idx = coord.claims.indexOf(legacyClaim);
+    if (idx >= 0) coord.claims.splice(idx, 1);
+    mod.presetsIntent().state = savedIntent;
+  }
+  ok(mod.presetsRowHint({ fiber: { entry: { parent: { data: [{ id: "fl-bash", disabled: true }, { id: "flash-presets", config: { flashSh: { enabled: true } } }] } } } }) === "disabled", "P1-F5：fl-bash 行已禁用时不被同级 flash-presets 误判为 present");
+  ok(mod.presetsRowHint({ fiber: { entry: { parent: { data: [{ id: "flash-presets", config: { flashSh: { enabled: true } } }] } } } }) === "present", "P1-F5：旧版仅 flash-presets.config.flashSh 时识别为 present");
+
+  // P2-2：到达 64 MB 上限后不再新建 56B 文件；spill 目录被外部删掉后自动恢复
+  const spillRoot = fs.mkdtempSync(path.join(os.tmpdir(), "flash-sh-spill-p2-"));
+  try {
+    mod._resetSpill({ dir: spillRoot, used: mod.SPILL_TOTAL_CAP });
+    const capped2 = new mod.Capture(10, "stdout");
+    capped2.push(Buffer.alloc(100, 0x61));
+    capped2.finish();
+    ok(capped2.spillCapped === true && capped2.file === undefined && fs.readdirSync(spillRoot).length === 0, "P2-2：已达 64 MB 上限时不再新建空 spill 文件", JSON.stringify({ file: capped2.file, entries: fs.readdirSync(spillRoot) }));
+    const goneDir = path.join(spillRoot, "deleted-by-other-proc");
+    mod._resetSpill({ dir: goneDir, used: 0 });
+    const rec = new mod.Capture(10, "stdout");
+    rec.push(Buffer.alloc(100, 0x62));
+    rec.finish();
+    ok(typeof rec.file === "string" && fs.existsSync(rec.file) && mod.spillUsage().dir !== goneDir, "P2-2：spill 目录消失（ENOENT）后自动重建并落盘", JSON.stringify({ file: rec.file, err: rec.spillError }));
+    const newDir = mod.spillUsage().dir;
+    mod._resetSpill({ dir: undefined, used: 0 });
+    if (newDir && fs.existsSync(newDir)) mod.removeSpillDir(newDir);
+  } finally {
+    mod._resetSpill({ dir: undefined, used: 0 });
+    fs.rmSync(spillRoot, { recursive: true, force: true });
+  }
+
+  // P2-1：已就绪（FSHR 握手成功）的待命进程被外部杀掉不永久置 unsupported
+  if (process.platform === "win32" && fs.existsSync(mod.DEFAULT_BIN)) {
+    const pExt = new mod.StandbyPool(mod.DEFAULT_BIN, { idleMs: 5000, enabled: true });
+    try {
+      pExt.warm();
+      for (let i = 0; i < 40 && !(pExt.slot && pExt.slot.ready); i++) await new Promise((res) => setTimeout(res, 25));
+      ok(Boolean(pExt.slot && pExt.slot.ready), "P2-1：待命进程完成 FSHR 握手");
+      const victim = pExt.slot?.child;
+      if (victim) victim.kill("SIGKILL");
+      await new Promise((res) => setTimeout(res, 150));
+      ok(pExt.slot === null && pExt.unsupported === false, "P2-1：已就绪待命进程被外部强杀后清空槽位但不永久置 unsupported", JSON.stringify({ slot: Boolean(pExt.slot), unsupported: pExt.unsupported }));
+    } finally {
+      pExt.dispose();
+    }
+  }
+
+  // P3-2：未批准时先在 gate() 拒绝，不先 stat(workdir) 泄露目录存在性
+  const denyAgent = {
+    session: { id: "s-deny-stat" },
+    ctx: {
+      get(n) {
+        if (n === "sandboxPolicy") return { resolve: () => ({ mode: "workspace-write" }) };
+        if (n === "approval") return { request: async () => "rejected" };
+        if (n === "workingDirectory") return { ensure: async () => os.tmpdir() };
+        return undefined;
+      },
+    },
+  };
+  const defStat = mod.toolDefinition({}, mod.resolveConfig({ enabled: true }, {}), process.execPath);
+  let statErr = "";
+  try {
+    await defStat.execute({ command: "echo hi", workdir: path.join(os.tmpdir(), "definitely-no-such-dir-999999") }, { agent: denyAgent, callId: "stat1", signal: new AbortController().signal });
+  } catch (error) {
+    statErr = error.message;
+  }
+  ok(/approval rejected/.test(statErr), "P3-2：未通过审批时不先暴露 workdir 是否存在", statErr);
 }
 
 if (failed > 0) {

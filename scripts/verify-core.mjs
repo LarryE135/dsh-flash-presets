@@ -213,7 +213,7 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
     e = row.effective({ enabled: false }, [{ id: "flash-sh", config: { enabled: true } }, { id: "flash-presets", config: { flashSh: { enabled: false } } }]);
     check(e.cfg.enabled === false, "旧行开、flash-presets.config.flashSh 关 → 后者优先");
     e = row.effective({ enabled: false }, [{ id: "flash-presets", config: { flashSh: { enabled: true } } }, { id: "fl-bash", config: { enabled: false } }]);
-    check(e.cfg.enabled === false, "用户在 id: fl-bash 上写的压过旧写法");
+    check(e.cfg.enabled === false && e.found.length === 0 && e.overridden.length === 1, "用户在 id: fl-bash 上写的压过旧写法，且不再谎报沿用旧写法", JSON.stringify(e));
     e = row.effective({ enabled: false }, [{ id: "flash-sh", disabled: "yes", config: { enabled: true } }]);
     check(e.cfg.enabled === false, "旧行 flash-sh 的 disabled 不是字面量布尔 → 按关闭处理（失败即关闭）", JSON.stringify(e));
     e = row.effective({ enabled: false }, [{ id: "fl-bash-standalone", config: { enabled: true } }, { id: "flash-sh-standalone", config: { enabled: true } }]);
@@ -260,6 +260,32 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
   }
   r = await run({ enabled: true, allowNonWindows: true }, async () => ({ default: { name: "fl-bash", apply() {} } }));
   check(/版本过旧/.test(r.st.state), "装的是没有 createPlugin 的旧版：跳过并说明");
+  // 第六轮审计 P1-F4：异步 loader 尚未返回时被 dispose → 不得再写 intent='loading' 或挂载插件
+  {
+    let releaseLoader;
+    const waitLoader = () => new Promise((res) => { releaseLoader = () => res(stub()); });
+    row._setLoader(waitLoader);
+    const cleanups = [];
+    const mountedLate = [];
+    const fakeCtxD = {
+      get: () => undefined,
+      effect(fn) { cleanups.push(fn()); },
+      plugin(p, conf) { mountedLate.push({ p, conf }); },
+    };
+    const saved = { info: console.info, warn: console.warn, error: console.error };
+    console.info = console.warn = console.error = () => {};
+    try {
+      const pApply = row.apply(fakeCtxD, { enabled: true, allowNonWindows: true });
+      await new Promise((res) => setTimeout(res, 20));
+      for (const c of cleanups) if (typeof c === "function") c();
+      if (releaseLoader) releaseLoader();
+      await pApply;
+    } finally {
+      Object.assign(console, saved);
+      row._setLoader(undefined);
+    }
+    check(intentOf() === "none" && mountedLate.length === 0, "P1-F4：异步 apply 期间被 dispose → intent 保持 none 且不再挂载", JSON.stringify({ intent: intentOf(), mounted: mountedLate.length }));
+  }
   for (const [k, v] of Object.entries(savedEnv)) if (v !== undefined) process.env[k] = v;
   // flash-presets 行本身不再碰 fl-bash
   const bundleSrc = fs.readFileSync(path.join(root, "lib", "bundle.js"), "utf8");

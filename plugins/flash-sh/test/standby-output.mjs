@@ -32,6 +32,7 @@ for (const n of [28000, 200000]) {
   try {
     const t = Date.now();
     const r = await m.runFlashSh(bin, { command: "seq 1 " + n, cwd, timeoutMs: 10000, maxOutputBytes: 30000, env, standbyPool: pool });
+    assert.equal(pool.hits, 1, `seq 1 ${n} 未命中待命进程（hits=${pool.hits}, misses=${pool.misses}）`);
     assert.equal(r.timedOut, false, `seq 1 ${n} 待命路径超时（${Date.now() - t} ms）`);
     assert.equal(r.exitCode, 0);
     assert.equal(r.stdout, direct.stdout, `seq 1 ${n} 待命路径与直连输出不同`);
