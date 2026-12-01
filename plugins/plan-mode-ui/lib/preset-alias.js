@@ -121,9 +121,10 @@ export function installPresetAliases(ctx, service, map, options) {
 
   const noted = new Set();
   const warned = new Set();
-  // 自检的探测请求不该产生日志：全新装、没有任何旧会话时也不该打「旧会话继续可用」（第六轮 U3-1）。
+  // 自检的探测请求不该产生任何日志（含 rulesDiffer 警告），也不得提前把 probe 写进 warned 吞掉后续真实命中。
   let silent = false;
   const note = (from, to) => {
+    if (silent) return;
     // 规则差异警告与 verbose 无关：打得开是默认，但「规则变了」必须可见（第五轮审计 T0-2）。
     if (!warned.has(from)) {
       const entryW = map.aliases[from];
@@ -139,7 +140,7 @@ export function installPresetAliases(ctx, service, map, options) {
         } catch (e) {}
       }
     }
-    if (silent || !verbose || noted.has(from)) return;  // silent：自检的探测请求不打 info，rulesDiffer 警告照打
+    if (!verbose || noted.has(from)) return;
     noted.add(from);
     try { console.info('[preset-alias] ' + from + ' -> ' + to + '（旧会话继续可用）'); } catch (e) {}
   };
@@ -235,9 +236,11 @@ export function installPresetAliases(ctx, service, map, options) {
   // 探测固定挑「规则相同」的别名：排序一变就不该在每次启动时打假的「规则不同」警告。
   const probe = Object.keys(map.aliases).find((k) => map.aliases[k] && map.aliases[k].rulesDiffer === false)
     ?? Object.keys(map.aliases)[0];
-  silent = true;
   if (probe !== undefined && typeof service.resolve === 'function') {
-    Promise.resolve().then(() => service.resolve(probe)).then((result) => {
+    Promise.resolve().then(() => {
+      silent = true;
+      return service.resolve(probe);
+    }).then((result) => {
       silent = false;
       const got = idOf(result);
       if (got === map.canonical) { status.selfCheck = 'ok'; return; }
@@ -247,6 +250,8 @@ export function installPresetAliases(ctx, service, map, options) {
       silent = false;
       status.selfCheck = 'failed';
       try { console.warn('[preset-alias] 自检失败：resolve("' + probe + '") 抛错（' + String(error && error.message ? error.message : error) + '）—— 旧会话将打不开'); } catch (e) {}
+    }).finally(() => {
+      silent = false;
     });
   }
   if (ctx !== null && ctx !== undefined && typeof ctx.effect === 'function') {

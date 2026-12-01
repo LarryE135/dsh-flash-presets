@@ -4,12 +4,27 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 
-# 依赖 @deepseek-ai/dsh-llm（peer）。优先用现成的 node_modules，否则软链到 DSH 的全局安装。
-LINKED=0
+# 依赖 @deepseek-ai/dsh-llm（peer）。优先用现成的 node_modules，否则软链（Windows 无权限时拷贝）到 DSH 的全局安装。
+LINKED=""
+LOG_DIR="$(mktemp -d)"
+cleanup() {
+  rm -rf "$LOG_DIR"
+  if [ "$LINKED" = "link" ]; then rm -f node_modules
+  elif [ "$LINKED" = "copy" ]; then rm -rf node_modules
+  fi
+}
+trap cleanup EXIT
+
 if [ ! -e node_modules ]; then
   for cand in "${DSH_NODE_MODULES:-}" "$(npm root -g 2>/dev/null)/@deepseek-ai/dsh/node_modules" /usr/lib/node_modules/@deepseek-ai/dsh/node_modules; do
     if [ -n "$cand" ] && [ -d "$cand" ]; then
-      ln -sfn "$cand" node_modules && LINKED=1 && break
+      if ln -sfn "$cand" node_modules 2>/dev/null; then
+        LINKED="link"
+        break
+      elif cp -R "$cand" node_modules 2>/dev/null; then
+        LINKED="copy"
+        break
+      fi
     fi
   done
 fi
@@ -23,7 +38,7 @@ pass=0
 failed=""
 for f in test/*.mjs; do
   name=$(basename "$f")
-  log="/tmp/pmo-test-$name.log"
+  log="$LOG_DIR/pmo-test-$name.log"
   if node "$f" >"$log" 2>&1; then
     printf "  OK   %s\n" "$name"
     pass=$((pass + 1))
@@ -35,7 +50,6 @@ for f in test/*.mjs; do
   fi
 done
 
-[ "$LINKED" = "1" ] && rm -f node_modules
 echo "passed $pass, failed $fail"
 if [ "$fail" -ne 0 ]; then
   echo "failed:$failed"

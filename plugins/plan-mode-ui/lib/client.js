@@ -203,6 +203,7 @@ window.__ModuleLoader__.load({
 
     // 当前正在看的会话：从最近渲染的对话根节点上取（宿主把 sessionId 放在 data-conversation-session）
     var slotEl = null;
+    var disposed = false;
     function currentSessionId() {
       try {
         // 优先：焦点所在的对话（用户正在打字的那个）；其次：本图标所在的对话；
@@ -240,6 +241,7 @@ window.__ModuleLoader__.load({
           return r.json();
         })
         .then(function (d) {
+          if (disposed) return;
           if (!d || !d.ok) {
             var msg = d && d.message ? String(d.message) : "请求失败";
             if (msg !== S.error) { S.error = msg; notify(); }
@@ -290,13 +292,14 @@ window.__ModuleLoader__.load({
           if (changed) notify();
         })
         .catch(function (err) {
+          if (disposed) return;
           var msg = "网络错误：" + (err && err.message ? err.message : "未知");
           if (msg !== S.error) { S.error = msg; notify(); }
         });
     }
 
     function loadState() {
-      if (S.loaded) return;
+      if (disposed || S.loaded) return;
       S.loaded = true;
       pull();
       schedulePoll();
@@ -311,16 +314,21 @@ window.__ModuleLoader__.load({
     }
     function schedulePoll() {
       try { if (window.__pmoPoll) window.clearTimeout(window.__pmoPoll); } catch (e) {}
+      if (disposed) return;
       // 后台标签页也照常（拉长到 30s）报到：宿主用"最近有没有前端请求"判断
       // 此刻有没有人能回答计划确认，隐藏标签页长期不请求会把审批门悄悄关掉。
       var delay = document.hidden ? 30000 : pollDelay();
       window.__pmoPoll = window.setTimeout(function () {
+        if (disposed) return;
         // 切换会话：先把当前会话的设置收进缓存，再按新会话立即取一次
         var sid = currentSessionId();
         if (sid !== S.sid) {
           stow();
           var cached = S.by[sid];
           S.sid = sid;
+          S.firesReady = false;
+          S.fires = 0;
+          S.fire = "";
           // 换会话后上一轮提交留下的乐观宽限不再适用：它会让 pull() 继续用旧会话的
           // 会话值，表现为"先显示之前的模式、1.5s 后才跳到正确的值"。
           // 同会话内的 1500ms 防闪回窗口不受影响，这里只在切换瞬间结束它。
@@ -347,17 +355,21 @@ window.__ModuleLoader__.load({
       var where = target === "global" ? "global" : "session";
       var sid = currentSessionId();
       if (where === "session" && !sid) { S.commitError = "拿不到会话 id"; notify(); return; }
-      Object.keys(patchObj).forEach(function (k) { S[k] = patchObj[k]; });
-      // 写全局时同步乐观更新设置页那一组值（g*），否则 pull() 会在 pending 结束后
-      // 用会话有效值把它冲掉，表现为"点了闪一下又回到原位"。
-      if (where === "global") {
+      if (where === "session") {
+        Object.keys(patchObj).forEach(function (k) { S[k] = patchObj[k]; });
+        // 源标记立刻跟上（服务端下一次响应会复核，避免闪回"全局"）
+        S.source = "session";
+      } else {
+        // 写全局时只更新设置页那一组值（g*）；只有当前会话仍在跟随全局（source==="default"）时才镜像到 S[k]，
+        // 已单独配置过的当前会话不受全局默认改动覆写（第六轮审计 P1-R11）。
         if (patchObj.tier !== undefined) S.gTier = patchObj.tier;
         if (patchObj.scope !== undefined) S.gScope = patchObj.scope;
         if (patchObj.max !== undefined) S.gMax = patchObj.max;
         if (patchObj.autoApprove !== undefined) S.gAutoApprove = patchObj.autoApprove;
+        if (S.source === "default") {
+          Object.keys(patchObj).forEach(function (k) { S[k] = patchObj[k]; });
+        }
       }
-      // 源标记立刻跟上（服务端下一次响应会复核，避免闪回"全局"）
-      S.source = where === "session" ? "session" : "default";
       S.pendingUntil = Date.now() + 1500;
       notify();
       var body = {};
@@ -460,6 +472,7 @@ window.__ModuleLoader__.load({
             if (e.detail === 0) S.focusPanel = true;          // 键盘激活：打开后把焦点移进面板
             var el = S.el;
             if (el) { var r = el.getBoundingClientRect(); S.rect = { left: r.left, top: r.top, bottom: r.bottom, right: r.right }; }
+            S.closeToken += 1;
             S.open = !s.open;
             notify();
           }
@@ -753,6 +766,7 @@ window.__ModuleLoader__.load({
     }
 
     function apply(ctx) {
+      disposed = false;
       // 自检入口（只读，不参与渲染）：window.__pmo.why() / .anim() / .hud(true)
       try {
         if (typeof window !== "undefined") {
@@ -872,10 +886,13 @@ window.__ModuleLoader__.load({
 
     exports.inject = ["slots"];
     exports.apply = apply;
-    // 卸载/热重载时停掉轮询，避免叠加多条链
+    // 卸载/热重载时停掉轮询与 HUD 定时器，避免在途 pull() 复活轮询链
     exports.dispose = function () {
+      disposed = true;
+      S.loaded = false;
       try { if (window.__pmoPoll) window.clearTimeout(window.__pmoPoll); } catch (e) {}
       window.__pmoPoll = null;
+      try { hud(false); } catch (e) {}
     };
     exports.__debug = S;
     exports.__pmoDebug = { why: why, anim: glyphInfo, hud: hud };   // 供测试断言（无 DOM 时也要安全）

@@ -165,8 +165,9 @@ export function installToolConcurrency(ctx, options) {
   const targets = parseTargets(opts.tools);
   const sweepMs = Number.isFinite(Number(opts.sweepMs)) && Number(opts.sweepMs) >= 1000 ? Math.floor(Number(opts.sweepMs)) : DEFAULT_SWEEP_MS;
   const targetSet = new Set(targets);
-  // lazy：决策点勾子上“顺手”标上的定义（不在扫描列表里），卸载时也要撤
-  const state = { tools: null, marked: new Map(), loggedScopes: 0, loggedWitness: false, timers: new Set(), hook: null, lazy: new Set() };
+  // lazy：决策点勾子上“顺手”标上的定义（不在扫描列表里），卸载时也要撤；设上限防长跑进程无界增长
+  const LAZY_MAX = 512;
+  const state = { tools: null, marked: new Map(), loggedScopes: 0, loggedWitness: false, timers: new Set(), hook: null, lazy: new Set(), disposed: false };
 
   /** 唯一一行自检日志：版本 / 目标 / 扫描间隔 / 调度器判据 / 作用域数。 */
   const lineOf = () => {
@@ -188,7 +189,10 @@ export function installToolConcurrency(ctx, options) {
     if (tools === undefined || tools === null || typeof tools.get !== "function") return 0;
     state.tools = tools;
     if (state.hook === null) {
-      state.hook = installExecutableHook(tools, targetSet, (def, name) => { state.lazy.add({ def, name }); }) ?? null;
+      state.hook = installExecutableHook(tools, targetSet, (def, name) => {
+        if (state.lazy.size >= LAZY_MAX) state.lazy.delete(state.lazy.values().next().value);
+        state.lazy.add({ def, name });
+      }) ?? null;
     }
     let added = 0;
     const global = markConcurrencySafe(tools, targets);
@@ -229,7 +233,10 @@ export function installToolConcurrency(ctx, options) {
 
   try {
     ctx.inject(["tools", "agents"], (child) => {
+      if (state.disposed) return;
       const warmup = setTimeout(() => {
+        state.timers.delete(warmup);
+        if (state.disposed) return;
         try {
           sweep(child, false);
           // 首次诊断始终打一行：要么「生效」，要么「未生效 + 原因」，不留静默态
@@ -248,9 +255,12 @@ export function installToolConcurrency(ctx, options) {
       // 自续期定时器：快扫 60s → 慢扫兜底。用 Set 记录存活句柄，卸载时统一清掉。
       const fastUntil = Date.now() + FAST_WINDOW_MS;
       let delayMs = sweepMs;
+      let chainDisposed = false;
       const chain = () => {
+        if (state.disposed || chainDisposed) return;
         const handle = setTimeout(() => {
           state.timers.delete(handle);
+          if (state.disposed || chainDisposed) return;
           if (Date.now() > fastUntil) delayMs = Math.max(sweepMs, SLOW_SWEEP_MS);
           try { sweep(child, false); } catch (error) {}
           chain();
@@ -259,9 +269,13 @@ export function installToolConcurrency(ctx, options) {
         state.timers.add(handle);
       };
       chain();
-      // 新会话挂载时立刻补标记（扫描只是兜底）
+      if (typeof child.effect === "function") {
+        try { child.effect(() => () => { chainDisposed = true; }, "tool-concurrency: child chain"); } catch (error) {}
+      }
+      // 新会话挂载时立刻补标记（扫描只是兜底），会话销毁时回收强引用避免泄漏
       try {
         child.on("agent/created", (payload) => {
+          if (state.disposed) return;
           try {
             const agent = payload !== null && typeof payload === "object" && payload.agent !== undefined ? payload.agent : payload;
             const tools = state.tools === null ? serviceOf(child, "tools") : state.tools;
@@ -270,6 +284,16 @@ export function installToolConcurrency(ctx, options) {
             const key = agent !== null && agent !== undefined && agent.id !== undefined ? String(agent.id) : "agent-" + state.marked.size;
             if (result.marked.length > 0) remember(key, result.marked, agent);
             try { sweep(child, false); } catch (error) {}
+          } catch (error) {}
+        });
+        child.on("agent/disposed", (payload) => {
+          try {
+            const agent = payload !== null && typeof payload === "object" && payload.agent !== undefined ? payload.agent : payload;
+            if (agent === null || agent === undefined) return;
+            if (agent.id !== undefined) state.marked.delete(String(agent.id));
+            for (const [k, entry] of state.marked) {
+              if (entry.scope === agent) state.marked.delete(k);
+            }
           } catch (error) {}
         });
       } catch (error) {}
@@ -284,13 +308,16 @@ export function installToolConcurrency(ctx, options) {
   try {
     if (typeof ctx.effect === "function") {
       ctx.effect(() => () => {
+        state.disposed = true;
         for (const timer of state.timers) { try { clearTimeout(timer); clearInterval(timer); } catch (error) {} }
         state.timers.clear();
         if (typeof state.hook === "function") { try { state.hook(); } catch (error) {} }
         for (const entry of state.lazy) { try { if (typeof entry.def.isConcurrencySafe === "function") delete entry.def.isConcurrencySafe; } catch (error) {} }
+        state.lazy.clear();
         if (state.tools !== null) {
           for (const entry of state.marked.values()) unmarkConcurrencySafe(state.tools, entry.names, entry.scope);
         }
+        state.marked.clear();
       }, "tool-concurrency: markers");
     }
   } catch (error) {}
