@@ -1,4 +1,4 @@
-// 0.5.0 审计修复的回归测试：scope 记账 / 驳回后批准 / full 只首轮桥接
+// 0.5.0 审计修复 + #56 的回归测试：scope 记账 / 驳回后批准 / full 后续规划仍走评审卡
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -58,7 +58,7 @@ async function boot(tier, scope) {
   console.log("PASS F2 驳回后批准仍能投递 PHASE 2（" + hit + " 次）");
 }
 
-// F3：full 批准后再开新回合，走旧自动续跑，不再弹评审卡
+// F3（#56）：full + scope=always 批准后再开新回合，仍桥接原生计划模式（走评审卡、不静默跳审批直奔执行）
 {
   const c = await boot("full", "always");
   c.fire("session/event", c.session, { type: "turn/start" });
@@ -67,6 +67,19 @@ async function boot(tier, scope) {
   const before = c.sets.filter((v) => v === true).length;
   c.fire("session/event", c.session, { type: "turn/start" });
   const after = c.sets.filter((v) => v === true).length;
-  if (after !== before) throw new Error("F3 第二回合又进了计划模式");
-  console.log("PASS F3 full 批准后不再重复进入原生计划模式");
+  if (after !== before + 1) throw new Error("F3a full+always 第二回合没有桥接原生计划模式（#56 回归）");
+  console.log("PASS F3a full+always 后续规划仍桥接原生计划模式（走评审卡）");
+}
+
+// F3b：full + scope=first 批准后再开新回合，不重进计划模式
+{
+  const c = await boot("full", "first");
+  c.fire("session/event", c.session, { type: "turn/start", turn: 1 });
+  c.fire("session/event", c.session, { type: "plan/mode", data: { active: false }, turn: 1 }); // 批准
+  c.fire("session/event", c.session, { type: "turn/end", turn: 1 });
+  const before = c.sets.filter((v) => v === true).length;
+  c.fire("session/event", c.session, { type: "turn/start", turn: 2 });
+  const after = c.sets.filter((v) => v === true).length;
+  if (after !== before) throw new Error("F3b full+first 第二回合不该重进计划模式");
+  console.log("PASS F3b full+first 批准后后续回合不再重进计划模式");
 }
