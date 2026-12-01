@@ -172,7 +172,8 @@ for (const line of attrText.split(/\r?\n/)) {
   attrRules.push({ pattern: m[1], eol: eolM ? eolM[1] : null, unsetText: /(^|\s)-text(\s|$)/.test(m[2]), index: attrRules.length });
 }
 const globToRe = (p) => new RegExp('^' + p.split('**').map((seg) => seg.split('*').map((s) => s.replace(/[.+^${}()|[\]\\]/g, '\\$&')).join('[^/]*')).join('.*') + '$');
-const specificity = (p) => (p.includes('**') ? 3 : p.includes('/') ? 2 : p.includes('*') ? 1 : 0);
+// 优先级：通配全仓库 '*' (0) < 扩展名通配 '*.sh' (1) < 字面文件名 'Makefile' 或带目录通配 (2) < 含 '**' 路径规则 (3) < 精确相对路径 'a/b' (4)
+const specificity = (p) => (p === '*' ? 0 : p.includes('**') ? 3 : p.includes('/') ? (p.includes('*') ? 2 : 4) : (p.includes('*') ? 1 : 2));
 const effectiveEol = (rel, name) => {
   const posix = rel.split(path.sep).join('/');
   let best = null;
@@ -191,7 +192,7 @@ const crlfViolations = [];
 // 只扫"该进仓库的文本文件"：构建产物（dist/）、缓存与二进制归档不参与行尾判断，
 // 否则一个本地打包出来的 .zip 就会让 eol=lf 断言误报（2026-10-30 审计发现）。
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', '.cache']);
-const SKIP_EXT = /.(zip|gz|tgz|png|jpe?g|gif|webp|ico|woff2?|ttf|pdf|mp4)$/i;
+const SKIP_EXT = /\.(exe|dll|so|dylib|zip|gz|tgz|png|jpe?g|gif|webp|ico|woff2?|ttf|pdf|mp4)$/i;
 const walkRepo = (dir) => {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     if (SKIP_DIRS.has(entry.name)) continue;

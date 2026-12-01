@@ -24,7 +24,8 @@ if (missing.length) {
 fs.mkdirSync(dist, { recursive: true });
 const args = ["pack", "--ignore-scripts", "--pack-destination", dist];
 if (dry) args.push("--dry-run");
-const out = execFileSync("npm", args, { cwd: pluginDir, encoding: "utf8" });
+const isWin = process.platform === "win32";
+const out = execFileSync(isWin ? "npm.cmd" : "npm", args, { cwd: pluginDir, encoding: "utf8", shell: isWin });
 process.stdout.write(out);
 
 if (!dry) {

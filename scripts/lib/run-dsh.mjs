@@ -22,9 +22,13 @@ function pathDirs() {
   return (process.env.PATH || process.env.Path || '').split(delimiter).filter(Boolean);
 }
 
+function isRegularFile(file) {
+  try { return statSync(file).isFile(); } catch { return false; }
+}
+
 // 解析出要执行的命令形态：
 //   POSIX  → PATH 里第一个可执行的 dsh（拿绝对路径，找不到就交给 shell 兜底）
-//   Windows→ PATH 里第一个 dsh.exe / dsh.cmd / dsh.bat；.cmd/.bat 必须走 shell（CVE-2024-27980）
+//   Windows→ 按 PATH 目录优先、同目录内按 dsh.exe / dsh.cmd / dsh.bat 顺序解析；.cmd/.bat 必须走 shell（CVE-2024-27980）
 export function resolveDsh() {
   const dirs = pathDirs();
   if (!IS_WIN) {
@@ -34,18 +38,19 @@ export function resolveDsh() {
     }
     return { file: 'dsh', shell: false, how: 'path-fallback' };
   }
-  for (const name of WIN_NAMES) {
-    for (const dir of dirs) {
+  for (const dir of dirs) {
+    for (const name of WIN_NAMES) {
       const candidate = join(dir, name);
-      if (existsSync(candidate)) return { file: candidate, shell: /\.(cmd|bat)$/i.test(name), how: 'pathext' };
+      if (isRegularFile(candidate)) return { file: candidate, shell: /\.(cmd|bat)$/i.test(name), how: 'pathext' };
     }
   }
   return { file: 'dsh', shell: true, how: 'shell-fallback' };
 }
 
-const quoteWin = (value) => {
+export const quoteWin = (value) => {
   const s = String(value);
-  return /[\s"&|<>^()]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  if (!/[\s"&|<>^()%]/.test(s)) return s;
+  return '"' + s.replace(/"/g, '""').replace(/%/g, '"^%"') + '"';
 };
 
 // 与 execFileSync 同签名（第一个参数是参数数组，不是命令）。

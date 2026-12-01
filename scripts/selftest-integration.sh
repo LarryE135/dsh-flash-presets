@@ -5,7 +5,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
+trap 'rm -rf "$TMP" "$TMP-alias"' EXIT
 mkdir -p "$TMP/profiles/web"
 printf "# canary\n[]\n" > "$TMP/profiles/web/cordis.patch.yml"
 

@@ -13,7 +13,7 @@ Pick one in the preset selector of a new session. Both share the same compaction
 
 Four features hang off this single row. Each starts as soon as the host services it needs are present; a missing service only holds back its own feature:
 
-- **run_code speed-up**: read-only concurrency for glob / grep, persistent PTC runtime. Off: `DSH_FLASH_PRESETS_CONCURRENCY=0`.
+- **run_code speed-up**: read-only concurrency for `glob` / `grep` (disable with `DSH_FLASH_PRESETS_CONCURRENCY=0`); the bundle patch also sets a profile-wide persistent PTC runtime override (removed only by removing this plugin card).
 - **Plan mode**: the plan button and panel next to the input; settings under Settings → Plan mode. Does not start on hosts without the web server.
 - **Legacy sessions**: five historical preset ids map to `flash-lean-ptc-v3`, so old sessions still open. In memory only; session files are not rewritten.
 - **Delivery gate** (off by default): when the workspace has `verify.sh` / `verify.ps1`, it runs at the end of a turn and hands failures back to the model.

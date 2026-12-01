@@ -89,7 +89,7 @@ check(missingLogs.some((l) => /未生效/.test(l) && /工具尚未注册/.test(l
 // 与「预设能选」静默失效，而 compose --check 是唯一会拦的地方。行的键写在缩进 6，插件行的
 // disabled 在缩进 12 以上，因此只认 /^ {6}disabled: true/ 这一层，不会误伤「停用某个工具」。
 const composedPath = fileURLToPath(new URL("../cordis.patch.yml", import.meta.url));
-const composed = await readFile(composedPath, "utf8");
+const composed = (await readFile(composedPath, "utf8")).replace(/\r\n/g, "\n");
 const rowBlocks = composed.split(/\n(?=- insert:)/);
 const rowOf = (id) => rowBlocks.find((b) => new RegExp("^(?:\\s*)- id: " + id.replace(/[-]/g, "\\-") + "$", "m").test(b));
 for (const id of ["flash-presets", "preset-flash-lean-ptc-v3", "preset-flash-lean-ptc-v3-balance"]) {

@@ -99,12 +99,13 @@ const sourceIds = new Set();
 for (const id of idsInText(fs.readdirSync(path.join(repo, 'presets'))
   .filter((f) => /\.ya?ml$/.test(f) && !/\.bak|disabled|\.removed/.test(f))
   .map((f) => fs.readFileSync(path.join(repo, 'presets', f), 'utf8')).join('\n'))) sourceIds.add(id);
+const failures = [];
 const bundle = path.join(repo, 'cordis.patch.yml');
 // 别名层丢掉 = 旧会话在插件卡形态下也解析不了，这是 0.2.8 → 0.2.9 想消灭的事故本身（第六轮 U2-3）。
 // 0.3.4 起别名层是 flash-presets 行（包根 → lib/bundle.js）下的子功能：行在、指向包根、alias 没被默认关掉、
 // 入口真的会挂别名插件，四条都要成立。
 {
-  const text = fs.existsSync(bundle) ? fs.readFileSync(bundle, 'utf8') : '';
+  const text = fs.existsSync(bundle) ? fs.readFileSync(bundle, 'utf8').replace(/\r\n/g, '\n') : '';
   const row = (text.split(/\n(?=- insert:)/).find((b) => /^\s*- id: flash-presets$/m.test(b)) || '');
   if (!/name:\s*['"]dsh-flash-presets['"]/.test(row)) failures.push('cordis.patch.yml 缺少 flash-presets 行（或 name 不是包根）——旧 id 将无法解析');
   if (!/\n {8}alias:\n {10}enabled: true/.test(row)) failures.push('flash-presets 行里 alias.enabled 不是 true（旧 id 将无法解析）');
@@ -139,7 +140,6 @@ try {
 const aliases = aliasDoc.aliases && typeof aliasDoc.aliases === 'object' ? aliasDoc.aliases : {};
 
 const aliasKeysEarly = Object.keys(aliases).filter((k) => !k.startsWith('$'));
-const failures = [];
 if (typeof aliasDoc.canonical !== 'string' || !current.has(aliasDoc.canonical)) {
   failures.push('alias 表的 canonical 必须是当前仓库里真实定义过的 id，实际：' + String(aliasDoc.canonical));
 }

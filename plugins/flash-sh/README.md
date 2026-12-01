@@ -9,8 +9,8 @@ coreutils / grep / sed / awk / diff / find / xargs 都编在 exe 里，与 GNU �
 
 两种装法，二选一即可（都装也没关系，见「与 dsh-flash-presets 同时安装」）：
 
-- **随 dsh-flash-presets（推荐；需要 presets ≥ 0.3.4）**：presets 自带本包的实现与 exe（从这里逐字节同步），从 npm 装好 presets
-  就有**单独的组件 fl-bash**（组合包里默认开）。已发布的 presets（≤ 0.3.2）里还没有这部分代码，目前请用下面的单独安装。
+- **随 dsh-flash-presets（推荐；需要 presets ≥ 0.3.4）**：presets 自带本包的实现与 exe（从这里逐字节同步），0.3.4 起已随 npm 正式发行，装好 presets
+  就有**单独的组件 fl-bash**（组合包里默认开）；仅更早的 presets（≤ 0.3.2）需要下面的单独安装。
 - **单独安装**：本包自己是一个组合包（一行 `fl-bash-standalone`，插件页标题 fl-bash），见下面「安装」。
 
 - 工具名 `fl_bash`，**不占用** `bash` / `pwsh` / `run_code`。
@@ -221,9 +221,9 @@ PATH 上没有 jq 时用内置版本；设 `FLASH_SH_JQ=builtin` 可以强制使
 
 ### 与 bash / Git Bash 的其他已知差异
 
-0.1.2 实机测试（Windows 11 + DSH 0.2.2-rc.5，对照 Git Bash 5.2.37，108 个用例 15 处差异）列出的差异，按 0.1.6 的实际情况（0.1.5、0.1.6 的 exe 行为与 0.1.4 相同；0.1.5 只改构建路径，0.1.6 只改测试与文档）：
+0.1.2 实机测试（Windows 11 + DSH 0.2.2-rc.5，对照 Git Bash 5.2.37，108 个用例 15 处差异）列出的差异，现已对齐到随包发行的 0.1.9（0.1.4+ 补齐了 `sh`/`bash`/`cmp`/`nproc`/`/dev/urandom`/`time`/`type -a`/`timeout` 等能力，0.1.9 改用自写精简实现并新增 `--standby` 待命池）：
 
-| 项 | flash-sh 0.1.6 | bash / Git Bash | 说明 |
+| 项 | flash-sh 0.1.9（0.1.4+） | bash / Git Bash | 说明 |
 | --- | --- | --- | --- |
 | `sh`、`bash` | **0.1.4 起可用**：`sh -c …`、`sh 脚本`、`bash -c …`、`bash 脚本` 都用 flash-sh 自己执行（Windows 上一律如此，不会调到 PATH 里的 Git Bash 或 System32 的 WSL `bash.exe`） | `/usr/bin/sh` | 行为等同 `bash`（不是 dash / POSIX 模式）。审批上 `sh -c` 与 `bash -c` 同等对待：每次都问 |
 | `cmp`、`nproc` | **0.1.4 起内置**（`cmp -s / -l / -b`；`nproc --all / --ignore`，认 `OMP_NUM_THREADS`） | 有 | |

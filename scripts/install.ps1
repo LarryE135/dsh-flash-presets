@@ -55,12 +55,13 @@ if (-not $DshHome) {
 $prevDshHome = $env:DSH_HOME
 $env:DSH_HOME = $DshHome
 
-# 退出时还原：否则 dot-source 或交互式调用会把 DSH_HOME 泄漏给整个会话（第六轮审计 U3-7）。
+# 退出时还原：否则 dot-source 或交互式调用（含 throw 路径）会把 DSH_HOME 泄漏给整个会话（第六轮审计）。
 function Restore-DshHome {
   if ($null -eq $prevDshHome) { Remove-Item Env:\DSH_HOME -ErrorAction SilentlyContinue }
   else { $env:DSH_HOME = $prevDshHome }
 }
 
+try {
 # profile 只能是单层目录名：挡掉 "a/b"、".." 之类，避免把补丁写到预期目录之外
 if ([string]::IsNullOrWhiteSpace($Profile) -or $Profile -in @('.', '..') -or
     $Profile.StartsWith('.') -or $Profile -match '[\\/]') {
@@ -135,7 +136,7 @@ function Test-BundleInstalled {
   $pkg = Join-Path (Join-Path (Join-Path $DshHome 'profiles') $Profile) 'package.json'
   if (-not (Test-Path $pkg)) { return $false }
   try {
-    $json = Get-Content -LiteralPath $pkg -Raw | ConvertFrom-Json
+    $json = Get-Content -LiteralPath $pkg -Raw -Encoding UTF8 | ConvertFrom-Json
     $bundles = @($json.dsh.profile.bundles)
     return ($bundles -contains 'dsh-flash-presets')
   } catch { return $false }
@@ -160,7 +161,7 @@ function Install-Modern {
   if ($LASTEXITCODE -eq 0) {
     Write-Host 'YAML 校验通过。'
   } elseif ($LASTEXITCODE -eq 2) {
-    Write-Host '⚠ YAML 校验已跳过（未安装 js-yaml）。安装后可用：node `"$verifyYaml`" `"$patch`"'
+    Write-Host "⚠ YAML 校验已跳过（未安装 js-yaml）。安装后可用：node `"$verifyYaml`" `"$patch`""
   } else {
     Write-Warning "YAML 校验未通过：回滚到安装前备份后退出（$patch.bak-${stamp}）"
     if (Test-Path "$patch.bak-$stamp") { Copy-Item "$patch.bak-$stamp" $patch -Force }
@@ -195,8 +196,10 @@ function Install-Runtime {
   $tune = Join-Path $here 'scripts\tune-runtime.mjs'
   if (-not (Test-Path $tune)) { Write-Host "  未找到 tune-runtime.mjs，已跳过（不影响两个预设）。"; return }
   # --no-backup：Install-Modern 开头已经整份备份过，不必再留一份 .bak-tune-*
+  # 必须看退出码：tune-runtime 做完 dump-config 校验才返回 0（与 install.sh 对齐）
   node $tune --apply --profile $Profile --no-backup | Out-Null
-  if ((Test-Path $patch) -and (Select-String -Path $patch -Pattern 'executionMode: persistent-in-memory' -Quiet)) {
+  $tuneRc = $LASTEXITCODE
+  if ($tuneRc -eq 0 -and (Test-Path $patch) -and (Select-String -Path $patch -Pattern 'executionMode: persistent-in-memory' -Quiet)) {
     Write-Host "  已写入 ptc-runtime: persistent-in-memory（profile 级覆盖，对该 profile 的所有预设生效）"
     Write-Host "  改过配置需重启 dsh 才生效；卸载时会被一并撤掉。"
   } else {
@@ -245,6 +248,8 @@ if ($mode -eq 'modern') {
 } else {
   if ($Uninstall) { Uninstall-Legacy } else { Install-Legacy }
 }
-
-# 正常退出也还原 DSH_HOME（见脚本顶部说明）。
-Restore-DshHome
+}
+finally {
+  # 无论正常退出还是 throw 均还原 DSH_HOME（见脚本顶部说明）。
+  Restore-DshHome
+}

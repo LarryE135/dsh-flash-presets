@@ -92,8 +92,10 @@ try {
   version = runDsh(['--version'], { stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 } catch (error) {
   // 区分「CLI 不存在」与「CLI 存在但调不起来」：两者的修法完全不同（issue #23）。
-  const where = JSON.stringify(resolveDsh());
-  if (error.code === 'ENOENT') {
+  // Windows 上找不到 dsh 时 resolveDsh 退回 shell-fallback，cmd.exe 返回 status=1 而非 ENOENT。
+  const resolved = resolveDsh();
+  const where = JSON.stringify(resolved);
+  if (error.code === 'ENOENT' || resolved.how === 'shell-fallback' || resolved.how === 'path-fallback') {
     bad('找不到 dsh 命令（PATH 里没有）—— 这一步跳过，其余检查仍有效；解析结果 ' + where);
     problems.push('dsh 不在 PATH');
   } else {
@@ -103,8 +105,8 @@ try {
 }
 if (version) {
   const m = version.match(/(\d+)\.(\d+)\.(\d+)/);
-  const [maj, min] = m ? [Number(m[1]), Number(m[2])] : [0, 0];
-  if (maj === 0 && min < 1) {
+  const [maj, min, pat] = m ? [Number(m[1]), Number(m[2]), Number(m[3])] : [0, 0, 0];
+  if (maj === 0 && (min < 1 || (min === 1 && pat < 7))) {
     bad(version + ' 太旧：插件行预设需要 0.1.7+');
     problems.push('DSH 版本过旧');
   } else {
@@ -119,9 +121,10 @@ if (!fs.existsSync(patchPath)) {
   problems.push('补丁文件缺失');
   console.log('');
   console.log('结论：先确认 profile 名，再运行 scripts/install.sh 或 install.ps1。');
-  process.exit(1);
+  process.exit(flag('--warn-only') ? 0 : 1);
 }
 const raw = fs.readFileSync(patchPath, 'utf8');
+const rawNorm = raw.replace(/\r\n/g, '\n');
 // 0.2.6 起预设也可以完全由组合包提供（dsh plugin add dsh-flash-presets），此时没有托管块。
 const bundleInstalled = (() => {
   try {
@@ -130,8 +133,8 @@ const bundleInstalled = (() => {
     return bundles.includes('dsh-flash-presets');
   } catch { return false; }
 })();
-const blocks = raw.split('\n').filter(l => l.trim() === BEGIN).length;
-const ends = raw.split('\n').filter(l => l.trim() === END).length;
+const blocks = rawNorm.split('\n').filter(l => l.trim() === BEGIN).length;
+const ends = rawNorm.split('\n').filter(l => l.trim() === END).length;
 if (blocks > 0 && bundleInstalled) {
   bad('脚本安装的托管块与插件卡同时存在 —— 同一个预设会被注册两次');
   problems.push('脚本安装 + 插件卡叠加（应先 --uninstall 再 dsh plugin add，或二选一）');
@@ -147,13 +150,12 @@ if (blocks > 0 && bundleInstalled) {
 
 console.log('[3] 托管块外的残留行');
 const insideBlock = (() => {
-  const i = raw.indexOf(BEGIN);
-  const j = raw.indexOf(END);
-  return i >= 0 && j > i ? raw.slice(i, j + END.length) : '';
+  const i = rawNorm.indexOf(BEGIN);
+  const j = rawNorm.indexOf(END);
+  return i >= 0 && j > i ? rawNorm.slice(i, j + END.length) : '';
 })();
-const outside = raw.replace(insideBlock, '');
-const strayRows = PRESETS.filter(id => new RegExp('^-\\s*id:\\s*' + id + '\\s*$', 'm').test(outside) ||
-  new RegExp('^\\s*-\\s*id:\\s*' + id + '\\s*$', 'm').test(outside));
+const outside = rawNorm.replace(insideBlock, '');
+const strayRows = PRESETS.filter(id => new RegExp('^\\s*-\\s*id:\\s*(?:preset-)?' + id + '(?![\\w-])\\s*(?:#.*)?$', 'm').test(outside));
 // (?![\w-]) 而不是 \\b：`id: flash-lean-ptc-v3` 是 `-v3-lite` / `-v3-balance` 的子串，
 // 用 \\b 会把三个预设算成一个。
 const insideCount = id => (insideBlock.match(new RegExp('id: ' + id + '(?![\\w-])', 'g')) || []).length;
@@ -183,7 +185,7 @@ if (strayRows.length > 0) problems.push('块外残留 ' + strayRows.length + ' �
 // ── 4. !!js ──────────────────────────────────────────────────────────────────
 console.log('[4] 非标准 YAML 标签 !!js');
 // 注释里出现 !!js 只是文档说明，不算标签
-const tagLines = raw.split('\n').map((l, i) => [i + 1, l])
+const tagLines = rawNorm.split('\n').map((l, i) => [i + 1, l])
   .filter(([, l]) => l.includes('!!js') && !l.trim().startsWith('#'));
 if (tagLines.length === 0) {
   ok('没有 !!js（普通 YAML 解析器可以直接读这个文件）');
@@ -243,7 +245,7 @@ if (fs.existsSync(path.join(pluginDir, 'package.json'))) {
   // 第五轮审计 T1-1：旧会话能不能打开，全看组合包里有没有这一行（只 inject agentPresets 的别名插件）。
   const bundlePatch = path.join(pluginDir, 'cordis.patch.yml');
   if (fs.existsSync(bundlePatch)) {
-    const text = fs.readFileSync(bundlePatch, 'utf8');
+    const text = fs.readFileSync(bundlePatch, 'utf8').replace(/\r\n/g, '\n');
     // 0.2.9–0.3.2：独立行 flash-presets-alias；0.3.4 起：flash-presets 行下的子功能（alias.enabled）。
     const singleRow = /\n\s*- id: flash-presets\n/.test(text);
     if (/id:\s*flash-presets-alias/.test(text)) ok('旧 id 兼容行存在（flash-presets-alias，旧会话可解析）');
@@ -286,14 +288,14 @@ if (fs.existsSync(path.join(pluginDir, 'package.json'))) {
 {
   const OLD = { 'flash-presets-core': 'toolConcurrency', 'plan-mode-ui': 'planMode', 'flash-presets-alias': 'alias', 'delivery-gate': 'deliveryGate', 'flash-sh': 'fl-bash 行（id: fl-bash 的 config）' };
   let installedSingle = false;
-  try { installedSingle = /\n\s*- id: flash-presets\n/.test(fs.readFileSync(path.join(pluginDir, 'cordis.patch.yml'), 'utf8')); } catch {}
+  try { installedSingle = /\n\s*- id: flash-presets\n/.test(fs.readFileSync(path.join(pluginDir, 'cordis.patch.yml'), 'utf8').replace(/\r\n/g, '\n')); } catch {}
   const hits = [];
   let doc = null;
-  if (yaml) { try { doc = yaml.load(resolvePlatformTags(raw)); } catch {} }
+  if (yaml) { try { doc = yaml.load(resolvePlatformTags(rawNorm)); } catch {} }
   if (Array.isArray(doc)) {
     for (const e of doc) if (e && typeof e === 'object' && !e.insert && OLD[e.id]) hits.push(e.id + '（' + Object.keys(e).filter((k) => k !== 'id' && k !== 'name').join('/') + '）');
   } else {
-    for (const id of Object.keys(OLD)) if (new RegExp('^- id: ' + id + '\\s*$', 'm').test(raw)) hits.push(id);
+    for (const id of Object.keys(OLD)) if (new RegExp('^- id: ' + id + '\\s*$', 'm').test(rawNorm)) hits.push(id);
   }
   if (hits.length === 0) ok('用户补丁里没有按 0.3.2 旧行 id 写的覆盖');
   else if (!installedSingle) info('用户补丁里有旧行覆盖：' + hits.join('、') + '（当前插件卡仍是 4 行结构，照常生效）');
@@ -318,7 +320,7 @@ if (fs.existsSync(path.join(pluginDir, 'package.json'))) {
 // flash-presets 行的 config.flashSh（预览版写法）仍会被 fl-bash 行读回，提示改写。
 {
   for (const sid of ['fl-bash-standalone', 'flash-sh-standalone']) {
-    if (!new RegExp('^- id: ' + sid + '\\s*$', 'm').test(raw)) continue;
+    if (!new RegExp('^- id: ' + sid + '\\s*$', 'm').test(rawNorm)) continue;
     const pkgName = sid === 'fl-bash-standalone' ? 'fl-bash' : 'dsh-flash-sh';
     const standaloneInstalled = fs.existsSync(path.join(path.dirname(pluginDir), pkgName, 'cordis.patch.yml')) &&
       (() => { try { return Object.keys(JSON.parse(fs.readFileSync(path.join(path.dirname(path.dirname(pluginDir)), 'package.json'), 'utf8')).dependencies || {}).includes(pkgName); } catch { return false; } })();
@@ -417,13 +419,16 @@ if (!flag('--sessions') && !flag('--all')) {
 if (flag('--dump') || flag('--all')) {
   console.log('[8] dsh --dump-config 是否认得这些预设');
   try {
-    const out = runDsh( ['--profile', profile, '--dump-config'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000 });
+    const out = runDsh( ['--profile', profile, '--dump-config'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000 }).replace(/\r\n/g, '\n');
     // 精确匹配整行，避免 `preset-flash-lean-ptc-v3` 命中 `-v3-lite` / `-v3-balance`。
     const hasRow = (id) => new RegExp('^\\s*-\\s*id:\\s*preset-' + id + '\\s*$', 'm').test(out);
     const CURATED = ['flash-lean-ptc-v3', 'flash-lean-ptc-v3-balance'];
     for (const id of CURATED) {
       if (hasRow(id)) ok('preset-' + id + ' 出现在合成配置里');
-      else warn('preset-' + id + ' 不在合成配置里');
+      else {
+        bad('preset-' + id + ' 不在合成配置里');
+        problems.push('合成配置缺少 preset-' + id);
+      }
     }
     for (const id of PRESETS.filter((x) => !CURATED.includes(x))) {
       if (hasRow(id)) {

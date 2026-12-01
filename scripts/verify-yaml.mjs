@@ -59,7 +59,12 @@ function loadYaml() {
     if (hit) return hit;
   }
   try {
-    const root = execFileSync('npm', ['root', '-g'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    const isWin = process.platform === 'win32';
+    const root = execFileSync(isWin ? 'npm.cmd' : 'npm', ['root', '-g'], {
+      encoding: 'utf8',
+      shell: isWin,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
     const hit = tryRequire(path.join(root, 'js-yaml'));
     if (hit) return hit;
   } catch { /* fallthrough */ }

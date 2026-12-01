@@ -36,7 +36,7 @@
     "ab:overlay": "node scripts/ab-overlay.mjs",
     "verify:bench-table": "node scripts/render-bench-table.mjs --check",
     "render:bench-table": "node scripts/render-bench-table.mjs --write",
-    "prepublishOnly": "node scripts/sync-lib.mjs --check && node scripts/compose-bundle-patch.mjs --check && node scripts/verify-yaml.mjs && node scripts/verify-presets.mjs --repo-only && node scripts/check-preset-compat.mjs && node scripts/lint-presets.mjs && node scripts/guard-bench-leak.mjs && node scripts/bench-release-checklist.mjs && node scripts/verify-release-hygiene.mjs && node scripts/verify-versions.mjs && node scripts/render-bench-table.mjs --check && bash scripts/selftest.sh",
+    "prepublishOnly": "npm run verify && node scripts/compose-bundle-patch.mjs --check && node scripts/bench-release-checklist.mjs && node scripts/verify-release-hygiene.mjs && bash scripts/selftest.sh",
     "lint": "node scripts/lint-presets.mjs",
     "guard:bench": "node scripts/guard-bench-leak.mjs",
     "bench:office": "node benchmarks/office/tools/check.mjs",
@@ -118,13 +118,19 @@
     "./fl-bash/locale/*.json": "./locale/fl-bash/*.json"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-llm": ">=0.2.1-rc.5 <0.2.3-0 || >=0.2.2-0 <0.2.3-0",
-    "@deepseek-ai/dsh-tools": ">=0.2.1-rc.5 <0.2.3-0",
+    "@deepseek-ai/dsh-llm": ">=0.2.1-rc.5 <0.2.2 || >=0.2.2-0 <0.2.3-0",
+    "@deepseek-ai/dsh-tools": ">=0.2.1-rc.5 <0.2.2 || >=0.2.2-0 <0.2.3-0",
     "zod": "*",
     "@deepseek-ai/schemastery": "*"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-llm": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-tools": {
+      "optional": true
+    },
+    "zod": {
       "optional": true
     },
     "@deepseek-ai/schemastery": {

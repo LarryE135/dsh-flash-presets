@@ -131,6 +131,8 @@ install_modern() {
   echo "  体检：node scripts/doctor.mjs --profile $PROFILE   （版本/重复行/!!js/解析 一次过）"
   echo "  卸载：bash scripts/install.sh --uninstall --profile $PROFILE"
   if [ "$WITH_RUNTIME" = "1" ]; then install_runtime; fi
+  # 备份文件只在安装/卸载时产生（.bak-<时间戳>），常规安装结束后即清理，避免连装累积（与 install.ps1 对齐）
+  prune_backups
 }
 
 # --with-runtime：只写 profile 级的 ptc-runtime 覆盖（plan-mode 组件不在脚本路径里）。
@@ -150,9 +152,6 @@ install_runtime() {
   else
     echo "  ⚠ 未能写入常驻运行时；两个预设不受影响，可手动跑 node scripts/tune-runtime.mjs --apply --profile $PROFILE"
   fi
-  # 备份文件只在安装时才会产生（每次改 patch 都留一份 .bak-<时间戳>），
-  # 以前只有卸载路径调 prune：连装十几次会攒一堆。install.ps1 早就两边都清。
-  prune_backups
 }
 
 install_legacy() {

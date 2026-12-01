@@ -40,6 +40,7 @@ if (arg) {
     process.exit(2);
   }
 }
+dump = dump.replace(/\r\n/g, '\n');
 
 let failed = 0;
 const check = (cond, msg) => {

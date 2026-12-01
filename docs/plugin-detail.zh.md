@@ -13,7 +13,7 @@
 
 这一行下面挂着四个功能，各自按需要的宿主服务启动，缺哪个服务只影响对应功能：
 
-- **run_code 优化**：glob / grep 只读并发，PTC 运行时常驻。关闭：`DSH_FLASH_PRESETS_CONCURRENCY=0`。
+- **run_code 优化**：`glob` / `grep` 只读并发（关闭：`DSH_FLASH_PRESETS_CONCURRENCY=0`）；另外补丁层自带 `ptc-runtime` 常驻运行时覆盖（对整个 profile 生效，仅在移除插件卡时撤销）。
 - **计划模式**：输入框左侧的计划按钮与面板，设置在「设置 → 计划模式」。桌面端没有 web 服务时不启动。
 - **旧会话兼容**：早期版本用过的 5 个历史预设 id 映射到 `flash-lean-ptc-v3`，旧会话照常打开。纯内存，不改会话文件。
 - **交付门**（默认关）：工作区里有 `verify.sh` / `verify.ps1` 时，回合收尾自动验收，不通过就把失败清单交回模型。

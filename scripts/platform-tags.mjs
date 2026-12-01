@@ -26,7 +26,8 @@ const TAGS = [
 export function resolvePlatformTags(text, platform = process.platform) {
   let out = text;
   for (const tag of TAGS) out = out.replace(tag.re, (_m, indent) => indent + 'disabled: ' + tag.want(platform));
-  const leftover = out.match(/!!js[ \t]+[^\n]*/);
+  const nonComment = out.split(/\r?\n/).filter(l => !l.trimStart().startsWith('#')).join('\n');
+  const leftover = nonComment.match(/!!js[ \t]+[^\n]*/);
   if (leftover) {
     throw new Error('遇到不认识的 !!js 表达式，未做平台解析：' + leftover[0].trim() +
       ' —— 请在 scripts/platform-tags.mjs 里登记它，否则写进 profile 的补丁会被普通解析器判为坏文件');
@@ -35,7 +36,7 @@ export function resolvePlatformTags(text, platform = process.platform) {
 }
 
 export function hasPlatformTags(text) {
-  return /!!js/.test(text);
+  return String(text).split(/\r?\n/).some(l => !l.trimStart().startsWith('#') && /!!js/.test(l));
 }
 
 export function describeTags() {

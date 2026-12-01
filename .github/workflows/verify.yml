@@ -22,9 +22,8 @@ jobs:
   verify:
     name: verify (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # macOS 的 runner 明显更慢（同一套 npm run verify 在 macOS 上 15 分钟没跑完被掐）。
-    # 给 macOS 单独的预算，别让它连带取消其它 job 的判断。
-    timeout-minutes: ${{ matrix.os == 'macos-latest' && 35 || 15 }}
+    # macOS 与 Windows（含 read-bench / PS 5.1 / fl-bash 回归）给足预算，避免被整 job 超时掐断。
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 35 || (matrix.os == 'windows-latest' && 25 || 15) }}
     strategy:
       fail-fast: false
       matrix:
@@ -46,14 +45,20 @@ jobs:
         timeout-minutes: 6
         run: npm install --no-save --silent js-yaml@4
 
-      # 权威闸门：`npm run verify` 是 12 个检查串联的唯一入口（sync-lib 一致性 / 核心行 / 会话兼容 / YAML / 结构 /
-      # 文本审计 / 基准防泄漏 / 版本一致 / 兼容闸门 / 基准表 / bash3.2 / ps1）。第六轮审计 U2-4：以前 CI 是逐项手抄，
-      # 漏了 sync-lib --check、guard-bench-leak、verify-versions、render-bench-table --check 四个，
-      # 于是「lib/ 忘了同步」「版本号漂移」「基准表漂移」这几类问题在 CI 里是绿的。
+      # 权威闸门：`npm run verify` 是 13 个检查串联的唯一入口（sync-lib / sync-fl-bash / 核心行 / 会话兼容 / YAML / 结构 /
+      # 文本审计 / 基准防泄漏 / 版本一致 / 兼容闸门 / 基准表 / bash3.2 / ps1）。
       - name: 权威闸门（npm run verify）
         shell: bash
         timeout-minutes: 12
         run: npm run verify
+
+      # 第六轮审计 P1-C1：fl-bash 0.3.4 起默认开启且运行于 DSH 沙箱之外，安全分类器与单元测试必须进入 CI 阻断检查。
+      - name: fl-bash 单元测试与安全对抗回归（unit + adversarial）
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          node plugins/flash-sh/test/unit.mjs
+          node plugins/flash-sh/test/adversarial.mjs
 
       # dsh-flash-sh 0.1.0 的 P1 回归只在真 Windows 上出现（管道 / here-string / heredoc 里 read 只读到第一行）：
       # 直接跑 vendor 里随包发出的 flash-sh.exe，断言每条用例的输出完整（脚本文件与 -c 两种方式各跑一遍）。
@@ -194,9 +199,31 @@ jobs:
         shell: bash
         run: DSH_HOME="$RUNNER_TEMP/dsh" bash scripts/install.sh
 
-      - name: Install presets (PowerShell)
+      - name: Install presets (PowerShell 7)
         if: runner.os == 'Windows'
         run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1 -DshHome "$env:RUNNER_TEMP/dsh"
+
+      # 第六轮审计 P1-C3：PowerShell 5.1（Windows 内置）对 UTF-8 编码、StrictMode、字符串展开与 pwsh 7 差异很大，必须实跑往返。
+      - name: Install / Uninstall roundtrip (Windows PowerShell 5.1)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $h = "$env:RUNNER_TEMP/dsh-ps51"
+          New-Item -ItemType Directory -Force -Path "$h/profiles/web" | Out-Null
+          [IO.File]::WriteAllText("$h/profiles/web/cordis.patch.yml", "# ps51 test`n[]`n")
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1 -DshHome $h
+          if ($LASTEXITCODE -ne 0) { Write-Error "PowerShell 5.1 install.ps1 安装失败 ($LASTEXITCODE)"; exit 1 }
+          if (-not (Select-String -Path "$h/profiles/web/cordis.patch.yml" -Pattern 'preset-flash-lean-ptc-v3' -Quiet)) { throw "PS 5.1 安装未写入预设" }
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1 -DshHome $h -Uninstall
+          if ($LASTEXITCODE -ne 0) { Write-Error "PowerShell 5.1 install.ps1 卸载失败 ($LASTEXITCODE)"; exit 1 }
+          if (Select-String -Path "$h/profiles/web/cordis.patch.yml" -Pattern 'preset-flash-lean-ptc-v3' -Quiet) { throw "PS 5.1 卸载未清干净" }
+          Write-Host "  PowerShell 5.1 install/uninstall 往返 ok"
+
+      # 第六轮审计 P1-C3：Windows 原生跑 merge-presets 回归（覆盖 UTF-8 BOM / CRLF / 缩进根序列）。
+      - name: merge-presets 回归（Windows）
+        if: runner.os == 'Windows'
+        shell: bash
+        run: node scripts/test-merge-presets.mjs
 
       # 之前 Windows 只测过默认安装，-WithRuntime 分支（写 ptc-runtime 再撤掉）从没在 CI 里跑过。
       - name: PowerShell -WithRuntime roundtrip
@@ -358,10 +385,12 @@ jobs:
       - name: 装上组合包后 doctor / verify-runtime 在 Windows 上真的能跑
         shell: bash
         run: |
+          set -o pipefail
           dsh plugin --profile ci add . 2>&1 | tail -3
           dsh --profile ci --dump-config > "$RUNNER_TEMP/dump.txt"
           node scripts/verify-runtime.mjs "$RUNNER_TEMP/dump.txt" | tail -3
-          node scripts/doctor.mjs --profile ci --dump > "$RUNNER_TEMP/doctor.log" 2>&1 || true
+          # 第六轮审计 P1-C4：不再用 || true 或无 pipefail 管道吞掉 doctor / tune-runtime / audit-compat 的失败退出码
+          node scripts/doctor.mjs --profile ci --dump > "$RUNNER_TEMP/doctor.log" 2>&1
           tail -15 "$RUNNER_TEMP/doctor.log"
           for bad in "找不到 dsh 命令" "dsh 能定位但调不起来"; do
             if grep -q "$bad" "$RUNNER_TEMP/doctor.log"; then
@@ -369,9 +398,11 @@ jobs:
               exit 1
             fi
           done
-          # tune-runtime / diag-preset-load / audit-compat 走同一条 runDsh 路径，抽查两条即可
-          node scripts/tune-runtime.mjs --check --profile ci | head -5
-          node scripts/audit-compat.mjs --dsh-home "$RUNNER_TEMP/nohome" --profile ci 2>&1 | head -5 || true
+          # tune-runtime / diag-preset-load / audit-compat 走同一条 runDsh 路径，断言非零即失败
+          node scripts/tune-runtime.mjs --check --profile ci > "$RUNNER_TEMP/tune.log" 2>&1
+          head -5 "$RUNNER_TEMP/tune.log"
+          node scripts/audit-compat.mjs --dsh-home "$RUNNER_TEMP/nohome" --profile ci > "$RUNNER_TEMP/audit.log" 2>&1
+          head -5 "$RUNNER_TEMP/audit.log"
   # 真实安装验证（评审清单第 7 项）：把本组合包装进一个全新 profile，
   # 再断言两个预设行确实进了组合配置——证明"装得上"且"装完真的生效"。
   bundle-install:
@@ -436,9 +467,9 @@ jobs:
       - name: 断言合成结果里的取值
         run: node scripts/verify-runtime.mjs "$RUNNER_TEMP/dump.txt"
 
-      # 0.3.4 起 4 个运行时功能（优化 A / 计划模式 / 别名层 / 交付门）只占一行 flash-presets：
-      # 插件页上本包 = 2 个预设 + 1 行。旧的 4 个行 id 不能再进组合配置；交付门默认关闭（它会在用户会话里跑工作区脚本）。
-      - name: 断言运行时功能是单行 flash-presets（交付门默认关闭）
+      # 0.3.4 起 4 个运行时功能（优化 A / 计划模式 / 别名层 / 交付门）只占一行 flash-presets，fl-bash 单独成行：
+      # 插件页上本包 = 2 个预设 + flash-presets + fl-bash（共 4 个组件）。旧的 4 个行 id 不能再进组合配置；交付门默认关闭。
+      - name: 断言运行时功能是单行 flash-presets + 独立 fl-bash 行（交付门默认关闭）
         run: |
           grep -A3 -E "^- id: flash-presets$" "$RUNNER_TEMP/dump.txt" | sed 's/^/    /'
           grep -A1 -E "^- id: flash-presets$" "$RUNNER_TEMP/dump.txt" | grep -q "name: '\?dsh-flash-presets'\?$" || { echo "::error::flash-presets 行缺失或 name 不是包根 dsh-flash-presets"; exit 1; }
@@ -448,6 +479,10 @@ jobs:
             [ "$n" -eq 0 ] || { echo "::error::旧行 $old 不应再进组合配置（插件页会变回多个组件，且与 flash-presets 重复启动）"; exit 1; }
           done
           grep -A16 -E "^- id: flash-presets$" "$RUNNER_TEMP/dump.txt" | grep -A1 "deliveryGate:" | grep -q "enabled: false" || { echo "::error::deliveryGate 默认应为 enabled: false"; exit 1; }
+          # 第六轮审计 P1-C2：断言 fl-bash 组件行存在且默认 enabled: true
+          grep -A4 -E "^- id: fl-bash$" "$RUNNER_TEMP/dump.txt" | sed 's/^/    /'
+          grep -A1 -E "^- id: fl-bash$" "$RUNNER_TEMP/dump.txt" | grep -q "name: '\?dsh-flash-presets/fl-bash'\?$" || { echo "::error::fl-bash 行缺失或 name 不是 dsh-flash-presets/fl-bash"; exit 1; }
+          grep -A4 -E "^- id: fl-bash$" "$RUNNER_TEMP/dump.txt" | grep -q "enabled: true" || { echo "::error::fl-bash 行默认应为 enabled: true"; exit 1; }
 
       # 升级回归守卫（第七轮审计 A5）：造 10 类会话（5 个历史 id + 现役 + 内建 + 无 id + 事件覆盖 header），
       # 交给真正的解析器判「能不能打开」；另带两个反向控制（去掉别名层、塞孤儿 id 必须判红）。
@@ -492,7 +527,7 @@ jobs:
       - name: 整体组合自测（有 dsh 分支）
         run: bash scripts/selftest-integration.sh
 
-  # 插件自测：30 个 test/*.mjs 全跑（v0.5.3 起从 2 个扩到 11 个，之后逐轮加；之前 CI 完全不跑插件测试）。
+  # 插件自测：全量 test/*.mjs（含 Windows 回归已在下方 dsh-real 阻断执行；此处保持 check 名称 plugin-tests (24) 不变）。
   plugin-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -587,7 +622,7 @@ jobs:
   dsh-real:
     name: real DSH ${{ matrix.dsh }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 15
     continue-on-error: ${{ matrix.canary }}
     strategy:
       fail-fast: false
@@ -668,6 +703,36 @@ jobs:
           if [ "$RUNNER_OS" = "Windows" ]; then mode=registered; else mode=skipped; fi
           node tools/probe/host-boot-check.mjs "$T/probe-flbash.json" --fl-bash "$mode"
 
+      # 第六轮审计 P1-C2：验证 fl-bash 关闭路径（config.enabled: false 与 DSH_FL_BASH=0 两种关法都不得注册 fl_bash）
+      - name: fl-bash 关闭路径（config.enabled=false 与 DSH_FL_BASH=0）
+        timeout-minutes: 3
+        run: |
+          export DSH_HOME="$T/home-card"
+          printf -- "- id: fl-bash\n  config:\n    enabled: false\n" > "$DSH_HOME/profiles/web/cordis.patch.yml"
+          rc=0
+          DSH_HOST_PROBE_OUT="$T/probe-flbash-off.json" timeout 150 dsh --profile web --port 0 --no-open < /dev/null > "$T/boot-flbash-off.log" 2>&1 || rc=$?
+          echo "config.enabled=false 宿主退出码 $rc"; grep -F '[fl-bash]' "$T/boot-flbash-off.log" || true
+          node tools/probe/host-boot-check.mjs "$T/probe-flbash-off.json" --fl-bash off
+          printf -- "[]\n" > "$DSH_HOME/profiles/web/cordis.patch.yml"
+          rc=0
+          DSH_FL_BASH=0 DSH_HOST_PROBE_OUT="$T/probe-flbash-envoff.json" timeout 150 dsh --profile web --port 0 --no-open < /dev/null > "$T/boot-flbash-envoff.log" 2>&1 || rc=$?
+          echo "DSH_FL_BASH=0 宿主退出码 $rc"; grep -F '[fl-bash]' "$T/boot-flbash-envoff.log" || true
+          node -e '
+            const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+            if (r.flBashRegistered !== false) { console.error("DSH_FL_BASH=0 下仍注册了 fl_bash"); process.exit(1); }
+            console.log("  ✓ DSH_FL_BASH=0 压过默认开启：fl_bash 未注册");
+          ' "$T/probe-flbash-envoff.json"
+
+      # 第六轮审计 P1-C1：在真实 DSH 宿主依赖（cordis + dsh-tools）下跑 fl-bash/test/host.mjs（Windows）
+      - name: fl-bash 宿主管线集成测试（test/host.mjs，Windows）
+        if: runner.os == 'Windows'
+        timeout-minutes: 3
+        run: |
+          FLASH_SH_TEST_BIN="plugins/flash-sh/vendor/win32-x64/flash-sh.exe" \
+          FLASH_SH_REQUIRE_BIN=1 \
+          DSH_HOST_NM="$DSH_NM" \
+          node plugins/flash-sh/test/host.mjs
+
       - name: 路径 B：脚本安装进 dsh 初始化的真实 profile
         timeout-minutes: 3
         run: |
@@ -685,10 +750,9 @@ jobs:
           node scripts/doctor.mjs --profile web --all
 
       # 宿主包（@deepseek-ai/dsh-llm 等）换成这一版 DSH 的。run.sh 发现 node_modules 已在就直接用、不删。
-      # Windows 上插件测试此前从没跑过（plugin-tests 只在 ubuntu），先观察、不阻断；转绿后去掉 continue-on-error。
+      # 第六轮审计 P1-C3：Windows 全部测试已转绿，去掉 continue-on-error 改为阻断检查。
       - name: plan-mode-ui 全量测试（宿主包 = 这一版 DSH）
         timeout-minutes: 4
-        continue-on-error: ${{ runner.os == 'Windows' }}
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
             pwsh -NoProfile -Command "New-Item -ItemType Junction -Path plugins/plan-mode-ui/node_modules -Target '$DSH_NM' | Out-Null"

@@ -10,4 +10,4 @@ vendor/win32-x64/flash-sh.exe 是 flash-sh（作者自研的 Rust 实现，MIT�
   - 全部 18 个 Rust crate 为 MIT、Apache-2.0、MIT/Apache-2.0 双许可或 Unlicense/MIT 宽松许可
     （正则引擎 regex / aho-corasick / memchr、哈希 md-5 / sha2 / rustc-hash、Windows API 绑定 windows-sys）。
 
-每个 crate 所选许可的全文（含各自的版权声明；Apache-2.0 全文）见 THIRD_PARTY_LICENSE_TEXTS.txt。
+每个 crate 所选许可的全文（含各自的版权声明；全部 18 个 crate 均选用 MIT 许可）见 THIRD_PARTY_LICENSE_TEXTS.txt。
