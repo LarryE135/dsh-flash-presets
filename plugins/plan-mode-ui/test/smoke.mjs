@@ -1,9 +1,10 @@
 
 // 移除人工审批后的冒烟：设置 API / 提示词 / 阶段 / 无审批钩子
-import { mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-const tmp = "/tmp/pmo-smoke";
-rmSync(tmp, { recursive: true, force: true });
+const tmp = mkdtempSync(join(tmpdir(), "pmo-smoke-"));
+process.on("exit", () => { try { rmSync(tmp, { recursive: true, force: true }); } catch {} });
 mkdirSync(join(tmp, "plan-mode-ui"), { recursive: true });
 // 故意留一条带 gate 的旧 state.json：升级后必须能正常读（忽略未知字段）
 writeFileSync(join(tmp, "plan-mode-ui", "state.json"), JSON.stringify({

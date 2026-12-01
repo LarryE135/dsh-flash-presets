@@ -38,7 +38,9 @@ export async function boot(tier, opts) {
       req.method = method;
       req.url = path + (sessionId ? "?session=" + encodeURIComponent(sessionId) : "");
       req.headers = { host: "127.0.0.1:3081" };
+      if (method === "POST" && o2.contentType !== false) req.headers["content-type"] = "application/json";
       if (o2.client !== false) req.headers["x-plan-mode-client"] = "1";
+      req.resume = () => {};
       let status = 200;
       const res = { writeHead(code) { status = code; }, end(text) { resolve({ status, body: JSON.parse(text) }); } };
       const handler = routes.get(path);

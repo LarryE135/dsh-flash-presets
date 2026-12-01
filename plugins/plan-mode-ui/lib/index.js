@@ -102,20 +102,22 @@ function headlessPromptOnly() {
 }
 
 const SETTINGS_MAX = 50;                  // 每会话覆盖条数上限
+const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const isSafeSessionId = (id) => typeof id === "string" && id.length > 0 && id.length <= 200 && !UNSAFE_KEYS.has(id);
 const pickTier = (v) => (TIERS.has(v) ? v : undefined);
 const pickScope = (v) => (SCOPES.has(v) ? v : undefined);
 // 设置分两层：default（全局默认）+ sessions（按会话覆盖）。
 // 旧格式 { tier, scope } 自动迁移成 default，会话覆盖为空。
 function load() {
-  const fallback = { default: { tier: "light", scope: "auto", max: false, autoApprove: false }, sessions: {}, updatedAt: null };
+  const fallback = { default: { tier: "light", scope: "auto", max: false, autoApprove: false }, sessions: Object.create(null), updatedAt: null };
   try {
     const raw = JSON.parse(readFileSync(storePath(), "utf8"));
     if (raw === null || typeof raw !== "object") return fallback;
     const dfltRaw = raw.default !== null && typeof raw.default === "object" ? raw.default : raw; // v1 兼容
-    const sessions = {};
+    const sessions = Object.create(null);
     if (raw.sessions !== null && typeof raw.sessions === "object") {
       for (const [id, v] of Object.entries(raw.sessions)) {
-        if (typeof id !== "string" || id.length === 0 || v === null || typeof v !== "object") continue;
+        if (!isSafeSessionId(id) || v === null || typeof v !== "object") continue;
         const tier = pickTier(v.tier), scope = pickScope(v.scope);
         const max = typeof v.max === "boolean" ? v.max : undefined;
         const autoApprove = typeof v.autoApprove === "boolean" ? v.autoApprove : undefined;
@@ -156,7 +158,8 @@ const sidOfKey = (key) => (typeof key === "string" && key.startsWith("id:") ? ke
 // 会话生效设置：会话覆盖优先，缺项落回全局默认
 function settingsFor(key) {
   const sid = sidOfKey(key);
-  const over = sid === null ? undefined : state.sessions[sid];
+  const over = sid !== null && isSafeSessionId(sid) && Object.prototype.hasOwnProperty.call(state.sessions, sid)
+    ? state.sessions[sid] : undefined;
   return {
     tier: over !== undefined && over.tier !== undefined ? over.tier : state.default.tier,
     scope: over !== undefined && over.scope !== undefined ? over.scope : state.default.scope,
@@ -210,26 +213,49 @@ function loadOwned() {
 }
 function markOwned(key) {
   if (key === undefined || key === null || bridgeOwned.has(key)) return;
-  bridgeOwned.set(key, Date.now());
+  const now = Date.now();
+  bridgeOwned.set(key, now);
   while (bridgeOwned.size > PLANNED_MAX) bridgeOwned.delete(bridgeOwned.keys().next().value);
-  savePlanned();
+  savePlanned({ ownedSet: [key, now] });
 }
 function unmarkOwned(key) {
   if (key === undefined || key === null) return;
-  if (bridgeOwned.delete(key)) savePlanned();
+  if (bridgeOwned.delete(key)) savePlanned({ ownedDel: key });
 }
 
-function savePlanned() {
+function mergeSessionMap(diskMap, memMap, setPair, delKey, now) {
+  const merged = new Map();
+  for (const [k, ts] of diskMap) {
+    if (typeof ts === "number" && now - ts < PLANNED_TTL_MS) merged.set(k, ts);
+  }
+  for (const [k, ts] of memMap) {
+    if (typeof ts === "number" && now - ts < PLANNED_TTL_MS) {
+      const prev = merged.get(k);
+      if (prev === undefined || ts > prev) merged.set(k, ts);
+    }
+  }
+  if (setPair !== undefined) merged.set(setPair[0], setPair[1]);
+  if (delKey !== undefined) merged.delete(delKey);
+  while (merged.size > PLANNED_MAX) merged.delete(merged.keys().next().value);
+  memMap.clear();
+  for (const [k, ts] of merged) memMap.set(k, ts);
+  const obj = {};
+  for (const [k, ts] of merged) obj[k] = ts;
+  return obj;
+}
+
+function savePlanned(mutation = {}) {
   try {
     mkdirSync(join(dshHome(), "plan-mode-ui"), { recursive: true });
-    // 同一 $DSH_HOME 可能同时跑多个实例（桌面端 + CLI）：和 state.json 一样加跨进程锁，
-    // 临时文件名带 pid，避免两个进程抢同一个 .tmp（第四轮审计 P2-5）。
+    // 同一 $DSH_HOME 可能同时跑多个实例（桌面端 + CLI）：加跨进程锁，锁内先从盘重读再合并写回，
+    // 避免两个进程互相覆写抹掉对方的 planned 与 #45 的 bridged 归属（第六轮审计 P0-11）。
     withLock(SESSIONS_PATH() + ".lock", () => {
+      const now = Date.now();
+      const diskPlanned = loadPlanned();
+      const diskOwned = loadOwned();
+      const planned = mergeSessionMap(diskPlanned, plannedSessions, mutation.plannedSet, mutation.plannedDel, now);
+      const bridged = mergeSessionMap(diskOwned, bridgeOwned, mutation.ownedSet, mutation.ownedDel, now);
       const tmp = SESSIONS_PATH() + "." + process.pid + ".tmp";
-      const planned = {};
-      for (const [key, ts] of plannedSessions) planned[key] = ts;
-      const bridged = {};
-      for (const [key, ts] of bridgeOwned) bridged[key] = ts;
       writeFileSync(tmp, JSON.stringify({ version: 1, planned, bridged }, null, 2));
       renameSync(tmp, SESSIONS_PATH());
     });
@@ -246,12 +272,12 @@ function rememberPlanned(key) {
     if (now - ts > PLANNED_TTL_MS) plannedSessions.delete(k);   // 过期清理
   }
   while (plannedSessions.size > PLANNED_MAX) plannedSessions.delete(plannedSessions.keys().next().value); // 有界
-  savePlanned();
+  savePlanned({ plannedSet: [key, now] });
 }
 
 function forgetPlanned(key) {
   if (key === undefined || key === null) return;
-  if (plannedSessions.delete(key)) savePlanned();
+  if (plannedSessions.delete(key)) savePlanned({ plannedDel: key });
 }
 let lastSession = null;                // UI 轮询看“最近活跃会话”的阶段
 const PLANNING_TTL_MS = 15 * 60 * 1000;
@@ -278,7 +304,7 @@ const pendingPtc = new Map();              // sessionKey → Set<subCallId>：PT
 const ACTIVE_TURN_MAX_MS = 6 * 60 * 60 * 1000; // 回合进行中的兜底时限（崩溃未发 turn/end 时自动失效）
 // 本插件自己投递的 steer 消息一律以这些前缀开头：它们不是"真实用户输入"，
 // 不给下一个回合发放规划许可（漏掉一个前缀 => 这条 steer 会被当成用户发话）。
-const STEER_PREFIX_RE = /^(PHASE 2|PHASE 1|PHASE APPROVAL|PLAN NOT FOUND|PLAN FIRST)/;
+const STEER_PREFIX_RE = /^(PHASE 2|PHASE 1|PHASE APPROVAL|PLAN NOT FOUND|PLAN FIRST|\[delivery-gate\])/;
 const sectionStats = { evals: 0, hits: 0 }; // 自检：提示词装配是否看到当前阶段
 // 装配探针：最近一次算出的段落（键 → {tier, phase, planning, head}）。
 // 有了它，"到底注入了哪一版文案"用一次 curl 就能查，不必解压会话日志猜。
@@ -376,13 +402,15 @@ function firstFrameText(file) {
     const n = readSync(fd, chunk, 0, HEAD_CHUNK, 0);
     if (n <= 0) return null;
     const buf = chunk.subarray(0, n);
-    const end = buf.indexOf(ZSTD_MAGIC, 4);          // 第二帧的起点
-    const candidates = [];
-    if (end > 4) candidates.push(buf.subarray(0, end)); // 首选：恰好第一帧
-    candidates.push(buf);                            // 次选：整段（单帧会话）
-    for (const slice of candidates) {
-      try { return zstdDecompressSync(slice).toString("utf8"); } catch (error) {}
+    // 压缩载荷内部偶发碰撞 ZSTD_MAGIC 4 字节序列：循环尝试后续边界，最后兜底整段（单帧）
+    let offset = 4;
+    while (offset < n) {
+      const end = buf.indexOf(ZSTD_MAGIC, offset);
+      if (end <= 4) break;
+      try { return zstdDecompressSync(buf.subarray(0, end)).toString("utf8"); } catch (error) {}
+      offset = end + 1;
     }
+    try { return zstdDecompressSync(buf).toString("utf8"); } catch (error) {}
     return null;
   } catch (error) {
     return null;
@@ -534,6 +562,7 @@ function builtinPlanActive(ctx, session) {
 const turnOpening = new Map();         // sessionKey → 本回合还没有助手输出/用户输入
 const decidedTurn = new Map();         // sessionKey → 已决策过的回合号（异步桥接期间的并发保护）
 function decidePlanning(ctx, session, key, evTurn, prompt) {
+  if (isSubagent(session)) { gateStats.subagent += 1; return; }
   // turn/start 与 user/message 两条路径可能在同一回合先后进来，而桥接是异步的：
   // 用同步写入的回合号做幂等，避免同一回合进两次计划模式。
   if (evTurn !== undefined && decidedTurn.get(key) === evTurn) { gateStats.seen += 1; return; }
@@ -621,19 +650,20 @@ const REVIEW_MIN_TIMEOUT_MS = 600000;
 // 不再尝试逐字面识别「调用形态」—— 那永远漏（Reflect.apply、先取值后调用、解构别名、
 // 模板串插值、正则字面量里的撇号），而误拦的代价只是模型多写一个 timeoutMs（第五轮审计 P3-1、
 // 第三轮全量审计 P2-1）。
-const REVIEW_WAIT_TOOLS = /(?<![\w$])(exit_plan_mode|ask_user_question)/;
+const REVIEW_WAIT_TOOLS = /(?<![\w$])(exit_plan_mode|ask_user_question)(?![\w$])/g;
 const reviewGuardStats = { blocked: 0, unavailable: false, disabled: false };
 // 扫描前把注释与「纯文本字符串」抹成空白（保留长度与换行），只保留方括号键里的字符串
 // 与模板串 ${…} 插值里的代码。否则「在字符串或注释里写了一句调用形态」会被当成真调用拦下
 // （写文档、写提示词、贴旧示例都会踩）；反过来，抹得太狠会把真调用一起吃掉：
 // ① 模板串插值里的调用（${await exit_plan_mode(…)}）以前整段被抹掉 → 漏拦；
-// ② 正则字面量里的撇号（const re = /'/; await exit_plan_mode(…)）以前被当成字符串开头，
-//    后面整行代码都被抹掉 → 漏拦。现在：插值内容按代码保留；引号只有在**同一行**能找到配对的
-//    收尾引号时才进入字符串模式，否则当成普通字符（宁误拦，不漏拦）。
+// ② 正则字面量里的撇号/反引号/斜杠星号（/`/ 或 /a*/）以前会被当成字符串/注释开头，
+//    后面整段代码都被抹掉 → 漏拦。现在：先识别正则字面量并原样保留边界，再按行配对引号与模板插值。
+const REGEX_PRECEDING_KW = new Set(["return", "case", "throw", "typeof", "void", "delete", "in", "of", "yield", "await", "new", "else", "do"]);
 function maskCodeForReview(code) {
   let out = "";
   let i = 0;
   let lastSignificant = "";
+  let lastWord = "";
   const closesOnThisLine = (from, quote) => {
     for (let k = from; k < code.length && code[k] !== "\n"; k++) {
       if (code[k] === "\\") { k++; continue; }
@@ -641,6 +671,11 @@ function maskCodeForReview(code) {
     }
     return false;
   };
+  const canStartRegex = () => (
+    lastSignificant === ""
+    || "([=,;:!?&|+*-~^%{}<>\n".includes(lastSignificant)
+    || REGEX_PRECEDING_KW.has(lastWord)
+  );
   while (i < code.length) {
     const c = code[i];
     const n = code[i + 1];
@@ -653,6 +688,28 @@ function maskCodeForReview(code) {
       while (i < code.length && !(code[i] === "*" && code[i + 1] === "/")) { out += code[i] === "\n" ? "\n" : " "; i++; }
       if (i < code.length) { out += "  "; i += 2; }
       continue;
+    }
+    // 正则字面量：防止 /`/ 或 /x\/y/ 误开模板串/注释吃掉后续真实调用
+    if (c === "/" && n !== undefined && n !== "\n" && canStartRegex()) {
+      let j = i + 1;
+      let inClass = false;
+      let closed = false;
+      while (j < code.length && code[j] !== "\n") {
+        const ch = code[j];
+        if (ch === "\\" && j + 1 < code.length) { j += 2; continue; }
+        if (ch === "[") inClass = true;
+        else if (ch === "]") inClass = false;
+        else if (ch === "/" && !inClass) { closed = true; j++; break; }
+        j++;
+      }
+      if (closed) {
+        while (j < code.length && /[a-z]/i.test(code[j])) j++;
+        out += " ".repeat(j - i);
+        i = j;
+        lastSignificant = "/";
+        lastWord = "";
+        continue;
+      }
     }
     if (c === "`") {
       const keep = lastSignificant === "[";
@@ -675,12 +732,14 @@ function maskCodeForReview(code) {
         i++;
       }
       if (i < code.length) { out += "`"; i++; }
+      lastSignificant = "`";
+      lastWord = "";
       continue;
     }
     if (c === '"' || c === "'") {
       const quote = c;
       const keep = lastSignificant === "[";
-      if (!closesOnThisLine(i + 1, quote)) { out += c; i++; lastSignificant = c; continue; }
+      if (!closesOnThisLine(i + 1, quote)) { out += c; i++; lastSignificant = c; lastWord = ""; continue; }
       out += c; i++;
       while (i < code.length && code[i] !== quote) {
         if (code[i] === "\\" && i + 1 < code.length) { out += keep ? code[i] + code[i + 1] : "  "; i += 2; continue; }
@@ -688,9 +747,22 @@ function maskCodeForReview(code) {
         i++;
       }
       if (i < code.length) { out += quote; i++; }
+      lastSignificant = quote;
+      lastWord = "";
       continue;
     }
-    if (!/\s/.test(c)) lastSignificant = c;
+    if (/[A-Za-z_$]/.test(c)) {
+      let j = i;
+      while (j < code.length && /[\w$]/.test(code[j])) j++;
+      const word = code.slice(i, j);
+      out += word;
+      lastWord = word;
+      lastSignificant = word[word.length - 1];
+      i = j;
+      continue;
+    }
+    if (!/\s/.test(c)) { lastSignificant = c; lastWord = ""; }
+    else if (c === "\n") { lastSignificant = "\n"; lastWord = ""; }
     out += c; i++;
   }
   return out;
@@ -701,15 +773,19 @@ function reviewTimeoutReason(exec, skip) {
   const args = exec.arguments;
   if (args === null || typeof args !== "object") return undefined;
   const code = typeof args.code === "string" ? args.code : "";
-  // 只要「代码里」（注释/纯文本字符串已被抹掉，方括号键里的字符串保留）出现工具名，就要求
-  // timeoutMs —— 逐字面识别调用形态永远漏（Reflect.apply、先取值后调用、解构别名、模板串内嵌），
-  // 而误报代价只是模型多写一个 timeoutMs（第五轮审计 P3-1）。
-  const m = REVIEW_WAIT_TOOLS.exec(maskCodeForReview(code));
-  if (m === null) return undefined;
-  const tool = m[1] !== undefined ? m[1] : m[2];
+  // 遍历全部命中工具名：同段代码同时含 exit_plan_mode 与 ask_user_question 时，
+  // 即使自动批准放行前者，后者仍须受 timeoutMs 守卫（第六轮审计 P2）。
+  const masked = maskCodeForReview(code);
+  const found = [];
+  for (const m of masked.matchAll(REVIEW_WAIT_TOOLS)) {
+    const tName = m[1];
+    if (tName && !found.includes(tName)) found.push(tName);
+  }
+  if (found.length === 0) return undefined;
   const t = args.timeoutMs;
   if (typeof t === "number" && Number.isFinite(t) && t >= REVIEW_MIN_TIMEOUT_MS) return undefined;
-  if (typeof skip === "function" && skip(exec.agent, tool) === true) return undefined;
+  const tool = found.find((name) => !(typeof skip === "function" && skip(exec.agent, name) === true));
+  if (tool === undefined) return undefined;
   return "run_code was not started: this program calls " + tool + ", which waits for the user, but run_code's default "
     + "deadline is 120000 ms and includes that wait, so the review would be aborted (ASK_ABORTED) while the user is still reading. "
     + "Re-send the same program unchanged with timeoutMs: " + REVIEW_MIN_TIMEOUT_MS + ". "
@@ -819,10 +895,21 @@ function probePlanSeen(live, session) {
   return false;
 }
 
+function rollbackPlanOnlyPtc(live) {
+  const snap = live === undefined ? undefined : live.ptcOuterSnap;
+  if (snap === undefined) return;
+  if (snap.hadPlanWrite === true && snap.hadOtherCall === false) {
+    live.lastToolStartAt = snap.lastToolStartAt;
+    live.callsAfterPlan = snap.callsAfterPlan;
+  }
+  live.ptcOuterSnap = undefined;
+}
+
 // 「计划落地之后还动过手」：计数与时间戳两条证据任一成立即可。只看计数会被 1 秒节流吃掉
 // （连发的调用全落在窗口里），所以补一条「最后一次工具开始晚于我们发现计划文件的时刻」。
 function runningAfterPlan(live) {
   if (live === undefined || live.planSeen !== true) return false;
+  rollbackPlanOnlyPtc(live);
   if ((live.callsAfterPlan ?? 0) >= ALREADY_EXECUTING_CALLS) return true;
   return live.lastToolStartAt !== undefined && live.planSeenAt !== undefined && live.lastToolStartAt > live.planSeenAt;
 }
@@ -994,19 +1081,36 @@ function isPlanArtifactWrite(name, args, session) {
 // countFlight=false：PTC 子调用的飞行状态只记在 pendingPtc（按 subCallId 配对），不进 pendingTools ——
 // 它的结束事件 tool/ptc-dispatch 只走 notePtcEnd，若开始时也 +1，计数就只加不减（0.3.4 审计 P1）。
 function onToolStart(live, session, key, turn, name, countFlight = true, args = undefined) {
-  if (live === undefined) return;
+  if (live === undefined || isSubagent(session)) return;
   live.sawToolCall = true;
   if (countFlight) noteToolFlight(key, 1, turn);
   if (live.phase !== "planning") {
     live.lastToolStartAt = Date.now();
     return;
   }
-  if (isPlanArtifactWrite(name, args, session)) return;
+  const toolName = String(name !== undefined && name !== null ? name : "");
+  // #56 / P1-R2：PTC 外层 run_code 开始前记录快照；若其内部子调用全部都是计划产物写入，
+  // 结束（或 turn-stopping）时回滚外层 run_code 对 lastToolStartAt / callsAfterPlan 的推进，
+  // 避免连续两次 run_code 写多份计划产物被误判为「已在执行」而吞掉 PHASE 2。
+  if (countFlight && /^run_code$/i.test(toolName)) {
+    rollbackPlanOnlyPtc(live);
+    live.ptcOuterSnap = {
+      lastToolStartAt: live.lastToolStartAt,
+      callsAfterPlan: live.callsAfterPlan ?? 0,
+      hadPlanWrite: false,
+      hadOtherCall: false,
+    };
+  }
+  if (isPlanArtifactWrite(name, args, session)) {
+    if (!countFlight && live.ptcOuterSnap !== undefined) live.ptcOuterSnap.hadPlanWrite = true;
+    return;
+  }
+  if (!countFlight && live.ptcOuterSnap !== undefined) live.ptcOuterSnap.hadOtherCall = true;
   live.lastToolStartAt = Date.now();
   const seen = probePlanSeen(live, session);
   // 计划交付后它没有停步、继续调工具 → 已经在执行，收尾时不该再催一次
   if (seen === true) live.callsAfterPlan = (live.callsAfterPlan ?? 0) + 1;
-  if (!WRITE_TOOL_RE.test(String(name !== undefined && name !== null ? name : ""))) return;
+  if (!WRITE_TOOL_RE.test(toolName)) return;
   live.wroteDuringPlan = true;
   if (key !== undefined && bridgeTier.has(key)) return;   // 桥接中：原生政策负责"先计划后动手"
   if (live.nudged === true) return;
@@ -1121,6 +1225,7 @@ function runPlanCommand(ctx, agent, line) {
 function nativeEnter(ctx, agent, key, tier) {
   if (headlessForced() || headlessPromptOnly()) return false;   // 无头没有审批通道：进去就出不来
   if (agent === undefined || key === undefined) return false;
+  cancelIntent.delete(key);   // 重新进入计划模式：清掉此前遗留的取消意图，避免吞掉下次批准（第六轮审计 P1-R3）
   const svc = planModeHandle(ctx);
   if (svc !== null) {
     try {
@@ -1214,7 +1319,8 @@ function resolveCwd(session) {
   if (cwdCache.has(ck)) return cwdCache.get(ck);
   const head = sessionHeader(session);
   const cwd = head === null ? null : head.cwd;
-  capSet(cwdCache, ck, cwd);
+  // 只缓存解析成功的 cwd：首轮会话头可能尚未落盘，不能把 null 永久焊死在缓存里（第六轮审计 P1-R7）
+  if (cwd !== null) capSet(cwdCache, ck, cwd);
   return cwd;
 }
 
@@ -1315,7 +1421,8 @@ function sleepSync(ms) {
 }
 
 // 跨进程写锁：同一 $DSH_HOME 上可能同时跑多个实例（桌面端 + CLI），
-// 单纯 rename 覆盖会让最后写入者把别人的改动抹掉。加锁 + 写前以磁盘为准重载。
+// 单纯 rename 覆盖会让最后写入者把别人的改动抹掉。加锁 + 写前以磁盘为准重载；
+// 等锁超时绝不无锁硬写，陈旧锁先原子 rename 再 unlink（避免 TOCTOU 删掉别人刚拿到的新锁）。
 function withLock(lock, fn) {
   const dir = join(dshHome(), "plan-mode-ui");
   let fd = null;
@@ -1325,18 +1432,24 @@ function withLock(lock, fn) {
       fd = openSync(lock, "wx");
     } catch (error) {
       try {
-        if (Date.now() - statSync(lock).mtimeMs > 3000) { unlinkSync(lock); continue; } // 陈旧锁
+        if (Date.now() - statSync(lock).mtimeMs > 3000) {
+          const stale = lock + ".stale." + process.pid + "." + Date.now();
+          renameSync(lock, stale);
+          try { unlinkSync(stale); } catch (error3) {}
+          continue;
+        }
       } catch (error2) {}
       sleepSync(10);
     }
   }
+  if (fd === null) {
+    throw new Error("[plan-mode-ui] lock acquisition timed out: " + lock);
+  }
   try {
     return fn();
   } finally {
-    if (fd !== null) {
-      try { closeSync(fd); } catch (error) {}
-      try { unlinkSync(lock); } catch (error) {}
-    }
+    try { closeSync(fd); } catch (error) {}
+    try { unlinkSync(lock); } catch (error) {}
   }
 }
 
@@ -1377,6 +1490,12 @@ function readBody(req) {
 // 回环绑定时浏览器发来的 Host 只会是这些；别的 Host 一律视为 DNS rebinding。
 // 确实要绑局域网并跨机访问时，显式设 DSH_FLASH_PRESETS_TRUST_HOST=1 关掉这层。
 const LOOPBACK_HOST = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i;
+function normalizeHost(rawHost, protocol) {
+  const lower = String(rawHost ?? "").trim().toLowerCase();
+  if (protocol === "http:" && lower.endsWith(":80")) return lower.slice(0, -3);
+  if (protocol === "https:" && lower.endsWith(":443")) return lower.slice(0, -4);
+  return lower;
+}
 function sameOrigin(req, method) {
   if (process.env.DSH_FLASH_PRESETS_TRUST_HOST !== "1") {
     const h = req.headers.host;
@@ -1388,7 +1507,9 @@ function sameOrigin(req, method) {
   if (origin !== undefined) {
     try {
       const host = req.headers.host;
-      if (host === undefined || new URL(origin).host !== host) return false;
+      if (host === undefined) return false;
+      const parsed = new URL(origin);
+      if (normalizeHost(parsed.host, parsed.protocol) !== normalizeHost(host, parsed.protocol)) return false;
     } catch (error) { return false; }
   }
   // 写操作强制自定义头（调用方 = 本插件的面板）。跨站页面发不出来：那会先触发预检，
@@ -1410,10 +1531,11 @@ async function handleState(req, res, ctx) {
     try {
       const url = new URL(String(req.url ?? "/"), "http://localhost");
       const q = url.searchParams.get("session");
-      if (typeof q === "string" && q.length > 200) {
-        return sendJson(res, 400, { ok: false, message: "session id too long (max 200)" });
+      if (typeof q === "string" && q.length > 0) {
+        if (q.length > 200) return sendJson(res, 400, { ok: false, message: "session id too long (max 200)" });
+        if (UNSAFE_KEYS.has(q)) return sendJson(res, 400, { ok: false, message: "invalid session id" });
+        requested = q;
       }
-      if (typeof q === "string" && q.length > 0) requested = q;
     } catch (error) { requested = null; }
     if (req.method === "POST") {
       const ctype = String(req.headers["content-type"] ?? "");
@@ -1465,8 +1587,8 @@ async function handleState(req, res, ctx) {
           state = { ...state, default: dflt };
         } else if (patch.reset === true) {
           // 「恢复全局默认」：删掉本会话行，回到跟随全局（幂等）
-          if (state.sessions[requested] !== undefined) {
-            const next = { ...state.sessions };
+          if (Object.prototype.hasOwnProperty.call(state.sessions, requested)) {
+            const next = Object.assign(Object.create(null), state.sessions);
             delete next[requested];
             state = { ...state, sessions: next };
           }
@@ -1475,14 +1597,14 @@ async function handleState(req, res, ctx) {
           // 三项整份写入，避免没改到的字段继续跟着全局而被别的会话带跑。
           const eff = settingsFor("id:" + requested);
           // 只冻结 tier/scope/max；autoApprove 仅在本次显式设置时才写入行（见下方 keys 循环）
-          const prevRow = state.sessions[requested] ?? {};
+          const prevRow = Object.prototype.hasOwnProperty.call(state.sessions, requested) ? state.sessions[requested] : {};
           // autoApprove 是本对话的独立开关：改档位/范围/Max 时必须原样带过来，
           // 否则用户只是拖了下档位，自动批准就静默回落成全局值（界面跟着变，但用户没关过）。
           const over = { tier: eff.tier, scope: eff.scope, max: eff.max };
           if (prevRow.autoApprove !== undefined) over.autoApprove = prevRow.autoApprove;
           for (const k of keys) over[k] = patch[k];
           // LRU：先删再插，让这条成为对象里最新的一条（save() 按此淘汰）
-          const next = { ...state.sessions };
+          const next = Object.assign(Object.create(null), state.sessions);
           delete next[requested];
           next[requested] = over;
           state = { ...state, sessions: next };
@@ -1494,15 +1616,18 @@ async function handleState(req, res, ctx) {
         // 判据与 decidePlanning 的 off 分支保持同一份：只关"插件自己开的"。
         // 用户手动 /plan 开的原生计划不归这个开关管（那是他自己的选择，退出走 action=plan-off）。
         // nativeOpen 不在这里清：以 plan/mode 事件为准，别让簿记比真实状态更干净。
-        // 与"关闭即退出"对称：切到轻量/全量时立刻进入原生计划模式。
-        // 否则用户切完设置要等到下一句话才生效，界面上毫无反应 —— 看起来像没生效。
-        if (requested !== null) {
-          const onTier = settingsFor("id:" + requested).tier;
-          if ((onTier === "light" || onTier === "full") && !headlessForced()) {
-            const onKey = "id:" + requested;
+        // 与"关闭即退出"对称：仅在显式改档位（patch.tier 或 reset）切到轻量/全量时立刻进入原生计划模式；
+        // 只改 max/autoApprove/scope 不强开原生计划模式，light↔full 切换同步更新 bridgeTier（第六轮审计 P1-R4）。
+        if (requested !== null && (patch.tier !== undefined || patch.reset === true)) {
+          const onKey = "id:" + requested;
+          const effAfter = settingsFor(onKey);
+          const onTier = effAfter.tier;
+          if ((onTier === "light" || onTier === "full") && !headlessForced() && !headlessPromptOnly()) {
             const onAgent = agents.get(onKey);
-            if (onAgent !== undefined && !bridgeTier.has(onKey) && !nativeOpen.has(onKey)
-                && !isSubagent(onAgent.session)) {
+            if (bridgeTier.has(onKey)) {
+              bridgeTier.set(onKey, onTier);
+            } else if (onAgent !== undefined && !nativeOpen.has(onKey) && !isSubagent(onAgent.session)
+                && !(effAfter.scope === "first" && plannedSessions.has(onKey))) {
               defer(() => nativeEnter(ctx, onAgent, onKey, onTier));
             }
           }
@@ -1512,8 +1637,10 @@ async function handleState(req, res, ctx) {
           if (bridgeTier.has(offKey) || bridgeOwned.has(offKey)) {
             const offAgent = agents.get(offKey);
             bridgeTier.delete(offKey);              // 同步清簿记，避免下一回合重复发起
-            cancelIntent.add(offKey);               // 切到关闭同样是取消，不是批准
-            defer(() => nativeLeave(ctx, offAgent, offKey));
+            if (offAgent !== undefined) {
+              cancelIntent.add(offKey);             // 只有确实发起退出时才记取消，避免无 agent 时遗留脏意图（P1-R3）
+              defer(() => nativeLeave(ctx, offAgent, offKey));
+            }
           }
         }
         // #45：改全局默认（设置页，无 ?session=）切到关闭时，跟随全局的会话同样立刻退出本插件开的计划模式
@@ -1571,40 +1698,64 @@ async function handleState(req, res, ctx) {
 // ── 进度监测端点 ────────────────────────────────────────────────
 // GET  /api/plan-mode/progress?session=<id>  -> 健康度 + 计数（面板轮询）
 // POST /api/plan-mode/progress {session?, action:"nudge"|"reset"}
-function handleProgress(req, res, ctx) {
+async function handleProgress(req, res, ctx) {
   try {
     const url = new URL(String(req.url ?? "/"), "http://localhost");
     const method = String(req.method ?? "GET").toUpperCase();
+    if (method !== "GET" && method !== "POST") {
+      return sendJson(res, 405, { ok: false, message: "method not allowed" });
+    }
     // 跨站防护与 /state 一致（第二轮审计 P2-3）：/progress 能读 todo 文本、能写 nudge/dismiss，
     // 同样必须过 Host 白名单，否则 DNS rebinding 仍可越过 /state 上那道闸。
-    if (!sameOrigin(req, req.method)) { sendJson(res, 403, { ok: false, message: "cross-origin rejected" }); return; }
+    if (!sameOrigin(req, method)) { sendJson(res, 403, { ok: false, message: "cross-origin rejected" }); return; }
     const qs = url.searchParams.get("session");
+    if (typeof qs === "string" && qs.length > 0 && !isSafeSessionId(qs)) {
+      sendJson(res, 400, { ok: false, message: "invalid session id" });
+      return;
+    }
     const key = qs === null || qs === "" ? undefined : "id:" + qs;
 
     if (method === "POST") {
-      // 与 /state 同一考勤：不带客户端标记的跨站请求一律拒绝
+      // 与 /state 同一考勤：不带客户端标记的跨站请求一律拒绝；复用 readBody 与 415/413 守卫（第六轮审计 P0-12）
       if (req.headers["x-plan-mode-client"] !== "1") { sendJson(res, 403, { ok: false, message: "forbidden" }); return; }
-      let body = "";
-      req.on("data", (chunk) => { if (body.length < 65536) body += chunk; });
-      req.on("end", () => {
-        let payload = {};
-        try { payload = JSON.parse(body.length > 0 ? body : "{}"); } catch (error) { sendJson(res, 400, { ok: false, message: "invalid JSON" }); return; }
-        const target = payload?.session !== undefined && payload.session !== null ? "id:" + payload.session : key;
-        if (target === undefined) { sendJson(res, 400, { ok: false, message: "session required" }); return; }
-        if (payload?.action === "nudge") {
-          const pr = progressOf(ctx, target);
-          capSet(syncNudge, target, pr);   // 手动 nudge 同样在送达时才扣额度
-          sendJson(res, 200, { ok: true, action: "nudge", queued: true, progress: pr });
+      const ctype = String(req.headers["content-type"] ?? "");
+      if (ctype.indexOf("application/json") === -1) {
+        sendJson(res, 415, { ok: false, message: "content-type must be application/json" });
+        return;
+      }
+      const body = await readBody(req);
+      if (!body.ok) {
+        sendJson(res, 413, { ok: false, message: "body too large (max 8192 bytes)" });
+        try { req.resume(); } catch (error) {}
+        return;
+      }
+      let payload = {};
+      try { payload = JSON.parse(body.text.length > 0 ? body.text : "{}"); } catch (error) { sendJson(res, 400, { ok: false, message: "invalid JSON" }); return; }
+      if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
+        sendJson(res, 400, { ok: false, message: "invalid payload" });
+        return;
+      }
+      let target = key;
+      if (payload.session !== undefined && payload.session !== null) {
+        if (!isSafeSessionId(payload.session)) {
+          sendJson(res, 400, { ok: false, message: "invalid session id" });
           return;
         }
-        if (payload?.action === "reset") {
-          todoTrack.delete(target); turnTrack.delete(target); syncNudge.delete(target); nudgeCount.delete(target);
-          sendJson(res, 200, { ok: true, action: "reset" });
-          return;
-        }
-        sendJson(res, 400, { ok: false, message: "unknown action" });
-      });
-      req.on("error", () => sendJson(res, 400, { ok: false, message: "read error" }));
+        target = "id:" + payload.session;
+      }
+      if (target === undefined) { sendJson(res, 400, { ok: false, message: "session required" }); return; }
+      if (payload.action === "nudge") {
+        const pr = progressOf(ctx, target);
+        capSet(syncNudge, target, pr);   // 手动 nudge 同样在送达时才扣额度
+        sendJson(res, 200, { ok: true, action: "nudge", queued: true, progress: pr });
+        return;
+      }
+      if (payload.action === "reset") {
+        todoTrack.delete(target); turnTrack.delete(target); syncNudge.delete(target); nudgeCount.delete(target);
+        sendJson(res, 200, { ok: true, action: "reset" });
+        return;
+      }
+      sendJson(res, 400, { ok: false, message: "unknown action" });
       return;
     }
 
@@ -1728,10 +1879,10 @@ export default {
         } else if (type === "turn/start") {
           gateStats.turnStart += 1; gateStats.lastTurn = evTurn === undefined ? null : evTurn;
           if (key === undefined) { gateStats.noKey += 1; return; }          // 无会话的事件不建记录
+          if (isSubagent(session)) { gateStats.subagent += 1; return; }      // 子代理先挡住：不置 turnOpening，防止随后的 user/message 绕过（第六轮审计 P1-R5）
           activeTurns.set(key, Date.now());                                  // 先置位：本回合内的用户输入都算插话
           turnOpening.set(key, true);                                        // 本回合还没见到用户输入/助手输出
           plannedAt.delete(key);                                             // 新回合：上一轮的「已计划」不再代表当前状态（相位标记由批准重新建立）
-          if (isSubagent(session)) { gateStats.subagent += 1; return; }      // 子代理会话不做规划拦截
           // #45：关档时先收回本插件开过的原生计划模式 —— 必须在「内置 /plan 生效就让路」与来源过滤之前，
           // 否则目标模式的自动回合（非用户输入）永远走不到 decidePlanning 的关档分支。
           if (releaseIfOff(ctx, key)) return;
@@ -1747,9 +1898,13 @@ export default {
           decidePlanning(ctx, session, key, evTurn, prompt);
         } else if (type === "assistant/message") {
           if (key !== undefined) turnOpening.set(key, false);   // 本回合已有助手输出，不再是开口
-          // 3：规划阶段的助手输出 = 计划文本确实写出来了。用于判断 plan/mode 关闭到底是"批准"还是"空跑"。
-          if (key !== undefined && live !== undefined && live.phase === "planning") {
-            planningProduced.set(key, live.turn === undefined ? null : live.turn);
+          // 3 / P1-R1：规划阶段（或原生计划模式激活中，含面板提前切到 full 触发 nativeEnter 导致无 phaseRecords 的场景）
+          // 的助手输出 = 计划文本确实写出来了，用于判断 plan/mode 关闭到底是"批准"还是"空跑"。
+          if (key !== undefined && ((live !== undefined && live.phase === "planning") || nativeState(ctx, session, key).active)) {
+            const pt = live !== undefined && live.phase === "planning" && live.turn !== undefined
+              ? live.turn : (evTurn !== undefined ? evTurn : null);
+            planningProduced.set(key, pt);
+            if (live !== undefined) live.produced = true;
           }
           // 记住最后一段助手文本：模型在提问时不该被硬续到执行
           if (live !== undefined) {
@@ -1765,7 +1920,8 @@ export default {
             : pd?.args !== undefined ? pd.args : event?.args;
           onToolStart(live, session, key, evTurn, pd?.name !== undefined ? pd.name : event?.name, true, toolArgs);
         } else if (type === "tool/ptc-dispatch-start") {
-          notePtcStart(key, pd?.subCallId);
+          const subId = pd?.subCallId !== undefined ? pd.subCallId : event?.subCallId;
+          notePtcStart(key, subId);
           // 本包默认预设是 ptc 模式：run_code 内部调起的工具在宿主里**不发 tool/call**
           // （dsh-tools 的 pipeline.start() 在 input.log 缺失时直接返回），唯一信号是
           // dsh-tool-executor-ptc 的 tool/ptc-dispatch-start（开始）与 tool/ptc-dispatch（结束）。
@@ -1775,20 +1931,33 @@ export default {
             : pd?.args !== undefined ? pd.args : event?.args;
           onToolStart(live, session, key, evTurn, pd?.name !== undefined ? pd.name : event?.name, false, ptcArgs);
         } else if (type === "tool/ptc-dispatch") {
-          notePtcEnd(key, pd?.subCallId);
+          const subId = pd?.subCallId !== undefined ? pd.subCallId : event?.subCallId;
+          notePtcEnd(key, subId);
         } else if (type === "tool/result") {
           // 飞行中的工具调用计数：用来区分“回合在跑”与“回合已经死了”。
           // 只认同一回合（见 noteToolFlight）：上个回合迟到的结果不许清掉新回合的计数。
           noteToolFlight(key, -1, evTurn);
+          rollbackPlanOnlyPtc(live);
         } else if (type === "plan/mode") {
           // 原生计划模式的开关（含 exit_plan_mode 批准后自动关）：full 档批准即转入执行阶段
           const active = (event?.data?.active !== undefined ? event.data.active : event?.active) === true;
           // 先记住"这次退出前是谁桥接的"，下面 full 分支还要用它判断要不要转执行阶段
           const bridgedTier = key === undefined ? undefined : bridgeTier.get(key);
-          if (key !== undefined) { if (active) nativeOpen.add(key); else nativeOpen.delete(key); }
+          if (key !== undefined) {
+            if (active) {
+              nativeOpen.add(key);
+              cancelIntent.delete(key);
+              if (live !== undefined && live.phase === "executing" && evTurn !== undefined && live.turn !== undefined && evTurn !== live.turn) {
+                phaseRecords.delete(key);
+              }
+            } else {
+              nativeOpen.delete(key);
+            }
+          }
           if (!active && key !== undefined) { bridgeTier.delete(key); unmarkOwned(key); }   // 原生已退出：不再算"桥接中"（#45：也不再归本插件管）
           // 主动退出 ≠ 批准：真正的批准只来自 exit_plan_mode。
           if (!active && key !== undefined && cancelIntent.delete(key)) {
+            planningProduced.delete(key);
             plannedAt.delete(key);
             phaseRecords.delete(key);     // 当作取消：不留执行阶段记录，也不投递 PHASE 2
             forgetPlanned(key);
@@ -1800,7 +1969,7 @@ export default {
           })()) {
             const rec = phaseRecords.get(key);
             const agent = agents.get(key);
-            const turn = rec !== undefined && rec.turn !== undefined ? rec.turn : evTurn;
+            const turn = evTurn !== undefined ? evTurn : (rec !== undefined ? rec.turn : undefined);
             plannedAt.set(key, Date.now());   // 计划落地：图标此后显示「已计划」（执行中则显示执行动画）
             if (rec !== undefined) {
               rec.phase = "executing";
@@ -1822,14 +1991,13 @@ export default {
             // 却突然收到一段执行指令"。没产出 → 当作取消：清掉执行阶段记录，下个回合照常判断。
             // 「已产出」的判据：本回合的 planningProduced 命中，或存的是 null（规划阶段确有助手输出、
             // 只是回合号未知），或记录里已标 produced。
-            // 已知取舍：turn 未知时 planningProduced 可能是 undefined，而 undefined === undefined 会命中，
-            // 于是「只在 idle 关一次开关」也会被当成批准（第五轮审计 P2-3）。保留这一行为是为了不丢
-            // 「记录被 turn/end 清掉之后才批准仍要投递 PHASE 2」的能力（test/bridge-fixes.mjs 的 F2），
-            // 代价与结论记在 docs/下一版发版清单.md 第 5 节。
-            const produced = planningProduced.get(key) === turn || planningProduced.get(key) === null
+            const producedVal = planningProduced.get(key);
+            const produced = producedVal === turn || producedVal === null
               || (rec !== undefined && rec.produced === true);
             if (governingTier === "full" && !produced) {
               gateStats.phase2Skipped = (gateStats.phase2Skipped || 0) + 1;
+              planningProduced.delete(key);
+              plannedAt.delete(key);
               phaseRecords.delete(key);
               forgetPlanned(key);
               return;
@@ -1837,7 +2005,8 @@ export default {
             if (governingTier === "full" && !sendPhase2(agent, key, turn) && agent === undefined) pendingPhase2.set(key, turn);
           }
         } else if (type === "turn/end") {
-          if (key !== undefined) planningProduced.delete(key);
+          // 原生计划模式仍开启时保留 planningProduced，避免规划回合 turn/end 后用户再点击批准时误判未产出（第六轮审计 P1-R1）
+          if (key !== undefined && !nativeState(ctx, session, key).active) planningProduced.delete(key);
           const rec = live;
           // 规划没跑完就结束（取消/异常）：不记入 plannedSessions，下次仍可规划
           if (rec !== undefined && rec.phase === "planning") {
@@ -1881,6 +2050,10 @@ export default {
           bridgeTier.delete(key);      // 0.5.0：桥接簿记随会话回收，避免长跑进程里无界增长
           nativeOpen.delete(key);
           plannedAt.delete(key);
+          planningProduced.delete(key);
+          phaseRecords.delete(key);
+          activeTurns.delete(key);
+          userPrompts.delete(key);
           pendingPhase2.delete(key);
           phase2Turn.delete(key);
           decidedTurn.delete(key);     // H1：同样按会话回收，长跑进程里不随会话数线性增长
@@ -1901,6 +2074,7 @@ export default {
         const key = sessionKey(agent === undefined ? undefined : agent.session);
         const rec = key === undefined ? undefined : phaseRecords.get(key);
         if (rec === undefined || rec.phase !== "planning" || agent === undefined) return;
+        if (isSubagent(agent.session)) return;                  // 子代理不纠偏不续跑
         if (payload?.signal?.aborted === true) return;          // 用户取消：不续跑
         if (builtinPlanActive(ctx, agent.session)) return;      // 内置 /plan 生效时交给它
         if (key !== undefined && bridgeTier.has(key)) return;   // 0.5.0 桥接中：计划与批准由原生负责
@@ -2041,6 +2215,8 @@ export default {
         ? ctx.systemPrompt.getSectionOrder("PLAN_POLICY") + 1
         : 501,
       text: (context) => {
+        // DSH_PLAN_MODE_UI_HEADLESS=off：与 off 档等价，不桥接也不注入任何段落（第六轮审计 P1-R6）
+        if (headlessForced()) return "";
         const st = settingsFor(sessionKey(context?.agent?.session));
         const body = COPY[st.tier];
         const maxLine = st.max === true ? MAX_LINE : "";

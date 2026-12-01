@@ -1,11 +1,12 @@
 
 // v0.4.0 特色测试：两阶段同回合推进 / 计划落地与纠偏 / 阶段化提示词 / scope 语义 / 无人工审批
-import { mkdirSync, writeFileSync, rmSync, utimesSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, utimesSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-const tmpHome = "/tmp/pmo-feat-home";
-const tmpCwd = "/tmp/pmo-feat-cwd";
-rmSync(tmpHome, { recursive: true, force: true });
-rmSync(tmpCwd, { recursive: true, force: true });
+const tmpRoot = mkdtempSync(join(tmpdir(), "pmo-feat-"));
+const tmpHome = join(tmpRoot, "home");
+const tmpCwd = join(tmpRoot, "cwd");
+process.on("exit", () => { try { rmSync(tmpRoot, { recursive: true, force: true }); } catch {} });
 mkdirSync(join(tmpHome, "plan-mode-ui"), { recursive: true });
 mkdirSync(tmpCwd, { recursive: true });
 writeFileSync(join(tmpHome, "plan-mode-ui", "state.json"), JSON.stringify({
