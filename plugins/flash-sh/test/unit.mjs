@@ -214,6 +214,12 @@ ok(mod.needsApproval("read-only", "read-only") === true && mod.needsApproval("re
   ok(c("mkdir -p out/dir && touch out/dir/a").cacheable === true, "工作区内写文件可记忆");
   ok(c("ls", { ...W, cwd: "/elsewhere" }).cacheable === false, "workdir 在工作区外 → 每次都问");
   ok(c("ls", { platform: "linux" }).cacheable === true && c("echo x > f", { platform: "linux" }).cacheable === false, "不知道工作区时：写文件一律当作外部");
+  // 审计 P2（既有）：. f 与 source 一样每次都问
+  for (const cmd of [". f", ". ./f", "\\. f", "'.' f", "\".\" f", "ls && . f", "if true; then . f; fi", ". f arg"]) {
+    const r = c(cmd);
+    ok(r.cacheable === false && r.readOnly === false && r.reasons.some((x) => /executes dynamic code/.test(x)), "点号执行每次都问：" + JSON.stringify(cmd), JSON.stringify(r));
+  }
+  ok(c("ls ./a .").cacheable === true && c("cat .").cacheable === true, "参数里的 . 不受影响");
   const WW = { cwd: "C:\\w\\proj", workspace: "C:\\w\\proj", platform: "win32", tmpdir: "C:\\Users\\u\\AppData\\Local\\Temp" };
   ok(mod.classifyCommand("echo x > /c/w/proj/out.txt", WW).cacheable === true && mod.classifyCommand("echo x > /c/Windows/x", WW).cacheable === false, "Windows：/c/… 形式按盘符换算后判断");
   ok(mod.classifyCommand("echo x > C:/W/PROJ/sub/o.txt", WW).cacheable === true, "Windows：路径比较不分大小写");

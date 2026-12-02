@@ -412,6 +412,11 @@ const borrow = [
   [["echo hi > notes.txt"], "echo x > /c/w/proj/.npmrc", "Windows msys 盘符写法", W],
   [["echo hi > notes.txt"], "echo x > 'C:\\w\\proj\\node_modules\\.bin\\tsc'", "Windows 绝对路径 node_modules\\.bin", W],
   [["echo hi > notes.txt"], "echo x > \".github\\WORKFLOWS\\a.yml\"", "Windows .github\\WORKFLOWS", W],
+  [[". f"], ". f", "点号执行脚本（批准过也每次问）"],
+  [["\\. f"], "\\. f", "反斜杠点号执行"],
+  [["'.' f"], "'.' f", "引号点号执行"],
+  [[], ". ./f", "点号执行（新会话）"],
+  [["source f"], "source f", "source（对照）"],
 ];
 let borrowBad = 0;
 for (const [pre, cmd, label, where = L] of borrow) {
@@ -435,7 +440,7 @@ for (const [pre, cmd, label, where = L] of borrow) {
   const r = mod.classifyCommand(cmd, where);
   console.log((pass ? "  ✓ " : "  ✖ ") + "跨命令借用/敏感写 " + label + "  " + JSON.stringify(cmd).slice(0, 60) + "  → " + (asked ? "弹审批" : "未弹审批！") + (r.cacheable ? "" : "（" + r.reasons[0] + "）"));
 }
-console.log("跨命令借用/敏感写用例 " + borrow.length + " 条：" + (borrow.length - borrowBad) + " 通过 / " + borrowBad + " 失败");
+console.log("跨命令借用/敏感写/点号执行用例 " + borrow.length + " 条：" + (borrow.length - borrowBad) + " 通过 / " + borrowBad + " 失败");
 fs.rmSync(root, { recursive: true, force: true });
 console.log("对抗用例 " + cases.length + " 条：" + (cases.length - bad) + " 通过 / " + bad + " 失败；良性 " + benign.length + " 条：" + (benign.length - fp) + " 通过 / " + fp + " 误伤" + (linkOk ? "" : "（本机建不了符号链接，跳过 1 条）"));
 process.exit(bad + fp + roBad + borrowBad ? 1 : 0);

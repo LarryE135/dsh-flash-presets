@@ -1048,6 +1048,8 @@ export function classifyCommand(command, ctx = {}) {
     if (is(SHELLS)) why("runs another shell (" + lc + ")");
     if (is(WRAPPERS)) why("wrapper command (" + lc + ") runs an arbitrary command");
     if (is(EVALS)) why(lc + " executes dynamic code or changes command lookup");
+    // [audit P2] 点号执行脚本 `. f`（含 \. '.' "."）与 source 相同：commandNames 会去掉结尾的点，名字变成空，上面那条匹配不到
+    else if (/^\.[.\s]*$/.test(head0)) why(". (source) executes dynamic code or changes command lookup");
     if (is(ALWAYS_DANGEROUS)) why(lc + " is always confirmed");
     // 按名字赋值的内建命令碰到危险变量
     if (is(ASSIGNING_BUILTINS)) {
