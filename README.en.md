@@ -214,7 +214,7 @@ Through the real DSH tool pipeline (`fl_bash` warm standby hits as low as **3 ms
 
 ### 2. `fl-bash`: Built-In Windows x64 Bash Tool (On by Default)
 
-- **Self-contained**: `lib/fl-bash.js` and `vendor/win32-x64/flash-sh.exe` (~1.7 MB, single-binary Rust shell with built-in coreutils / `grep` / `sed` / `awk` / `jq` / `diff` / `find` / `xargs`) ship inside this package and never shadow `bash`, `pwsh`, or `run_code`.
+- **Self-contained**: `lib/fl-bash.js` and `vendor/win32-x64/flash-sh.exe` (~1.7 MB, single-binary Rust shell with built-in coreutils / `grep` / `sed` / `awk` / `jq` / `diff` / `find` / `xargs`; open-source at [`LarryE135/fl-bash`](https://github.com/LarryE135/fl-bash)) ship inside this package and never shadow `bash`, `pwsh`, or `run_code`.
 - **Platform behavior**: Registers `fl_bash` on Windows x64 only; macOS, Linux, and Windows ARM64 log one info line and skip gracefully. If the standalone `fl-bash` package is also installed, a process coordinator registers `fl_bash` only once (this bundle takes precedence).
 - **Security boundary (important)**: `fl_bash` runs **outside DSH's file sandbox** with your user privileges:
   - Default `approval: "sandboxed"`: prompts for confirmation in every non-full-access session and fails closed if approval cannot be obtained;
