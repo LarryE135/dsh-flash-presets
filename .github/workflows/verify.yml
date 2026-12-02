@@ -2,7 +2,7 @@ name: verify
 
 on:
   push:
-    branches-ignore: [badges]   # 徽章分支只存 downloads.json，不值得跑一整轮 CI
+    branches: [main]   # 特性分支由 pull_request 跑一次即可，避免 push + PR 双重触发争抢 runner
   pull_request:
   workflow_dispatch:
   schedule:
@@ -27,7 +27,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-latest]
+        # PR 跑 Ubuntu + Windows；main 合并、定期巡检与手动触发再跑 macos-latest（避免托管 macOS arm64 队列拥堵拖红 PR）
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-24.04", "windows-latest"]') || fromJSON('["ubuntu-24.04", "windows-latest", "macos-latest"]') }}
     steps:
       # fetch-depth: 0 + fetch-tags: 兼容性闸门靠「历史上打过 tag 的 preset id」判定，
       # 浅克隆里没有 tag，脚本会 exit 2（无法判定）。第五轮审计 T2-6：以前 CI 根本不跑它。

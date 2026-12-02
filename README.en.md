@@ -342,7 +342,7 @@ Full changelog: [CHANGELOG](docs/CHANGELOG.md) (Chinese). Compatibility matrix: 
 - **Plugin page 6 → 4 consolidation**: merged `flash-presets-core`, `plan-mode-ui`, `flash-presets-alias`, and `delivery-gate` into one `flash-presets` row with automatic legacy-override translation.
 - **Bundled `fl-bash` (on by default on Windows x64)**: ships the 1.7 MB `flash-sh.exe` (0.1.9 with warm `--standby` pool) and fail-closed approval classifier inside the package.
 - **Stability & CI**: three-state plan detection, `subCallId`-paired PTC in-flight tracking, `#45` clean goal-mode exit after switching plan mode off, and a real DSH `0.2.2-rc.5` dual-OS host-probe matrix in CI.
-- **Round-six full-repo audit remediation on `main` (queued for the next release)**: fixed Issue `#56` multi-turn plan-review bypass, closed all 9 P0 `fl-bash` classifier bypasses + `StandbyPool`/spill hardening, fixed `delivery-gate` / `plan-mode-ui` locking, state machine, and native Windows test pass (34/34), and closed script/publish-guard/CI/docs gaps (see [CHANGELOG](docs/CHANGELOG.md)).
+- **Round-six full-repo audit remediation & `fl-bash` v1.0.0 alignment on `main` (queued for the next release)**: fixed Issue `#56` multi-turn plan-review bypass, closed all 9 P0 `fl-bash` classifier bypasses + `StandbyPool`/spill hardening, fixed `delivery-gate` / `plan-mode-ui` locking, state machine, and native Windows test pass (34/34), closed script/publish-guard/CI/docs gaps, and aligned the bundled `flash-sh.exe` with the open-sourced [`LarryE135/fl-bash`](https://github.com/LarryE135/fl-bash) `v1.0.0` release (see [CHANGELOG](docs/CHANGELOG.md)).
 
 ### v0.3.2 (2026-11-17, previous official release)
 
