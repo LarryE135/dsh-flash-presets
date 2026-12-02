@@ -17,7 +17,8 @@
 //   · 审批闸失败即关闭：拿不到会话权限模式也要审批；审批服务缺失 / 调用出错一律拒绝执行。
 //   · 只读免审批：命令里全是内置只读命令（ls cat grep sed(无 -i/w/e) awk(无 system/重定向/管道) find(无 -exec/-delete) …）、
 //     不写文件、不后台、参数不指向工作区外、分类器判为可记忆时，sandboxed / 只读会话里直接执行（approvalMemory=off 时仍每次问）。
-//   · 会话级记忆：按单个命令名 + 特征（| 管道，> 写文件，& 后台）分别记；一条命令的全部命令名与特征都批准过就不再问；
+//   · 会话级记忆：按单个命令名 + 特征（| 管道；> 写文件、& 后台绑定到命令头，如 >@echo）分别记；一条命令的全部命令名与特征都批准过就不再问；
+//     写到会被当代码执行的路径（.git/ package.json .npmrc .env* node_modules/ *.ps1/*.sh … 见 EXEC_*）不可记忆；
 //     危险命令（rm -r/-f、写到工作区外、shell 套 shell、内联代码、eval/source、git push/clean/reset --hard …）每次都问。
 //   · 子进程环境脱敏 childEnv()：名字含 KEY/PASSWORD/PASSWD/SECRET/TOKEN/CREDENTIAL 的变量与所有 DSH_* 不传给子进程。
 //   · 大输出内存有界：只留头尾（UTF-8 字符边界），超出部分流式写到 mkdtemp 目录下的 0600 文件（进程内总量 ≤ 64 MB），
@@ -617,6 +618,62 @@ function globTargetPrefix(word) {
   return word.text;
 }
 
+// [audit P2] 写到「会被别的工具当代码 / 配置执行」的路径：不可记忆，每次都问（批准过同一条也再问）。
+// 看路径的每一级（原样写法、相对工作区的解析结果、跟随符号链接后的真实路径），不分大小写；
+// Windows 上先去掉每级结尾的点和空格、:stream 数据流后缀，带 ~数字 的级（8.3 短名）一律算。通配目标：模式可能匹配到下面任何名字就算。
+const EXEC_DIRS = new Set([".git", ".husky", ".githooks", ".vscode", "node_modules"]);
+const EXEC_NAMES = /^(package\.json|\.npmrc|\.yarnrc.*|\.pnpmfile\.c?js|\.env.*|makefile|gnumakefile|\.gitattributes|\.gitmodules|\.gitconfig|\.bashrc|\.bash_profile|\.bash_login|\.profile|\.zshrc|\.zshenv|\.zprofile|\.inputrc)$/;
+const EXEC_EXTS = /\.(ps1|psm1|psd1|bat|cmd|sh|bash|zsh|exe|com|vbs|vbe|wsf|wsh|msi|scr|lnk)$/;
+const EXEC_SAMPLES = [...EXEC_DIRS, ".github", "package.json", ".npmrc", ".yarnrc", ".yarnrc.yml", ".pnpmfile.cjs", ".env", ".env.local", "makefile", ".gitattributes", ".gitmodules", ".gitconfig", ".bashrc", ".profile", ".zshrc", "x.ps1", "x.bat", "x.cmd", "x.sh", "x.exe", "x.com", "x.vbs"];
+function execPathHit(comps, win) {
+  const cs = comps.map((c) => {
+    let x = c.toLowerCase();
+    if (win) x = x.replace(/:.*$/s, "").replace(/[.\s]+$/, "");
+    return x;
+  }).filter((x) => x !== "" && x !== ".");
+  for (let k = 0; k < cs.length; k++) {
+    const c = cs[k];
+    if (win && /~\d/.test(c)) return "8.3 short name " + c;
+    if (EXEC_DIRS.has(c)) return c + "/";
+    if (c === ".github" && /^(workflows|actions)$/.test(cs[k + 1] ?? "")) return ".github/" + cs[k + 1] + "/";
+  }
+  const base = cs[cs.length - 1] ?? "";
+  if (EXEC_NAMES.test(base) || EXEC_EXTS.test(base)) return base;
+  return undefined;
+}
+function execWriteTarget(word, dirs, ctx, plat) {
+  const win = plat === "win32";
+  const P = win ? path.win32 : path.posix;
+  const raw = String(word.text ?? "");
+  const kinds = expansionOf(word);
+  if (kinds.includes("glob")) {
+    // 通配：每一级里带通配的部分按模式匹配样本名
+    for (const part of (word.bare ?? raw).split(/[\\/]/)) {
+      if (!/[*?[]|[@!+*?]\(/.test(part)) continue;
+      if (/[@!+*?]\(/.test(part)) return "glob pattern " + raw;
+      let re;
+      try { re = new RegExp("^" + part.replace(/[.+^${}()|\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".").replace(/\[!/g, "[^") + "$", "i"); } catch { return "glob pattern " + raw; }
+      if (EXEC_SAMPLES.some((n) => re.test(n))) return "glob pattern " + raw;
+    }
+  }
+  const hit = execPathHit(raw.split(/[\\/]/), win);
+  if (hit) return hit;
+  if (ctx.workspace === undefined) return undefined;
+  for (const d of dirs) {
+    if (d === undefined) continue;
+    let t = raw;
+    if (win && isMsysDrive(t)) t = t[1].toUpperCase() + ":" + (t.slice(2) || "\\");
+    const abs = P.resolve(d, t);
+    for (const cand of [abs, realpathLoose(abs, P)]) {
+      if (typeof cand !== "string") continue;
+      const rel = P.relative(ctx.workspace, cand);
+      const h = execPathHit(rel.split(/[\\/]/).filter((x) => x !== ".."), win);
+      if (h) return h;
+    }
+  }
+  return undefined;
+}
+
 // 解引号 / 去转义后以 - 开头（含 \-e、''-c、'-rf' 等：bash / flash-sh 都按选项传给命令）即算选项
 const isFlag = (w) => w.text.startsWith("-") && w.text !== "-";
 
@@ -787,6 +844,13 @@ export function classifyCommand(command, ctx = {}) {
   // 赋值类写法（${x:=}、printf -v）也不算只读。
   let readOnly = !/\$\{[#!]?[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?:?=/.test(String(command)) && !flags.substitution && !flags.heredoc && !flags.unbalanced && !flags.complexArith && !flags.background && !STORED_SUBST.test(String(command));
   if (flags.background) features.add("&");
+  // [audit P2] 写文件 > 绑定到具体命令头：哪一段（管道 / 列表里的一条简单命令）产生的写，记成 >@该命令头；
+  // 产生写的段没有命令头（done > f、} > f、( … ) > f 这类整块重定向）→ 绑定到这条命令里的全部命令头。
+  const writeHeads = new Set();
+  let segWrote = false;
+  let segHead;
+  const addWrite = () => { features.add(">"); segWrote = true; };
+  const flushWrite = () => { if (segWrote) writeHeads.add(segHead === undefined ? "*" : segHead); segWrote = false; segHead = undefined; };
   const plat = ctx.platform ?? process.platform;
   const PP = plat === "win32" ? path.win32 : path.posix;
   // 切段
@@ -842,6 +906,7 @@ export function classifyCommand(command, ctx = {}) {
   let funcDef = /(^|[\s;&|({])function\s+[A-Za-z_]/.test(command) || /(^|[\s;&|({])[^\s;&|(){}<>'"`$]+\s*\(\s*\)/.test(command);
   let sawArith = false;
   for (const seg of segments) {
+    flushWrite();
     // Windows 上任意位置的 UNC 路径（命令头、输入重定向 <、[[ ]]、for 列表、--opt=//... 等）都会触发 SMB 外连，整段统一拦
     if (plat === "win32" && seg.some((t) => t.type === "word" && hasUncRef(t.text))) {
       why("touches a network share or device path (UNC)");
@@ -868,13 +933,13 @@ export function classifyCommand(command, ctx = {}) {
         if (t.op === "<" && readsOutside(target)) readOnly = false;
         if (t.op === "<>") readOnly = false;
         if (t.op === ">&" || t.op === "<&") {
-          if (target && !/^\d+-?$|^-$/.test(target.text)) { if (t.op === ">&") features.add(">"); addTarget(target); }
+          if (target && !/^\d+-?$|^-$/.test(target.text)) { if (t.op === ">&") addWrite(); addTarget(target); }
           continue;
         }
         if (t.op.startsWith(">") || t.op === "<>") {
-          if (!target) { features.add(">"); why("redirection without a target"); }
+          if (!target) { addWrite(); why("redirection without a target"); }
           else {
-            if (!(target.text === "/dev/null" || /^nul$/i.test(target.text))) features.add(">");
+            if (!(target.text === "/dev/null" || /^nul$/i.test(target.text))) addWrite();
             addTarget(target);
           }
         }
@@ -928,6 +993,7 @@ export function classifyCommand(command, ctx = {}) {
     const is = (set) => names.some((n) => set.has(n));
     const lc = names[names.length - 1] ?? "";
     heads.add(head);
+    segHead = head;
     const argsW = words.slice(w + 1);
     const args = argsW.map((x) => x.text);
     // 只读免审批：命令头必须是名单里的裸名字（不含路径、不来自变量）；find / sed / awk 再查危险参数；其余参数不能指向工作区外
@@ -1279,17 +1345,17 @@ export function classifyCommand(command, ctx = {}) {
         const sa = subArgsW[m].text;
         if (!subArgsW[m].quoted && sa === "--") break;
         if (sa === "--output" || (sub === "archive" && sa === "-o") || (sub === "format-patch" && (sa === "-o" || sa === "--output-directory")) || (sub === "checkout-index" && sa === "--prefix")) {
-          if (subArgsW[m + 1]) { addTarget(subArgsW[m + 1]); features.add(">"); } else why("git " + sub + " output option without target");
+          if (subArgsW[m + 1]) { addTarget(subArgsW[m + 1]); addWrite(); } else why("git " + sub + " output option without target");
           m += 1;
-        } else if (sa.startsWith("--output=")) { addTargetText(sa.slice(9)); features.add(">"); }
-        else if ((sub === "archive" || sub === "format-patch") && /^-o(.+)$/.test(sa)) { addTargetText(sa.slice(2)); features.add(">"); }
-        else if (sub === "format-patch" && sa.startsWith("--output-directory=")) { addTargetText(sa.slice(19)); features.add(">"); }
-        else if (sub === "checkout-index" && sa.startsWith("--prefix=")) { addTargetText(sa.slice(9)); features.add(">"); }
+        } else if (sa.startsWith("--output=")) { addTargetText(sa.slice(9)); addWrite(); }
+        else if ((sub === "archive" || sub === "format-patch") && /^-o(.+)$/.test(sa)) { addTargetText(sa.slice(2)); addWrite(); }
+        else if (sub === "format-patch" && sa.startsWith("--output-directory=")) { addTargetText(sa.slice(19)); addWrite(); }
+        else if (sub === "checkout-index" && sa.startsWith("--prefix=")) { addTargetText(sa.slice(9)); addWrite(); }
       }
-      if (sub === "format-patch" && !has(/^--stdout$/)) { features.add(">"); addTargetText("."); }
+      if (sub === "format-patch" && !has(/^--stdout$/)) { addWrite(); addTargetText("."); }
       if (sub === "bundle" && rest[0] === "create") {
         const bTarget = subArgsW.slice(1).find((sa) => !isFlag(sa));
-        features.add(">");
+        addWrite();
         if (bTarget) addTarget(bTarget); else why("git bundle create without target");
       }
       if (sub === "clone" || sub === "init") {
@@ -1301,13 +1367,13 @@ export function classifyCommand(command, ctx = {}) {
           if (!dd && !sa.quoted && sa.text === "--") { dd = true; continue; }
           if (!dd && isFlag(sa)) {
             if (sa.text === "--separate-git-dir") {
-              features.add(">");
+              addWrite();
               if (subArgsW[m + 1]) addTarget(subArgsW[m + 1]); else why("git --separate-git-dir without target");
               m += 1;
               continue;
             }
             if (sa.text.startsWith("--separate-git-dir=")) {
-              features.add(">");
+              addWrite();
               addTargetText(sa.text.slice(19));
               continue;
             }
@@ -1317,8 +1383,8 @@ export function classifyCommand(command, ctx = {}) {
           pos.push(sa);
         }
         const target = sub === "clone" ? (pos.length >= 2 ? pos[pos.length - 1] : undefined) : pos[0];
-        if (target) { features.add(">"); addTarget(target); }
-        else if (sub === "clone") { features.add(">"); addTargetText("."); why("git clone fetches from a remote and writes into the workspace"); }
+        if (target) { addWrite(); addTarget(target); }
+        else if (sub === "clone") { addWrite(); addTargetText("."); why("git clone fetches from a remote and writes into the workspace"); }
       }
     }
     // make / npm / pnpm / yarn / cargo / cmake / go 换目录或换入口文件
@@ -1353,16 +1419,16 @@ export function classifyCommand(command, ctx = {}) {
         if (/^(run|generate|install|tool)$/.test(p0)) why("go " + p0 + " executes code or installs binaries");
         for (let k = 0; k < argsW.length; k++) {
           if (!argsW[k].quoted && args[k] === "--") break;
-          if (args[k] === "-o") { if (argsW[k + 1]) addTarget(argsW[k + 1]); else why("go -o without target"); features.add(">"); k += 1; }
-          else if (/^-o=(.+)$/.test(args[k])) { addTargetText(args[k].slice(3)); features.add(">"); }
-          else if (/^-o(.+)$/.test(args[k])) { addTargetText(args[k].slice(2)); features.add(">"); }
+          if (args[k] === "-o") { if (argsW[k + 1]) addTarget(argsW[k + 1]); else why("go -o without target"); addWrite(); k += 1; }
+          else if (/^-o=(.+)$/.test(args[k])) { addTargetText(args[k].slice(3)); addWrite(); }
+          else if (/^-o(.+)$/.test(args[k])) { addTargetText(args[k].slice(2)); addWrite(); }
         }
       }
       if (family === "npm" && (args.some((a) => a === "-g" || a === "--global" || /^--location=global$/i.test(a)) || (lc === "yarn" && p0 === "global"))) why(lc + " global install modifies outside the workspace");
       if ((lc === "npm" && /^(exec|x)$/.test(p0)) || ((lc === "pnpm" || lc === "yarn") && p0 === "dlx") || (lc === "bun" && p0 === "x")) why(lc + " " + p0 + " downloads and runs a package");
     }
     // 写文件参数
-    const pushPositional = (list) => { for (const a of list) addTarget(a); if (list.length > 0) features.add(">"); };
+    const pushPositional = (list) => { for (const a of list) addTarget(a); if (list.length > 0) addWrite(); };
     const collectPosSkipping = (valFlagRe) => {
       const out = [];
       let dd = false;
@@ -1394,7 +1460,7 @@ export function classifyCommand(command, ctx = {}) {
         else if (/^-[a-zA-Z]*t$/.test(a)) { sawTargetDir = true; if (argsW[k + 1]) { addTarget(argsW[k + 1]); k += 1; } else why(lc + " -t without a directory"); }
       }
       if (sawTargetDir) {
-        features.add(">");
+        addWrite();
       } else if (installDirMode) {
         const instPos = collectPosSkipping(/^(-[gomtSZ]|--(group|owner|mode|suffix|backup))$/);
         pushPositional(instPos);
@@ -1406,22 +1472,22 @@ export function classifyCommand(command, ctx = {}) {
     } else if (lc === "sed" && args.some((a) => /^-[a-zA-Z]*i/.test(a) || a.startsWith("--in-place"))) {
       const hasScriptFlag = args.some((a) => /^-[a-hj-zA-Z]*[ef]/.test(a) || a.startsWith("--expression") || a.startsWith("--file"));
       pushPositional(hasScriptFlag ? positional : positional.slice(1));
-      features.add(">");
+      addWrite();
     } else if (lc === "sort" || lc === "shuf") {
       if (argsW.some(hasArgExpansion)) why(lc + " arguments use shell expansion");
       for (let k = 0; k < argsW.length; k++) {
         const a = args[k];
         if (!argsW[k].quoted && a === "--") break;
         if (lc === "sort" && (a === "--compress-program" || a.startsWith("--compress-program="))) why("sort --compress-program runs an arbitrary command");
-        if (a === "--output") { if (argsW[k + 1]) { addTarget(argsW[k + 1]); k += 1; } else why(lc + " --output without a target"); features.add(">"); }
-        else if (a.startsWith("--output=")) { addTargetText(a.slice(9)); features.add(">"); }
+        if (a === "--output") { if (argsW[k + 1]) { addTarget(argsW[k + 1]); k += 1; } else why(lc + " --output without a target"); addWrite(); }
+        else if (a.startsWith("--output=")) { addTargetText(a.slice(9)); addWrite(); }
         else if (!a.startsWith("--")) {
           const om = /^-[a-zA-Z]*o(.*)$/.exec(a);
           if (om) {
             if (om[1]) addTargetText(om[1]);
             else if (argsW[k + 1]) { addTarget(argsW[k + 1]); k += 1; }
             else why(lc + " -o without a target");
-            features.add(">");
+            addWrite();
           }
         }
       }
@@ -1434,7 +1500,7 @@ export function classifyCommand(command, ctx = {}) {
       if (args.some((a) => a === "--filter" || a.startsWith("--filter="))) why("split --filter runs a shell command");
       const sPos = collectPosSkipping(/^(-[abClnt]|--(suffix-length|bytes|line-bytes|lines|number|separator|additional-suffix|filter))$/);
       if (sPos.length >= 2) pushPositional(sPos.slice(1));
-      else { addTargetText("."); features.add(">"); }
+      else { addTargetText("."); addWrite(); }
     } else if (lc === "mktemp") {
       if (argsW.some(hasArgExpansion)) why("mktemp arguments use shell expansion");
       for (let k = 0; k < argsW.length; k++) {
@@ -1445,7 +1511,7 @@ export function classifyCommand(command, ctx = {}) {
       }
       const mkPos = collectPosSkipping(/^(-p|--tmpdir|--suffix)$/);
       for (const mp of mkPos) addTarget(mp);
-      features.add(">");
+      addWrite();
     } else if (lc === "tar" || lc === "bsdtar") {
       if (argsW.some(hasArgExpansion)) why(lc + " arguments use shell expansion");
       let dirSet = false;
@@ -1529,7 +1595,7 @@ export function classifyCommand(command, ctx = {}) {
       if (creating) {
         if (archiveFile) addTarget(archiveFile);
       } else if (!dirSet) addTargetText(".");
-      features.add(">");
+      addWrite();
     } else if (lc === "unzip" || lc === "7z" || lc === "7za") {
       if (argsW.some(hasArgExpansion)) why(lc + " arguments use shell expansion");
       for (let k = 0; k < args.length; k++) {
@@ -1540,15 +1606,15 @@ export function classifyCommand(command, ctx = {}) {
       if ((lc === "7z" || lc === "7za") && positional.length >= 2 && /^[aud]$/i.test(positional[0].text)) {
         addTarget(positional[1]);
       }
-      features.add(">");
+      addWrite();
     } else if (lc === "zip") {
       if (argsW.some(hasArgExpansion)) why("zip arguments use shell expansion");
       for (let k = 0; k < argsW.length; k++) {
         if (!argsW[k].quoted && args[k] === "--") break;
         if (args[k] === "-O" || args[k] === "--out" || args[k] === "-b") {
           if (argsW[k + 1]) { addTarget(argsW[k + 1]); k += 1; } else why("zip " + args[k] + " without target");
-          features.add(">");
-        } else if (args[k].startsWith("--out=")) { addTargetText(args[k].slice(6)); features.add(">"); }
+          addWrite();
+        } else if (args[k].startsWith("--out=")) { addTargetText(args[k].slice(6)); addWrite(); }
       }
       const zPos = collectPosSkipping(/^(-[btxiPnsO]|-tt|--out|--temp-path)$/);
       if (zPos[0]) pushPositional([zPos[0]]);
@@ -1568,12 +1634,19 @@ export function classifyCommand(command, ctx = {}) {
       }
     }
   }
+  flushWrite();
   if (funcDef) why("defines a function");
   const outside = [];
+  const execHits = [];
   for (const { w: tw, cwds: dirs } of writeTargets) {
     const text = globTargetPrefix(tw);
     if (text === undefined || outsideFor(text, dirs)) outside.push(tw.text);
+    else {
+      const hit = execWriteTarget(tw, dirs, ctx, plat);
+      if (hit !== undefined) execHits.push(hit);
+    }
   }
+  if (execHits.length > 0) why("writes to a path other tools run as code or config (" + [...new Set(execHits)].slice(0, 3).join(", ") + ")");
   if (outside.length > 0) why("writes outside the workspace (" + outside.slice(0, 3).join(", ") + (outside.length > 3 ? ", …" : "") + ")");
   if (ctx.cwd !== undefined && ctx.workspace !== undefined && isOutsideWorkspace(ctx.cwd, { ...ctx, cwd: ctx.workspace })) why("working directory is outside the workspace");
   // 原文（含单引号内）有 $( / 反引号，且某个参数里有 ${name[...]} 数组下标展开：下标按算术求值，会执行存在变量里的命令替换
@@ -1588,7 +1661,13 @@ export function classifyCommand(command, ctx = {}) {
   const key = [...heads].sort().join("+") + (features.size ? " [" + [...features].sort().join("") + "]" : "");
   const cacheable = reasons.length === 0;
   readOnly = readOnly && cacheable && heads.size > 0 && !features.has(">") && !features.has("&");
-  return { key, heads: [...heads].sort(), features: [...features].sort(), cacheable, readOnly, reasons };
+  // 记忆规则里的 > / & 绑定到命令头（>@echo、&@sleep）；| 仍是独立特征
+  const headList = [...heads].sort();
+  const bound = new Set();
+  if (features.has(">")) for (const h of writeHeads.has("*") ? headList : [...writeHeads]) bound.add(">@" + h);
+  if (features.has(">") && writeHeads.size === 0) for (const h of headList) bound.add(">@" + h); // 拿不准归属 → 全部命令头
+  if (features.has("&")) for (const h of headList) bound.add("&@" + h);
+  return { key, heads: headList, features: [...features].sort(), boundFeatures: [...bound].sort(), cacheable, readOnly, reasons };
 }
 
 // ── 会话级审批记忆 ─────────────────────────────────────────────────────────────────────────
@@ -1640,9 +1719,11 @@ export class SessionApprovals {
   }
 }
 
-/** 按单个命令名 + 特征拆出的会话记忆规则：cmd:<命令头原样>、feat:<| / > / &>。 */
+/** 按单个命令名 + 特征拆出的会话记忆规则：cmd:<命令头原样>、feat:|、feat:>@<命令头>、feat:&@<命令头>。
+ *  [audit P2] 写文件 > 与后台 & 绑定到产生它的命令头：批准 echo hi > notes.txt 只让 echo 的写重定向免问。 */
 export function approvalRules(cls) {
-  return [...cls.heads.map((h) => "cmd:" + h), ...cls.features.map((f) => "feat:" + f)];
+  const bound = cls.boundFeatures ?? [];
+  return [...cls.heads.map((h) => "cmd:" + h), ...cls.features.filter((f) => f === "|").map((f) => "feat:" + f), ...bound.map((f) => "feat:" + f)];
 }
 
 const FEATURE_TEXT = { "|": "| (pipes)", ">": "> (writing files inside the workspace)", "&": "& (background jobs)" };
@@ -1771,7 +1852,7 @@ export async function gate(ctx, cfg, exec, command, where, memory, log) {
   }
   const scopeNote = remember
     ? "Approving also stops asking, for the rest of this session, about " +
-      [cls.heads.length ? "the command" + (cls.heads.length > 1 ? "s " : " ") + cls.heads.join(", ") : "", cls.features.map((f) => FEATURE_TEXT[f] ?? f).join(", ")].filter(Boolean).join(" and ") +
+      [cls.heads.length ? "the command" + (cls.heads.length > 1 ? "s " : " ") + cls.heads.join(", ") : "", [...cls.features.filter((f) => f === "|"), ...(cls.boundFeatures ?? [])].map((f) => { const at = f.indexOf("@"); return at > 0 ? (FEATURE_TEXT[f.slice(0, at)] ?? f.slice(0, at)) + " by " + f.slice(at + 1) : FEATURE_TEXT[f] ?? f; }).join(", ")].filter(Boolean).join(" and ") +
       ": later commands that only use already-approved command names and features run without asking (dangerous commands are still confirmed every time)."
     : "This command will be confirmed every time" + (cls.reasons.length ? ": " + cls.reasons.join("; ") : "") + ".";
   let outcome;

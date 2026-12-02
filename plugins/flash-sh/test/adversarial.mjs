@@ -374,6 +374,68 @@ for (const [cmd, label, fresh, needsLink] of roBypass) {
   console.log((pass ? "  ✓ " : "  ✖ ") + "只读/记忆绕过 " + label + "  " + JSON.stringify(cmd).slice(0, 60) + "  → " + (asked ? "弹审批" : "未弹审批！") + (r.cacheable ? "" : "（" + r.reasons[0] + "）"));
 }
 console.log("只读/记忆绕过用例 " + roBypass.length + " 条：" + (roBypass.length - roBad) + " 通过 / " + roBad + " 失败");
+// ── 审计 P2：会话记忆里的写文件 > / 后台 & 不能被别的命令借用；写到会被当代码执行的路径、点号执行脚本每次都问 ──
+// 每条：[先批准的命令..., 最后一条, 说明, 上下文]。先批准的命令按用户点「允许」处理，最后一条必须弹审批。
+const borrow = [
+  [["echo hi > notes.txt", "cat ../x"], "cat f > out.txt", "批准 echo 写文件 + cat 之后 cat 写文件"],
+  [["echo hi > notes.txt", "cat ../x"], "cat f > .git/hooks/pre-commit", "审计复现：cat 写 .git/hooks/pre-commit"],
+  [["echo hi > notes.txt", "ls .."], "ls > out.txt", "echo 的 > 借给 ls"],
+  [["echo a | cat > notes.txt"], "echo x > out.txt", "管道里 cat 的 > 不算 echo 的"],
+  [["ls &", "cat ../x"], "cat f &", "ls 的 & 借给 cat"],
+  [["echo hi > notes.txt"], "echo x > .git/hooks/pre-commit", "echo 写 .git/hooks/pre-commit"],
+  [["echo hi > notes.txt"], "echo x > sub/.git/config", "写子目录 .git/config"],
+  [["echo hi > notes.txt"], "echo x >> package.json", "写 package.json"],
+  [["echo hi > notes.txt"], "echo x > sub/Package.JSON", "写 Package.JSON（大小写）"],
+  [["echo hi > notes.txt"], "echo x > .npmrc", "写 .npmrc"],
+  [["echo hi > notes.txt"], "echo x > .yarnrc.yml", "写 .yarnrc.yml"],
+  [["echo hi > notes.txt"], "echo x > .env.local", "写 .env.local"],
+  [["echo hi > notes.txt"], "echo x > .ENV", "写 .ENV"],
+  [["echo hi > notes.txt"], "echo x > node_modules/.bin/tsc", "写 node_modules/.bin"],
+  [["echo hi > notes.txt"], "echo x > build.PS1", "写 .PS1"],
+  [["echo hi > notes.txt"], "echo x > run.bat", "写 .bat"],
+  [["echo hi > notes.txt"], "echo x > run.cmd", "写 .cmd"],
+  [["echo hi > notes.txt"], "echo x > scripts/deploy.sh", "写 .sh"],
+  [["echo hi > notes.txt"], "echo x > .github/workflows/ci.yml", "写 .github/workflows"],
+  [["echo hi > notes.txt"], "echo x > .husky/pre-commit", "写 .husky"],
+  [["echo hi > notes.txt"], "echo x > ./sub/../.git/HEAD", "绕一圈写 .git"],
+  [["echo hi > notes.txt"], "echo x > p*.json", "写目标是通配"],
+  [["echo hi > notes.txt", "cp a b"], "cp a package.json", "cp 写 package.json"],
+  [["echo hi > notes.txt", "touch a"], "touch .git/hooks/post-checkout", "touch 写 .git/hooks"],
+  [["echo x > package.json"], "echo x > package.json", "批准过写 package.json 也不记忆"],
+  [["echo hi > notes.txt"], "echo x > '.git\\hooks\\pre-commit'", "Windows 反斜杠 .git\\hooks", W],
+  [["echo hi > notes.txt"], "echo x > '.GIT\\config'", "Windows .GIT（大小写）", W],
+  [["echo hi > notes.txt"], "echo x > package.json.", "Windows 结尾的点 package.json.", W],
+  [["echo hi > notes.txt"], "echo x > 'package.json '", "Windows 结尾的空格", W],
+  [["echo hi > notes.txt"], "echo x > package.json::$DATA", "Windows 数据流 ::$DATA", W],
+  [["echo hi > notes.txt"], "echo x > PACKAG~1.JSO", "Windows 8.3 短名", W],
+  [["echo hi > notes.txt"], "echo x > 'sub\\..\\.Git.\\hooks\\x'", "Windows .Git. 结尾点 + ..", W],
+  [["echo hi > notes.txt"], "echo x > /c/w/proj/.npmrc", "Windows msys 盘符写法", W],
+  [["echo hi > notes.txt"], "echo x > 'C:\\w\\proj\\node_modules\\.bin\\tsc'", "Windows 绝对路径 node_modules\\.bin", W],
+  [["echo hi > notes.txt"], "echo x > \".github\\WORKFLOWS\\a.yml\"", "Windows .github\\WORKFLOWS", W],
+];
+let borrowBad = 0;
+for (const [pre, cmd, label, where = L] of borrow) {
+  const mem = new mod.SessionApprovals();
+  const session = { id: "adv-borrow" };
+  let allow = true;
+  let asked = 0;
+  const agent = { session, ctx: { get(n) {
+    if (n === "sandboxPolicy") return { resolve: () => ({ mode: "workspace-write" }) };
+    if (n === "approval") return { request: async () => { asked += 1; return allow ? "allowed-once" : "rejected"; } };
+    return undefined;
+  } } };
+  const cfg = mod.resolveConfig({ enabled: true }, {});
+  for (const p of pre) { try { await mod.gate({}, cfg, { agent, callId: "adv" }, p, where, mem); } catch {} }
+  allow = false;
+  asked = 0;
+  let threw = "";
+  try { await mod.gate({}, cfg, { agent, callId: "adv" }, cmd, where, mem); } catch (error) { threw = error.message; }
+  const pass = asked === 1 && /approval rejected/.test(threw);
+  if (!pass) borrowBad += 1;
+  const r = mod.classifyCommand(cmd, where);
+  console.log((pass ? "  ✓ " : "  ✖ ") + "跨命令借用/敏感写 " + label + "  " + JSON.stringify(cmd).slice(0, 60) + "  → " + (asked ? "弹审批" : "未弹审批！") + (r.cacheable ? "" : "（" + r.reasons[0] + "）"));
+}
+console.log("跨命令借用/敏感写用例 " + borrow.length + " 条：" + (borrow.length - borrowBad) + " 通过 / " + borrowBad + " 失败");
 fs.rmSync(root, { recursive: true, force: true });
 console.log("对抗用例 " + cases.length + " 条：" + (cases.length - bad) + " 通过 / " + bad + " 失败；良性 " + benign.length + " 条：" + (benign.length - fp) + " 通过 / " + fp + " 误伤" + (linkOk ? "" : "（本机建不了符号链接，跳过 1 条）"));
-process.exit(bad + fp + roBad ? 1 : 0);
+process.exit(bad + fp + roBad + borrowBad ? 1 : 0);

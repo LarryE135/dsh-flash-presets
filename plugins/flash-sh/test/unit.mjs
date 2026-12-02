@@ -328,7 +328,28 @@ ok(mod.needsApproval("read-only", "read-only") === true && mod.needsApproval("re
   for (const cmd of ["echo ${!BASH*}", "echo ${!BASH@}", "echo ${!arr[@]}", "echo ${!arr[*]}"]) ok(!c(cmd).reasons.some((x) => /indirect expansion/.test(x)), "间接展开的列名写法不受影响：" + JSON.stringify(cmd), JSON.stringify(c(cmd)));
   ok(c("ls -la").cacheable && c("ls -la").heads.join() === "ls", "只读命令仍是可记忆的分类结果");
   ok(mod.approvalRules(c("grep x f | sort")).join() === "cmd:grep,cmd:sort,feat:|", "记忆规则按命令名 + 特征拆开");
-  ok(mod.approvalRules(c("echo hi > out.txt")).join() === "cmd:echo,feat:>", "写文件 > 是单独一条规则");
+  ok(mod.approvalRules(c("echo hi > out.txt")).join() === "cmd:echo,feat:>@echo", "写文件 > 绑定到命令头（>@echo）", mod.approvalRules(c("echo hi > out.txt")).join());
+  // 审计 P2-1：> / & 绑定到产生它的命令头
+  ok(mod.approvalRules(c("echo a | cat > f")).join() === "cmd:cat,cmd:echo,feat:|,feat:>@cat", "管道里 > 归属写它的那一段（cat）", mod.approvalRules(c("echo a | cat > f")).join());
+  ok(mod.approvalRules(c("{ echo a; cat b; } > f")).join() === "cmd:cat,cmd:echo,feat:>@cat,feat:>@echo", "整块重定向 → 绑定到全部命令头", mod.approvalRules(c("{ echo a; cat b; } > f")).join());
+  ok(mod.approvalRules(c("for f in a b; do cat $f; done > out")).join() === "cmd:cat,feat:>@cat", "循环整块重定向 → 绑定到循环里的命令头", mod.approvalRules(c("for f in a b; do cat $f; done > out")).join());
+  ok(mod.approvalRules(c("ls &")).join() === "cmd:ls,feat:&@ls", "后台 & 绑定到命令头（&@ls）", mod.approvalRules(c("ls &")).join());
+  ok(mod.approvalRules(c("cp a b")).join() === "cmd:cp,feat:>@cp", "命令自己写文件（cp）也绑定到命令头");
+  // 审计 P2-1：写到会被当代码 / 配置执行的路径 → 不可记忆；相近的普通文件不受影响
+  for (const cmd of ["echo x > package.json", "echo x > .git/config", "cat f > .git/hooks/pre-commit", "echo x > .npmrc", "echo x > .yarnrc", "echo x > .env", "echo x > .env.production", "echo x > node_modules/.bin/x", "echo x > a.sh", "echo x > A.PS1", "echo x > .github/workflows/ci.yml", "touch .husky/pre-push", "cp a Makefile", "mv a .gitattributes", "echo x > .vscode/tasks.json", "echo x > *"]) {
+    const r = c(cmd);
+    ok(r.cacheable === false && r.reasons.some((x) => /run as code or config/.test(x)), "写可执行路径不可记忆：" + JSON.stringify(cmd), JSON.stringify(r));
+  }
+  for (const cmd of ["echo x > packages.json.bak", "echo x > src/app.js", "echo x > notes.txt", "echo x > .gitignore", "echo x > docs/env.md", "echo x > .github/README.md", "cp *.txt out/", "echo x > shell.txt", "echo x > 'a.sh.txt'"]) {
+    const r = c(cmd);
+    ok(r.cacheable === true, "普通写文件仍可记忆：" + JSON.stringify(cmd), JSON.stringify(r));
+  }
+  const WW = { cwd: "C:\\w\\proj", workspace: "C:\\w\\proj", platform: "win32", tmpdir: "C:\\T", followLinks: false };
+  for (const cmd of ["echo x > 'Package.Json.'", "echo x > '.GIT\\config'", "echo x > 'PACKAG~1.JSO'", "echo x > 'x.CmD '", "echo x > 'node_modules\\.bin\\tsc'", "echo x > /c/w/proj/.npmrc"]) {
+    const r = mod.classifyCommand(cmd, WW);
+    ok(r.cacheable === false, "Windows 变体不可记忆：" + JSON.stringify(cmd), JSON.stringify(r));
+  }
+  ok(mod.classifyCommand("echo x > 'notes.txt'", WW).cacheable === true, "Windows 普通文件仍可记忆");
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "flash-sh-ro-"));
   let asked = [];
@@ -394,6 +415,23 @@ ok(mod.needsApproval("read-only", "read-only") === true && mod.needsApproval("re
   ok(asked.length === 4, "grep、sort、> 都批准过但没批准过 | → 问一次");
   r = await run("sort f | grep x > o4", C, cfg, m3);
   ok(asked.length === 4 && r.asked === false, "grep、sort、|、> 都批准过 → 不再问");
+  // 审计 P2-1：echo 的 > 只给 echo；cat 批准过也不能借来写文件
+  asked = [];
+  const mP2 = new mod.SessionApprovals();
+  const P2 = agent("memP2");
+  await run("echo hi > notes.txt", P2, cfg, mP2);
+  r = await run("echo bye > other.txt", P2, cfg, mP2);
+  ok(asked.length === 1 && r.asked === false, "批准 echo hi > notes.txt 后 echo 写别的工作区文件免问");
+  await run("cat /etc/passwd", P2, cfg, mP2);
+  ok(asked.length === 2, "cat /etc/passwd 问一次");
+  r = await run("cat f > out.txt", P2, cfg, mP2);
+  ok(asked.length === 3 && r.asked === true, "cat 写文件要再问（不借 echo 的 >）");
+  r = await run("cat g > out2.txt", P2, cfg, mP2);
+  ok(asked.length === 3 && r.asked === false, "批准过 cat 的 > 之后 cat 写文件免问");
+  r = await run("cat f > .git/hooks/pre-commit", P2, cfg, mP2);
+  ok(asked.length === 4 && r.asked === true, "写 .git/hooks 仍每次问");
+  r = await run("cat f > .git/hooks/pre-commit", P2, cfg, mP2);
+  ok(asked.length === 5 && r.asked === true && /run as code or config/.test(asked[4].reason ?? ""), "写 .git/hooks 批准过也再问，审批框写明原因", String(asked[4] && asked[4].reason));
   // grep x f | sort：先后批准过 grep 与 sort（用读工作区外文件的非只读写法逼出审批）之后免问
   asked = [];
   const m5 = new mod.SessionApprovals();
