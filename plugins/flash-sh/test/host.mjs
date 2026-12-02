@@ -259,10 +259,12 @@ ok(res.isError === true || /unknown argument|not a declared property/i.test(JSON
   try { await run("echo should-not-run > marker.txt", "a1b"); } catch (error) { threw = error.message; }
   ok(asked === 2 && /approval request failed/.test(threw) && !fs.existsSync(path.join(tmp, "marker.txt")), "审批调用出错 → 拒绝执行", threw);
   answer = "allowed-once";
-  let r = await run("pwd", "a2");
+  let r = await run("cd . && pwd", "a2"); // cd 不是只读免审批命令：走审批 + 记忆
   ok(asked === 3 && r.exitCode === 0 && r.stdout.trim().endsWith(path.basename(tmp)), "批准后执行，且用 workingDirectory.ensure 的目录", JSON.stringify(r));
-  r = await run("pwd -P", "a2b");
-  ok(asked === 3 && r.exitCode === 0, "同会话同类命令（pwd）不再问");
+  r = await run("cd . && pwd -P", "a2b");
+  ok(asked === 3 && r.exitCode === 0, "同会话已批准的命令名（cd、pwd）不再问");
+  r = await run("ls", "a2bb");
+  ok(asked === 3 && r.exitCode === 0, "纯只读命令（ls）不弹审批");
   r = await run("rm -rf nothing-here", "a2c");
   r = await run("rm -rf nothing-here", "a2d");
   ok(asked === 5, "rm -rf 每次都问");

@@ -84,7 +84,7 @@ profile 补丁会**整体替换**这一行的 `config`（DSH 的 patch 语义）
 | `maxTimeoutMs` | `600000` | 模型可请求的最大超时 |
 | `maxOutputBytes` | `30000` | stdout / stderr 各自回传上限：保留开头和结尾各一半（按 UTF-8 字符边界），中间写明省略了多少字节；完整输出写到临时文件并回传路径 |
 | `approval` | `sandboxed` | 何时请求你审批：`sandboxed`＝会话权限不是「完全访问」时（默认）；`read-only`＝只在会话为只读时；`off`＝从不（风险见下文） |
-| `approvalMemory` | `session` | `session`＝同一会话里同一类命令批准一次后不再问（危险命令除外）；`off`＝每次都问 |
+| `approvalMemory` | `session` | `session`＝按命令名记忆：同一会话里批准过的命令名与特征（`|` 管道 / `>` 写文件 / `&` 后台）不再问，纯只读命令免问（危险命令除外）；`off`＝每次都问（只读命令也问） |
 | `allowNonWindows` | `false` | 仅供开发验证：非 Windows x64 也注册（需配 `binPath`；或 `DSH_FL_BASH_ANY_PLATFORM=1`） |
 
 `binPath` 写成空字符串等于没写（用内置 exe）。用环境变量 `DSH_FL_BASH_BIN` 换了 exe 时启动日志会写一行说明；
@@ -102,9 +102,15 @@ DSH 的工具管线默认不为任何工具弹审批（审批只用于沙箱升�
   没有审批渠道、**审批调用本身出错**，一律不执行。只有 `allowed-once` 放行。
 - **会话内记住（`approvalMemory: session`，默认）**：DSH 0.2.1-rc.5 – 0.2.2-rc.x 的审批接口只有「允许一次 / 拒绝 / 取消 / 不可用」四种结果，
   会话策略只有 `ask` / `never`，**没有**「本会话记住」或「始终允许」（查过 `@deepseek-ai/dsh-user-approval` 与审批卡片的源码）。
-  所以本插件自己记：同一个会话里，同一类命令批准一次后不再问。「同一类」= 命令里出现的**全部命令名**（排序去重）加上特征
-  （`|` 管道、`>` 写文件、`&` 后台）。例如批准过 `ls -la`，之后 `ls src` 不再问；但 `ls | head`、`ls > a.txt`、`ls && rm x` 都是新的一类，要再问。
-  审批框里会写明「批准后同类命令本会话不再问」的范围。记忆只在内存里，重启 DSH 或换会话就清空。
+  所以本插件自己记，**按单个命令名和特征分别记**：批准一条命令后，记下它的每个命令名（原样）和每个特征（`|` 管道、`>` 写文件、`&` 后台）；
+  之后一条命令只要**全部命令名和全部特征**都批准过就不再问。例如先后批准过 `npm test` 和 `node a.js`，之后 `node a.js && npm test` 不再问；
+  但 `node a.js | npm test` 多了 `|`、`node gen.js > out.txt` 多了 `>`、`node a.js && rm x` 多了 `rm`，各要再问一次（`>` 写文件和 `&` 后台是要单独批准的权限）。
+  审批框里会写明这次批准后本会话不再问哪些命令名 / 特征。记忆只在内存里，重启 DSH 或换会话就清空。
+- **纯只读命令免审批**（`approvalMemory: session` 且读得到会话模式时；sandboxed 档的「工作区可写」会话和只读会话都适用）：命令里的每个命令名都是内置只读命令
+  （`ls cat head tail wc grep sort uniq cut tr jq diff cmp basename dirname realpath pwd echo printf seq nl tac comm paste fold du md5sum sha256sum base64 test [ [[ true false`，
+  以及不带 `-exec/-execdir/-ok/-delete/-fprint*` 的 `find`、不带 `-i/-f` 且脚本里没有 `w/W/e/r` 的 `sed`、程序里没有 `system()` / 输出重定向 / 管道 / `getline` 管道的 `awk`），
+  没有写重定向（写 `/dev/null`、`2>&1` 可以）、没有后台 `&`、没有 `$(...)` / heredoc 等不可记忆语法、没有前置赋值，且文件参数都在工作区（或临时目录）内时，直接执行不弹审批。
+  命令名必须是裸名字（`./ls`、`/bin/cat` 不算）；读工作区外的文件（`cat /etc/passwd`、经符号链接出去）照常审批。`tee`、`xargs` 和外部程序都不在名单里。
 - **危险命令每次都问**（不进记忆）：`rm` / `rmdir` 带 `-r` / `-f`；写到工作区外（重定向含 `>|` `>>` `1>` `&>` `>&`、`tee`、`cp` / `mv` 的目标
   与 `mv` 的源、`sed -i`、`sort -o`、`uniq` 的输出、`tar -C` / `unzip -d`、`mkdir` / `touch` 等；临时目录与 `/dev/null` 除外；含 `$变量`、`~`、
   花括号展开、可能匹配 `..` 的 glob 的写目标按外部算；**按真实路径判断**，经符号链接 / 联接点写到外面也算；先 `cd` 出工作区再写相对路径也算；

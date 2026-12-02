@@ -15,7 +15,9 @@
 //
 // 安全面（2026-11-24 审计修复，见 README「安全」）：
 //   · 审批闸失败即关闭：拿不到会话权限模式也要审批；审批服务缺失 / 调用出错一律拒绝执行。
-//   · 会话级记忆：同一会话里同一类命令（命令名集合 + 管道/重定向等特征）批准一次后不再问；
+//   · 只读免审批：命令里全是内置只读命令（ls cat grep sed(无 -i/w/e) awk(无 system/重定向/管道) find(无 -exec/-delete) …）、
+//     不写文件、不后台、参数不指向工作区外、分类器判为可记忆时，sandboxed / 只读会话里直接执行（approvalMemory=off 时仍每次问）。
+//   · 会话级记忆：按单个命令名 + 特征（| 管道，> 写文件，& 后台）分别记；一条命令的全部命令名与特征都批准过就不再问；
 //     危险命令（rm -r/-f、写到工作区外、shell 套 shell、内联代码、eval/source、git push/clean/reset --hard …）每次都问。
 //   · 子进程环境脱敏 childEnv()：名字含 KEY/PASSWORD/PASSWD/SECRET/TOKEN/CREDENTIAL 的变量与所有 DSH_* 不传给子进程。
 //   · 大输出内存有界：只留头尾（UTF-8 字符边界），超出部分流式写到 mkdtemp 目录下的 0600 文件（进程内总量 ≤ 64 MB），
@@ -73,7 +75,7 @@ function buildSchemasteryConfig(Schema) {
     maxOutputBytes: Schema.natural().min(1).default(DEFAULTS.maxOutputBytes).description("stdout / stderr 各自回传给模型的最大字节数（保留头尾）"),
     allowNonWindows: Schema.boolean().default(DEFAULTS.allowNonWindows).description("仅供开发验证：允许在非 Windows x64 上注册（需同时给 binPath）"),
     approval: Schema.union(APPROVAL_MODES).default(DEFAULTS.approval).description("何时请求用户审批：sandboxed=会话不是完全访问时（默认）；read-only=仅会话为只读时；off=从不（风险见 README）"),
-    approvalMemory: Schema.union(MEMORY_MODES).default(DEFAULTS.approvalMemory).description("session=同一会话里同类命令批准一次后不再问（危险命令除外）；off=每次都问"),
+    approvalMemory: Schema.union(MEMORY_MODES).default(DEFAULTS.approvalMemory).description("session=按命令名记忆：同一会话里批准过的命令名与特征（管道/写文件/后台）不再问，纯只读命令免问（危险命令除外）；off=每次都问"),
   });
 }
 
@@ -268,6 +270,10 @@ const STORED_SUBST = /\$\(|`/;
 const SED_LEGACY_DANGER = /(^|[;\n{}])\s*([0-9$,]+|\/[^/]*\/)?\s*!?\s*[ewWrR](\s|$)|\/[gpiImMe0-9]*[ewW]\s*($|[;}\s])/;
 const INTERPRETER_RE = /^(python[\d.]*|pythonw[\d.]*|py|pypy[\d.]*|node|nodejs|deno|bun|ts-node|tsx|ruby[\d.]*|irb|jruby|perl[\d.]*|php[\d.]*|lua[\d.]*|luajit|tclsh[\d.]*|wish[\d.]*|rscript|r|julia|osascript|jshell|groovy|scala|kotlin|kotlinc|swift|csi|jrunscript|cscript|wscript|mshta|awk|gawk|mawk|nawk)$/;
 const AWKS = new Set(["awk", "gawk", "mawk", "nawk"]);
+// 只读免审批的命令头（flash-sh 内置 / shell 内建，只读、不执行别的程序）。find / sed / awk 另有参数检查；tee / xargs / env 等不在内。
+const READONLY_HEADS = new Set(["ls", "cat", "head", "tail", "wc", "grep", "sort", "uniq", "cut", "tr", "jq", "diff", "cmp", "basename", "dirname", "realpath", "pwd", "echo", "printf", "seq", "nl", "tac", "comm", "paste", "fold", "du", "md5sum", "sha256sum", "base64", "test", "[", "true", "false", "find", "sed", "awk"]);
+// 这些命令的参数只是字面文本、不当作文件读，不做「参数指向工作区外」检查
+const READONLY_TEXT_ONLY = new Set(["echo", "printf", "seq", "basename", "dirname", "true", "false"]);
 // 改变权限 / 链接 / 系统状态 / 网络 / 进程 / 补丁：每次都问
 const ALWAYS_DANGEROUS = new Set(["dd", "mkfs", "format", "diskpart", "fdisk", "parted", "mount", "umount", "reg", "regedit", "regsvr32", "rundll32", "msiexec", "certutil", "bitsadmin", "shutdown", "reboot", "halt", "poweroff", "kill", "killall", "pkill", "taskkill", "tskill", "setx", "schtasks", "sc", "net", "net1", "netsh", "fsutil", "subst", "msbuild", "pcalua", "icacls", "cacls", "takeown", "attrib", "bcdedit", "chsh", "crontab", "systemctl", "service", "launchctl", "curl", "wget", "ssh", "scp", "sftp", "rsync", "nc", "ncat", "netcat", "socat", "telnet", "ftp", "tftp", "chmod", "chown", "chgrp", "chattr", "setfacl", "xattr", "ln", "mklink", "junction", "patch", "mshta", "wscript", "cscript", "explorer", "invoke-expression", "iex", "useradd", "userdel", "usermod", "passwd", "visudo", "apt", "apt-get", "yum", "dnf", "pacman", "brew", "choco", "winget", "scoop", "pip", "pip3", "uv", "robocopy", "xcopy"]);
 const WRITE_ALL_ARGS = new Set(["touch", "mkdir", "rm", "rmdir", "tee", "truncate", "unlink", "shred", "del", "erase", "rd", "mv", "move", "ren", "rename"]);
@@ -774,6 +780,9 @@ export function classifyCommand(command, ctx = {}) {
   if (flags.complexArith) why("complex or ambiguous (( ... )) expression");
   const heads = new Set();
   const features = new Set();
+  // 只读免审批判定：任何拿不准的地方都置 false（失败即关闭）；最终还要求 cacheable、无 > / & 特征
+  // 原文任何位置（含单引号里）出现 $( 或反引号也不放行：变量值在算术 / 数组下标求值时可能触发存起来的命令替换
+  let readOnly = !flags.substitution && !flags.heredoc && !flags.unbalanced && !flags.complexArith && !flags.background && !STORED_SUBST.test(String(command));
   if (flags.background) features.add("&");
   const plat = ctx.platform ?? process.platform;
   const PP = plat === "win32" ? path.win32 : path.posix;
@@ -796,6 +805,23 @@ export function classifyCommand(command, ctx = {}) {
   const addTargetText = (text) => writeTargets.push({ w: { text, bare: text, dollar: /\$/.test(text), quoted: false }, cwds: cwds.slice() });
   const outsideFor = (text, dirs) => dirs.some((d) => isOutsideWorkspace(text, { ...ctx, cwd: d }));
   const valueWord = (text) => ({ text, bare: text, dollar: /\$/.test(text), quoted: false });
+  // 只读命令的参数（路径）是否落在工作区外 / 无法判定：是 → 不免审批（读工作区外的文件仍要问）
+  const readsOutside = (word) => {
+    if (word === undefined || word.dollar || word.ansiEscape) return true;
+    const cands = [];
+    if (isFlag(word)) {
+      const t = word.text;
+      const eq = t.indexOf("=");
+      if (eq >= 0) cands.push(valueWord(t.slice(eq + 1)));
+      else if (/^-[A-Za-z0-9]/.test(t) && /[\\/~]|\.\./.test(t)) cands.push(valueWord(t.replace(/^-[A-Za-z0-9]+?(?=[\\/~.])/, "")));
+    } else cands.push(word);
+    for (const cw of cands) {
+      const text = globTargetPrefix(cw);
+      if (text === undefined || text === "" || outsideFor(text, cwds)) return true;
+      if (plat === "win32" && hasUncRef(cw.text)) return true;
+    }
+    return false;
+  };
   let funcDef = /(^|[\s;&|({])function\s+[A-Za-z_]/.test(command) || /(^|[\s;&|({])[^\s;&|(){}<>'"`$]+\s*\(\s*\)/.test(command);
   let sawArith = false;
   for (const seg of segments) {
@@ -815,11 +841,15 @@ export function classifyCommand(command, ctx = {}) {
           if (nm && DANGER_VAR.test(nm)) why("arithmetic assigns " + nm + " (changes how commands are found or run)");
         }
         sawArith = true;
+        readOnly = false; // (( )) 只改 shell 变量，但不在只读免审批范围内（保守）
         continue;
       }
       if (t.type === "redir") {
         const target = seg[k + 1] && seg[k + 1].type === "word" ? seg[k + 1] : undefined;
         if (target) k += 1;
+        // 只读判定：输入重定向 < 的文件也要在工作区内；<> 读写打开 → 不算只读；<<< 是字面文本
+        if (t.op === "<" && readsOutside(target)) readOnly = false;
+        if (t.op === "<>") readOnly = false;
         if (t.op === ">&" || t.op === "<&") {
           if (target && !/^\d+-?$|^-$/.test(target.text)) { if (t.op === ">&") features.add(">"); addTarget(target); }
           continue;
@@ -846,6 +876,7 @@ export function classifyCommand(command, ctx = {}) {
       }
     };
     let w = 0;
+    if (words.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=/.test(words[0].text)) readOnly = false; // 带前置赋值 / 纯赋值 → 不免审批
     // 前置赋值：给会改变命令查找 / 执行方式的变量赋值（PATH、LD_PRELOAD、BASH_ENV、IFS、GIT_*、NODE_OPTIONS…）→ 每次都问
     while (w < words.length && /^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=/.test(words[w].text) && !/^["']/.test(words[w].raw ?? "")) {
       const nm = words[w].text.replace(/(\[.*)?\+?=.*$/s, "");
@@ -866,6 +897,10 @@ export function classifyCommand(command, ctx = {}) {
     }
     if (head0 === "[[" && !hw.quoted) {
       heads.add("[[");
+      for (const x of words.slice(w + 1)) {
+        if (x.type !== "word" || (!x.quoted && /^(\]\]|&&|\|\||\(|\)|!|==?|!=|=~|<|>|-[a-zA-Z]{1,2})$/.test(x.text))) continue;
+        if (readsOutside(x)) { readOnly = false; break; }
+      }
       if (STORED_SUBST.test(command) && words.slice(w + 1).some((x) => /^-(eq|ne|lt|le|gt|ge)$/.test(x.text))) why("[[ arithmetic comparison may evaluate a command substitution stored in a variable");
       continue;
     }
@@ -878,6 +913,47 @@ export function classifyCommand(command, ctx = {}) {
     heads.add(head);
     const argsW = words.slice(w + 1);
     const args = argsW.map((x) => x.text);
+    // 只读免审批：命令头必须是名单里的裸名字（不含路径、不来自变量）；find / sed / awk 再查危险参数；其余参数不能指向工作区外
+    if (!READONLY_HEADS.has(head0) || hw.dollar || /[\\/]/.test(hw.raw ?? head0)) readOnly = false;
+    else {
+      if (head0 === "find" && args.some((a) => /^-(delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)$/.test(a) || /^-(exec|ok|fprint|fls)/.test(a))) readOnly = false;
+      if (head0 === "sed" && args.some((a) => /^-[a-zA-Z]*[if]/.test(a) || /^--(in-place|file)/.test(a))) readOnly = false;
+      if (head0 === "awk" && args.some((a) => /^-[a-zA-Z]*[fEliWpdo]/.test(a) || /^--/.test(a) && !/^--(field-separator|assign)(=|$)/.test(a))) readOnly = false;
+      if (head0 === "sort" && args.some((a) => /^-[a-zA-Z]*o/.test(a) || /^--(output|compress-program)/.test(a))) readOnly = false;
+      if (head0 === "uniq" && args.filter((a) => !a.startsWith("-")).length >= 2) readOnly = false;
+      if (head0 === "jq" && args.some((a) => /^-[a-zA-Z]*f/.test(a) || /^--(from-file|rawfile|slurpfile|library-path)/.test(a) || /^-L/.test(a))) readOnly = false;
+      if (!READONLY_TEXT_ONLY.has(head0)) {
+        // 程序 / 模式参数（awk / sed / grep / jq 的第一个位置参数）不当路径检查，但不许带 $ 展开。
+        // 用 -e / -f / --regexp / --expression / --source 等给程序时没有位置程序参数 → 全部参数都按路径查（宁可多问）
+        let progIdx = -1;
+        if (head0 === "grep" || head0 === "sed" || head0 === "awk" || head0 === "jq") {
+          const viaFlag =
+            (head0 === "grep" && args.some((a) => /^-[a-zA-Z]*[ef]/.test(a) || /^--(regexp|file)/.test(a))) ||
+            (head0 === "sed" && args.some((a) => /^-[a-zA-Z]*[ef]/.test(a) || /^--(expression|file)/.test(a))) ||
+            (head0 === "awk" && args.some((a) => /^-[a-zA-Z]*[ef]/.test(a) || /^--(source|file|exec)/.test(a))) ||
+            (head0 === "jq" && args.some((a) => /^--(arg|argjson|args|jsonargs|indent)$/.test(a)));
+          if (!viaFlag) {
+            for (let k = 0; k < argsW.length; k++) {
+              const a = argsW[k];
+              if (!a.quoted && a.text === "--") { progIdx = k + 1 < argsW.length ? k + 1 : -1; break; }
+              if (isFlag(a)) {
+                if (head0 === "awk" && /^-[vF]$/.test(a.text)) k += 1; // -v x=1 / -F ,
+                continue;
+              }
+              progIdx = k;
+              break;
+            }
+          }
+        }
+        for (let k = 0; k < argsW.length; k++) {
+          const a = argsW[k];
+          if (k === progIdx) { if (a.dollar || a.ansiEscape) readOnly = false; continue; }
+          if (head0 === "awk" && k > 0 && /^-[vF]$/.test(argsW[k - 1].text)) { if (a.dollar || a.ansiEscape) readOnly = false; continue; }
+          if (!a.quoted && a.text === "--") continue;
+          if (readsOutside(a)) { readOnly = false; break; }
+        }
+      } else if (argsW.some((a) => a.ansiEscape)) readOnly = false;
+    }
     const headExp = expansionOf(hw);
     if (hw.dollar) why("command name comes from a variable");
     else if (headExp.length && head0 !== "[") why("command name uses shell expansion (" + headExp.join(", ") + ")");
@@ -1479,16 +1555,21 @@ export function classifyCommand(command, ctx = {}) {
   }
   if (outside.length > 0) why("writes outside the workspace (" + outside.slice(0, 3).join(", ") + (outside.length > 3 ? ", …" : "") + ")");
   if (ctx.cwd !== undefined && ctx.workspace !== undefined && isOutsideWorkspace(ctx.cwd, { ...ctx, cwd: ctx.workspace })) why("working directory is outside the workspace");
+  // 原文（含单引号内）有 $( / 反引号，且某个参数里有 ${name[...]} 数组下标展开：下标按算术求值，会执行存在变量里的命令替换
+  // （x='a[$(rm x)]'; echo ${a[x]}）→ 每次都问
+  if (STORED_SUBST.test(command) && tokens.some((t) => t.type === "word" && t.dollar && /\$\{[#!]?[A-Za-z_][A-Za-z0-9_]*\[/.test(t.raw ?? t.text))) why("array subscript may evaluate a command substitution stored in a variable");
   // 原文（含单引号内）出现 $( 或反引号时不给："x='a[$(rm -rf ~)]'; (( x ))" 在 bash 里会执行 rm（数组下标求值）
   if (heads.size === 0 && sawArith && !STORED_SUBST.test(command)) heads.add("((");
   if (heads.size === 0 && reasons.length === 0) why("no command recognised");
   const key = [...heads].sort().join("+") + (features.size ? " [" + [...features].sort().join("") + "]" : "");
-  return { key, heads: [...heads].sort(), features: [...features].sort(), cacheable: reasons.length === 0, reasons };
+  const cacheable = reasons.length === 0;
+  readOnly = readOnly && cacheable && heads.size > 0 && !features.has(">") && !features.has("&");
+  return { key, heads: [...heads].sort(), features: [...features].sort(), cacheable, readOnly, reasons };
 }
 
 // ── 会话级审批记忆 ─────────────────────────────────────────────────────────────────────────
 const MAX_SESSIONS = 256;
-const MAX_RULES_PER_SESSION = 128;
+const MAX_RULES_PER_SESSION = 256;
 
 export class SessionApprovals {
   constructor() {
@@ -1519,10 +1600,28 @@ export class SessionApprovals {
     const set = this.rulesOf(session, true);
     if (set === undefined) return false;
     if (set.size >= MAX_RULES_PER_SESSION) set.delete(set.values().next().value);
+    set.delete(key); // 重新批准的规则挪到末尾，淘汰时最后才轮到
     set.add(key);
     return true;
   }
+  /** 一组规则是否全部批准过（空组 → false，失败即关闭）。 */
+  hasAll(session, keys) {
+    const set = this.rulesOf(session, false);
+    return set !== undefined && keys.length > 0 && keys.every((k) => set.has(k));
+  }
+  addAll(session, keys) {
+    let ok = keys.length > 0;
+    for (const k of keys) ok = this.add(session, k) && ok;
+    return ok;
+  }
 }
+
+/** 按单个命令名 + 特征拆出的会话记忆规则：cmd:<命令头原样>、feat:<| / > / &>。 */
+export function approvalRules(cls) {
+  return [...cls.heads.map((h) => "cmd:" + h), ...cls.features.map((f) => "feat:" + f)];
+}
+
+const FEATURE_TEXT = { "|": "| (pipes)", ">": "> (writing files inside the workspace)", "&": "& (background jobs)" };
 
 // ── 工具定义 ────────────────────────────────────────────────────────────────────────────────
 export const DESCRIPTION = [
@@ -1637,14 +1736,19 @@ export async function gate(ctx, cfg, exec, command, where, memory, log) {
   const modeText = mode === undefined ? "unknown (could not read the session permission mode)" : mode;
   const cls = classifyCommand(command, where);
   const session = exec && exec.agent ? exec.agent.session : undefined;
+  // 只读免审批：会话模式必须读得到（拿不到 → 照旧审批）；approvalMemory=off（每次都问）时不放行
+  if (cls.readOnly && mode !== undefined && cfg.approvalMemory === "session") return { asked: false, mode, readOnly: true };
   const remember = cfg.approvalMemory === "session" && cls.cacheable && session !== undefined;
-  if (remember && memory.has(session, cls.key)) return { asked: false, mode, remembered: cls.key };
+  const rules = remember ? approvalRules(cls) : [];
+  if (remember && memory.hasAll(session, rules)) return { asked: false, mode, remembered: cls.key };
   const approval = serviceOf(ctx, exec, "approval");
   if (approval === undefined || typeof approval.request !== "function" || !exec || exec.agent === undefined) {
     throw new Error("fl_bash: not run — this call needs user approval (session mode: " + modeText + "; fl_bash is not sandboxed) but no approval channel is available");
   }
   const scopeNote = remember
-    ? "Approving also allows commands of the same kind (" + cls.key + ") for the rest of this session."
+    ? "Approving also stops asking, for the rest of this session, about " +
+      [cls.heads.length ? "the command" + (cls.heads.length > 1 ? "s " : " ") + cls.heads.join(", ") : "", cls.features.map((f) => FEATURE_TEXT[f] ?? f).join(", ")].filter(Boolean).join(" and ") +
+      ": later commands that only use already-approved command names and features run without asking (dangerous commands are still confirmed every time)."
     : "This command will be confirmed every time" + (cls.reasons.length ? ": " + cls.reasons.join("; ") : "") + ".";
   let outcome;
   try {
@@ -1661,7 +1765,7 @@ export async function gate(ctx, cfg, exec, command, where, memory, log) {
   if (outcome !== "allowed-once") {
     throw new Error("fl_bash: not run — approval " + String(outcome) + " (session mode: " + modeText + "; fl_bash is not sandboxed)");
   }
-  if (remember && memory.add(session, cls.key) && log) log("info", "session approval remembered for: " + cls.key);
+  if (remember && memory.addAll(session, rules) && log) log("info", "session approval remembered for: " + rules.join(", "));
   return { asked: true, mode, remembered: remember ? cls.key : undefined };
 }
 

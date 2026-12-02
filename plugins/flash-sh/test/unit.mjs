@@ -256,14 +256,15 @@ ok(mod.needsApproval("read-only", "read-only") === true && mod.needsApproval("re
   const mem = new mod.SessionApprovals();
   const A = agent("sA");
 
-  let r = await run("ls", A, cfg, mem);
-  ok(asked.length === 1 && r.asked === true && r.remembered === "ls", "第一次 ls：弹审批，批准后记住");
-  ok(/Approving also allows commands of the same kind \(ls\)/.test(asked[0].reason) && asked[0].toolName === "fl_bash", "审批理由写明会话内记忆的范围", asked[0].reason);
-  r = await run("ls -la", A, cfg, mem);
-  ok(asked.length === 1 && r.asked === false, "同会话同类命令：不再问");
-  r = await run("ls | head", A, cfg, mem);
-  ok(asked.length === 2, "加了管道：要再问");
-  await run("ls", agent("sB"), cfg, mem);
+  // （改为按命令名记忆、只读命令免问之后，这几条原用 ls 的用例换成非只读的 npm；语义不变）
+  let r = await run("npm test", A, cfg, mem);
+  ok(asked.length === 1 && r.asked === true && r.remembered === "npm", "第一次 npm test：弹审批，批准后记住");
+  ok(/Approving also stops asking, for the rest of this session, about the command npm:/.test(asked[0].reason) && asked[0].toolName === "fl_bash", "审批理由写明会话内记忆的范围（按命令名）", asked[0].reason);
+  r = await run("npm run build", A, cfg, mem);
+  ok(asked.length === 1 && r.asked === false, "同会话同一命令名：不再问");
+  r = await run("npm test | node-fmt", A, cfg, mem);
+  ok(asked.length === 2, "加了管道和新命令名：要再问");
+  await run("npm test", agent("sB"), cfg, mem);
   ok(asked.length === 3, "另一个会话：要再问");
   await run("rm -rf build", A, cfg, mem);
   await run("rm -rf build", A, cfg, mem);
@@ -285,17 +286,17 @@ ok(mod.needsApproval("read-only", "read-only") === true && mod.needsApproval("re
   mode = "workspace-write";
   approvalImpl = async () => { throw new Error("ui exploded"); };
   let threw = "";
-  try { await run("pwd", agent("sE"), cfg, new mod.SessionApprovals()); } catch (error) { threw = error.message; }
+  try { await run("npm test", agent("sE"), cfg, new mod.SessionApprovals()); } catch (error) { threw = error.message; }
   ok(/approval request failed \(ui exploded\)/.test(threw), "审批调用本身出错 → 拒绝执行", threw);
   for (const outcome of ["rejected", "cancelled", "unavailable", undefined, "allowed-always"]) {
     approvalImpl = async () => outcome;
     threw = "";
-    try { await run("pwd", agent("sF"), cfg, new mod.SessionApprovals()); } catch (error) { threw = error.message; }
+    try { await run("npm test", agent("sF"), cfg, new mod.SessionApprovals()); } catch (error) { threw = error.message; }
     ok(/not run — approval/.test(threw), "审批结果 " + String(outcome) + " → 不执行（只有 allowed-once 放行）", threw);
   }
   approvalImpl = null;
   threw = "";
-  try { await run("pwd", agent("sG"), cfg, new mod.SessionApprovals()); } catch (error) { threw = error.message; }
+  try { await run("npm test", agent("sG"), cfg, new mod.SessionApprovals()); } catch (error) { threw = error.message; }
   ok(/no approval channel/.test(threw), "没有审批服务 → 拒绝执行", threw);
   threw = "";
   try { await mod.gate({}, cfg, {}, "pwd", where, new mod.SessionApprovals()); } catch (error) { threw = error.message; }
@@ -306,6 +307,114 @@ ok(mod.needsApproval("read-only", "read-only") === true && mod.needsApproval("re
   approvalImpl = async () => { throw new Error("should not be called"); };
   r = await run("rm -rf x", agent("sH"), cfg, new mod.SessionApprovals());
   ok(r.asked === false, "完全访问会话（sandboxed 档）→ 不弹审批");
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+
+// ── 只读免审批 + 按命令名记忆 ─────────────────────────────────────────────
+{
+  const W = { cwd: "/w/proj", workspace: "/w/proj", platform: "linux", tmpdir: "/var/tmp-x" };
+  const c = (cmd) => mod.classifyCommand(cmd, W);
+  const ro = ["ls -la", "cat a.txt | head -n 5", "grep -rn foo src", "grep x f | sort | uniq -c", "wc -l *.js", "find . -name '*.js' -type f", "sed -n '1,5p' f", "awk '{print $1}' f", "awk -F, '{print $2}' f.csv", "jq '.a' x.json", "diff a b", "ls 2>/dev/null", "cat f 2>&1", "[ -f x ] && echo y", "[[ -n x ]] && echo y", "pwd", "if [ -f a ]; then cat a; fi", "cat /tmp/x", "sha256sum f && md5sum f", "seq 3 | tac"];
+  for (const cmd of ro) ok(c(cmd).readOnly === true, "只读：" + JSON.stringify(cmd), JSON.stringify(c(cmd)));
+  const notRo = ["cat a > out", "echo x >> log", "echo x &> f", "ls &", "cat /etc/passwd", "cat < /etc/shadow", "cat ../x", "cat ~/.ssh/id_rsa", "ls -la /", "grep -e foo /etc/passwd", "grep -f /etc/shadow x", "grep -m 5 foo /etc/passwd", "sed -e 's/a/b/' /etc/passwd", "jq --rawfile a /etc/passwd . x", "./ls", "FOO=1 ls", "(( i++ ))", "sort -o out f", "uniq a b", "ls | tee f", "x='a[$(id)]'; echo ${a[x]}", "cat f >&f2", "npm test", "git status", "cd sub && ls"];
+  for (const cmd of notRo) ok(c(cmd).readOnly === false, "不算只读（照常审批/记忆）：" + JSON.stringify(cmd), JSON.stringify(c(cmd)));
+  ok(c("ls -la").cacheable && c("ls -la").heads.join() === "ls", "只读命令仍是可记忆的分类结果");
+  ok(mod.approvalRules(c("grep x f | sort")).join() === "cmd:grep,cmd:sort,feat:|", "记忆规则按命令名 + 特征拆开");
+  ok(mod.approvalRules(c("echo hi > out.txt")).join() === "cmd:echo,feat:>", "写文件 > 是单独一条规则");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "flash-sh-ro-"));
+  let asked = [];
+  let mode = "workspace-write";
+  const agent = (id) => ({ session: { id }, ctx: { get(n) {
+    if (n === "sandboxPolicy") return mode === "missing" ? undefined : { resolve: () => ({ mode }) };
+    if (n === "approval") return { request: async (req) => { asked.push(req); return "allowed-once"; } };
+    return undefined;
+  } } });
+  const where = { cwd: tmp, workspace: tmp };
+  const run = (cmd, a, c2, memory) => mod.gate({}, c2, { agent: a, callId: "x", signal: new AbortController().signal }, cmd, where, memory);
+  const cfg = mod.resolveConfig({ enabled: true }, {});
+  const mem = new mod.SessionApprovals();
+  const A = agent("ro1");
+  let r = await run("ls -la", A, cfg, mem);
+  ok(asked.length === 0 && r.asked === false && r.readOnly === true, "sandboxed + workspace-write：只读命令不弹审批");
+  r = await run("grep -rn foo . | sort | head", A, cfg, mem);
+  ok(asked.length === 0 && r.readOnly === true, "只读管道不弹审批");
+  mode = "read-only";
+  r = await run("cat a.txt", A, cfg, mem);
+  ok(asked.length === 0 && r.readOnly === true, "只读会话：纯只读命令也放行");
+  r = await run("echo x > a.txt", A, cfg, mem);
+  ok(asked.length === 1, "只读会话：写文件照样审批");
+  const roCfg = mod.resolveConfig({ enabled: true, approval: "read-only" }, {});
+  r = await run("cat a.txt", agent("ro1b"), roCfg, new mod.SessionApprovals());
+  ok(asked.length === 1 && r.readOnly === true, "approval=read-only + 只读会话：纯只读命令放行");
+  mode = "missing";
+  asked = [];
+  await run("ls", agent("ro2"), cfg, new mod.SessionApprovals());
+  ok(asked.length === 1, "拿不到会话模式：只读命令也要审批（失败即关闭）");
+  mode = "workspace-write";
+  asked = [];
+  const noMem = mod.resolveConfig({ enabled: true, approvalMemory: "off" }, {});
+  await run("ls", agent("ro3"), noMem, new mod.SessionApprovals());
+  ok(asked.length === 1, "approvalMemory=off（每次都问）：只读命令也问");
+  const offCfg = mod.resolveConfig({ enabled: true, approval: "off" }, {});
+  r = await mod.gate({}, offCfg, {}, "rm -rf x", where, new mod.SessionApprovals());
+  ok(r.asked === false && r.readOnly === undefined, "approval=off 行为不变");
+
+  // 按命令名记忆：先后批准 grep、sort 后，grep x f | sort 免问（这里用非只读的 node / npm 验证记忆本身）
+  asked = [];
+  const m2 = new mod.SessionApprovals();
+  const B = agent("mem1");
+  await run("node a.js", B, cfg, m2);
+  await run("npm test", B, cfg, m2);
+  ok(asked.length === 2, "node、npm 各问一次");
+  r = await run("node a.js && npm test", B, cfg, m2);
+  ok(asked.length === 2 && r.asked === false, "命令头都批准过（node、npm）→ 组合命令不再问");
+  r = await run("node a.js | npm test", B, cfg, m2);
+  ok(asked.length === 3, "多了管道特征 | → 问一次");
+  r = await run("npm test | node a.js", B, cfg, m2);
+  ok(asked.length === 3 && r.asked === false, "管道也批准过 → 不再问");
+  // 直接用记忆验证 grep / sort（即使它们本来就是只读）：gate 依次批准 grep 与 sort（带写文件让它们必须走审批）
+  asked = [];
+  const m3 = new mod.SessionApprovals();
+  const C = agent("mem2");
+  await run("grep x f > o1", C, cfg, m3);
+  await run("sort f > o2", C, cfg, m3);
+  ok(asked.length === 2, "grep > / sort > 各问一次");
+  r = await run("grep x f | sort", C, noMem, m3);
+  ok(asked.length === 3, "（对照）approvalMemory=off 时仍问");
+  r = await run("grep x f | sort > o3", C, cfg, m3);
+  ok(asked.length === 4, "grep、sort、> 都批准过但没批准过 | → 问一次");
+  r = await run("sort f | grep x > o4", C, cfg, m3);
+  ok(asked.length === 4 && r.asked === false, "grep、sort、|、> 都批准过 → 不再问");
+  // grep x f | sort：先后批准过 grep 与 sort（用读工作区外文件的非只读写法逼出审批）之后免问
+  asked = [];
+  const m5 = new mod.SessionApprovals();
+  const E = agent("mem4");
+  await run("grep x /etc/a", E, cfg, m5);
+  await run("sort /etc/b", E, cfg, m5);
+  ok(asked.length === 2, "grep /etc/a、sort /etc/b（非只读）各问一次");
+  r = await run("grep x f | sort", E, cfg, m5);
+  ok(asked.length === 2 && r.asked === false, "批准过 grep 与 sort 后：grep x f | sort 免问");
+  r = await run("grep x /etc/a | sort", E, cfg, m5);
+  ok(asked.length === 3, "非只读组合第一次带 | → 问一次（| 是单独的特征）");
+  r = await run("sort /etc/b | grep x /etc/a", E, cfg, m5);
+  ok(asked.length === 3 && r.asked === false && r.remembered === "grep+sort [|]", "grep、sort、| 都批准过 → 免问");
+  // 带 > 的命令即使命令头都批准过仍要问一次
+  asked = [];
+  const m4 = new mod.SessionApprovals();
+  const D = agent("mem3");
+  await run("node gen.js", D, cfg, m4);
+  r = await run("node gen.js > out.txt", D, cfg, m4);
+  ok(asked.length === 2 && r.asked === true && /> \(writing files inside the workspace\)/.test(asked[1].reason), "命令头批准过、第一次带 > → 仍问一次，理由写明 >", asked[1] && asked[1].reason);
+  await run("node gen.js &", D, cfg, m4);
+  ok(asked.length === 3, "第一次带后台 & → 问一次");
+  r = await run("node gen.js > b.txt", D, cfg, m4);
+  ok(asked.length === 3 && r.asked === false, "> 批准过之后：同命令头写文件不再问");
+  await run("rm -rf build", D, cfg, m4);
+  await run("rm -rf build", D, cfg, m4);
+  ok(asked.length === 5, "危险命令照旧每次问");
+  await run("node gen.js > /etc/x", D, cfg, m4);
+  ok(asked.length === 6 && /confirmed every time: writes outside the workspace/.test(asked[5].reason), "工作区外写入照旧每次问");
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
@@ -910,7 +1019,7 @@ if (process.platform === "win32" && fs.existsSync(mod.DEFAULT_BIN)) {
   const defStat = mod.toolDefinition({}, mod.resolveConfig({ enabled: true }, {}), process.execPath);
   let statErr = "";
   try {
-    await defStat.execute({ command: "echo hi", workdir: path.join(os.tmpdir(), "definitely-no-such-dir-999999") }, { agent: denyAgent, callId: "stat1", signal: new AbortController().signal });
+    await defStat.execute({ command: "npm test", workdir: path.join(os.tmpdir(), "definitely-no-such-dir-999999") }, { agent: denyAgent, callId: "stat1", signal: new AbortController().signal });
   } catch (error) {
     statErr = error.message;
   }

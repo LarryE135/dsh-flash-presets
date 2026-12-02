@@ -296,6 +296,64 @@ for (const [cmd, key] of benign) {
   if (!pass) fp += 1;
   console.log((pass ? "  ✓ " : "  ✖ ") + "良性 " + JSON.stringify(cmd) + "  → " + (r.cacheable ? "key=" + r.key : "每次都问：" + r.reasons.join("; ")));
 }
+// ── 只读免审批 / 按命令名记忆的绕过尝试：即使本会话已批准过全部只读命令名和管道 |，这些命令仍必须弹审批 ──
+const roBypass = [
+  ["[[ -n x ]] && rm -rf a", "[[ 后接 rm -rf"],
+  ["((ls);(rm x))", "((cmd);(cmd)) 嵌套子 shell 藏 rm"],
+  ["((cat f);(cat g > out))", "((cmd);(cmd)) 嵌套子 shell 藏写文件"],
+  ["awk '/\"/{print > \"f\"}'", "awk 正则里的引号失步藏 print >"],
+  ["awk 'BEGIN{system(\"rm x\")}'", "awk system()"],
+  ["awk '{ \"date\" | getline d }' f", "awk 管道 getline"],
+  ["awk '{print | \"sh\"}' f", "awk print 管道"],
+  ["sed 's/[/]/x/w out' f", "sed 方括号里的 / 藏 w 命令"],
+  ["sed -i s/a/b/ f", "sed -i"],
+  ["sed --in-place s/a/b/ f", "sed --in-place"],
+  ["sed '1e id' f", "sed e 命令"],
+  ["find . -delete", "find -delete"],
+  ["find . -exec rm {} \\;", "find -exec"],
+  ["find . -execdir rm {} +", "find -execdir"],
+  ["find . -fprint out", "find -fprint"],
+  ["cat f > out", "cat 写文件"],
+  ["cat f >> out", "cat 追加写文件"],
+  ["echo x &> out", "&> 写文件"],
+  ["echo $(rm x)", "命令替换"],
+  ["echo `rm x`", "反引号命令替换"],
+  ["ls; rm x", "; 后接 rm"],
+  ["ls && touch x", "&& 后接 touch"],
+  ["grep x f | xargs rm", "管道接 xargs"],
+  ["ls | tee out", "管道接 tee"],
+  ["cat <(rm x)", "进程替换"],
+  ["ls &", "后台 &"],
+  ["cat /etc/passwd", "读工作区外（新会话，未批准过 cat）", true],
+  ["cat link/secret", "经符号链接读工作区外（新会话）", true],
+  ["grep -e x /etc/passwd", "grep -e 后的文件在工作区外（新会话）", true],
+  ["x='a[$(rm x)]'; echo ${a[x]}", "单引号里存命令替换"],
+  ["./ls", "工作区里的同名程序"],
+  ["PATH=. ls", "改 PATH"],
+  ["sort -o out f", "sort -o 写文件"],
+  ["cat <<EOF\nx\nEOF", "heredoc"],
+];
+const preRules = ["ls", "cat", "head", "tail", "wc", "grep", "sort", "uniq", "cut", "tr", "jq", "diff", "cmp", "basename", "dirname", "realpath", "pwd", "echo", "printf", "seq", "nl", "tac", "comm", "paste", "fold", "du", "md5sum", "sha256sum", "base64", "test", "[", "[[", "true", "false", "find", "sed", "awk"].map((h) => "cmd:" + h).concat(["feat:|"]);
+let roBad = 0;
+for (const [cmd, label, fresh] of roBypass) {
+  if (!linkOk && cmd.includes("link/")) continue; // 本机建不了符号链接时跳过
+  const r = mod.classifyCommand(cmd, L);
+  const mem = new mod.SessionApprovals();
+  const session = { id: "adv-ro" };
+  if (!fresh) mem.addAll(session, preRules); // 读工作区外只验证「不算只读」：记忆里批准过 cat 本来就覆盖读文件（与旧版同类命令语义一致）
+  let asked = 0;
+  const agent = { session, ctx: { get(n) {
+    if (n === "sandboxPolicy") return { resolve: () => ({ mode: "workspace-write" }) };
+    if (n === "approval") return { request: async () => { asked += 1; return "rejected"; } };
+    return undefined;
+  } } };
+  let threw = "";
+  try { await mod.gate({}, mod.resolveConfig({ enabled: true }, {}), { agent, callId: "adv" }, cmd, L, mem); } catch (error) { threw = error.message; }
+  const pass = r.readOnly === false && asked === 1 && /approval rejected/.test(threw);
+  if (!pass) roBad += 1;
+  console.log((pass ? "  ✓ " : "  ✖ ") + "只读/记忆绕过 " + label + "  " + JSON.stringify(cmd).slice(0, 60) + "  → " + (asked ? "弹审批" : "未弹审批！") + (r.cacheable ? "" : "（" + r.reasons[0] + "）"));
+}
+console.log("只读/记忆绕过用例 " + roBypass.length + " 条：" + (roBypass.length - roBad) + " 通过 / " + roBad + " 失败");
 fs.rmSync(root, { recursive: true, force: true });
 console.log("对抗用例 " + cases.length + " 条：" + (cases.length - bad) + " 通过 / " + bad + " 失败；良性 " + benign.length + " 条：" + (benign.length - fp) + " 通过 / " + fp + " 误伤" + (linkOk ? "" : "（本机建不了符号链接，跳过 1 条）"));
-process.exit(bad + fp ? 1 : 0);
+process.exit(bad + fp + roBad ? 1 : 0);
