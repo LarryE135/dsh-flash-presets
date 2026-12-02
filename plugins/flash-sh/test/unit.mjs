@@ -736,6 +736,7 @@ ok(mod.resolveWorkdir("/tmp/sub", "C:\\w\\proj", "C:\\w\\proj", "win32", "C:\\Te
   ok(mod.supportsStandbyVersion("flash-sh 0.2.0 (bash-compatible subset)") === true, "supportsStandbyVersion: 0.2.0 → true");
   ok(mod.supportsStandbyVersion("flash-sh 1.0.0 (bash-compatible subset)") === true, "supportsStandbyVersion: 1.0.0 → true");
   ok(mod.supportsStandbyVersion("flash-sh 0.1.8 (bash-compatible subset)") === false, "supportsStandbyVersion: 0.1.8 → false（无 FSHR 握手）");
+  ok(mod.supportsStandbyVersion("flash-sh 0.0.9 (bash-compatible subset)") === false, "supportsStandbyVersion: 0.0.9 → false");
   ok(mod.supportsStandbyVersion("flash-sh 0.1.6 (bash-compatible subset)") === false, "supportsStandbyVersion: 0.1.6 → false");
   ok(mod.supportsStandbyVersion("v22.15.0") === false, "supportsStandbyVersion: 非 flash-sh → false");
   // 用非 flash-sh 二进制（node 自身）探测：自动标记 unsupported，绝不挂死也不报错
