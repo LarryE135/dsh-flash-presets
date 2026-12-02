@@ -132,6 +132,11 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
     "用户整段替换新行 config 时，缺的键回落到组合包默认值", JSON.stringify(e2));
   const js = ro.collectRowOverrides([{ id: "delivery-gate", disabled: { __expr: "process.platform" } }]);
   check(js.found.length === 1 && /无法换算/.test(js.found[0].note || ""), "!!js 形式的 disabled 不静默吞掉，带说明");
+  // D-P1-1 回归：旧行 disabled: false 不得把默认关闭的 delivery-gate 打开，也不得压过先前的 config.enabled: false
+  const dgFalse = ro.effectiveConfig({}, ro.collectRowOverrides([{ id: "delivery-gate", disabled: false }]));
+  check(dgFalse.deliveryGate.enabled === false, "delivery-gate 旧行 disabled:false 不静默启用默认关闭的交付门", JSON.stringify(dgFalse.deliveryGate));
+  const fsOffThenFalse = ro.collectRowOverrides([{ id: "flash-sh", config: { enabled: false } }, { id: "flash-sh", disabled: false }]);
+  check(fsOffThenFalse.legacy.flashSh?.enabled === false, "flash-sh 先 config.enabled:false 再 disabled:false 保持关闭", JSON.stringify(fsOffThenFalse.legacy.flashSh));
 }
 {
   const bundle = await import("../lib/bundle.js");
