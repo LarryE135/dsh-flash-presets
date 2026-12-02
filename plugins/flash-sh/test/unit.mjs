@@ -22,7 +22,7 @@ console.log("unit 自检" + (inRepo ? "（仓库内）" : "（独立包内，跳
 
 // ── 包结构 ──────────────────────────────────────────────────────────────
 const pkg = JSON.parse(fs.readFileSync(path.join(pluginDir, "package.json"), "utf8"));
-ok(pkg.name === "fl-bash" && /^0\.1\.\d+$/.test(pkg.version), "包名/版本 fl-bash@0.1.x", pkg.version);
+ok(pkg.name === "fl-bash" && /^1\.\d+\.\d+$/.test(pkg.version), "包名/版本 fl-bash@1.x", pkg.version);
 ok(pkg.dsh?.bundle?.patch === "./cordis.patch.yml", "dsh.bundle.patch");
 ok(JSON.stringify(pkg.dsh?.bundle?.platforms) === '["win32"]', "dsh.bundle.platforms = [win32]（DSH 启动器按 process.platform 准入）");
 ok(JSON.stringify(pkg.os) === '["win32"]' && JSON.stringify(pkg.cpu) === '["x64"]', "npm os/cpu = win32/x64（作为 presets 的可选依赖时，非 Windows x64 上 pnpm/npm 跳过、不下载 exe）");
@@ -734,6 +734,7 @@ ok(mod.resolveWorkdir("/tmp/sub", "C:\\w\\proj", "C:\\w\\proj", "win32", "C:\\Te
 {
   ok(mod.supportsStandbyVersion("flash-sh 0.1.9 (bash-compatible subset)") === true, "supportsStandbyVersion: 0.1.9 → true");
   ok(mod.supportsStandbyVersion("flash-sh 0.2.0 (bash-compatible subset)") === true, "supportsStandbyVersion: 0.2.0 → true");
+  ok(mod.supportsStandbyVersion("flash-sh 1.0.0 (bash-compatible subset)") === true, "supportsStandbyVersion: 1.0.0 → true");
   ok(mod.supportsStandbyVersion("flash-sh 0.1.8 (bash-compatible subset)") === false, "supportsStandbyVersion: 0.1.8 → false（无 FSHR 握手）");
   ok(mod.supportsStandbyVersion("flash-sh 0.1.6 (bash-compatible subset)") === false, "supportsStandbyVersion: 0.1.6 → false");
   ok(mod.supportsStandbyVersion("v22.15.0") === false, "supportsStandbyVersion: 非 flash-sh → false");

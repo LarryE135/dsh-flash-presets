@@ -342,7 +342,7 @@ node scripts/verify-session-compat.mjs     # 10 类合成旧会话兼容守卫�
 - **插件页 6 → 4 简并**：`flash-presets-core` / `plan-mode-ui` / `flash-presets-alias` / `delivery-gate` 合并为单行 `flash-presets`，旧行覆盖自动兼容读回。
 - **随包发行 `fl-bash`（Windows x64 默认开启）**：内置 1.7 MB `flash-sh.exe`（0.1.9，带 `--standby` 预热待命池）与分类审批机制，开箱即用。
 - **稳定性与审计整改**：计划探测三态化、PTC 飞行计数按 `subCallId` 配对、`#45` 关档后目标模式不再空转、CI 新增真实 DSH `0.2.2-rc.5` 双平台宿主探针矩阵。
-- **后续合入 `main` 的第六轮全量审计整改（待下版汇总发版）**：修复 Issue `#56` 多轮计划评审绕过、`fl-bash` 9 类 P0 审批绕过与 `StandbyPool`/Spill 加固、`delivery-gate` 与 `plan-mode-ui` 运行时锁/状态机/Windows 测试全绿，以及发版守卫、脚本与 CI 闭环（详见 [CHANGELOG](docs/CHANGELOG.md)）。
+- **后续合入 `main` 的第六轮全量审计整改与 `fl-bash` v1.0.0 对齐（待下版汇总发版）**：修复 Issue `#56` 多轮计划评审绕过、`fl-bash` 9 类 P0 审批绕过与 `StandbyPool`/Spill 加固、`delivery-gate` 与 `plan-mode-ui` 运行时锁/状态机/Windows 测试全绿、发版守卫/脚本/CI 闭环，并开源对齐 [`LarryE135/fl-bash`](https://github.com/LarryE135/fl-bash) `v1.0.0` 的 `flash-sh.exe`（详见 [CHANGELOG](docs/CHANGELOG.md)）。
 
 ### v0.3.2（2026-11-17，上一版正式版）
 
