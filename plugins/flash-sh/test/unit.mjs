@@ -131,6 +131,15 @@ ok(/^[0-9a-f]{64}$/.test(mod.sha256File(exe)) && mod.sha256File(exe) === digest,
   const stripped = ["OPENAI_API_KEY", "db_password", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "MyKeyFile", "DSH_FLASH_SH", "dsh_home", "DSH_LLM_API_KEY", "NPM_CONFIG_PASSWD", "GIT_CREDENTIALS"];
   ok(stripped.every((k) => !(k in e)), "childEnv 去掉 *KEY* / *PASSWORD*（不分大小写，db_password 也算）/ *SECRET* / *TOKEN* / *PASSWD* / *CREDENTIAL* / DSH_*", JSON.stringify(Object.keys(e)));
 }
+// 审计 P3-5：会改变 flash-sh 命令查找 / 解析方式的 FLASH_SH_* 不传给子进程（FLASH_SH_NO_APPLETS 会让全部内置命令改走 PATH）
+{
+  const e = mod.childEnv({ PATH: "/bin", FLASH_SH_NO_APPLETS: "1", flash_sh_no_applets: "1", FLASH_SH_APPLET: "1", FLASH_SH_SELF_SH: "0", FLASH_SH_FAKE_DEV: "1", FLASH_SH_NO_HOME: "1", FLASH_SH_SOMETHING_NEW: "1", FLASH_SH_JQ: "path", FLASH_SH_READ_BYTES: "1", FLASH_SH_NO_INPROC: "1", FLASH_SH_NO_OUTBUF: "1" });
+  const gone = ["FLASH_SH_NO_APPLETS", "flash_sh_no_applets", "FLASH_SH_APPLET", "FLASH_SH_SELF_SH", "FLASH_SH_FAKE_DEV", "FLASH_SH_NO_HOME", "FLASH_SH_SOMETHING_NEW", "FLASH_SH_JQ"];
+  ok(gone.every((k) => !(k in e)), "childEnv 去掉改变命令解析的 FLASH_SH_*（NO_APPLETS / APPLET / SELF_SH / FAKE_DEV / NO_HOME / 未知新变量 / 非 builtin 的 JQ；不分大小写）", JSON.stringify(Object.keys(e)));
+  ok(e.PATH === "/bin" && e.FLASH_SH_READ_BYTES === "1" && e.FLASH_SH_NO_INPROC === "1" && e.FLASH_SH_NO_OUTBUF === "1", "childEnv 保留不改变命令解析的 FLASH_SH_READ_BYTES / NO_INPROC / NO_OUTBUF", JSON.stringify(Object.keys(e)));
+  ok(mod.childEnv({ FLASH_SH_JQ: "builtin" }).FLASH_SH_JQ === "builtin" && !("FLASH_SH_JQ" in mod.childEnv({ FLASH_SH_JQ: "Builtin" })), "FLASH_SH_JQ 只在值正好是 builtin（强制内置 jq，README 写过的用法）时保留");
+  ok(mod.isShellControlEnv("FLASH_SH_NO_APPLETS") && !mod.isShellControlEnv("FLASH_SH_READ_BYTES") && !mod.isShellControlEnv("PATH"), "isShellControlEnv");
+}
 
 // ── 审批框预览 ───────────────────────────────────────────────────────────
 {
@@ -563,6 +572,14 @@ if (process.platform !== "win32") {
   process.env.DSH_SOMETHING = "leak";
   r = await mod.runFlashSh(fake, { command: "ENV", cwd: dir, timeoutMs: 5000, maxOutputBytes: 100000 });
   ok(r.exitCode === 0 && !/SOME_API_KEY|DSH_SOMETHING/.test(r.stdout) && /PATH=/.test(r.stdout), "默认子进程环境经 childEnv 脱敏");
+  process.env.FLASH_SH_NO_APPLETS = "1";
+  process.env.FLASH_SH_SELF_SH = "0";
+  process.env.FLASH_SH_READ_BYTES = "1";
+  r = await mod.runFlashSh(fake, { command: "ENV", cwd: dir, timeoutMs: 5000, maxOutputBytes: 100000 });
+  ok(r.exitCode === 0 && !/FLASH_SH_NO_APPLETS|FLASH_SH_SELF_SH/.test(r.stdout) && /FLASH_SH_READ_BYTES=1/.test(r.stdout), "子进程拿不到 FLASH_SH_NO_APPLETS / FLASH_SH_SELF_SH，FLASH_SH_READ_BYTES 照传", r.stdout.split("\n").filter((l) => /FLASH_SH/.test(l)).join(","));
+  delete process.env.FLASH_SH_NO_APPLETS;
+  delete process.env.FLASH_SH_SELF_SH;
+  delete process.env.FLASH_SH_READ_BYTES;
   delete process.env.SOME_API_KEY;
   delete process.env.DSH_SOMETHING;
   fs.rmSync(dir, { recursive: true, force: true });

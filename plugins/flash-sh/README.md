@@ -139,6 +139,10 @@ DSH 的工具管线默认不为任何工具弹审批（审批只用于沙箱升�
   前缀为 `DSH_` / `AWS_` / `GITHUB_` / `GH_` / `NPM_CONFIG_` / `YARN_NPM_` / `AZURE_DEVOPS_` 的变量，以及**值**是带账号密码的 URL（`postgres://u:p@h`、
   `http://user:pw@proxy`）的变量，都不传给 flash-sh；`PATH`、`HOME`、`USERPROFILE`、`TEMP`、不带账号密码的代理等照常保留。
   影响：fl_bash 里的 `npm` 读不到 `NPM_CONFIG_*`（改读 `.npmrc`），`git` 走 ssh-agent 会失败（`SSH_AUTH_SOCK` 被去掉）。需要凭据的命令请让它自己读配置文件。
+  flash-sh 自己的控制变量里，**会改变命令查找 / 解析方式的 `FLASH_SH_*` 也不传**：`FLASH_SH_NO_APPLETS`（全部内置命令改走 PATH，只读免审批的前提就没了）、
+  `FLASH_SH_SELF_SH`（`sh` / `bash` 改走 PATH）、`FLASH_SH_APPLET`、`FLASH_SH_FAKE_DEV`、`FLASH_SH_NO_HOME`、值不是 `builtin` 的 `FLASH_SH_JQ`，以及以后新增、这里没列出的 `FLASH_SH_*`（名字不分大小写）。
+  照常传的只有：`FLASH_SH_JQ=builtin`（强制内置 jq）、`FLASH_SH_READ_BYTES`（逐字节读，排查用）、`FLASH_SH_NO_INPROC` / `FLASH_SH_NO_OUTBUF`（只影响性能 / 缓冲）。
+  插件自己不设任何 `FLASH_SH_*`。在 DSH 进程环境里设别的 `FLASH_SH_*` 对 fl_bash 不再生效；直接在命令行运行 `flash-sh.exe` 时照旧生效。
 - **大输出**：内存里只留头尾；完整输出流式写到临时目录下 `fl-bash-spill-*`（`mkdtemp` 新建、0700；文件名是 128 位随机数，`O_EXCL` 0600 新建），
   单个 DSH 进程累计上限 64 MB，超过就停写并在结果里注明。启动时清理 24 小时以前的残留目录：只删名字对、是真目录（不跟符号链接 / 联接点）、
   POSIX 上属主是自己、且里面只有 spill 日志文件的目录，逐个删文件再删空目录，不做递归删除。

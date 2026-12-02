@@ -20,7 +20,8 @@
 //   · 会话级记忆：按单个命令名 + 特征（| 管道；> 写文件、& 后台绑定到命令头，如 >@echo）分别记；一条命令的全部命令名与特征都批准过就不再问；
 //     写到会被当代码执行的路径（.git/ package.json .npmrc .env* node_modules/ *.ps1/*.sh … 见 EXEC_*）不可记忆；
 //     危险命令（rm -r/-f、写到工作区外、shell 套 shell、内联代码、eval/source、git push/clean/reset --hard …）每次都问。
-//   · 子进程环境脱敏 childEnv()：名字含 KEY/PASSWORD/PASSWD/SECRET/TOKEN/CREDENTIAL 的变量与所有 DSH_* 不传给子进程。
+//   · 子进程环境脱敏 childEnv()：名字含 KEY/PASSWORD/PASSWD/SECRET/TOKEN/CREDENTIAL 的变量与所有 DSH_* 不传给子进程；
+//     会改变 flash-sh 命令解析的 FLASH_SH_*（NO_APPLETS、SELF_SH、APPLET、非 builtin 的 JQ …）也不传。
 //   · 大输出内存有界：只留头尾（UTF-8 字符边界），超出部分流式写到 mkdtemp 目录下的 0600 文件（进程内总量 ≤ 64 MB），
 //     结果里给出路径；启动时清理 24 小时前的残留目录。
 //   · 超时：exe 的 --timeout 杀整棵进程树并在 stderr 打标记；插件再加 5 秒硬杀。靠标记区分「真超时」与「脚本自己 exit 124」。
@@ -222,10 +223,25 @@ export function isSecretEnv(name, value = "") {
   return SECRET_PREFIX.test(name) || SECRET_NAME.test(name) || URL_WITH_CREDENTIALS.test(String(value));
 }
 
+// [audit P3-5] flash-sh 自己读的 FLASH_SH_* 控制变量里，会改变命令查找 / 解析方式的不传给子进程：
+//   FLASH_SH_NO_APPLETS（全部内置命令改走 PATH）、FLASH_SH_APPLET（把参数当 applet 调用）、FLASH_SH_SELF_SH（sh / bash 改走 PATH）、
+//   FLASH_SH_FAKE_DEV（设备路径映射）、FLASH_SH_NO_HOME、FLASH_SH_JQ（非 builtin 的值 = 默认先走 PATH），以及将来新增的、这里没列出的 FLASH_SH_*（失败即关闭）。
+// 保留：FLASH_SH_JQ=builtin（强制内置 jq，README 写过的用法，只会更安全）、FLASH_SH_READ_BYTES（逐字节读，排查用）、
+//   FLASH_SH_NO_INPROC / FLASH_SH_NO_OUTBUF（只影响性能 / 缓冲）。插件自己不设任何 FLASH_SH_* 变量。名字不分大小写（Windows 环境变量不分大小写）。
+const SHELL_ENV_KEEP = new Set(["FLASH_SH_READ_BYTES", "FLASH_SH_NO_INPROC", "FLASH_SH_NO_OUTBUF"]);
+/** 这个 FLASH_SH_* 变量会不会被 childEnv 剥掉（会改变 flash-sh 的命令查找 / 解析方式）。 */
+export function isShellControlEnv(name, value = "") {
+  const up = String(name).toUpperCase();
+  if (!up.startsWith("FLASH_SH_")) return false;
+  if (SHELL_ENV_KEEP.has(up)) return false;
+  if (up === "FLASH_SH_JQ" && String(value) === "builtin") return false;
+  return true;
+}
+
 /**
  * 传给 flash-sh 的环境：去掉疑似凭据——名字含 KEY/PASSWORD/PASSWD/SECRET/TOKEN/CREDENTIAL/COOKIE/JWT、
  * 以 _PAT / _AUTH 为词（GIT_AUTHOR_* 除外），前缀 DSH_/AWS_/GITHUB_/GH_/NPM_CONFIG_/YARN_NPM_/AZURE_DEVOPS_，
- * 以及值是带账号密码的 URL 的变量。
+ * 以及值是带账号密码的 URL 的变量；另外去掉会改变 flash-sh 命令解析的 FLASH_SH_*（isShellControlEnv）。
  */
 export function childEnv(env = process.env) {
   const out = {};
@@ -234,6 +250,7 @@ export function childEnv(env = process.env) {
     const v = env[k];
     if (v === undefined) continue;
     if (isSecretEnv(k, v)) continue;
+    if (isShellControlEnv(k, v)) continue;
     out[k] = v;
   }
   return out;
