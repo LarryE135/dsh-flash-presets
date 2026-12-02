@@ -332,11 +332,31 @@ const roBypass = [
   ["PATH=. ls", "改 PATH"],
   ["sort -o out f", "sort -o 写文件"],
   ["cat <<EOF\nx\nEOF", "heredoc"],
+  // 审计 P0：${!x} 间接展开把变量值当代码执行（批准过 echo / printf 也必须再问）
+  ["for x in a}\\$\\(rm\\ -rf\\ src\\)\\${b; do echo ${!x}; done", "for 赋值 + ${!x} 执行转义的命令替换"],
+  ["printf -v x 'a[\\x24(rm -rf src)]'; echo ${!x}", "printf -v 造 $( + ${!x}"],
+  ["printf -v x 'a}\\x24(touch PWNED)${b'; echo ${!x}", "printf -v 造 } 闭合注入 + ${!x}"],
+  ["printf -v x 'a}\\x60touch PWNED\\x60${b'; seq ${!x}", "printf -v 造反引号 + seq ${!x}"],
+  ["cat f | echo \"${!x}\"", "管道里的 \"${!x}\""],
+  ["if true; then echo ${!x[0]}; fi", "${!x[0]}"],
+  ["read x < g; echo ${!x}", "read 读入 + ${!x}"],
+  ["printf -v x hi", "printf -v 赋值（新会话）", true],
+  ["echo ${x:=hi}", "${x:=} 赋值展开（新会话）", true],
+  // 审计 P1：零审批读工作区外
+  ["awk 'BEGIN{while((getline l < \"../id_rsa\")>0) print l}'", "awk getline < 工作区外文件（新会话）", true],
+  ["awk '{getline x < \"/etc/passwd\"; print x}' f", "awk getline < 绝对路径（新会话）", true],
+  ["awk 'BEGIN{ARGV[1]=\"/etc/passwd\"} {print}' f", "awk 改 ARGV（新会话）", true],
+  ["cat *", "glob 命中指向外部的符号链接/联接点（新会话）", true, true],
+  ["cat l?nk/secret", "glob 中间级经符号链接（新会话）", true, true],
+  ["ls l*", "ls glob 命中符号链接/联接点（新会话）", true, true],
+  ["grep -r SECRET *", "grep -r glob 命中符号链接/联接点（新会话）", true, true],
+  ["diff -r sub sub", "diff -r 会进入目录里的符号链接（新会话）", true],
+  ["jq . x.json", "jq 默认先走 PATH，不算内置只读（新会话）", true],
 ];
-const preRules = ["ls", "cat", "head", "tail", "wc", "grep", "sort", "uniq", "cut", "tr", "jq", "diff", "cmp", "basename", "dirname", "realpath", "pwd", "echo", "printf", "seq", "nl", "tac", "comm", "paste", "fold", "du", "md5sum", "sha256sum", "base64", "test", "[", "[[", "true", "false", "find", "sed", "awk"].map((h) => "cmd:" + h).concat(["feat:|"]);
+const preRules = ["ls", "cat", "head", "tail", "wc", "grep", "sort", "uniq", "cut", "tr", "diff", "cmp", "basename", "dirname", "realpath", "pwd", "echo", "printf", "seq", "nl", "tac", "comm", "paste", "fold", "du", "md5sum", "sha256sum", "base64", "test", "[", "[[", "true", "false", "find", "sed", "awk"].map((h) => "cmd:" + h).concat(["feat:|"]);
 let roBad = 0;
-for (const [cmd, label, fresh] of roBypass) {
-  if (!linkOk && cmd.includes("link/")) continue; // 本机建不了符号链接时跳过
+for (const [cmd, label, fresh, needsLink] of roBypass) {
+  if (!linkOk && (cmd.includes("link/") || needsLink)) continue; // 本机建不了符号链接时跳过
   const r = mod.classifyCommand(cmd, L);
   const mem = new mod.SessionApprovals();
   const session = { id: "adv-ro" };

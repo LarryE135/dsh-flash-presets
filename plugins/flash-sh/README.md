@@ -106,11 +106,15 @@ DSH 的工具管线默认不为任何工具弹审批（审批只用于沙箱升�
   之后一条命令只要**全部命令名和全部特征**都批准过就不再问。例如先后批准过 `npm test` 和 `node a.js`，之后 `node a.js && npm test` 不再问；
   但 `node a.js | npm test` 多了 `|`、`node gen.js > out.txt` 多了 `>`、`node a.js && rm x` 多了 `rm`，各要再问一次（`>` 写文件和 `&` 后台是要单独批准的权限）。
   审批框里会写明这次批准后本会话不再问哪些命令名 / 特征。记忆只在内存里，重启 DSH 或换会话就清空。
-- **纯只读命令免审批**（`approvalMemory: session` 且读得到会话模式时；sandboxed 档的「工作区可写」会话和只读会话都适用）：命令里的每个命令名都是内置只读命令
-  （`ls cat head tail wc grep sort uniq cut tr jq diff cmp basename dirname realpath pwd echo printf seq nl tac comm paste fold du md5sum sha256sum base64 test [ [[ true false`，
-  以及不带 `-exec/-execdir/-ok/-delete/-fprint*` 的 `find`、不带 `-i/-f` 且脚本里没有 `w/W/e/r` 的 `sed`、程序里没有 `system()` / 输出重定向 / 管道 / `getline` 管道的 `awk`），
-  没有写重定向（写 `/dev/null`、`2>&1` 可以）、没有后台 `&`、没有 `$(...)` / heredoc 等不可记忆语法、没有前置赋值，且文件参数都在工作区（或临时目录）内时，直接执行不弹审批。
-  命令名必须是裸名字（`./ls`、`/bin/cat` 不算）；读工作区外的文件（`cat /etc/passwd`、经符号链接出去）照常审批。`tee`、`xargs` 和外部程序都不在名单里。
+- **纯只读命令免审批**（`approvalMemory: session` 且读得到会话模式时；sandboxed 档的「工作区可写」会话和只读会话都适用）：命令里的每个命令名都在只读名单里
+  （flash-sh 内置 applet 或 shell 内建：`ls cat head tail wc grep sort uniq cut tr diff cmp basename dirname realpath pwd echo printf seq nl tac comm paste fold du md5sum sha256sum base64 test [ [[ true false`，
+  以及不带 `-exec/-execdir/-ok/-delete/-fprint*` 的 `find`、不带 `-i/-f` 且脚本里没有 `w/W/e/r` 的 `sed`、程序里没有 `system()` / 输出重定向 / 管道 / `getline` / `ARGV` / `ARGC` 的 `awk`），
+  没有写重定向（写 `/dev/null`、`2>&1` 可以）、没有后台 `&`、没有 `$(...)` / heredoc 等不可记忆语法、没有前置赋值或赋值类写法（`printf -v`、`${x:=…}`），且文件参数都在工作区（或临时目录）内时，直接执行不弹审批。
+  `jq` 不在名单里：flash-sh 默认先在 PATH 里找外部 jq，只有找不到才用内置版，所以它按普通命令名记忆。
+  命令名必须是裸名字（`./ls`、`/bin/cat` 不算）。分类器按命令行上能看到的路径判断是否读到工作区外：直接点名的外部路径、经符号链接 / 联接点出去的路径、
+  通配符实际命中的条目（逐个查真实路径）都会让命令不算只读，照常审批或按记忆处理；会跟随符号链接的递归选项（`diff -r`，`grep/ls/du` 的 `-R`/`-L`/`--dereference*`，`find -L/-H/-follow`）也不算只读。
+  这是尽力而为的静态判断，不是沙箱：程序在运行中自己决定读什么（例如 `md5sum -c` 按清单读文件）时分类器看不到。
+  `${!name}` / `${!name[i]}` 间接展开在 flash-sh 里会把变量值当 shell 代码再解析一遍，所以命令里出现它（`${!prefix*}`、`${!arr[@]}` 这类列名写法除外）就每次都问。`tee`、`xargs` 和外部程序都不在名单里。
 - **危险命令每次都问**（不进记忆）：`rm` / `rmdir` 带 `-r` / `-f`；写到工作区外（重定向含 `>|` `>>` `1>` `&>` `>&`、`tee`、`cp` / `mv` 的目标
   与 `mv` 的源、`sed -i`、`sort -o`、`uniq` 的输出、`tar -C` / `unzip -d`、`mkdir` / `touch` 等；临时目录与 `/dev/null` 除外；含 `$变量`、`~`、
   花括号展开、可能匹配 `..` 的 glob 的写目标按外部算；**按真实路径判断**，经符号链接 / 联接点写到外面也算；先 `cd` 出工作区再写相对路径也算；

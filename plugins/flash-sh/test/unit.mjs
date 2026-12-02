@@ -314,10 +314,18 @@ ok(mod.needsApproval("read-only", "read-only") === true && mod.needsApproval("re
 {
   const W = { cwd: "/w/proj", workspace: "/w/proj", platform: "linux", tmpdir: "/var/tmp-x" };
   const c = (cmd) => mod.classifyCommand(cmd, W);
-  const ro = ["ls -la", "cat a.txt | head -n 5", "grep -rn foo src", "grep x f | sort | uniq -c", "wc -l *.js", "find . -name '*.js' -type f", "sed -n '1,5p' f", "awk '{print $1}' f", "awk -F, '{print $2}' f.csv", "jq '.a' x.json", "diff a b", "ls 2>/dev/null", "cat f 2>&1", "[ -f x ] && echo y", "[[ -n x ]] && echo y", "pwd", "if [ -f a ]; then cat a; fi", "cat /tmp/x", "sha256sum f && md5sum f", "seq 3 | tac"];
+  const ro = ["ls -la", "cat a.txt | head -n 5", "grep -rn foo src", "grep x f | sort | uniq -c", "wc -l *.js", "find . -name '*.js' -type f", "sed -n '1,5p' f", "awk '{print $1}' f", "awk -F, '{print $2}' f.csv", "diff a b", "ls 2>/dev/null", "cat f 2>&1", "[ -f x ] && echo y", "[[ -n x ]] && echo y", "pwd", "if [ -f a ]; then cat a; fi", "cat /tmp/x", "sha256sum f && md5sum f", "seq 3 | tac"];
   for (const cmd of ro) ok(c(cmd).readOnly === true, "只读：" + JSON.stringify(cmd), JSON.stringify(c(cmd)));
-  const notRo = ["cat a > out", "echo x >> log", "echo x &> f", "ls &", "cat /etc/passwd", "cat < /etc/shadow", "cat ../x", "cat ~/.ssh/id_rsa", "ls -la /", "grep -e foo /etc/passwd", "grep -f /etc/shadow x", "grep -m 5 foo /etc/passwd", "sed -e 's/a/b/' /etc/passwd", "jq --rawfile a /etc/passwd . x", "./ls", "FOO=1 ls", "(( i++ ))", "sort -o out f", "uniq a b", "ls | tee f", "x='a[$(id)]'; echo ${a[x]}", "cat f >&f2", "npm test", "git status", "cd sub && ls"];
+  const notRo = ["cat a > out", "echo x >> log", "echo x &> f", "ls &", "cat /etc/passwd", "cat < /etc/shadow", "cat ../x", "cat ~/.ssh/id_rsa", "ls -la /", "grep -e foo /etc/passwd", "grep -f /etc/shadow x", "grep -m 5 foo /etc/passwd", "sed -e 's/a/b/' /etc/passwd", "jq --rawfile a /etc/passwd . x", "./ls", "FOO=1 ls", "(( i++ ))", "sort -o out f", "uniq a b", "ls | tee f", "x='a[$(id)]'; echo ${a[x]}", "cat f >&f2", "npm test", "git status", "cd sub && ls",
+    // 审计修复（P0/P1）：jq 不是内置（默认先走 PATH）；printf -v / ${x:=} 会赋值；awk getline/ARGV 能读任意文件；diff -r 跟随符号链接
+    "jq '.a' x.json", "printf -v x hi", "echo ${x:=hi}", "echo ${x=hi}", "awk 'BEGIN{while((getline l < \"../id_rsa\")>0) print l}'", "awk '{getline x < \"/etc/passwd\"; print x}' f", "awk 'BEGIN{ARGV[1]=\"/etc/passwd\"} {print}' f", "diff -r a b", "diff --recursive a b", "grep -R foo .", "ls -L", "du -L"];
   for (const cmd of notRo) ok(c(cmd).readOnly === false, "不算只读（照常审批/记忆）：" + JSON.stringify(cmd), JSON.stringify(c(cmd)));
+  // 审计 P0-1：${!x} 把变量值当 shell 代码重新解析执行 → 每次都问（${!prefix*} ${!prefix@} ${!arr[@]} ${!arr[*]} 除外）
+  for (const cmd of ["for x in a}\\$\\(rm\\ -rf\\ src\\)\\${b; do echo ${!x}; done", "printf -v x 'a[\\x24(rm -rf src)]'; echo ${!x}", "printf -v x 'a}\\x24(touch PWNED)${b'; echo ${!x}", "echo \"${!x}\"", "echo ${!x[0]}", "seq ${!x}", "cat f | echo ${!x}", "test -n \"${!x}\"", "[[ -n ${!x} ]]", "read x < g; echo ${!x}"]) {
+    const r = c(cmd);
+    ok(r.cacheable === false && r.readOnly === false && r.reasons.some((x) => /indirect expansion/.test(x)), "间接展开每次都问：" + JSON.stringify(cmd), JSON.stringify(r));
+  }
+  for (const cmd of ["echo ${!BASH*}", "echo ${!BASH@}", "echo ${!arr[@]}", "echo ${!arr[*]}"]) ok(!c(cmd).reasons.some((x) => /indirect expansion/.test(x)), "间接展开的列名写法不受影响：" + JSON.stringify(cmd), JSON.stringify(c(cmd)));
   ok(c("ls -la").cacheable && c("ls -la").heads.join() === "ls", "只读命令仍是可记忆的分类结果");
   ok(mod.approvalRules(c("grep x f | sort")).join() === "cmd:grep,cmd:sort,feat:|", "记忆规则按命令名 + 特征拆开");
   ok(mod.approvalRules(c("echo hi > out.txt")).join() === "cmd:echo,feat:>", "写文件 > 是单独一条规则");
