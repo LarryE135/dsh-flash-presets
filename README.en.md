@@ -210,7 +210,7 @@ Through the real DSH tool pipeline (`fl_bash` warm standby hits as low as **3 ms
 | **Lean PTC v3 (`lean-v3`)** | `flash-lean-ptc-v3` | 13 | 0.25 / 20k | **Default.** Best token efficiency for day-to-day coding and scripting |
 | **Lean PTC v3 balance** | `flash-lean-ptc-v3-balance` | 3 | 0.25 / 20k | Minimal guardrails (scope/language, no secrets, switch after 2 failures) when the model needs more room |
 
-> Implementation notes with source line references: [four mechanisms write-up](docs/技术文档-省token四机制.md) (Chinese). Compared to the official PTC preset, this bundle omits `time-context` (no current date/time), `tool-schedule`, and `tool-plugin-market`, and disables `tool-workflow`, `tool-ralph`, `workflow-ptc`, `tool-subagent-codex`, and `tool-subagent-claude-code`.
+> Implementation notes with source line references: [four mechanisms write-up](docs/技术文档-省token四机制.md) (Chinese). Compared to the official PTC preset, this bundle omits `time-context` (no current date/time) and `tool-schedule`, and sets 6 rarely used plugins (`tool-plugin-manager`, `tool-workflow`, `tool-ralph`, `workflow-ptc`, `tool-subagent-codex`, `tool-subagent-claude-code`) to `disabled: true`.
 
 ### 2. `fl-bash`: Built-In Windows x64 Bash Tool (On by Default)
 
@@ -218,8 +218,8 @@ Through the real DSH tool pipeline (`fl_bash` warm standby hits as low as **3 ms
 - **Platform behavior**: Registers `fl_bash` on Windows x64 only; macOS, Linux, and Windows ARM64 log one info line and skip gracefully. If the standalone `fl-bash` package is also installed, a process coordinator registers `fl_bash` only once (this bundle takes precedence).
 - **Security boundary (important)**: `fl_bash` runs **outside DSH's file sandbox** with your user privileges:
   - Default `approval: "sandboxed"`: prompts for confirmation in every non-full-access session and fails closed if approval cannot be obtained;
-  - Per-session class memory caches benign command classes once approved, while dangerous commands (`rm -rf`, out-of-workspace writes resolved via `realpath`, UNC/device paths, `bash -c`/`eval`/inline interpreter execution, dangerous `tar`/`git` flags, mutations to `PATH`/`NODE_OPTIONS`/etc., and any unparseable syntax) **always prompt** (guarded by 205 adversarial regression cases);
-  - Strips credential-like environment variables (`*KEY*`, `*PASSWORD*`, `*SECRET*`, `*TOKEN*`, `*_PASS`, `*_PWD`, `*_PAT`, `*_AUTH`, `*_OAUTH`, `DSH_*`, `AWS_*`, `GITHUB_*`, `GH_*`, `NPM_CONFIG_*`) and URLs containing credentials before spawning;
+  - Per-session class memory caches benign command classes once approved, while dangerous commands (`rm -rf`, out-of-workspace writes resolved via `realpath`, UNC/device paths, `bash -c`/`eval`/inline interpreter execution, dangerous `tar`/`git` flags, mutations to `PATH`/`NODE_OPTIONS`/etc., and any unparseable syntax) **always prompt** (guarded by 247 adversarial regression cases);
+  - Strips credential-like environment variables (`*KEY*`, `*PASSWORD*`, `*PASSWD*`, `*SECRET*`, `*TOKEN*`, `*CREDENTIAL*`, `*COOKIE*`, `*JWT*`, `*OAUTH*`, `*_PASS`, `*_PWD`, `*_PAT`, `*_AUTH` excluding `GIT_AUTHOR_*`, plus prefixes `DSH_*`, `AWS_*`, `GITHUB_*`, `GH_*`, `NPM_CONFIG_*`, `YARN_NPM_*`, `AZURE_DEVOPS_*`) and URLs containing credentials before spawning;
   - Full documentation and compatibility notes: [`plugins/flash-sh/README.md`](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md) (Chinese) and [SECURITY.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/SECURITY.md).
 - **Turning it off**: toggle `fl-bash` off in the DSH Plugins page, set `- id: fl-bash` with `config: { enabled: false }` in `cordis.patch.yml`, or set `DSH_FL_BASH=0` (legacy `DSH_FLASH_SH=0` also works).
 
@@ -270,7 +270,8 @@ Override only the sections you need in `~/.dsh/profiles/<name>/cordis.patch.yml`
 - id: fl-bash
   config:
     enabled: true                        # Windows x64 Bash tool (env: DSH_FL_BASH=0)
-    approval: sandboxed                  # sandboxed | always | read-only | off
+    approval: sandboxed                  # sandboxed | read-only | off
+    approvalMemory: session              # session | off (reuse per-class approval in-session; dangerous commands always prompt)
 ```
 
 > Overrides written against pre-0.3.4 row IDs (`flash-presets-core`, `plan-mode-ui`, `flash-presets-alias`, `delivery-gate`, `flash-sh`) are automatically read back and translated at startup. To turn off only plan mode, set `planMode: { enabled: false }` — **do not disable the whole `flash-presets` row**, or legacy-session support and concurrency optimization will also stop.

@@ -30,6 +30,19 @@ if ($env:DRY_RUN -eq '1') { $DryRun = $true }
 if ($env:ALLOW_UNKNOWN_CI -eq '1') { $AllowUnknownCi = $true }
 if ($env:ALLOW_MISSING_NPM -eq '1') { $AllowMissingNpm = $true }
 
+# PowerShell 5.1 下 $ErrorActionPreference='Stop' 会把原生命令写 stderr 变成终止异常；
+# 用本包装函数执行会向 stderr 输出的 git/gh/node 探测，再统一按 $LASTEXITCODE 判定。
+function Invoke-NativeQuiet {
+  param([scriptblock]$Script)
+  $prev = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    & $Script 2>$null
+  } finally {
+    $ErrorActionPreference = $prev
+  }
+}
+
 $repo = Split-Path -Parent $PSScriptRoot
 Push-Location $repo
 try {
@@ -39,7 +52,7 @@ try {
     if ($m) { $Tag = $m.Matches[0].Groups[1].Value }
   }
   if (-not $Tag) { throw '无法从 README 解析当前版本，请显式传 -Tag' }
-  $null = git rev-parse -q --verify "refs/tags/$Tag" 2>$null
+  $null = Invoke-NativeQuiet { git rev-parse -q --verify "refs/tags/$Tag" }
   if ($LASTEXITCODE -ne 0) {
     throw "本地没有标签 $Tag —— 请先提交并打标签：git tag -a $Tag -m '…'"
   }
@@ -68,13 +81,19 @@ try {
     throw "标签 $Tag（$($tagCommit.Substring(0,7))）不是当前 HEAD（$($headSha.Substring(0,7))）：不要移动已发布的 tag，请升版本号重新打标签"
   }
 
-  # 本机 GitHub 访问统一走 v2rayN 的 10808（可用 GH_PROXY 覆盖）：只影响本进程环境，不改系统设置；
-  # 10808 没人监听时照旧继承环境（v2rayN 没开也不会把 gh 弄断）。
+  # 本机 GitHub 访问统一走 v2rayN 的 10808（可用 GH_PROXY 覆盖，自动解析自定义主机与端口）：
+  # 只影响本进程环境，不改系统设置；代理不可达时照旧继承环境。
   $ghProxy = if ($env:GH_PROXY) { $env:GH_PROXY } else { 'http://127.0.0.1:10808' }
   function Invoke-Gh {
+    $proxyHost = '127.0.0.1'
+    $proxyPort = 10808
+    try {
+      $u = [uri]$ghProxy
+      if ($u.Host -and $u.Port -gt 0) { $proxyHost = $u.Host; $proxyPort = $u.Port }
+    } catch {}
     $probe = New-Object System.Net.Sockets.TcpClient
     $reachable = $false
-    try { $reachable = $probe.ConnectAsync('127.0.0.1', 10808).Wait(300) } catch { $reachable = $false }
+    try { $reachable = $probe.ConnectAsync($proxyHost, $proxyPort).Wait(300) } catch { $reachable = $false }
     finally { $probe.Dispose() }
     if ($reachable) {
       $oldHttps = $env:HTTPS_PROXY; $oldHttp = $env:HTTP_PROXY
@@ -83,29 +102,44 @@ try {
     } else { & gh @args }
   }
 
-  # ③b 标签提交在 verify.yml 上的 CI 必须是绿的（fail-closed；与 publish.sh 同口径）
+  # ③b 标签提交在 verify.yml 上的 CI 必须是绿的（fail-closed；与 publish.sh 同口径，原生 ConvertFrom-Json 兼容 PS 5.1）
   $gh = Get-Command gh -ErrorAction SilentlyContinue
   if ($gh) {
-    $runsRaw = (Invoke-Gh run list --workflow verify.yml --commit $tagCommit --limit 30 --json conclusion,status,event,name 2>$null) -join "`n"
+    $runsRaw = (Invoke-NativeQuiet { Invoke-Gh run list --workflow verify.yml --commit $tagCommit --limit 30 --json conclusion,status,event,name,createdAt,databaseId }) -join "`n"
     if ($LASTEXITCODE -eq 0 -and $runsRaw.Trim().Length -gt 0) {
-      $ciCheckJs = @'
-const runs = JSON.parse(process.argv[1]);
-if (!Array.isArray(runs)) { console.error("invalid-json"); process.exit(2); }
-if (runs.length === 0) { console.error("empty"); process.exit(3); }
-const pending = runs.filter((r) => r.status !== "completed");
-if (pending.length > 0) { console.error("pending:" + [...new Set(pending.map((r) => r.status))].join(",")); process.exit(4); }
-const bad = runs.filter((r) => !["success", "skipped", "neutral"].includes(r.conclusion));
-if (bad.length > 0) { console.error("bad:" + [...new Set(bad.map((r) => r.conclusion || "null"))].join(",")); process.exit(5); }
-const ok = runs.filter((r) => r.conclusion === "success");
-if (ok.length === 0) { console.error("no-success"); process.exit(6); }
-console.log(ok.length);
-'@
-      $ciMsg = (& node -e $ciCheckJs $runsRaw 2>&1) -join ' '
-      $ciRc = $LASTEXITCODE
+      $ciRc = 0
+      $ciMsg = ''
+      try {
+        $parsedRuns = $runsRaw | ConvertFrom-Json
+        $runs = if ($null -eq $parsedRuns) { @() } elseif ($parsedRuns -is [System.Array]) { $parsedRuns } else { @($parsedRuns) }
+        if ($runs.Count -eq 0) {
+          $ciRc = 3; $ciMsg = 'empty'
+        } else {
+          $pending = @($runs | Where-Object { $_.status -ne 'completed' })
+          if ($pending.Count -gt 0) {
+            $statuses = @($pending | ForEach-Object { [string]$_.status } | Select-Object -Unique)
+            $ciRc = 4; $ciMsg = 'pending:' + ($statuses -join ',')
+          } else {
+            $sorted = @($runs | Sort-Object @{ Expression = { if ($_.createdAt) { [DateTimeOffset]::Parse([string]$_.createdAt).ToUnixTimeMilliseconds() } else { 0 } }; Descending = $true }, @{ Expression = { [long]$_.databaseId }; Descending = $true })
+            $decisive = $sorted | Where-Object { @('skipped', 'neutral') -notcontains [string]$_.conclusion } | Select-Object -First 1
+            if ($null -eq $decisive) {
+              $ciRc = 6; $ciMsg = 'no-success'
+            } elseif ([string]$decisive.conclusion -ne 'success') {
+              $c = if ($decisive.conclusion) { [string]$decisive.conclusion } else { 'null' }
+              $ciRc = 5; $ciMsg = 'bad:' + $c
+            } else {
+              $okRuns = @($sorted | Where-Object { [string]$_.conclusion -eq 'success' })
+              $ciRc = 0; $ciMsg = [string]$okRuns.Count
+            }
+          }
+        }
+      } catch {
+        $ciRc = 2; $ciMsg = 'invalid-json'
+      }
       if ($ciRc -eq 0) {
-        Write-Host "标签提交的 CI（verify.yml）：$($ciMsg.Trim()) 个 run 已通过，无失败/取消"
+        Write-Host "标签提交的 CI（verify.yml）：$($ciMsg.Trim()) 个 run 已通过（最新已完成 run 为绿）"
       } elseif ($ciRc -eq 5) {
-        throw "标签提交的 verify.yml CI 有失败/取消/超时的 run（$ciMsg）：等 CI 全绿再发"
+        throw "标签提交的最新 verify.yml CI run 未通过（$ciMsg）：等 CI 全绿再发"
       } elseif ($AllowUnknownCi) {
         Write-Host "⚠ 标签提交的 verify.yml CI 状态未就绪（$ciMsg），已按 -AllowUnknownCi / ALLOW_UNKNOWN_CI=1 跳过"
       } else {
@@ -123,7 +157,7 @@ console.log(ok.length);
   }
 
   # ④ origin 检查与 origin/main 祖先核对（main 受分支保护，只经 PR 合入，不直推 main）
-  $existing = (git remote get-url origin 2>$null)
+  $existing = (Invoke-NativeQuiet { git remote get-url origin })
   if ($LASTEXITCODE -ne 0 -or -not $existing) {
     git remote add origin $remote
     if ($LASTEXITCODE -ne 0) { throw "git remote add origin 失败" }
@@ -136,22 +170,22 @@ console.log(ok.length);
     if ($LASTEXITCODE -ne 0) { throw 'git remote set-url 失败' }
   }
 
-  git fetch -q origin main 2>$null
+  $null = Invoke-NativeQuiet { git fetch -q origin main }
   if ($LASTEXITCODE -ne 0) { throw '取不到远端 main（git fetch origin main 失败）：检查网络/凭据后重试' }
-  $null = git merge-base --is-ancestor origin/main HEAD 2>$null
+  $null = Invoke-NativeQuiet { git merge-base --is-ancestor origin/main HEAD }
   if ($LASTEXITCODE -ne 0) { throw '远端 main 有本地没有的提交：先 git pull --rebase origin main 再重试' }
-  $ahead = (git rev-list --count 'origin/main..HEAD' 2>$null).Trim()
+  $ahead = ((Invoke-NativeQuiet { git rev-list --count 'origin/main..HEAD' }) -join '').Trim()
   if ($LASTEXITCODE -ne 0) { throw 'git rev-list origin/main..HEAD 失败' }
   if ($ahead -ne '0') {
     throw "本地有 $ahead 个提交不在 origin/main 上（main 受分支保护，直推会被拒）：请先经 PR 合入 main 再打 tag"
   }
-  $null = git merge-base --is-ancestor $tagCommit origin/main 2>$null
+  $null = Invoke-NativeQuiet { git merge-base --is-ancestor $tagCommit origin/main }
   if ($LASTEXITCODE -ne 0) {
     throw "标签 $Tag（$($tagCommit.Substring(0,7))）指向的提交不在远端 main 上：请勿发孤儿提交"
   }
 
   # ④b 与 publish.sh 对齐：远端已有的同名 tag 指向同一提交允许继续（publish-npm.sh 已推），指向别的提交一律拒绝
-  $remoteLines = @(git ls-remote --tags origin "refs/tags/$Tag" "refs/tags/$Tag^{}" 2>$null)
+  $remoteLines = @(Invoke-NativeQuiet { git ls-remote --tags origin "refs/tags/$Tag" "refs/tags/$Tag^{}" })
   if ($LASTEXITCODE -ne 0) {
     throw "无法查询远端标签 $Tag（网络或权限问题）—— 查不到就不敢发"
   }
@@ -172,7 +206,7 @@ console.log(ok.length);
     if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
       throw '找不到 node，无法复核 npm 上是否已生效（确实不发 npm 请传 -AllowMissingNpm）'
     }
-    & node scripts/verify-published.mjs --version $pkgVer --timeout 8 --quiet 2>$null | Out-Null
+    $null = Invoke-NativeQuiet { & node scripts/verify-published.mjs --version $pkgVer --timeout 8 --quiet }
     if ($LASTEXITCODE -ne 0) {
       throw "npm 上查不到 $pkgVer（Release 会给出装不到的版本）：先跑 bash scripts/publish-npm.sh，或传 -AllowMissingNpm"
     }
@@ -192,10 +226,10 @@ console.log(ok.length);
   }
 
   if ($gh) {
-    Invoke-Gh auth status 2>$null | Out-Null
+    $null = Invoke-NativeQuiet { Invoke-Gh auth status }
     if ($LASTEXITCODE -ne 0) { throw 'gh 未登录，请先运行 gh auth login' }
 
-    Invoke-Gh repo view "$GhUser/$Repo" 2>$null | Out-Null
+    $null = Invoke-NativeQuiet { Invoke-Gh repo view "$GhUser/$Repo" }
     if ($LASTEXITCODE -ne 0) {
       Invoke-Gh repo create "$GhUser/$Repo" "--$Visibility" --description 'DSH agent presets tuned for token efficiency (精简·PTC v3 十三条 / v3 balance 三条)'
       if ($LASTEXITCODE -ne 0) { throw 'gh repo create 失败' }

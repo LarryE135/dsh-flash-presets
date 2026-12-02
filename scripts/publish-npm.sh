@@ -72,9 +72,23 @@ console.log("  registry 最大已发布版本：" + (max === undefined ? "（无
 ' "$PUBLISHED" "$VER" || fail "版本序检查未通过" "新版本号必须严格大于 registry 上的最大版本，且不能重复发布"
 fi
 
-# CI 守卫（第二轮审计 P2-1；第四轮 P1；第六轮 P0-13：显式过滤 verify.yml 并用 node 解析，拒绝 0-run [] 假绿）
+# CI 守卫（与 publish.sh 同口径：支持 GH_PROXY 代理探测，按最新已完成的 verify.yml run 判定）
+GH_PROXY="${GH_PROXY:-http://127.0.0.1:10808}"
+gh_() {
+  local _hp="${GH_PROXY#*://}"
+  _hp="${_hp%%/*}"
+  _hp="${_hp##*@}"
+  local _h="${_hp%:*}"
+  local _p="${_hp##*:}"
+  if [ -n "$_h" ] && [ -n "$_p" ] && [ "$_h" != "$_p" ] && (exec 3<>"/dev/tcp/$_h/$_p") 2>/dev/null; then
+    HTTPS_PROXY="$GH_PROXY" HTTP_PROXY="$GH_PROXY" gh "$@"
+  else
+    gh "$@"
+  fi
+}
+
 if command -v gh >/dev/null 2>&1; then
-  RUNS="$(gh run list --workflow verify.yml --commit "$(git rev-parse HEAD)" --limit 30 --json status,conclusion,event,name 2>/dev/null || true)"
+  RUNS="$(gh_ run list --workflow verify.yml --commit "$(git rev-parse HEAD)" --limit 30 --json status,conclusion,event,name,createdAt,databaseId 2>/dev/null || true)"
   if [ -n "$RUNS" ]; then
     CI_RC=0
     CI_MSG="$(node -e '
@@ -83,10 +97,16 @@ if (!Array.isArray(runs)) { console.error("invalid-json"); process.exit(2); }
 if (runs.length === 0) { console.error("empty"); process.exit(3); }
 const pending = runs.filter((r) => r.status !== "completed");
 if (pending.length > 0) { console.error("pending:" + [...new Set(pending.map((r) => r.status))].join(",")); process.exit(4); }
-const bad = runs.filter((r) => !["success", "skipped", "neutral"].includes(r.conclusion));
-if (bad.length > 0) { console.error("bad:" + [...new Set(bad.map((r) => r.conclusion || "null"))].join(",")); process.exit(5); }
-const ok = runs.filter((r) => r.conclusion === "success");
-if (ok.length === 0) { console.error("no-success"); process.exit(6); }
+const sorted = runs.slice().sort((a, b) => {
+  const ta = Date.parse(a.createdAt || "") || 0;
+  const tb = Date.parse(b.createdAt || "") || 0;
+  if (tb !== ta) return tb - ta;
+  return (Number(b.databaseId) || 0) - (Number(a.databaseId) || 0);
+});
+const decisive = sorted.find((r) => !["skipped", "neutral"].includes(r.conclusion));
+if (!decisive) { console.error("no-success"); process.exit(6); }
+if (decisive.conclusion !== "success") { console.error("bad:" + (decisive.conclusion || "null")); process.exit(5); }
+const ok = sorted.filter((r) => r.conclusion === "success");
 console.log(ok.length);
 ' "$RUNS" 2>&1)" || CI_RC=$?
     case "$CI_RC" in

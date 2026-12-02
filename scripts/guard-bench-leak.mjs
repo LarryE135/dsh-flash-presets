@@ -9,7 +9,7 @@
 import { readFileSync, readdirSync, existsSync, statSync } from "node:fs";
 import { join, dirname, relative, extname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -172,26 +172,14 @@ if (hasGit) {
       const path = line.slice(sp + 1).trim();
       if (sha && !paths.has(sha)) paths.set(sha, path);
     }
-    let scanned = 0;
-    for (const [sha, path] of paths) {
-      // native/ 下是 flash-sh 解释器的 Rust 源码与它自己的微基准（如 native/flash-sh/bench/bench.py），
-      // 不是评测资产；本地分支里有它会让 --all 历史扫描误报（0.3.4 审计 P2）。内容指纹检查照常执行。
-      if (path && !path.startsWith("native/")) {
-        for (const re of NAME_PATTERNS) {
-          if (re.test(path)) { problems.push("历史提交里出现过私有资产：" + path + "（即使已删除，仍可从历史恢复）"); break; }
-        }
-      }
-      const raw = git(["cat-file", "-p", sha], "binary");
-      if (raw === null || raw.length === 0 || !/^[0-9a-f]{40,64}$/.test(sha)) continue;
-      scanned += 1;
-      const buf = Buffer.from(raw, "binary");
+    const checkBlob = (sha, path, buf) => {
       const h = createHash("sha256").update(buf).digest("hex");
       if (fingerprints.has(h)) {
         problems.push("历史 blob 命中私有指纹：" + (path || sha.slice(0, 8)) + " ← " + fingerprints.get(h));
-        continue;
+        return;
       }
       const text = buf.toString("latin1");
-      if (!/\n/.test(text)) continue;
+      if (!/\n/.test(text)) return;
       // latin1 解码后 UTF-8 BOM 变成三个字节字符，必须一起剥掉，否则真值表头比对会因 BOM 首次失配。
       const firstLine = text.replace(/^\uFEFF/, "").replace(/^\u00EF\u00BB\u00BF/, "").split("\n")[0].replace(/\r$/, "");
       if (firstLine.includes(",") && firstLine.length < 4000) {
@@ -208,12 +196,88 @@ if (hasGit) {
       const jtext = text.replace(/^\u00EF\u00BB\u00BF/, "").trim();
       if (jtext.startsWith("{") && jtext.length < 8 * 1024 * 1024) {
         try {
-          const obj = JSON.parse(Buffer.from(buf).toString("utf8").replace(/^\uFEFF/, ""));
+          const obj = JSON.parse(buf.toString("utf8").replace(/^\uFEFF/, ""));
           if (obj && typeof obj === "object" && obj.tables && obj.task_id && Array.isArray(obj.input_files)) {
             problems.push("历史 blob 是 truth.json 形状：" + (path || sha.slice(0, 8)));
           }
         } catch { /* 不是 JSON，忽略 */ }
       }
+    };
+
+    const validShas = [];
+    for (const [sha, path] of paths) {
+      // native/ 下是 flash-sh 解释器的 Rust 源码与它自己的微基准（如 native/flash-sh/bench/bench.py），
+      // 不是评测资产；本地分支里有它会让 --all 历史扫描误报（0.3.4 审计 P2）。内容指纹检查照常执行。
+      if (path && !path.startsWith("native/")) {
+        for (const re of NAME_PATTERNS) {
+          if (re.test(path)) { problems.push("历史提交里出现过私有资产：" + path + "（即使已删除，仍可从历史恢复）"); break; }
+        }
+      }
+      if (/^[0-9a-f]{40,64}$/.test(sha)) validShas.push(sha);
+    }
+
+    // 单次 --batch-check 筛出非空 blob + 单进程流式 --batch 读取（替代逐对象 fork，Windows 上提速 >160×）
+    let scanned = 0;
+    const blobShas = [];
+    if (validShas.length > 0) {
+      const checkRes = spawnSync("git", ["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"], {
+        cwd: REPO,
+        input: validShas.join("\n") + "\n",
+        encoding: "utf8",
+        maxBuffer: 64 * 1024 * 1024,
+      });
+      if (checkRes.status === 0 && typeof checkRes.stdout === "string") {
+        for (const line of checkRes.stdout.split("\n")) {
+          if (!line) continue;
+          const parts = line.split(" ");
+          if (parts.length >= 3 && parts[1] === "blob" && Number(parts[2]) > 0) {
+            blobShas.push(parts[0]);
+          }
+        }
+      } else {
+        problems.push("历史闸 git cat-file --batch-check 失败（status=" + String(checkRes.status) + "）");
+      }
+    }
+    if (blobShas.length > 0) {
+      await new Promise((resolve, reject) => {
+        const child = spawn("git", ["cat-file", "--batch"], { cwd: REPO, stdio: ["pipe", "pipe", "pipe"] });
+        let buf = Buffer.alloc(0);
+        let state = "header";
+        let curSha = "";
+        let curSize = 0;
+        let stderr = "";
+        child.stderr.on("data", (d) => { stderr += d.toString("utf8"); });
+        child.stdout.on("data", (chunk) => {
+          buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk]);
+          while (true) {
+            if (state === "header") {
+              const nl = buf.indexOf(0x0a);
+              if (nl < 0) break;
+              const header = buf.subarray(0, nl).toString("utf8").trim();
+              buf = buf.subarray(nl + 1);
+              const parts = header.split(" ");
+              if (parts.length >= 3 && parts[1] === "blob") {
+                curSha = parts[0];
+                curSize = Number(parts[2]);
+                state = "body";
+              }
+            } else {
+              if (buf.length < curSize + 1) break;
+              const body = buf.subarray(0, curSize);
+              buf = buf.subarray(curSize + 1); // 消费尾随换行
+              scanned += 1;
+              checkBlob(curSha, paths.get(curSha) || "", body);
+              state = "header";
+            }
+          }
+        });
+        child.on("error", reject);
+        child.on("close", (code) => {
+          if (code !== 0) reject(new Error("git cat-file --batch exited " + code + ": " + stderr.trim()));
+          else resolve();
+        });
+        child.stdin.end(blobShas.join("\n") + "\n");
+      });
     }
     if (problems.length === 0) console.log("  （历史闸：扫了 " + scanned + " 个 blob）");
   }

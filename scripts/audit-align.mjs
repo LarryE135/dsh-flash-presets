@@ -93,13 +93,14 @@ function loadAliases() {
     return { canonical, ids };
   } catch { return { canonical: null, ids: {} }; }
 }
+const BUILTIN = new Set(['standard', 'minimal', 'ptc', 'cordis']);
 function rosterFromDump(text) {
   const ids = new Set();
-  const lines = text.split(NL);
+  const lines = text.replace(/\r\n/g, NL).split(NL);
   for (let i = 0; i < lines.length; i++) {
-    if (lines[i] !== "  name: '@deepseek-ai/dsh-agent-preset'") continue;
+    if (lines[i].trimEnd() !== "  name: '@deepseek-ai/dsh-agent-preset'") continue;
     for (let j = i; j < Math.min(i + 4, lines.length); j++) {
-      const m = /^\s+id: ([A-Za-z0-9._-]+)$/.exec(lines[j]);
+      const m = /^\s+id: ([A-Za-z0-9._-]+)\s*$/.exec(lines[j]);
       if (m !== null) { ids.add(m[1]); break; }
     }
   }
@@ -114,19 +115,20 @@ function loadRoster() {
     const ids = rosterFromDump(out);
     if (ids.size > 0) return { ids, source: 'dsh --profile ' + PROFILE + ' --dump-config' };
   } catch { /* 落到下面的目录扫描 */ }
-  const ids = new Set();
+  const ids = new Set(BUILTIN);
   const dir = path.join(HOME, 'profiles', PROFILE);
-  const read = (p) => { try { return fs.readFileSync(p, 'utf8'); } catch { return ''; } };
-  for (const name of ['cordis.patch.yml', 'cordis.yml']) {
-    const text = read(path.join(dir, name));
-    for (const m of text.matchAll(/^\s+id: (flash-[A-Za-z0-9._-]+)$/gm)) ids.add(m[1]);
+  const read = (p) => { try { return fs.readFileSync(p, 'utf8').replace(/\r\n/g, NL); } catch { return ''; } };
+  const scanPresetIds = (text) => {
+    for (const m of text.matchAll(/^\s+(?:-\s*)?id: (flash-[A-Za-z0-9._-]+)\s*$/gm)) ids.add(m[1]);
+  };
+  for (const rel of ['cordis.patch.yml', 'cordis.yml', path.join('node_modules', 'dsh-flash-presets', 'cordis.patch.yml')]) {
+    scanPresetIds(read(path.join(dir, rel)));
   }
   for (const name of ['bundles', 'bundles-installed']) {
     let entries = [];
     try { entries = fs.readdirSync(path.join(dir, name)); } catch { entries = []; }
     for (const entry of entries) {
-      const text = read(path.join(dir, name, entry));
-      for (const m of text.matchAll(/^\s+id: (flash-[A-Za-z0-9._-]+)$/gm)) ids.add(m[1]);
+      scanPresetIds(read(path.join(dir, name, entry)));
     }
   }
   return { ids, source: 'profiles/' + PROFILE + '（目录扫描）' };

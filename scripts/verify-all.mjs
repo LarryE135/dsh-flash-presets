@@ -29,6 +29,10 @@ const run = (label, cmd, args, env) => {
 // 1) 权威闸门（13 个检查串联：sync-lib / sync-fl-bash / 核心行 / 会话兼容 / YAML / 结构 / 文本审计 / 基准防泄漏 / 版本 / 兼容闸门 / 基准表 / bash3.2 / ps1）
 run("npm run verify", NPM_BIN, ["run", "verify"]);
 
+// 1b) fl-bash 单元测试与安全对抗回归（与 CI 对齐）
+run("fl-bash 单元测试（unit.mjs）", "node", ["plugins/flash-sh/test/unit.mjs"]);
+run("fl-bash 安全对抗回归（adversarial.mjs）", "node", ["plugins/flash-sh/test/adversarial.mjs"]);
+
 // 2) 别名表 × 合成配置
 run("别名表 × 合成配置", "node", ["tools/probe/alias-vs-config.mjs", "--composed"]);
 
@@ -53,10 +57,7 @@ try {
   rmSync(home, { recursive: true, force: true });
 }
 
-// 5) 历史 preset id 兼容性 / 预设文本审计 / bash 3.2 多字节陷阱 / 组合包同步
-run("历史 preset id 兼容性", "node", ["scripts/check-preset-compat.mjs"]);
-run("预设文本审计（版本真源、编号、平台路径）", "node", ["scripts/lint-presets.mjs"]);
-run("bash 3.2 多字节陷阱", "node", ["scripts/check-bash32-cjk.mjs"]);
+// 5) 组合包补丁层与 presets 同步（check-preset-compat / lint-presets / check-bash32-cjk / check-ps1 已在步骤 1 npm run verify 内跑过）
 run("组合包补丁层与 presets 同步", "node", ["scripts/compose-bundle-patch.mjs", "--check"]);
 
 // 6) 端到端自测（含「README 必须有当前版本小节」这类断言，CI 里挂在 Self-test 步）
@@ -66,9 +67,6 @@ if (hasBash) {
 } else {
   console.log("\n(跳过 bash 自测：当前环境没有 bash)");
 }
-
-// 7) PowerShell 脚本静态检查（不执行，只解析）
-run("PowerShell 脚本静态检查", "node", ["scripts/check-ps1.mjs"]);
 
 const failed = results.filter((r) => !r.ok);
 console.log("\n" + "=".repeat(64));

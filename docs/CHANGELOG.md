@@ -6,6 +6,12 @@
 >
 > **日期口径**：本文件的日期是本机时区（UTC+8）的日期；npm registry 的 `time` 是 UTC，因此 0.2.1 / 0.2.3 / 0.2.4 三个版本在两边会差一天，属正常，不是笔误。
 
+## 第七轮双仓全量审计整改（2026-12-02，已合入 main，待下版汇总发布）
+
+> 对应第七轮双仓全量审计报告（`docs/审计-第七轮-20261202.md`，同时覆盖 `dsh-flash-presets` 与开源引擎 [`LarryE135/fl-bash`](https://github.com/LarryE135/fl-bash)）；版本号保持 `0.3.4` 待后续累计统一发版：
+> - **Batch A（PR #64）· `fl-bash` 分类器安全与回归修复**：堵住全部 6 项 P0 审批分类器绕过（`git grep -O`/`--open-files-in-pager`、全子命令 `git --output`、解释器 stdin `-`/`/dev/stdin`/`/dev/fd/0`、Python `-Rm` 及未知含 `m` 短参簇、多 `-t` `cp`/`install -d`/粘连 `sort -uo`/`--compress-program`/选项值移位的 `uniq`/`split`/`mktemp`/`zip`+`split --filter`、数组下标算术赋值 `a[PATH=999]=0`）与全部 P1 次级分类器缺口（`bun --preload`、`deno run`、`node --redirect-warnings`/`--*-prof-dir`/`--env-file`/`--inspect*`、`python -m venv <外部>`/`sqlite3`/`asyncio`、`gawk -bf`/`-W`/`-p`、单参 `git clone`、`cmake -E/-P`、`go -o/run/generate/install/tool`、`make '$(shell ...)'`/`SHELL=`、Windows 粘连短参 UNC、`DANGER_VAR` 扩展）；修复 `row-overrides.js` 旧行 `disabled: false` 静默激活 `delivery-gate`/覆写 `enabled: false` 的回归；再生根 `package-lock.json` 清零高危 Dependabot 告警 `#1`（`GHSA-mrhx-c7xc-m3w5` `zod`）；`adversarial.mjs` 扩至 **247/247 对抗 + 27/27 良性** 并收紧强断言；修正 `supportsStandbyVersion('0.0.9')` 与 `child.signalCode` 判据。
+> - **Batch B · 运行时状态机、脚本、CI 与文档**：修复 `plan-mode-ui` 跨回合 `full` 档批准丢 `PHASE 2`、相对 `cwd` 触发 `isPlanArtifactPath` 无限递归、`withLock` 非 `EEXIST` 立即抛出+所有者令牌校验、`releaseIfOff`/headless 残留 `cancelIntent`、`delivery-gate` `await resolveCwd` 前置并发锁+`agent/disposed` 防状态复活+`realpathSync` fail-closed、`core.js` `webServer` 热重载补挂、`client.js` `dispose` 后不再 `pull()`；重写 `guard-bench-leak.mjs` 为单次 `--batch-check` + 流式 `--batch`（Windows 历史扫由 >120s 降至 **<2s**，提速 >60–160×）；修复 `publish.ps1` Windows PowerShell 5.1 兼容（原生 `ConvertFrom-Json` + `Invoke-NativeQuiet`）、三套发版脚本 CI 闸门改为按最新已完成 run 判定并解析自定义 `GH_PROXY`、修复 `publish.sh:34` Bash 3.2 多字节与 `check-bash32-cjk.mjs` `#` 剥离、`doctor.mjs --fix` 退出码、`platform-tags.mjs` 保留 CRLF、`audit-align.mjs` CRLF/兜底名单、`tune-runtime.mjs` BOM/CRLF/尾注释 `[]`；优化 `verify.yml`（Windows `read-bench` 仅在定时/手动跑、移除 `windows-cli` 冗余与去重）及 `verify-all.mjs`；修复双语 README 非法 `approval: always` 与 6 个禁用插件清单。
+
 ## 第六轮全量审计整改（2026-12-01，已合入 main，待下版汇总发布）
 
 > 对应第六轮全量仓库审计报告（`docs/审计-第六轮-20261201.md`），按 4 个 PR 顺序合入 `main`（均已通过全平台 CI 与真实 DSH 宿主矩阵验证；版本号保持 `0.3.4`，待后续累计统一发版）：

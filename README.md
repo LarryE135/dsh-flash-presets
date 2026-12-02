@@ -210,7 +210,7 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
 | **精简·PTC v3（lean-v3）** | `flash-lean-ptc-v3` | 13 | 0.25 / 20k | **默认**。预算控制最强，适合绝大多数日常开发与脚本任务 |
 | **精简·PTC v3 balance** | `flash-lean-ptc-v3-balance` | 3 | 0.25 / 20k | 仅保留语言/范围、禁写密钥、连败两次换路子 3 条，适合攻坚与开放探索 |
 
-> 逐项源码原理见 [技术文档 · 省 token 的四套机制](docs/技术文档-省token四机制.md)。相对官方 PTC 预设，本包默认移除了 `time-context`（无当前日期时间）、`tool-schedule`（无定时任务）与 `tool-plugin-market`（对话内不装插件），并将 `tool-workflow` / `tool-ralph` / `workflow-ptc` / `tool-subagent-codex` / `tool-subagent-claude-code` 设为禁用。
+> 逐项源码原理见 [技术文档 · 省 token 的四套机制](docs/技术文档-省token四机制.md)。相对官方 PTC 预设，本包默认移除了 `time-context`（无当前日期时间）与 `tool-schedule`（无定时任务），并将 6 个低频插件（`tool-plugin-manager` / `tool-workflow` / `tool-ralph` / `workflow-ptc` / `tool-subagent-codex` / `tool-subagent-claude-code`）设为 `disabled: true`。
 
 ### 2. `fl-bash`：Windows x64 内置 Bash 工具（默认开启）
 
@@ -218,8 +218,8 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
 - **平台行为**：仅在 Windows x64 上注册 `fl_bash`；macOS / Linux / Windows ARM64 上优雅跳过并仅打印一行 info 日志。与独立安装的 `fl-bash` 包共存时由协调器保证只注册一次（本包优先）。
 - **安全边界（重要）**：`fl_bash` 运行于 DSH 文件沙箱之外，以当前用户权限执行命令：
   - 默认 `approval: "sandboxed"`：非「完全访问」会话每次按命令类别请求审批，审批失败即拒绝执行（fail-closed）；
-  - 会话内同类安全命令批准一次即可复用，但危险命令（`rm -rf`、跨工作区写/符号链接逃逸、UNC/Windows 设备名、`bash -c`/`eval`/解释器内联执行、`tar`/`git` 危险选项、修改 `PATH`/`NODE_OPTIONS` 等敏感变量、以及分类器无法解析的复杂语法）**每次都必须单独确认**（205 条对抗回归用例持续守卫）；
-  - 子进程自动剥离 `*KEY*` / `*PASSWORD*` / `*SECRET*` / `*TOKEN*` / `*_PASS` / `*_PWD` / `*_PAT` / `*_AUTH` / `*_OAUTH` / `DSH_*` / `AWS_*` / `GITHUB_*` / `GH_*` / `NPM_CONFIG_*` 以及含凭据的 URL 环境变量；
+  - 会话内同类安全命令批准一次即可复用，但危险命令（`rm -rf`、跨工作区写/符号链接逃逸、UNC/Windows 设备名、`bash -c`/`eval`/解释器内联执行、`tar`/`git` 危险选项、修改 `PATH`/`NODE_OPTIONS` 等敏感变量、以及分类器无法解析的复杂语法）**每次都必须单独确认**（247 条对抗回归用例持续守卫）；
+  - 子进程自动剥离 `*KEY*` / `*PASSWORD*` / `*PASSWD*` / `*SECRET*` / `*TOKEN*` / `*CREDENTIAL*` / `*COOKIE*` / `*JWT*` / `*OAUTH*` / `*_PASS` / `*_PWD` / `*_PAT` / `*_AUTH`（保留 `GIT_AUTHOR_*`）与前缀 `DSH_*` / `AWS_*` / `GITHUB_*` / `GH_*` / `NPM_CONFIG_*` / `YARN_NPM_*` / `AZURE_DEVOPS_*` 以及含凭据的 URL 环境变量；
   - 完整说明与已知差异见 [`plugins/flash-sh/README.md`](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md) 与 [SECURITY.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/SECURITY.md)。
 - **关闭方式**：在插件页关闭 `fl-bash` 开关，或在 `cordis.patch.yml` 写入 `- id: fl-bash` + `config: { enabled: false }`，或设置环境变量 `DSH_FL_BASH=0`（旧名 `DSH_FLASH_SH=0` 仍兼容）。
 
@@ -270,7 +270,8 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
 - id: fl-bash
   config:
     enabled: true                        # Windows x64 Bash 工具（env: DSH_FL_BASH=0）
-    approval: sandboxed                  # sandboxed | always | read-only | off
+    approval: sandboxed                  # sandboxed | read-only | off
+    approvalMemory: session              # session | off（同类安全命令会话内免重复确认；危险命令每次必确认）
 ```
 
 > 0.3.2 及以前按旧行 ID（`flash-presets-core` / `plan-mode-ui` / `flash-presets-alias` / `delivery-gate` / `flash-sh`）写的覆盖升级后仍会被自动读回换算并打印日志提示；若只需关闭计划模式，请设 `planMode: { enabled: false }`，**不要关闭整行 `flash-presets`**（否则会连带关闭旧会话兼容与并发优化）。

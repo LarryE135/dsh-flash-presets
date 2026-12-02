@@ -1,6 +1,6 @@
 # 贡献指南
 
-本仓库是**组合包 + 一小块运行时**：产物主要是 `presets/*.patch.yml` 合成出的 `cordis.patch.yml`（`dsh.bundle`），另有一份运行时 `lib/`（别名层 `preset-alias.js` / `alias-plugin.js`、计划模式组件、只读并发标记），其**真源在 `plugins/plan-mode-ui/lib/`**，由 `scripts/sync-lib.mjs` 拷进 `lib/` —— 改运行时只能改真源，`npm run verify` 会断言两边字节一致。因此评审重点是：**预设 id 与规则文本是否一致、可移植、可复现**，以及运行时改动是否只拦「解析失败」这一条边界。
+本仓库是**组合包 + 一小块运行时**：产物主要是 `presets/*.patch.yml` 合成出的 `cordis.patch.yml`（`dsh.bundle`），另有一份运行时 `lib/`（`bundle.js`、`core.js`、`row-overrides.js`、`delivery-gate.js`、`fl-bash-row.js`、`fl-bash.js`、别名层 `preset-alias.js` / `alias-plugin.js`、计划模式组件、只读并发标记），其中计划模式与别名层**真源在 `plugins/plan-mode-ui/lib/`**（由 `scripts/sync-lib.mjs` 同步），`fl-bash` **真源在 `plugins/flash-sh/`**（由 `scripts/sync-fl-bash.mjs` 同步）—— 改运行时只能改真源，`npm run verify` 会断言两边字节一致。因此评审重点是：**预设 id 与规则文本是否一致、可移植、可复现**，以及安全分类器与运行时改动是否守住所有边界。
 
 ## 提交前必须本地跑通
 
