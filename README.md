@@ -214,7 +214,7 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
 
 ### 2. `fl-bash`：Windows x64 内置 Bash 工具（默认开启）
 
-- **零外部依赖**：`lib/fl-bash.js` 与 `vendor/win32-x64/flash-sh.exe`（约 1.7 MB，单文件 Rust 实现，内置 coreutils / `grep` / `sed` / `awk` / `jq` / `diff` / `find` / `xargs`）随本包发行，不占用 `bash` / `pwsh` / `run_code`。
+- **零外部依赖**：`lib/fl-bash.js` 与 `vendor/win32-x64/flash-sh.exe`（约 1.7 MB，单文件 Rust 实现，内置 coreutils / `grep` / `sed` / `awk` / `jq` / `diff` / `find` / `xargs`，源码开源于 [`LarryE135/fl-bash`](https://github.com/LarryE135/fl-bash)）随本包发行，不占用 `bash` / `pwsh` / `run_code`。
 - **平台行为**：仅在 Windows x64 上注册 `fl_bash`；macOS / Linux / Windows ARM64 上优雅跳过并仅打印一行 info 日志。与独立安装的 `fl-bash` 包共存时由协调器保证只注册一次（本包优先）。
 - **安全边界（重要）**：`fl_bash` 运行于 DSH 文件沙箱之外，以当前用户权限执行命令：
   - 默认 `approval: "sandboxed"`：非「完全访问」会话每次按命令类别请求审批，审批失败即拒绝执行（fail-closed）；

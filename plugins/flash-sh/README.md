@@ -4,7 +4,7 @@
 
 给 DeepSeek Harness（DSH）Windows 桌面端加一个可选的 **Bash 兼容 shell 工具 `fl_bash`**。
 
-Windows 版 DSH 的预设里只有 pwsh，模型却最熟 Bash。本插件自带 `flash-sh.exe`（Rust 写的单文件 Bash 兼容解释器，
+Windows 版 DSH 的预设里只有 pwsh，模型却最熟 Bash。本插件自带 `flash-sh.exe`（Rust 写的单文件 Bash 兼容解释器，源码开源于 [LarryE135/fl-bash](https://github.com/LarryE135/fl-bash)，
 coreutils / grep / sed / awk / diff / find / xargs 都编在 exe 里，与 GNU 版的差异见下文「内置命令的已知差异」），**不依赖 Git Bash / WSL / MSYS2**。
 
 两种装法，二选一即可（都装也没关系，见「与 dsh-flash-presets 同时安装」）：
