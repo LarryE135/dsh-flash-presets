@@ -14,9 +14,9 @@ An efficiency bundle for [DeepSeek Harness](https://github.com/deepseek-ai/deeps
 
 The premise is straightforward: compact context earlier, trim oversized tool output, disable rarely used tools, batch calls through `run_code`, and replace slow PowerShell / Git Bash cold starts on Windows with a single-binary native Bash interpreter. None of this raises the model's reasoning ceiling; it cuts the tokens and wall time spent on tasks the model can already solve.
 
-> Current version: 0.3.4 (for npm, always verify with `npm view dsh-flash-presets version`) · previous official release 0.3.2 · mis-published 0.3.3 (`deprecated` on npm, **not an official release**) · presets `lean-v3` / `balance` · plan mode `plan-mode v1` (1.0.0) · requires DSH `>=0.2.1-rc.5 <0.2.3-0` (CI-tested on `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.3`, and `0.2.2-rc.5` including Windows real-host runs)
+> Current version: 0.3.5 (for npm, always verify with `npm view dsh-flash-presets version`) · previous official release 0.3.4 · mis-published 0.3.3 (`deprecated` on npm, **not an official release**) · presets `lean-v3` / `balance` · plan mode `plan-mode v1` (1.0.0) · requires DSH `>=0.2.1-rc.5 <0.2.3-0` (CI-tested on `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.3`, and `0.2.2-rc.5` including Windows real-host runs)
 >
-> **Version pinning**: Always pin the exact version (`dsh-flash-presets@0.3.4` or `github:LarryE135/dsh-flash-presets#v0.3.4`). Do not use a `^0.3` range (it may resolve to the deprecated `0.3.3`), and do not install `0.2.5` (cannot create sessions on DSH `0.2.2-rc.1`, #19). On release day, pnpm 11's default 24-hour `minimumReleaseAge` cooldown can silently pull the previous release for bare package names — pinning `@0.3.4` or `#v0.3.4` avoids that.
+> **Version pinning**: Always pin the exact version (`dsh-flash-presets@0.3.5` or `github:LarryE135/dsh-flash-presets#v0.3.5`). Do not use a `^0.3` range (it may resolve to the deprecated `0.3.3`), and do not install `0.2.5` (cannot create sessions on DSH `0.2.2-rc.1`, #19). On release day, pnpm 11's default 24-hour `minimumReleaseAge` cooldown can silently pull the previous release for bare package names — pinning `@0.3.5` or `#v0.3.5` avoids that.
 
 ---
 
@@ -57,14 +57,14 @@ Installs the full bundle card (presets + plan mode + `run_code` speed-ups + lega
 
 ```console
 # From npm (pin exact version)
-dsh plugin --profile web add dsh-flash-presets@0.3.4
+dsh plugin --profile web add dsh-flash-presets@0.3.5
 
 # Or install the identical code from GitHub tag
-dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.3.4
+dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.3.5
 ```
 
 - `--profile` is typically `web` or `desktop` (entering the same spec in GUI **Plugins → Add plugin** is equivalent; presets do not activate under `headless`, and `acp` is untested).
-- To track unreleased fixes merged on `main`, replace `#v0.3.4` with `#main`.
+- To track unreleased fixes merged on `main`, replace `#v0.3.5` with `#main`.
 - **Applying changes**: reload the page for `web`; **fully quit and restart** the app for `desktop` (profile patches are read at startup only).
 
 ### Option 2: Offline / Install Script (Presets Only)
@@ -72,7 +72,7 @@ dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.3.4
 Download an archive from [Releases](https://github.com/LarryE135/dsh-flash-presets/releases) or clone the tag (uses the DSH 0.1.7+ plugin-row patch mechanism; the pre-0.1.7 directory layout was removed in 0.2.6):
 
 ```bash
-git clone --depth 1 -b v0.3.4 https://github.com/LarryE135/dsh-flash-presets.git
+git clone --depth 1 -b v0.3.5 https://github.com/LarryE135/dsh-flash-presets.git
 cd dsh-flash-presets
 bash scripts/install.sh --profile web            # Windows: scripts\install.ps1 -Profile web
 ```
@@ -337,6 +337,11 @@ node scripts/verify-session-compat.mjs     # 10 synthetic legacy-session checks 
 ## Version History
 
 Full changelog: [CHANGELOG](docs/CHANGELOG.md) (Chinese). Compatibility matrix: [versions & compatibility](docs/版本与兼容性.md) (Chinese).
+
+### v0.3.5
+
+- **Security fix (P0): bundled `flash-sh.exe` updated to fl-bash 1.0.2.** 0.3.4 shipped fl-bash 1.0.0, where `${!x}` (indirect expansion) parsed the variable's value as code — e.g. `x='a}$(touch /tmp/PWNED)${b'; echo "${!x}"` actually ran `touch` (1.0.1 is affected too). 1.0.2 reports `invalid variable name` and runs nothing. fl-bash users should upgrade to 0.3.5.
+- Includes the sixth-round audit fixes and the fl-bash read-only auto-approval work (#66) merged to `main` after 0.3.4; see [CHANGELOG](docs/CHANGELOG.md).
 
 ### v0.3.4 (2026-11-27)
 

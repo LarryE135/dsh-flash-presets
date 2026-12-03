@@ -28,14 +28,14 @@ coreutils / grep / sed / awk / diff / find / xargs 都编在 exe 里，与 GNU �
 
 ### 桌面端（推荐：插件页）
 
-1. 把 `fl-bash-1.0.0.tgz` 放到一个**不会被删的固定位置**，例如 `C:\Users\<你>\dsh-plugins\fl-bash-1.0.0.tgz`。
+1. 把 `fl-bash-1.0.2.tgz` 放到一个**不会被删的固定位置**，例如 `C:\Users\<你>\dsh-plugins\fl-bash-1.0.2.tgz`。
 2. 打开 DSH 桌面端 → 侧边栏 **插件** → **添加插件**，填 tgz 的**绝对路径**（插件管理器只接受绝对路径；
-   `C:\...\fl-bash-1.0.0.tgz` 或 `file:C:\...\fl-bash-1.0.0.tgz` 都行）。
+   `C:\...\fl-bash-1.0.2.tgz` 或 `file:C:\...\fl-bash-1.0.2.tgz` 都行）。
 3. 装好后**完全退出并重启**桌面端（桌面 profile 只在启动时应用补丁层）。
 
 > 命令行 `dsh plugin --profile desktop …` 在 npm 装的 `dsh` 上会被拒绝（"profile "desktop" is managed exclusively by the
 > Electron application"），桌面 profile 只能由桌面端自带的管理器改。web / 自定义 profile 可以用
-> `dsh plugin --profile web add C:\...\fl-bash-1.0.0.tgz`。
+> `dsh plugin --profile web add C:\...\fl-bash-1.0.2.tgz`。
 
 ### 手动安装（插件页不可用时）
 
@@ -252,7 +252,7 @@ PATH 上没有 jq 时用内置版本；设 `FLASH_SH_JQ=builtin` 可以强制使
 
 ### 与 bash / Git Bash 的其他已知差异
 
-0.1.2 实机测试（Windows 11 + DSH 0.2.2-rc.5，对照 Git Bash 5.2.37，108 个用例 15 处差异）列出的差异，现已对齐到随包发行的 1.0.0（0.1.4+ 补齐了 `sh`/`bash`/`cmp`/`nproc`/`/dev/urandom`/`time`/`type -a`/`timeout` 等能力，0.1.9/1.0.0 改用自写精简实现并新增 `--standby` 待命池）：
+0.1.2 实机测试（Windows 11 + DSH 0.2.2-rc.5，对照 Git Bash 5.2.37，108 个用例 15 处差异）列出的差异，现已对齐到随包发行的 1.0.0（1.0.2 只修了 `${!x}` 执行漏洞，这些行为不变；0.1.4+ 补齐了 `sh`/`bash`/`cmp`/`nproc`/`/dev/urandom`/`time`/`type -a`/`timeout` 等能力，0.1.9/1.0.0 改用自写精简实现并新增 `--standby` 待命池）：
 
 | 项 | flash-sh 1.0.0（0.1.4+） | bash / Git Bash | 说明 |
 | --- | --- | --- | --- |

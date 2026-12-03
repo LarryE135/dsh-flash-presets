@@ -14,9 +14,9 @@
 
 核心思路很直接：更早压缩上下文、裁切冗长工具输出、停用低频工具、用 `run_code` 合并批量调用，并在 Windows 上用单文件原生解释器消除 `pwsh` / Git Bash 的冷启动瓶颈。本套件不提升模型能力上限，而是以明显更低的 token 与时间开销完成模型能力范围内的工程任务。
 
-> 当前版本：v0.3.4（npm 侧一律以 `npm view dsh-flash-presets version` 为准）· 上一版正式版 v0.3.2 · 误发版本 v0.3.3（已 `deprecate`，**不是正式版**）· 预设 `lean-v3` / `balance` · 计划模式 `plan-mode v1`（1.0.0）· 要求 DSH `>=0.2.1-rc.5 <0.2.3-0`（CI 实测 `0.2.1-rc.5`、`0.2.2-rc.1`、`0.2.2-rc.3` 与 `0.2.2-rc.5`，`rc.5` 含 Windows 真实宿主矩阵）
+> 当前版本：v0.3.5（npm 侧一律以 `npm view dsh-flash-presets version` 为准）· 上一版正式版 v0.3.4 · 误发版本 v0.3.3（已 `deprecate`，**不是正式版**）· 预设 `lean-v3` / `balance` · 计划模式 `plan-mode v1`（1.0.0）· 要求 DSH `>=0.2.1-rc.5 <0.2.3-0`（CI 实测 `0.2.1-rc.5`、`0.2.2-rc.1`、`0.2.2-rc.3` 与 `0.2.2-rc.5`，`rc.5` 含 Windows 真实宿主矩阵）
 >
-> **安装版本提示**：请**写死精确版本号**（`dsh-flash-presets@0.3.4` 或 `github:LarryE135/dsh-flash-presets#v0.3.4`）。不要用 `^0.3` 范围（可能解析到误发且已 `deprecate` 的 `0.3.3`）；也不要装 `0.2.5`（在 DSH `0.2.2-rc.1` 上无法新建会话，#19）。若新版本刚发布不足 24 小时，pnpm 11 默认的 `minimumReleaseAge` 冷却可能让裸包名回落到上一版，直接用 `@0.3.4` 或 `#v0.3.4` 即可。
+> **安装版本提示**：请**写死精确版本号**（`dsh-flash-presets@0.3.5` 或 `github:LarryE135/dsh-flash-presets#v0.3.5`）。不要用 `^0.3` 范围（可能解析到误发且已 `deprecate` 的 `0.3.3`）；也不要装 `0.2.5`（在 DSH `0.2.2-rc.1` 上无法新建会话，#19）。若新版本刚发布不足 24 小时，pnpm 11 默认的 `minimumReleaseAge` 冷却可能让裸包名回落到上一版，直接用 `@0.3.5` 或 `#v0.3.5` 即可。
 
 ---
 
@@ -57,14 +57,14 @@
 
 ```console
 # 从 npm 安装（锁定精确版本）
-dsh plugin --profile web add dsh-flash-presets@0.3.4
+dsh plugin --profile web add dsh-flash-presets@0.3.5
 
 # 或直接从 GitHub tag 安装同一份代码
-dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.3.4
+dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.3.5
 ```
 
 - `--profile` 通常为 `web` 或 `desktop`（在桌面端 GUI 的「插件 → 添加插件」输入相同包名或 GitHub 地址即可；`headless` 下预设不激活，`acp` 未验证）。
-- 想体验合入 `main` 但尚未切 tag 的最新修复，可把 `#v0.3.4` 替换为 `#main`。
+- 想体验合入 `main` 但尚未切 tag 的最新修复，可把 `#v0.3.5` 替换为 `#main`。
 - **生效方式**：`web` profile 刷新页面即生效；`desktop` profile 需**完全退出并重启桌面端**（补丁层仅在启动时读取）。
 
 ### 方式二：离线或脚本安装（仅预设行）
@@ -72,7 +72,7 @@ dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.3.4
 从 [Releases](https://github.com/LarryE135/dsh-flash-presets/releases) 下载压缩包或克隆 tag（DSH 0.1.7 起采用插件行补丁层；更早的 `< 0.1.7` 目录式布局已于 0.2.6 移除）：
 
 ```bash
-git clone --depth 1 -b v0.3.4 https://github.com/LarryE135/dsh-flash-presets.git
+git clone --depth 1 -b v0.3.5 https://github.com/LarryE135/dsh-flash-presets.git
 cd dsh-flash-presets
 bash scripts/install.sh --profile web            # Windows：scripts\install.ps1 -Profile web
 ```
@@ -336,6 +336,11 @@ node scripts/verify-session-compat.mjs     # 10 类合成旧会话兼容守卫�
 ## 版本历史
 
 完整变更记录见 [CHANGELOG](docs/CHANGELOG.md)，版本矩阵与升级细节见 [版本与兼容性](docs/版本与兼容性.md)。
+
+### v0.3.5
+
+- **安全修复（P0）：随包的 `flash-sh.exe` 升到 fl-bash 1.0.2。** 0.3.4 带的是 fl-bash 1.0.0，其中 `${!x}`（间接展开）会把变量的值当代码执行，例如 `x='a}$(touch /tmp/PWNED)${b'; echo "${!x}"` 会真的执行 `touch`（1.0.1 同样受影响）。1.0.2 只报 `invalid variable name`，不执行任何东西。用 fl-bash 的请升级到 0.3.5。
+- 合入 0.3.4 之后 `main` 上的第六轮审计整改、fl-bash 只读免审批（#66）等改动，详见 [CHANGELOG](docs/CHANGELOG.md)。
 
 ### v0.3.4（2026-11-27）
 

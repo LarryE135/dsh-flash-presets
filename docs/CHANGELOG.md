@@ -6,6 +6,16 @@
 >
 > **日期口径**：本文件的日期是本机时区（UTC+8）的日期；npm registry 的 `time` 是 UTC，因此 0.2.1 / 0.2.3 / 0.2.4 三个版本在两边会差一天，属正常，不是笔误。
 
+## 0.3.5（待发布）：安全修复 · 随包 flash-sh.exe 升到 fl-bash 1.0.2
+
+> **请升级**：0.3.4 随包的 `flash-sh.exe` 是 fl-bash 1.0.0，`${!x}` 间接展开会把变量 `x` 的值当成代码解析执行（例：`x='a}$(touch /tmp/PWNED)${b'; echo "${!x}"` 会执行 `touch`），fl-bash 1.0.1 同样受影响。fl-bash 1.0.2 改为先校验目标是否为合法变量名，非法时报 `invalid variable name`（退出码 1），什么都不执行。
+
+| # | 类别 | 内容 |
+|---|---|---|
+| 1 | 安全（fl-bash，P0） | `plugins/flash-sh/vendor/win32-x64/flash-sh.exe` 与包根 `vendor/win32-x64/flash-sh.exe` 换成 fl-bash **1.0.2**（`x86_64-pc-windows-gnu`，sha256 `610789b62f474291bd41bfb3fc10c33619fdf7669db06a0532d4e6bb0359e5e5`），`.sha256` 与 `check-flash-sh.ps1` 的期望值同步；`plugins/flash-sh` 版本 1.0.0 → 1.0.2（与 exe `--version` 一致）。分类器侧对 `${!x}` 每次都问的缓解（#66）保留 |
+| 2 | 版本 | `package.json` / `package-lock.json` / `marketplace/plugin.json` / README 安装引用 0.3.4 → 0.3.5 |
+| 3 | 汇总 | 0.3.4 之后已合入 `main` 的第六轮全量审计整改（下一节）与 fl-bash 只读免审批 + 按命令名记忆（PR #66）随本版一起发布 |
+
 ## 第六轮全量审计整改（2026-12-01，已合入 main，待下版汇总发布）
 
 > 对应第六轮全量仓库审计报告（`docs/审计-第六轮-20261201.md`），按 4 个 PR 顺序合入 `main`（均已通过全平台 CI 与真实 DSH 宿主矩阵验证；版本号保持 `0.3.4`，待后续累计统一发版）：

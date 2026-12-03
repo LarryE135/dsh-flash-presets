@@ -40,7 +40,7 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Continue'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 
-$ExpectedSha256 = 'bfe811d4b5694d8ca0c0bcec0781e29df065086e82fb324e7738038b984df12e'
+$ExpectedSha256 = '610789b62f474291bd41bfb3fc10c33619fdf7669db06a0532d4e6bb0359e5e5'
 $RowId = 'fl-bash-standalone'
 $PackageName = 'fl-bash'
 
@@ -266,7 +266,7 @@ if (Test-Path -LiteralPath $BinPath -PathType Leaf) {
     } else {
       Write-Warn2 '没找到 flash-sh.exe.sha256'
     }
-    if ($hash -eq $ExpectedSha256) { Write-Ok '与 fl-bash 1.0.0 发布的 exe 相同' } else { Write-Warn2 ('与 1.0.0 发布的 exe（' + $ExpectedSha256.Substring(0, 12) + '…）不同；自定义 binPath 时可忽略') }
+    if ($hash -eq $ExpectedSha256) { Write-Ok '与 fl-bash 1.0.2 发布的 exe 相同' } else { Write-Warn2 ('与 1.0.2 发布的 exe（' + $ExpectedSha256.Substring(0, 12) + '…）不同；自定义 binPath 时可忽略') }
   }
 
   # ── 3. 执行 ────────────────────────────────────────────────────────────────
