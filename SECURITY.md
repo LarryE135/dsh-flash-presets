@@ -21,8 +21,12 @@ plainly:
 
 - `lib/fl-bash-row.js` / `lib/fl-bash.js` (**on by default on Windows x64 since 0.3.4**; skipped on
   macOS, Linux, and Windows ARM64) registers the `fl_bash` shell tool backed by the bundled
-  `vendor/win32-x64/flash-sh.exe` binary. Commands execute **outside DSH's file sandbox** with your
-  user privileges. Protection relies on `approval: "sandboxed"` (default: prompts for approval in
+  `vendor/win32-x64/flash-sh.exe` binary. When DSH provides a sandbox (`ctx.sandbox`), every run is
+  wrapped with `ctx.sandbox.confine` into the same file sandbox as DSH's own pwsh / bash tools, and only
+  sandbox escalations (allowed once, never remembered), writes to code/config paths inside the
+  workspace, and force-push / publish commands prompt. Without a sandbox it falls back to the
+  per-command classifier: commands then execute **outside DSH's file sandbox** with your
+  user privileges, and protection relies on `approval: "sandboxed"` (default: prompts for approval in
   every non-full-access session and fails closed if approval cannot be obtained), per-session
   category memory that refuses to cache dangerous, out-of-workspace (realpath-checked), UNC/device,
   inline-eval, env-mutating, or unparseable commands, and environment sanitization that strips

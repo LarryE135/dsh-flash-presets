@@ -123,7 +123,23 @@ if (r.err.trim()) info("npm run 的 stderr：" + r.err.trim().slice(0, 400));
 r = await raw("npm test --if-present; npm pkg get name");
 ok(r.code === 0 && r.out.includes("flb-real"), "npm pkg get", show(r));
 r = await raw("npm install --no-audit --no-fund --offline --ignore-scripts 2>&1 | tail -3; echo rc=${PIPESTATUS[0]}");
-info("npm install --offline（缓存在工作区外）：" + r.out.trim().replace(/\n/g, " ⏎ ").slice(0, 400));
+info("npm install --offline（无依赖）：" + r.out.trim().replace(/\n/g, " ⏎ ").slice(0, 400));
+// 信息项（不断言）：真正装一个依赖时 npm 要写工作区外的缓存（%LOCALAPPDATA%\npm-cache / ~/.npm），看沙箱下会不会被拒（被拒 = 原生也会触发一次升级审批）
+r = await raw("npm install --no-audit --no-fund --ignore-scripts is-number@7.0.0 2>&1 | tail -4; echo rc=${PIPESTATUS[0]}; ls node_modules 2>/dev/null | head -3");
+report.npmInstallDep = { out: r.out.trim().slice(0, 600), denied: denied({ ...r, code: /rc=0/.test(r.out) ? 0 : 1, err: r.out + r.err }) };
+info("npm install is-number（要写工作区外缓存）：" + r.out.trim().replace(/\n/g, " ⏎ ").slice(0, 500));
+r = await raw("git config --global flb.test 1; echo rc=$?");
+info("git config --global（写用户目录）：" + (r.out + r.err).trim().replace(/\n/g, " ⏎ ").slice(0, 300));
+const pwsh = process.platform === "win32" ? "pwsh" : undefined;
+if (pwsh) {
+  // 对照：同一个 provider 包住原生 pwsh 跑同样的 npm install（看原生会不会同样被拒）
+  try {
+    const c = await sandbox.confine([pwsh, "-NoProfile", "-NonInteractive", "-Command", "npm install --no-audit --no-fund --ignore-scripts is-odd@3.0.1 2>&1 | Select-Object -Last 4; \"rc=$LASTEXITCODE\""], { mode: "workspace-write", workspaceRoot: ws, sessionId });
+    const pr = spawnSync(c.argv[0], c.argv.slice(1), { cwd: ws, encoding: "utf8", env: mod.childEnv(process.env), windowsHide: true, timeout: 120000 });
+    report.npmInstallPwsh = (pr.stdout + pr.stderr).trim().slice(0, 600);
+    info("对照：原生 pwsh 在同一沙箱里 npm install is-odd：" + report.npmInstallPwsh.replace(/\r?\n/g, " ⏎ ").slice(0, 500));
+  } catch (error) { info("对照 pwsh 失败：" + error.message); }
+}
 
 console.log("— 4. read-only");
 r = await raw("echo x > ro.txt; echo rc=$?", "read-only");
@@ -195,8 +211,11 @@ ok(x.timedOut === true && Date.now() - t0 < 10000, "沙箱内超时：--timeout 
 const ac = new AbortController();
 const t1 = Date.now();
 setTimeout(() => ac.abort(), 800);
-x = await t(def.execute({ command: "sleep 30" }, { ...exec, signal: ac.signal }));
-ok(x.exitCode === 130 && Date.now() - t1 < 8000, "沙箱内取消：整棵树结束（" + (Date.now() - t1) + " ms）", JSON.stringify(x).slice(0, 400));
+x = await t(def.execute({ command: "sleep 3 && echo late > late.txt" }, { ...exec, signal: ac.signal }));
+const cancelMs = Date.now() - t1;
+await new Promise((res) => setTimeout(res, 4000));
+// 退出码沿用插件原有约定：Windows 上被 taskkill 结束的进程报 1（不是 130），以 error=cancelled 为准
+ok(x.error === "cancelled" && cancelMs < 8000 && !fs.existsSync(path.join(ws, "late.txt")), "沙箱内取消：立即返回（" + cancelMs + " ms），整棵树结束（4 s 后 late.txt 仍不存在）", JSON.stringify(x).slice(0, 400));
 ok(logs.some((l) => /running inside the DSH sandbox/.test(l)) && !logs.some((l) => /falling back/.test(l)), "插件日志：走沙箱，没有退回", logs.join(" | "));
 
 // ── 8. 启动延迟 ──

@@ -6,6 +6,17 @@
 >
 > **日期口径**：本文件的日期是本机时区（UTC+8）的日期；npm registry 的 `time` 是 UTC，因此 0.2.1 / 0.2.3 / 0.2.4 三个版本在两边会差一天，属正常，不是笔误。
 
+## 下一版（待定版本号，待发布）：fl-bash 进 DSH 沙箱（路线 A；PR 基于 #68，须在 0.3.5 之后合并）
+
+| # | 类别 | 内容 |
+|---|---|---|
+| 1 | 安全 / 体验（fl-bash） | **fl_bash 进 DSH 沙箱，审批对齐原生 pwsh / bash**：有 `ctx.sandbox` 且会话不是完全访问时，每次执行用 `ctx.sandbox.confine([flash-sh, --timeout, 秒, -c, 命令], 会话沙箱策略)` 包裹后启动（与 `@deepseek-ai/dsh-pwsh-sandbox` 相同），只读 / 工作区可写 / 完全访问三档语义与原生一致；完全访问不包裹。新参数 `sandbox_permissions` + `justification`：被沙箱拒绝后带它重试走 `ctx.approval`，只认 `allowed-once`、单次有效、不记忆，完全访问下没有更宽模式；拒绝结果带原生同款 `[sandbox: file access denied under <mode> mode]` 与升级提示 |
+| 2 | 安全（fl-bash 审批） | 沙箱模式下命令分类器的逐条审批全部关闭，只保留两类每次都问：(a) 写工作区内敏感路径（原 `EXEC_*` 名单：`.git/` 含 hooks、`package.json`、`.npmrc*`、`.env*`、`.vscode/`、`.github/workflows/`、`*.ps1`/`*.sh`/`*.bat`/`*.cmd` 等；写目标定不下来、解包、`git config` 写入也算）；(b) `git push --force`/`-f`/`--force-with-lease`/`--force-if-includes`/`--mirror`/`--delete`/`-d`/`--prune`、`+refspec`、`:branch`，`npm`/`yarn`/`pnpm` `publish`/`unpublish`。普通 `git push`、网络、读工作区外不问 |
+| 3 | 退回 | 沙箱不可用（无 `ctx.sandbox`、`confine` 抛错或结果无效、拿不到会话策略、runner 失败过、`config.sandbox: off` / `DSH_FL_BASH_SANDBOX=0`）时自动退回 0.3.5 的分类器审批（行为不变），日志写明原因；runner 失败的那一次报 `SANDBOX_UNAVAILABLE`、不重跑。新配置项 `sandbox: auto \| off`（默认 auto） |
+| 4 | 性能 | 沙箱模式下不用待命进程（退回模式照旧）。Windows CI 实测（windows-latest，dsh-sandbox-local 0.2.2-rc.5，15 次中位数）：沙箱内一次调用约 95 ms，退回模式待命进程约 3 ms、直接启动约 12 ms |
+| 5 | 测试 / CI | 新增 `test/sandbox.mjs`（假 provider / runner，覆盖 confine 参数、升级、(a)(b) 规则、拒绝标记、runner 失败与各退回路径、待命进程）；`test/sandbox-real.mjs` 与 CI job `fl-bash sandbox`：用真实 `@deepseek-ai/dsh-sandbox-local` 包住随包 `flash-sh.exe`，在 workspace-write / read-only 下实测 git、npm、node、工作区内外写、升级审批、`${!x}` / `eval` 载荷、超时 / 取消、argv 原样传递与启动延迟（Windows 阻断；Linux 用 bwrap 参考） |
+| 6 | 审批次数 | 按 `align-approval` 的流程模拟（经 `toolDefinition.execute` 实跑审批逻辑）：一次完整功能会话（W6，40 条命令）工作区可写下 18 → 0 次，git / npm / 构建 / 改文件 / 搜索各流程均为 0（不含被沙箱拒绝后的升级审批） |
+
 ## 0.3.5（待发布）：安全修复 · 随包 flash-sh.exe 升到 fl-bash 1.0.2
 
 > **请升级**：npm 上 0.3.4 随包的 `flash-sh.exe` 是 **flash-sh 0.1.9**（`--version` 显示 0.1.9，1,725,952 B，sha256 `04c44cee9ad5ebbf8726fc11269f70c9b7f6bcf5d5f55ecb6ba09cac13a60cd1`，从 npm 下载 `dsh-flash-presets-0.3.4.tgz` 解包实算），不是之前写的 fl-bash 1.0.0。`${!x}` 间接展开会把变量 `x` 的值当成代码解析执行（例：`x='a}$(touch /tmp/PWNED)${b'; echo "${!x}"` 会执行 `touch`）。受影响范围：flash-sh 0.1.9（已实测）、fl-bash 1.0.0（0.3.4 发布后由 #62/#63 换进 `main`，未随 npm 发布）、1.0.1；0.1.9 之前的版本源码不在 fl-bash 仓库里、没有实测，但很可能同样受影响 —— 看到 0.1.9 不代表安全。fl-bash 1.0.2 改为先校验目标是否为合法变量名，非法时报 `invalid variable name`（退出码 1），什么都不执行。
