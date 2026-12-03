@@ -117,6 +117,8 @@ jobs:
           }
           if ($bad -ne 0) { exit 1 }
           Write-Host "B6：随包 exe 对 `${!x} 载荷报错退出、未执行代码"
+          # 载荷本来就该以非 0 退出；不显式 exit 0 的话，Actions 包装会把最后一个原生命令的 $LASTEXITCODE（1）当作本步结果
+          exit 0
 
       # 0.1.4（0.1.2 实机报告 P1 / P2）：自检脚本在 PowerShell 7 与 Windows PowerShell 5.1 下都要正确判定第 3 项
       # （以前 $LASTEXITCODE = -1 遮住自动变量，pwsh 7 下误报「执行异常：退出码 -1，输出：ok」）；
