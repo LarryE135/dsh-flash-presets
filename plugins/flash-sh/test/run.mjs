@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // fl-bash 自测入口（npm test）：
-//   node test/run.mjs                                   unit + adversarial（必跑；不需要 DSH、不需要二进制）
+//   node test/run.mjs                                   unit + adversarial + sandbox（必跑；不需要 DSH、不需要二进制）
 //   FLASH_SH_TEST_BIN=/path/flash-sh node test/run.mjs  + host（真实 cordis + dsh-tools 宿主：注册/执行/超时/截断/取消/审批/撞名）
 //                                                       + read 回归（直接跑该可执行文件：管道 / here-string / heredoc 逐行读取）
 //                                                       + 版本一致性（--version = package.json，vendor sha256 三处一致）
@@ -16,6 +16,7 @@ const dir = path.dirname(fileURLToPath(import.meta.url));
 const run = (cmd, args) => spawnSync(cmd, args, { stdio: "inherit", cwd: path.resolve(dir, "..") }).status === 0;
 let ok = run(process.execPath, [path.join(dir, "unit.mjs")]);
 ok = run(process.execPath, [path.join(dir, "adversarial.mjs")]) && ok;
+ok = run(process.execPath, [path.join(dir, "sandbox.mjs")]) && ok;
 ok = run(process.execPath, [path.join(dir, "host.mjs")]) && ok;
 if (process.env.FLASH_SH_TEST_BIN) {
   ok = run(process.execPath, [path.join(dir, "read-regress.mjs"), process.env.FLASH_SH_TEST_BIN]) && ok;
