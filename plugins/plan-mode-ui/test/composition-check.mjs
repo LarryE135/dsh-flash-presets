@@ -93,10 +93,16 @@ const state = () => ({ warned: new Map(), healed: new Set(), lastHealthy: 0, las
   eq("没有 id 的 agent 不计健康", st.lastHealthy, 0);
 }
 
-// ⑥ expect 解析：默认 compact；字符串逗号分隔；非法值回落
-eq("默认 expect", __internals.parseExpect(undefined), ["compact"]);
+// ⑥ expect 解析：不配 = null（自适应，#67）；字符串逗号分隔；数组；空串当没配
+eq("默认 expect = 自适应", __internals.parseExpect(undefined), null);
 eq("自定义 expect", __internals.parseExpect("compact, plan ,goal"), ["compact", "plan", "goal"]);
-eq("空串回落默认", __internals.parseExpect("  "), ["compact"]);
+eq("数组 expect", __internals.parseExpect(["goal", " compact ", "goal"]), ["goal", "compact"]);
+eq("空串 = 自适应", __internals.parseExpect("  "), null);
+{
+  process.env.DSH_FLASH_PRESETS_SELFCHECK_EXPECT = "goal";
+  eq("环境变量算显式声明", __internals.parseExpect(undefined), ["goal"]);
+  delete process.env.DSH_FLASH_PRESETS_SELFCHECK_EXPECT;
+}
 
 // ⑦ sessionIdOf：session.id / session.sessionId / agent.id 三种都认
 eq("session.id", __internals.sessionIdOf({ session: { id: "a" } }), "a");
@@ -154,6 +160,118 @@ eq("null id 安全", headerPresetOf(null), null);
     if (before === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = before;
     try { rmSync(home, { recursive: true, force: true }); } catch (e) {}
   }
+}
+
+// ⑪ #67 回归：compact 被上游禁用（web profile 的 command-compact disabled:true）的 profile
+//    · 自适应（不配 expect）下：从来没有 compact 的会话永不报警，多轮扫描也不报
+//    · 基线里有的命令后来没了 → 照报（热重载事故仍能抓到）
+//    · 执行器丢了 → 无论有没有基线都报；且不拿残缺命令层建基线
+//    · 同一情况多轮只报一次；跨 start（插件重载）也只报一次；签名变了再报
+//    · 一轮里多于 3 个会话坏了 → 合并成一条
+{
+  const auto = cfg({ expect: null });
+  const WEB = ["goal", "plan", ...GLOBALS];   // 没有 compact
+  const child = fakeChild({ agents: [agentOf("s-web-1"), agentOf("s-web-2")], commands: () => WEB, executorOk: () => true });
+  const st = state();
+  const lines = [];
+  for (let round = 0; round < 5; round += 1) lines.push(...capture(() => __internals.scan(child, auto, st)));
+  eq("#67 compact 被禁用：5 轮扫描 0 条报警", lines.filter((l) => l.startsWith("E ")), []);
+  eq("#67 compact 被禁用：会话计为健康", st.lastHealthy, 2);
+  eq("#67 基线只含实际存在的候选", st.baseline.get("s-web-1"), ["goal"]);
+
+  // 同样的 profile，显式声明 expect=compact 仍按用户声明严格检查（不默默放过）
+  const st2 = state();
+  const strict = capture(() => __internals.scan(child, cfg({ expect: ["compact"] }), st2));
+  eq("显式 expect 仍严格", strict.filter((l) => l.startsWith("E ")).length, 2);
+}
+{
+  const auto = cfg({ expect: null });
+  let alive = true;
+  const child = fakeChild({
+    agents: [agentOf("s-reload")],
+    commands: () => (alive ? ["compact", "goal", "plan", ...GLOBALS] : GLOBALS),
+    executorOk: () => alive
+  });
+  const st = state();
+  eq("事故前健康", capture(() => __internals.scan(child, auto, st)).filter((l) => l.startsWith("E ")), []);
+  alive = false;
+  const hit = capture(() => __internals.scan(child, auto, st)).filter((l) => l.startsWith("E "));
+  eq("热重载事故：报一次", hit.length, 1);
+  ok("热重载事故：说出缺 compact/goal", hit[0].includes("缺 compact/goal") && hit[0].includes("工具执行器不可用"));
+  const again = [];
+  for (let round = 0; round < 4; round += 1) again.push(...capture(() => __internals.scan(child, auto, st)));
+  eq("热重载事故：后续轮次不刷屏", again.filter((l) => l.startsWith("E ")), []);
+}
+{
+  // 只有命令层缺（执行器还在）：基线里有 compact、后来没了
+  const auto = cfg({ expect: null });
+  let hasCompact = true;
+  const child = fakeChild({ agents: [agentOf("s-cmd")], commands: () => (hasCompact ? ["compact", ...GLOBALS] : GLOBALS), executorOk: () => true });
+  const st = state();
+  capture(() => __internals.scan(child, auto, st));
+  hasCompact = false;
+  const hit = capture(() => __internals.scan(child, auto, st)).filter((l) => l.startsWith("E "));
+  eq("基线命令消失：报警", hit.length, 1);
+  ok("基线命令消失：只说缺 compact", hit[0].includes("缺 compact") && !hit[0].includes("goal") && !hit[0].includes("执行器不可用"));
+}
+{
+  // 首次扫到时执行器已经丢了：照报，但不拿残缺命令层建基线
+  const auto = cfg({ expect: null });
+  let alive = false;
+  const child = fakeChild({ agents: [agentOf("s-born-broken")], commands: () => (alive ? ["compact", ...GLOBALS] : GLOBALS), executorOk: () => alive });
+  const st = state();
+  const hit = capture(() => __internals.scan(child, auto, st)).filter((l) => l.startsWith("E "));
+  eq("首扫即坏：执行器探针照报", hit.length, 1);
+  eq("首扫即坏：不建基线", st.baseline.has("s-born-broken"), false);
+  alive = true;
+  capture(() => __internals.scan(child, auto, st));
+  eq("恢复后才建基线", st.baseline.get("s-born-broken"), ["compact"]);
+}
+{
+  // 签名变了再报一次
+  const st = state();
+  let mode = "goal-only";
+  const child = fakeChild({ agents: [agentOf("s-sig")], commands: () => (mode === "goal-only" ? GLOBALS.concat(["compact"]) : GLOBALS), executorOk: () => mode === "goal-only" });
+  const strict = cfg({ expect: ["compact", "goal"] });
+  eq("签名①报一次", capture(() => __internals.scan(child, strict, st)).filter((l) => l.startsWith("E ")).length, 1);
+  eq("签名①不重复", capture(() => __internals.scan(child, strict, st)).filter((l) => l.startsWith("E ")).length, 0);
+  mode = "all";
+  eq("签名变了再报", capture(() => __internals.scan(child, strict, st)).filter((l) => l.startsWith("E ")).length, 1);
+}
+{
+  // 多于 3 个会话 → 合并成一条
+  const ids = ["a1", "a2", "a3", "a4", "a5"].map(agentOf);
+  const child = fakeChild({ agents: ids, commands: () => GLOBALS, executorOk: () => false });
+  const lines = capture(() => __internals.scan(child, cfg({ expect: null }), state())).filter((l) => l.startsWith("E "));
+  eq("5 个坏会话合并为 1 条", lines.length, 1);
+  ok("汇总写明个数", lines[0].includes("5 个会话"));
+}
+{
+  // 跨 start（插件重载 / inject 回调重跑）共享进程级状态：同一会话不因重启自检而重报
+  const g = Symbol.for("dsh-flash-presets.composition-check.v2");
+  const saved = globalThis[g];
+  try {
+    delete globalThis[g];
+    const a = __internals.sharedState();
+    const b = __internals.sharedState();
+    ok("进程级状态是同一个对象", a === b);
+    const child = fakeChild({ agents: [agentOf("s-shared")], commands: () => GLOBALS, executorOk: () => false });
+    const first = capture(() => __internals.scan(child, cfg({ expect: null }), a)).filter((l) => l.startsWith("E "));
+    const second = capture(() => __internals.scan(child, cfg({ expect: null }), __internals.sharedState())).filter((l) => l.startsWith("E "));
+    eq("重载前报一次", first.length, 1);
+    eq("重载后不重报", second.length, 0);
+  } finally {
+    if (saved === undefined) delete globalThis[g]; else globalThis[g] = saved;
+  }
+}
+{
+  // scheduleCompositionCheck：不配 expect 时启动日志写自适应，不再写「期望命令 compact」
+  let started = null;
+  const fake = { inject: (_deps, fn) => { started = fn; } };
+  capture(() => scheduleCompositionCheck(fake, {}));
+  const child = { agents: { list: () => [] }, commands: { list: () => [] }, effect: (fn) => { const d = fn(); if (typeof d === "function") d(); } };
+  const lines = capture(() => started(child));
+  ok("启动日志写自适应", lines.some((l) => l.includes("自适应")) && !lines.some((l) => l.includes("期望命令 compact，")));
 }
 
 if (failed > 0) { console.error("\n" + failed + " 项失败"); process.exit(1); }
