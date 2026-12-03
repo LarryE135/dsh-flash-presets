@@ -242,7 +242,7 @@ curl -s -X POST -H "Authorization: token $T" -H 'Accept: application/vnd.github+
 
 ### 插件（`dsh-plan-mode-ui`）不单独建 Release
 
-插件版本号（当前 `1.0.0`）独立演进，但**发布面跟着主版本走**：
+插件版本号（`dsh-plan-mode-ui` 当前 `1.0.0`，见 `plugins/plan-mode-ui/package.json`；与 fl-bash 插件 `plugins/flash-sh` 的 1.0.2 无关）独立演进，但**发布面跟着主版本走**：
 
 - **不打 `plan-mode-ui-*` tag**，也不单独建 Release。一旦打了，Releases 页会多出一条，
   而且按提交时间排序时它常常变成 `Latest`，把主版本顶下去（2026-10-31 实测踩过，已撤销）。

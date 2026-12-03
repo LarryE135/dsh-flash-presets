@@ -28,14 +28,14 @@ coreutils / grep / sed / awk / diff / find / xargs 都编在 exe 里，与 GNU �
 
 ### 桌面端（推荐：插件页）
 
-1. 把 `fl-bash-1.0.0.tgz` 放到一个**不会被删的固定位置**，例如 `C:\Users\<你>\dsh-plugins\fl-bash-1.0.0.tgz`。
+1. 把 `fl-bash-1.0.2.tgz` 放到一个**不会被删的固定位置**，例如 `C:\Users\<你>\dsh-plugins\fl-bash-1.0.2.tgz`。
 2. 打开 DSH 桌面端 → 侧边栏 **插件** → **添加插件**，填 tgz 的**绝对路径**（插件管理器只接受绝对路径；
-   `C:\...\fl-bash-1.0.0.tgz` 或 `file:C:\...\fl-bash-1.0.0.tgz` 都行）。
+   `C:\...\fl-bash-1.0.2.tgz` 或 `file:C:\...\fl-bash-1.0.2.tgz` 都行）。
 3. 装好后**完全退出并重启**桌面端（桌面 profile 只在启动时应用补丁层）。
 
 > 命令行 `dsh plugin --profile desktop …` 在 npm 装的 `dsh` 上会被拒绝（"profile "desktop" is managed exclusively by the
 > Electron application"），桌面 profile 只能由桌面端自带的管理器改。web / 自定义 profile 可以用
-> `dsh plugin --profile web add C:\...\fl-bash-1.0.0.tgz`。
+> `dsh plugin --profile web add C:\...\fl-bash-1.0.2.tgz`。
 
 ### 手动安装（插件页不可用时）
 
@@ -105,9 +105,14 @@ DSH 的工具管线默认不为任何工具弹审批（审批只用于沙箱升�
   所以本插件自己记，**按单个命令名和特征分别记**：批准一条命令后，记下它的每个命令名（原样）、`|` 管道，以及**绑定到命令名**的 `>` 写文件和 `&` 后台
   （记成「echo 的 `>`」「sleep 的 `&`」；管道里谁写文件就记谁，`{ …; } > f`、`done > f`、`fi > f`、`( … ) > f` 这类整块重定向只记到块里的命令名，块外的命令不沾光；
   `&` 记到被放到后台的那段列表里的命令名，`ls & cat f` 只记 ls 的 `&`）；
-  **会改写工作树的 git 子命令按子命令分别记**（`checkout` `switch` `merge` `pull` `rebase` `reset` `restore` `apply` `am` `stash`（`list`/`show` 除外）`cherry-pick` `revert` `clone`
-  `read-tree` `checkout-index` `submodule`（`status`/`summary` 除外）`mv` `rm` `bisect` `sparse-checkout` `worktree`）：批准 `git checkout main` 只让 `git checkout` 免问，
-  `git merge`、`git pull` 各要再问一次；`git status` / `git log` / `git diff` / `git add` / `git commit` 等其余子命令照旧共用「git」这一个命令名；
+  **git 按白名单记**：只有明确只读的子命令共用「git」这一个命令名（`status` `log` `diff` `show` `blame` `ls-files` `ls-tree` `rev-parse` `rev-list` `cat-file` `describe` `shortlog` `grep`
+  `show-ref` `for-each-ref` `merge-base` `name-rev` `var` `version` `fsck` 等，以及只读用法：`branch` / `tag` 只列、`remote [-v]`、`remote get-url`、`stash list/show`、
+  `submodule [status/summary]`、`worktree list`、`config --get/--list`、`reflog [show]`、`notes [list/show]`）；其余子命令按子命令分别记：批准 `git commit` 只让 `git commit` 免问，
+  `git add`、`git checkout`、`git branch 新分支`、`git tag v1` 各要再问一次；能改 hook / config / refs 而导致执行、或本身就执行别的程序的（`git hook` `update-ref` `symbolic-ref 名 目标`
+  `replace` `fast-import` `config` 写 `maintenance start` `for-each-repo` `merge-index` `remote-*` `credential` `help -w` 等）**每次都问**；**不认识的子命令每次都问**
+  （`git co` / `git st` 这类别名，`git flow` 等 PATH 里的 `git-<名>` 外部程序）；
+  **`git lfs` 按 lfs 子命令分别记**（`sub:git lfs pull`、`sub:git lfs push` …，`pull` `push` `fetch` `checkout` `ls-files` `status` `track` `untrack` `prune` `env` `version` `fsck` `locks` `lock` `unlock`，互不借用），
+  `git lfs install` / `uninstall` / `update` / `migrate`（改 hook / config、重写历史）和不认识的 lfs 子命令每次都问，远程写成 URL / 路径时也每次问；
   之后一条命令只要**全部命令名和全部特征**都批准过就不再问。例如先后批准过 `npm test` 和 `node a.js`，之后 `node a.js && npm test` 不再问；
   但 `node a.js | npm test` 多了 `|`、`node gen.js > out.txt` 多了 node 的 `>`、`node a.js && rm x` 多了 `rm`，各要再问一次。
   批准 `echo hi > notes.txt` 之后只有 `echo` 写工作区内文件免问，`cat f > out` 即使批准过 `cat` 也要再问（写文件的权限不能被别的命令借用）。
@@ -120,7 +125,7 @@ DSH 的工具管线默认不为任何工具弹审批（审批只用于沙箱升�
   通配写目标只要可能匹配到上述名字也算。检查的是**命令行上看得到的写目标**：重定向、`cp` / `mv` / `touch` / `tee` / `sed -i` 等的目标；
   `cp` 复制到目录时按「目标目录/源的名字」再查一遍（`cp -a src/.husky .` 算写 `./.husky`），源以 `/.` 结尾（复制目录内容、写入的名字看不到）每次都问。
   写到哪里由文件内容决定、命令行上看不到的写法另行处理：`tar` / `bsdtar` 解包（`-t` / `--list` 只列目录除外）、`unzip`（`-l` / `-v` / `-t` / `-p` / `-Z` 除外）、`7z x` / `7z e` **每次都问**；
-  上面那些改写工作树的 git 子命令不逐个检查会写哪些文件（可能改到 `package.json`、`.husky/` 等），只是按子命令分别记忆，不会因为批准过 `git status` 就放行。
+  上面那些按子命令记的 git 子命令不逐个检查会写哪些文件（可能改到 `package.json`、`.husky/` 等），只是按子命令分别记忆，不会因为批准过 `git status` 就放行。插件给 flash-sh 子进程注入 `safe.bareRepository=explicit`（叠加在已有的 `GIT_CONFIG_COUNT` 后面），工作区里的裸仓库不会被 git 隐式识别。
   这份名单只挡最常见的「写了就会被自动执行」的入口，不保证写文件不会导致执行（例如已批准的 `npm test` 会运行测试文件本身）。
   审批框里会写明这次批准后本会话不再问哪些命令名 / 特征。记忆只在内存里，重启 DSH 或换会话就清空。
 - **纯只读命令免审批**（`approvalMemory: session` 且读得到会话模式时；sandboxed 档的「工作区可写」会话和只读会话都适用）：命令里的每个命令名都在只读名单里
@@ -171,7 +176,7 @@ DSH 的工具管线默认不为任何工具弹审批（审批只用于沙箱升�
 
 ## 内置命令的已知差异
 
-以下按 `flash-sh` 1.0.0（基于 `0.1.9` 定稿版升级开源，源码见 [`LarryE135/fl-bash`](https://github.com/LarryE135/fl-bash)；内置 coreutils / sed / awk / grep / diff / find / xargs / jq 全部自写并就地执行，不再链接 uutils / icu / fancy-regex，经 nightly `build-std` 编译后单文件体积由 7.51 MB 降至约 1.65 MB；stable 工具链构建约 2.3 MB、功能相同）逐项核对，并在 Windows x64 上实测过。
+以下按随包的 `flash-sh` 1.0.2 逐项核对（行为与 1.0.0 相同，1.0.2 只修了 `${!x}` 执行漏洞及其后续：nameref 的 `${!ref}`、`set -u`、间接下标只读、坏数组下标报错；1.0.0 基于 `0.1.9` 定稿版升级开源，源码见 [`LarryE135/fl-bash`](https://github.com/LarryE135/fl-bash)；内置 coreutils / sed / awk / grep / diff / find / xargs / jq 全部自写并就地执行，不再链接 uutils / icu / fancy-regex，经 nightly `build-std` 编译后单文件体积由 7.51 MB 降至约 1.65 MB；stable 工具链构建约 2.3 MB、功能相同）逐项核对，并在 Windows x64 上实测过。
 Windows 程序（`git`、`node`、`python`…）按 PATH 调用，不在此列。
 
 **awk**（POSIX 语言 + 常用 gawk 扩展：`length(arr)`、`tolower`、`-v`、正则 FS / RS、空 `FS=""` 逐字符切分、`printf %c`、`ENVIRON`、`getline` 各种形式、
@@ -252,9 +257,9 @@ PATH 上没有 jq 时用内置版本；设 `FLASH_SH_JQ=builtin` 可以强制使
 
 ### 与 bash / Git Bash 的其他已知差异
 
-0.1.2 实机测试（Windows 11 + DSH 0.2.2-rc.5，对照 Git Bash 5.2.37，108 个用例 15 处差异）列出的差异，现已对齐到随包发行的 1.0.0（0.1.4+ 补齐了 `sh`/`bash`/`cmp`/`nproc`/`/dev/urandom`/`time`/`type -a`/`timeout` 等能力，0.1.9/1.0.0 改用自写精简实现并新增 `--standby` 待命池）：
+0.1.2 实机测试（Windows 11 + DSH 0.2.2-rc.5，对照 Git Bash 5.2.37，108 个用例 15 处差异）列出的差异，现已对齐到随包发行的 1.0.2（与 1.0.0 相同；1.0.2 只修了 `${!x}` 执行漏洞及其后续，这些行为不变；0.1.4+ 补齐了 `sh`/`bash`/`cmp`/`nproc`/`/dev/urandom`/`time`/`type -a`/`timeout` 等能力，0.1.9/1.0.0 改用自写精简实现并新增 `--standby` 待命池）：
 
-| 项 | flash-sh 1.0.0（0.1.4+） | bash / Git Bash | 说明 |
+| 项 | flash-sh 1.0.2（0.1.4+） | bash / Git Bash | 说明 |
 | --- | --- | --- | --- |
 | `sh`、`bash` | **0.1.4 起可用**：`sh -c …`、`sh 脚本`、`bash -c …`、`bash 脚本` 都用 flash-sh 自己执行（Windows 上一律如此，不会调到 PATH 里的 Git Bash 或 System32 的 WSL `bash.exe`） | `/usr/bin/sh` | 行为等同 `bash`（不是 dash / POSIX 模式）。审批上 `sh -c` 与 `bash -c` 同等对待：每次都问 |
 | `cmp`、`nproc` | **0.1.4 起内置**（`cmp -s / -l / -b`；`nproc --all / --ignore`，认 `OMP_NUM_THREADS`） | 有 | |

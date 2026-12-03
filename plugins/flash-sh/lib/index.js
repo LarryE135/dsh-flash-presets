@@ -251,8 +251,38 @@ export function childEnv(env = process.env) {
     if (v === undefined) continue;
     if (isSecretEnv(k, v)) continue;
     if (isShellControlEnv(k, v)) continue;
+    if (GIT_CONFIG_ENV.test(k)) continue; // 下面重新编号后统一写回
     out[k] = v;
   }
+  return withGitSafeConfig(out, env);
+}
+
+// [audit5 加固] 子进程里的 git 一律带 safe.bareRepository=explicit：工作区里放一个裸仓库（y.git、vend/x.git，
+// config 里配 core.fsmonitor / alias / hooks），cd 进去或在里面跑 git status 也不会被隐式识别成仓库；
+// 真要用裸仓库必须显式 --git-dir=（分类器对 --git-dir 每次都问）。
+// 通过 GIT_CONFIG_COUNT / GIT_CONFIG_KEY_n / GIT_CONFIG_VALUE_n 注入（git ≥ 2.31；更老的 git 忽略这些变量）。
+// 与用户已有的 GIT_CONFIG_COUNT 叠加：保留用户的条目（按原顺序重新编号），我们的条目追加在最后（同名键后者生效）；
+// 用户条目里疑似凭据的（键含 extraheader / token / password / secret / cookie / credential，或值是带账号密码的 URL）不传，
+// 其余照传（之前 GIT_CONFIG_KEY_n 因名字含 KEY 被整体剥掉、只剩 COUNT，子进程里的 git 会报 missing config key 直接失败）。
+// GIT_CONFIG_COUNT 不是非负整数时 git 本来就会报错退出，这里按 0 处理（只留我们的条目）。
+const GIT_CONFIG_ENV = /^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$/i;
+export const GIT_SAFE_CONFIG = [["safe.bareRepository", "explicit"]];
+function withGitSafeConfig(out, env) {
+  const get = (name) => { for (const k in env) if (Object.prototype.hasOwnProperty.call(env, k) && k.toUpperCase() === name && env[k] !== undefined) return String(env[k]); return undefined; };
+  const pairs = [];
+  const cnt = get("GIT_CONFIG_COUNT");
+  if (cnt !== undefined && /^\d{1,4}$/.test(cnt.trim())) {
+    for (let i = 0; i < Number(cnt.trim()); i++) {
+      const key = get("GIT_CONFIG_KEY_" + i);
+      const val = get("GIT_CONFIG_VALUE_" + i) ?? "";
+      if (key === undefined || key === "") continue;
+      if (/extraheader|token|password|passwd|secret|cookie|credential/i.test(key) || URL_WITH_CREDENTIALS.test(val)) continue;
+      pairs.push([key, val]);
+    }
+  }
+  pairs.push(...GIT_SAFE_CONFIG);
+  out.GIT_CONFIG_COUNT = String(pairs.length);
+  pairs.forEach(([k, v], i) => { out["GIT_CONFIG_KEY_" + i] = k; out["GIT_CONFIG_VALUE_" + i] = v; });
   return out;
 }
 
@@ -295,8 +325,13 @@ const READONLY_HEADS = new Set(["ls", "cat", "head", "tail", "wc", "grep", "sort
 const READONLY_TEXT_ONLY = new Set(["echo", "printf", "seq", "basename", "dirname", "true", "false"]);
 // 改变权限 / 链接 / 系统状态 / 网络 / 进程 / 补丁：每次都问
 const ALWAYS_DANGEROUS = new Set(["dd", "mkfs", "format", "diskpart", "fdisk", "parted", "mount", "umount", "reg", "regedit", "regsvr32", "rundll32", "msiexec", "certutil", "bitsadmin", "shutdown", "reboot", "halt", "poweroff", "kill", "killall", "pkill", "taskkill", "tskill", "setx", "schtasks", "sc", "net", "net1", "netsh", "fsutil", "subst", "msbuild", "pcalua", "icacls", "cacls", "takeown", "attrib", "bcdedit", "chsh", "crontab", "systemctl", "service", "launchctl", "curl", "wget", "ssh", "scp", "sftp", "rsync", "nc", "ncat", "netcat", "socat", "telnet", "ftp", "tftp", "chmod", "chown", "chgrp", "chattr", "setfacl", "xattr", "ln", "mklink", "junction", "patch", "mshta", "wscript", "cscript", "explorer", "invoke-expression", "iex", "useradd", "userdel", "usermod", "passwd", "visudo", "apt", "apt-get", "yum", "dnf", "pacman", "brew", "choco", "winget", "scoop", "pip", "pip3", "uv", "robocopy", "xcopy"]);
-const WRITE_ALL_ARGS = new Set(["touch", "mkdir", "rm", "rmdir", "tee", "truncate", "unlink", "shred", "del", "erase", "rd", "mv", "move", "ren", "rename"]);
+// [audit5 C9] link（硬链接）：两个名字指向同一份数据，之后写任一个都会改另一个 → 两个参数都按写目标查（敏感路径 / 工作区外）
+const WRITE_ALL_ARGS = new Set(["touch", "mkdir", "rm", "rmdir", "tee", "truncate", "unlink", "link", "shred", "del", "erase", "rd", "mv", "move", "ren", "rename"]);
 const WRITE_LAST_ARG = new Set(["cp", "copy", "install"]);
+// [audit4 C7] 解包 / 解码工具：写到哪些路径由归档内容决定，命令行上看不到 → 每次都问（tar / unzip / 7z / ar 另有细分判断）
+const UNPACKERS = new Set(["star", "jar", "cpio", "bsdcpio", "pax", "unrar", "rar", "unar", "lha", "lhasa", "cabextract", "ditto", "uudecode", "uudeview", "expand", "extrac32", "bsdunzip", "unarj", "arj", "zpaq", "lrzip", "lrunzip", "dpkg-deb", "rpm2cpio", "msiextract"]);
+// [audit4 C7] 压缩 / 解压工具：输入文件会被替换掉，解压出的文件名是去掉后缀的名字（或 -o 的值）→ 都当写入目标走敏感路径检查
+const DECOMPRESSORS = new Set(["gzip", "gunzip", "pigz", "unpigz", "zstd", "unzstd", "zstdmt", "pzstd", "xz", "unxz", "lzma", "unlzma", "bzip2", "bunzip2", "pbzip2", "lbzip2", "lz4", "unlz4", "lzip", "plzip", "lzop", "brotli", "compress", "uncompress"]);
 // 按名字给变量赋值的内建命令：给下面这些变量赋值会改变之后命令的查找 / 执行方式
 const ASSIGNING_BUILTINS = new Set(["export", "declare", "typeset", "local", "readonly", "read", "printf", "mapfile", "readarray", "let", "getopts", "unset"]);
 const DANGER_VAR = /^(PATH|PATHEXT|COMSPEC|IFS|ENV|BASH_ENV|BASH_LOADABLES_PATH|SHELLOPTS|BASHOPTS|PS4|PROMPT_COMMAND|CDPATH|GLOBIGNORE|HOME|USERPROFILE|TMPDIR|TEMP|TMP|XDG_CONFIG_HOME|EDITOR|VISUAL|PAGER|MANPAGER|BROWSER|LESSOPEN|LESSCLOSE|LD_\w*|DYLD_\w*|NODE_OPTIONS|NODE_PATH|NODE_REPL_EXTERNAL_MODULE|PYTHON\w*|PERL\w*|RUBY\w*|GEM_\w*|GIT_\w*|NPM_CONFIG_\w*|SSH_\w*|BASH_FUNC_\w*|RUSTC_WRAPPER|CARGO_\w*|MAKEFLAGS|GNUMAKEFLAGS|GOFLAGS|DOTNET_STARTUP_HOOKS|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS)$/i;
@@ -635,6 +670,49 @@ function globTargetPrefix(word) {
   return word.text;
 }
 
+// [audit4] 一级路径里的通配按 bash 规则切成记号：* / ? / 单个字面字符；[...] 字符类一律当「任意一个字符」（偏保守，多匹配只会多问）。
+// 字符类按 bash 规则找结尾：[ 之后可有 ! 或 ^，紧跟的 ] 是字面字符（[]e]、[!]x]），[:alpha:] [=a=] [.a.] 里的 ] 不算结尾。
+// 判不清（找不到结尾的 [、不闭合的 [: 等）返回 null，调用方按「可能匹配敏感名 / 工作区外」处理。
+export function globTokens(pat, win = false) {
+  const toks = [];
+  for (let i = 0; i < pat.length; i++) {
+    const ch = pat[i];
+    if (ch === "*") { if (toks[toks.length - 1] !== "*") toks.push("*"); }
+    else if (ch === "?") toks.push("?");
+    else if (ch === "\\" && i + 1 < pat.length) { i += 1; toks.push(win ? pat[i].toLowerCase() : pat[i]); }
+    else if (ch === "[") {
+      let j = i + 1;
+      if (pat[j] === "!" || pat[j] === "^") j += 1;
+      if (pat[j] === "]") j += 1;
+      while (j < pat.length && pat[j] !== "]") {
+        if (pat[j] === "[" && /[:=.]/.test(pat[j + 1] ?? "")) {
+          const close = pat.indexOf(pat[j + 1] + "]", j + 2);
+          if (close < 0) return null;
+          j = close + 2;
+        } else if (pat[j] === "\\") j += 2;
+        else j += 1;
+      }
+      if (j >= pat.length) return null;
+      toks.push("?");
+      i = j;
+    } else toks.push(win ? ch.toLowerCase() : ch);
+  }
+  return toks;
+}
+/** 经典「回到上一个 *」通配匹配，O(n·m)，不回溯爆炸。 */
+export function globMatch(toks, name, win = false) {
+  const s = win ? name.toLowerCase() : name;
+  let i = 0, j = 0, star = -1, mark = 0;
+  while (i < s.length) {
+    if (j < toks.length && (toks[j] === "?" || toks[j] === s[i])) { i++; j++; }
+    else if (j < toks.length && toks[j] === "*") { star = j++; mark = i; }
+    else if (star >= 0) { j = star + 1; i = ++mark; }
+    else return false;
+  }
+  while (j < toks.length && toks[j] === "*") j++;
+  return j === toks.length;
+}
+
 // [audit P2] 写到「会被别的工具当代码 / 配置执行」的路径：不可记忆，每次都问（批准过同一条也再问）。
 // 看路径的每一级（原样写法、相对工作区的解析结果、跟随符号链接后的真实路径），不分大小写；
 // Windows 上先去掉每级结尾的点和空格、:stream 数据流后缀，带 ~数字 的级（8.3 短名）一律算。通配目标：模式可能匹配到下面任何名字就算。
@@ -652,6 +730,8 @@ function execPathHit(comps, win) {
     const c = cs[k];
     if (win && /~\d/.test(c)) return "8.3 short name " + c;
     if (EXEC_DIRS.has(c)) return c + "/";
+    // [audit4 C1] 名字以 .git 结尾的目录（y.git、vend/x.git）多半是裸仓库：里面的 config / hooks 会被 git --git-dir 等执行
+    if (/\.git$/.test(c) && k < cs.length - 1) return c + "/";
     if (c === ".github" && /^(workflows|actions)$/.test(cs[k + 1] ?? "")) return ".github/" + cs[k + 1] + "/";
   }
   const base = cs[cs.length - 1] ?? "";
@@ -664,13 +744,30 @@ function execWriteTarget(word, dirs, ctx, plat) {
   const raw = String(word.text ?? "");
   const kinds = expansionOf(word);
   if (kinds.includes("glob")) {
-    // 通配：每一级里带通配的部分按模式匹配样本名
-    for (const part of (word.bare ?? raw).split(/[\\/]/)) {
+    // 通配：每一级里带通配的部分按 bash 规则（globTokens）匹配样本名；最后一级再匹配目录里现有的名字
+    // （bash 只在有匹配时才展开：sed -i … run.s[[:alpha:]] 改的是现有的 run.sh）。判不清就按命中处理。
+    const bareParts = (word.bare ?? raw).split(/[\\/]/);
+    const rawParts = raw.split(/[\\/]/);
+    for (let pi = 0; pi < bareParts.length; pi++) {
+      const part = bareParts[pi];
       if (!/[*?[]|[@!+*?]\(/.test(part)) continue;
       if (/[@!+*?]\(/.test(part)) return "glob pattern " + raw;
-      let re;
-      try { re = new RegExp("^" + part.replace(/[.+^${}()|\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".").replace(/\[!/g, "[^") + "$", "i"); } catch { return "glob pattern " + raw; }
-      if (EXEC_SAMPLES.some((n) => re.test(n))) return "glob pattern " + raw;
+      const toks = globTokens(rawParts[pi] ?? part, true);
+      if (toks === null) return "glob pattern " + raw;
+      if (EXEC_SAMPLES.some((n) => globMatch(toks, n, true))) return "glob pattern " + raw;
+      if (pi === bareParts.length - 1 && ctx.workspace !== undefined) {
+        const dirText = rawParts.slice(0, -1).join("/") || ".";
+        for (const d of dirs) {
+          if (d === undefined) continue;
+          let entries = [];
+          try { entries = fs.readdirSync(P.resolve(d, dirText)); } catch { continue; }
+          for (const e of entries) {
+            if (!globMatch(toks, e, win)) continue;
+            const h = execPathHit([...rawParts.slice(0, -1), e], win);
+            if (h) return "glob pattern " + raw + " matches " + h;
+          }
+        }
+      }
     }
   }
   const hit = execPathHit(raw.split(/[\\/]/), win);
@@ -686,6 +783,16 @@ function execWriteTarget(word, dirs, ctx, plat) {
       const rel = P.relative(ctx.workspace, cand);
       const h = execPathHit(rel.split(/[\\/]/).filter((x) => x !== ".."), win);
       if (h) return h;
+      // [audit4 C1] 写进一个 git 目录（父级或再上两级里同时有 HEAD 和 objects/：git init --bare 出来的目录、工作区根被做成裸仓库）
+      if (!win || plat === process.platform) {
+        let up = P.dirname(cand);
+        for (let n = 0; n < 3; n++, up = P.dirname(up)) {
+          const r = P.relative(ctx.workspace, up);
+          if (r.startsWith("..") || P.isAbsolute(r)) break;
+          try { if (fs.statSync(P.join(up, "objects")).isDirectory() && fs.existsSync(P.join(up, "HEAD"))) return "git directory " + (r || "."); } catch {}
+          if (r === "") break;
+        }
+      }
     }
   }
   return undefined;
@@ -693,6 +800,70 @@ function execWriteTarget(word, dirs, ctx, plat) {
 
 // 解引号 / 去转义后以 - 开头（含 \-e、''-c、'-rf' 等：bash / flash-sh 都按选项传给命令）即算选项
 const isFlag = (w) => w.text.startsWith("-") && w.text !== "-";
+
+// [audit5 C10] git 子命令分类（白名单制）。GIT_KNOWN_SUBS：git 2.47 `git --list-cmds=builtins,main,others` 的全部子命令（另加几个旧名 / 新名）。
+const GIT_KNOWN_SUBS = new Set(("add am annotate apply archive bisect blame branch bugreport bundle cat-file check-attr check-ignore check-mailmap check-ref-format checkout checkout--worker checkout-index cherry cherry-pick citool clean clone column commit commit-graph commit-tree config count-objects credential credential-cache credential-cache--daemon credential-store daemon describe diagnose diff diff-files diff-index diff-tree difftool difftool--helper fast-export fast-import fetch fetch-pack filter-branch fmt-merge-msg for-each-ref for-each-repo format-patch fsck fsck-objects fsmonitor--daemon gc get-tar-commit-id grep gui gitk hash-object help hook http-backend http-fetch http-push imap-send index-pack init init-db instaweb interpret-trailers log ls-files ls-remote ls-tree mailinfo mailsplit maintenance merge merge-base merge-file merge-index merge-octopus merge-one-file merge-ours merge-recursive merge-recursive-ours merge-recursive-theirs merge-resolve merge-subtree merge-tree mergetool mktag mktree multi-pack-index mv name-rev notes p4 pack-objects pack-redundant pack-refs patch-id pickaxe prune prune-packed pull push quiltimport range-diff read-tree rebase receive-pack reflog refs remote remote-ext remote-fd remote-ftp remote-ftps remote-http remote-https repack replace replay request-pull rerere reset restore rev-list rev-parse revert rm scalar send-email send-pack sh-i18n--envsubst shell shortlog show show-branch show-index show-ref sparse-checkout stage stash status stripspace submodule submodule--helper subtree svn switch symbolic-ref tag unpack-file unpack-objects update-index update-ref update-server-info upload-archive upload-archive--writer upload-pack var verify-commit verify-pack verify-tag version web--browse whatchanged worktree write-tree filter-repo").split(" "));
+// 只读子命令：不写仓库、不写工作树、不外连（只受当前仓库 config 影响，和 git status 同一风险等级）
+const GIT_RO_SUBS = new Set(("status log diff show blame annotate ls-files ls-tree rev-parse rev-list cat-file describe shortlog whatchanged show-branch show-ref for-each-ref name-rev merge-base count-objects diff-files diff-index diff-tree range-diff cherry check-ignore check-attr check-mailmap check-ref-format var version grep verify-commit verify-tag verify-pack get-tar-commit-id column stripspace show-index patch-id fsck fsck-objects").split(" "));
+// [lfs] git lfs 子命令：按 sub:git lfs <子命令> 分别记忆的；以及每次都问的（install / uninstall 改 hook 与全局/仓库 config，update 改 hook，migrate 重写历史）
+const GIT_LFS_MEMO = new Set("pull push fetch checkout ls-files status track untrack prune env version fsck locks lock unlock".split(" "));
+const GIT_LFS_ALWAYS = new Set("install uninstall update migrate".split(" "));
+/** 这次 git 调用是否只读（可共用 cmd:git）。sub 为 undefined（只有全局选项，如 git --version）也算只读。 */
+function gitReadOnlyUse(sub, subArgsW) {
+  if (sub === undefined) return true;
+  const a = subArgsW.map((x) => x.text);
+  const flags = a.filter((x) => x.startsWith("-") && x !== "-");
+  const pos = [];
+  for (let m = 0; m < subArgsW.length; m++) { const w = subArgsW[m]; if (!w.quoted && w.text === "--") { pos.push(...subArgsW.slice(m + 1).map((x) => x.text)); break; } if (!isFlag(w)) pos.push(w.text); }
+  if (GIT_RO_SUBS.has(sub)) {
+    if (sub === "fsck" || sub === "fsck-objects") return !a.some((x) => /^--lost-found$/.test(x));
+    return true;
+  }
+  if (sub === "stash") return /^(list|show)$/.test(a[0] ?? "");
+  if (sub === "submodule") return /^(status|summary)?$/.test(pos[0] ?? "") && (pos[0] !== undefined || flags.every((x) => /^(--quiet|-q|--cached|--recursive)$/.test(x)));
+  if (sub === "worktree") return a[0] === "list"; // [audit5 C12]
+  if (sub === "reflog") return a.length === 0 || /^(show|exists)$/.test(a[0]) || (a[0].startsWith("-") && flags.length === a.length);
+  // remote show 会连远端查询（除非 -n），按子命令记忆；只列名字 / -v / get-url 只读
+  if (sub === "remote") return a.every((x) => /^(-v|--verbose)$/.test(x)) || a[0] === "get-url";
+  if (sub === "replace") return /^(-l|--list)$/.test(a[0] ?? "");
+  if (sub === "config") return a.some((x) => /^(--get|--get-all|--get-regexp|--list|-l|--get-urlmatch|--get-color|--get-colorbool)$/.test(x)) || /^(get|list)$/.test(a[0] ?? "");
+  if (sub === "notes") return /^(list|show)$/.test(a[0] ?? "") || a.length === 0;
+  if (sub === "hash-object") return !a.some((x) => /^-[a-zA-Z]*w$/.test(x));
+  if (sub === "interpret-trailers") return !a.some((x) => /^--in-place$/.test(x));
+  if (sub === "symbolic-ref") return pos.length <= 1 && !a.some((x) => /^(-d|--delete|-m)$/.test(x));
+  if (sub === "branch" || sub === "tag") {
+    // 只列：带 -l/--list，或者没有位置参数（--contains/--merged/--points-at/--sort/--format 等带值选项的值不算位置参数）；
+    // 删除 / 强制 / 改名 / 设上游 / 编辑说明等任何写操作选项都不算只读
+    const VAL = sub === "branch" ? /^(--contains|--no-contains|--merged|--no-merged|--points-at|--sort|--format|--column|--color|-u|--set-upstream-to)$/ : /^(--contains|--no-contains|--merged|--no-merged|--points-at|--sort|--format|--column|--color|-m|-F|--message|--file|-u|--local-user|--cleanup)$/;
+    const LIST_OK = sub === "branch"
+      ? /^(-l|--list|-a|--all|-r|--remotes|-v|-vv|--verbose|-q|--quiet|--show-current|--no-color|--no-column|--abbrev(=\d+)?|--no-abbrev|-i|--ignore-case|--omit-empty|(--contains|--no-contains|--merged|--no-merged|--points-at|--sort|--format|--column|--color)(=.*)?)$/
+      : /^(-l|--list|-n\d*|-i|--ignore-case|--no-color|--no-column|--omit-empty|(--contains|--no-contains|--merged|--no-merged|--points-at|--sort|--format|--column|--color)(=.*)?)$/;
+    let p = 0;
+    for (let m = 0; m < subArgsW.length; m++) {
+      const w = subArgsW[m];
+      if (isFlag(w)) { if (!LIST_OK.test(w.text)) return false; if (VAL.test(w.text)) m += 1; continue; }
+      p += 1;
+    }
+    return p === 0 || flags.some((x) => /^(-l|--list)$/.test(x));
+  }
+  return false;
+}
+/** 能改 hook / config / refs 而导致后续执行、或本身就执行别的程序 / 外连的 git 子命令：每次都问（返回原因），否则 undefined。 */
+function gitAlwaysAsk(sub, subArgsW) {
+  const a = subArgsW.map((x) => x.text);
+  if (sub === "hook") return "runs repository hooks";
+  if (sub === "update-ref") return "rewrites a ref (can point HEAD / branches at attacker-chosen commits)";
+  if (sub === "symbolic-ref") return "rewrites a symbolic ref";
+  if (sub === "replace") return "replaces objects (changes what every later git command sees)";
+  if (sub === "fast-import") return "imports a stream that can rewrite refs";
+  if (sub === "for-each-repo") return "runs a git command in other repositories";
+  if (sub === "merge-index" || sub === "merge-one-file") return "runs a merge program";
+  if (sub === "maintenance" && !/^(run)$/.test(a[0] ?? "")) return "registers / changes scheduled maintenance (config, scheduler)";
+  if (sub === "config") return "changes git config (can make git run commands: core.fsmonitor, alias, hooksPath …)";
+  if (sub === "remote-ext" || sub === "remote-fd" || sub === "imap-send" || sub === "request-pull" || sub === "http-push" || sub === "send-pack" || sub === "fetch-pack" || sub === "upload-pack" || sub === "receive-pack" || sub === "upload-archive" || sub === "upload-archive--writer" || sub === "http-backend" || sub === "http-fetch" || sub === "web--browse" || sub === "help" && a.some((x) => /^(-w|--web|-i|--info|-m|--man)$/.test(x)) || sub === "credential-cache--daemon" || sub === "fsmonitor--daemon" || sub === "submodule--helper" || sub === "sh-i18n--envsubst" || sub === "checkout--worker" || sub === "difftool--helper" || sub === "svn" || sub === "p4" || sub === "gui" || sub === "citool" || sub === "gitk" || sub === "scalar" || sub === "subtree" || /^merge-(octopus|resolve|subtree|recursive|recursive-ours|recursive-theirs|ours)$/.test(sub) || /^credential/.test(sub) || /^remote-/.test(sub)) return "runs other programs, helpers or contacts a remote";
+  if (sub === "notes" && /^(merge|edit)$/.test(a[0] ?? "")) return "notes " + a[0] + " may run an editor / merge";
+  return undefined;
+}
 
 const PYTHON_DANGER_MODS = new Set(["timeit", "code", "pdb", "cprofile", "profile", "trace", "runpy", "pip", "http.server", "webbrowser", "ensurepip", "pydoc", "doctest", "smtpd", "ftplib", "zipapp", "idlelib", "json.tool", "zipfile", "tarfile", "gzip", "compileall", "py_compile", "lib2to3", "site", "sqlite3", "asyncio"]);
 
@@ -927,26 +1098,10 @@ export function classifyCommand(command, ctx = {}) {
       if (/[@!+*?]\(/.test(last)) return true;
       // [audit2] 不再把通配编成 JS 正则（*a*a*a*… 会指数回溯、a[* 会直接抛 SyntaxError）。
       // 粗略且偏保守：[...] 一律当「任意一个字符」（含 []x]、[[:alpha:]]、[!x] 这类写法，多匹配只会让命令不算只读），线性时间匹配。
-      const toks = [];
-      for (let i = 0; i < last.length; i++) {
-        const ch = last[i];
-        if (ch === "*") { if (toks[toks.length - 1] !== "*") toks.push("*"); }
-        else if (ch === "?") toks.push("?");
-        else if (ch === "[") { const j = last.indexOf("]", i + 2); if (j < 0) return true; toks.push("?"); i = j; }
-        else toks.push(plat === "win32" ? ch.toLowerCase() : ch);
-      }
-      const match = (name) => { // 经典「回到上一个 *」通配匹配，O(n·m)
-        const s = plat === "win32" ? name.toLowerCase() : name;
-        let i = 0, j = 0, star = -1, mark = 0;
-        while (i < s.length) {
-          if (j < toks.length && (toks[j] === "?" || toks[j] === s[i])) { i++; j++; }
-          else if (j < toks.length && toks[j] === "*") { star = j++; mark = i; }
-          else if (star >= 0) { j = star + 1; i = ++mark; }
-          else return false;
-        }
-        while (j < toks.length && toks[j] === "*") j++;
-        return j === toks.length;
-      };
+      // [audit4] 字符类按 bash 规则找结尾（globTokens）；判不清 → 不算只读
+      const toks = globTokens(last, plat === "win32");
+      if (toks === null) return true;
+      const match = (name) => globMatch(toks, name, plat === "win32");
       for (const d of cwds) {
         let entries = [];
         try { entries = fs.readdirSync(PP.resolve(d, dirText)); } catch { continue; }
@@ -1371,8 +1526,11 @@ export function classifyCommand(command, ctx = {}) {
       const dirs = [];
       while (k < args.length) {
         const a = args[k];
-        if (a === "-C") { dirs.push(argsW[k + 1]); k += 2; continue; }
-        if (/^-C(.+)$/.test(a)) { dirs.push(valueWord(a.slice(2))); k += 1; continue; }
+        // [audit4 C1] -C / --git-dir / --work-tree / --bare / --namespace / --super-prefix / --attr-source / --exec-path：
+        // 换了仓库、工作树或帮助程序目录（那个仓库的 config 可配 core.fsmonitor、alias、hooks）→ 每次都问，不借用 cmd:git 的记忆
+        if (a === "-C") { why("git -C runs git in another directory (its repository config/hooks may run commands)"); dirs.push(argsW[k + 1]); k += 2; continue; }
+        if (/^-C(.+)$/.test(a)) { why("git -C runs git in another directory (its repository config/hooks may run commands)"); dirs.push(valueWord(a.slice(2))); k += 1; continue; }
+        if (a === "--bare") { why("git --bare treats the current directory as a repository (its config/hooks may run commands)"); k += 1; continue; }
         if (a === "-c" || /^-c.+/.test(a) || a === "--config-env" || a.startsWith("--config-env=")) {
           why("git -c / --config-env can make git run arbitrary commands");
           k += (a === "-c" || a === "--config-env") ? 2 : 1;
@@ -1381,9 +1539,10 @@ export function classifyCommand(command, ctx = {}) {
         const m = /^--(git-dir|work-tree|exec-path|namespace|super-prefix|attr-source)(=(.*))?$/.exec(a);
         if (m) {
           const val = m[2] !== undefined ? valueWord(m[3]) : argsW[k + 1];
-          if (m[1] === "exec-path" && (m[2] !== undefined || argsW[k + 1])) why("git --exec-path runs helpers from another directory");
+          if (m[1] === "exec-path") why("git --exec-path runs helpers from another directory");
+          else why("git --" + m[1] + " selects another repository or work tree (its config/hooks may run commands)");
           if (m[1] === "git-dir" || m[1] === "work-tree") dirs.push(val);
-          k += m[2] !== undefined ? 1 : 2;
+          k += m[2] !== undefined || m[1] === "exec-path" ? 1 : 2;
           continue;
         }
         if (a.startsWith("-")) {
@@ -1396,12 +1555,66 @@ export function classifyCommand(command, ctx = {}) {
       for (const d of dirs) {
         if (d === undefined || outsideFor(globTargetPrefix(d) ?? "$", cwds)) why("git operates on a directory outside the workspace");
       }
+      // [audit4 C1] 同一条命令里 cd 过再跑 git：新目录可能是另一个（裸）仓库 → 每次都问
+      if (cwds.some((d) => d !== ctx.cwd)) why("git runs after cd: the new directory may be another repository (its config/hooks may run commands)");
       const sub = args[k];
-      // [audit2] 会改写工作树（写到哪些文件由分支 / 补丁 / 远端内容决定，敏感路径检查看不到）的子命令：按子命令分别记忆。
-      // stash list/show、submodule status/summary（以及不带动作）只读，仍归 cmd:git。
-      const GIT_WT_SUBS = /^(checkout|switch|merge|pull|rebase|reset|restore|apply|am|stash|cherry-pick|revert|clone|read-tree|checkout-index|submodule|mv|rm|bisect|sparse-checkout|worktree)$/;
-      const wtReadOnly = (sub === "stash" && /^(list|show)$/.test(args[k + 1] ?? "")) || (sub === "submodule" && /^(status|summary)?$/.test(args[k + 1] ?? ""));
-      if (sub !== undefined && GIT_WT_SUBS.test(sub) && !wtReadOnly) {
+      // [audit5 C10] git 记忆改为白名单：只有明确只读的子命令（及只读用法，如 branch/tag 只列、stash list、worktree list）共用 cmd:git；
+      // 其余已知子命令按「git 子命令」分别记忆（sub:git commit ≠ sub:git checkout）；能改 hook / config / refs 而导致执行的每次都问；
+      // 不认识的子命令（含 git co 这类别名、PATH 里的 git-<name> 外部程序）每次都问。
+      const ro = gitReadOnlyUse(sub, argsW.slice(k + 1));
+      // [lfs] git lfs：认识的子命令按 sub:git lfs <子命令> 分别记忆（pull / push / fetch / checkout / ls-files / status / track …，互不借用）；
+      // 改 hook / config 或重写历史的（install / uninstall / update / migrate）和不认识的 lfs 子命令每次都问。git-lfs 是 PATH 里的外部程序，
+      // 全局选项（-c / --git-dir / -C …）与 cd 之后的规则在上面已经照旧判过。
+      if (sub === "lfs") {
+        const lw = argsW.slice(k + 1);
+        const ls = lw[0] && !isFlag(lw[0]) ? lw[0].text : undefined;
+        if (ls !== undefined && GIT_LFS_ALWAYS.has(ls)) why("git lfs " + ls + " changes hooks / git config or rewrites history");
+        else if (ls === undefined || !GIT_LFS_MEMO.has(ls)) why(lw[0] ? "git lfs " + lw[0].text + ": unknown git-lfs subcommand" : "git lfs without a subcommand");
+        else {
+          const la = lw.slice(1);
+          // fetch / pull / push 的第一个位置参数是远程：写成 URL 或路径时与 git fetch 一样每次问（地址本身就能带出数据）
+          if (/^(fetch|pull|push)$/.test(ls)) {
+            const LFS_VAL = /^(-I|--include|-X|--exclude)$/;
+            let repoArg;
+            for (let m = 0; m < la.length; m++) {
+              const sw = la[m];
+              if (!sw.quoted && sw.text === "--") { repoArg = la[m + 1]; break; }
+              if (isFlag(sw)) { if (!sw.text.includes("=") && LFS_VAL.test(sw.text)) m += 1; continue; }
+              repoArg = sw;
+              break;
+            }
+            if (repoArg !== undefined && (hasArgExpansion(repoArg) || /:\/\/|^[^\s\/:]+@[^\s:]+:|^[A-Za-z0-9._-]{2,}:|^[.\/\\~]|^[A-Za-z]:[\\/]|[\\/]/.test(repoArg.text) || /^ext::/i.test(repoArg.text))) {
+              why("git lfs " + ls + " contacts a URL or path given on the command line (like curl)");
+            }
+          }
+          // lock / unlock / locks 的 -r / --remote 指定远程：写成 URL 或路径时同样每次问
+          if (/^(lock|unlock|locks)$/.test(ls)) {
+            for (let m = 0; m < la.length; m++) {
+              const t = la[m].text;
+              if (!la[m].quoted && t === "--") break;
+              let v;
+              if (t === "-r" || t === "--remote") { v = la[m + 1]; m += 1; if (v === undefined) { why("git lfs " + ls + " " + t + " without a value"); continue; } }
+              else if (t.startsWith("--remote=")) v = valueWord(t.slice(9));
+              else if (/^-r.+/.test(t)) v = valueWord(t.slice(2));
+              if (v !== undefined && (hasArgExpansion(v) || /:\/\/|^[^\s\/:]+@[^\s:]+:|^[A-Za-z0-9._-]{2,}:|^[.\/\\~]|^[A-Za-z]:[\\/]|[\\/]/.test(v.text) || /^ext::/i.test(v.text))) why("git lfs " + ls + " contacts a URL or path given on the command line (like curl)");
+            }
+          }
+          // git lfs checkout --to <路径>：把对象写到任意路径 → 当写目标查
+          if (ls === "checkout") {
+            for (let m = 0; m < la.length; m++) {
+              const t = la[m].text;
+              if (!la[m].quoted && t === "--") break;
+              if (t === "--to") { if (la[m + 1]) { addTarget(la[m + 1]); addWrite(); } else why("git lfs checkout --to without target"); m += 1; }
+              else if (t.startsWith("--to=")) { addTargetText(t.slice(5)); addWrite(); }
+            }
+          }
+        }
+        if (!hadHead) heads.delete(head);
+        subHeads.add(head + " lfs " + (ls ?? ""));
+      } else if (sub !== undefined && !ro) {
+        if (!GIT_KNOWN_SUBS.has(sub)) why("git " + sub + ": unknown subcommand (may be an alias or an external git-" + sub + " program)");
+        const always = gitAlwaysAsk(sub, argsW.slice(k + 1));
+        if (always) why("git " + sub + " " + always);
         if (!hadHead) heads.delete(head);
         subHeads.add(head + " " + sub);
       }
@@ -1432,6 +1645,25 @@ export function classifyCommand(command, ctx = {}) {
         (sub === "grep" && has(/^(-[a-zA-Z]*O|--open-files-in-pager(=|$))/)) ||
         ((sub === "diff" || sub === "log" || sub === "show") && has(/^--ext-diff$/));
       if (danger) why("git " + sub + " (destructive, remote or runs other programs)");
+      // [audit4 C8] 外连：clone 总要从命令行给的地址取；fetch / pull / ls-remote 第一个位置参数是 URL 或路径时，地址本身就能带出数据
+      // → 与 curl / wget 一样每次都问；fetch / ls-remote 按已配置的远程名时单独按子命令记忆（不借用 git status 的批准）
+      if (sub === "clone") why("git clone contacts a repository given on the command line (like curl)");
+      if (sub === "archive" && has(/^--remote(=.*)?$/)) why("git archive --remote contacts a repository given on the command line (like curl)");
+      if (sub === "fetch" || sub === "pull" || sub === "ls-remote") {
+        const FETCH_VAL = /^(--depth|--deepen|--shallow-since|--shallow-exclude|-j|--jobs|--refmap|-o|--server-option|--negotiation-tip|--recurse-submodules-default|--submodule-prefix|--filter|-s|--strategy|-X|--strategy-option|--sort)$/;
+        let repoArg;
+        for (let m = 0; m < subArgsW.length; m++) {
+          const sw = subArgsW[m];
+          if (!sw.quoted && sw.text === "--") { repoArg = subArgsW[m + 1]; break; }
+          if (isFlag(sw)) { if (!sw.text.includes("=") && FETCH_VAL.test(sw.text)) m += 1; continue; }
+          repoArg = sw;
+          break;
+        }
+        if (repoArg !== undefined && (hasArgExpansion(repoArg) || /:\/\/|^[^\s\/:]+@[^\s:]+:|^[A-Za-z0-9._-]{2,}:|^[.\/\\~]|^[A-Za-z]:[\\/]|[\\/]/.test(repoArg.text) || /^ext::/i.test(repoArg.text))) {
+          why("git " + sub + " contacts a URL or path given on the command line (like curl)");
+        }
+        if (sub !== "pull") { if (!hadHead) heads.delete(head); subHeads.add(head + " " + sub); }
+      }
       const remoteish = /^(clone|fetch|pull|ls-remote|archive|submodule)$/.test(sub ?? "");
       if (has(/^--(upload-pack|receive-pack)(=.*)?$/) || (remoteish && has(/^-u(?![-])|^--exec(=.*)?$/)) || ((sub === "clone" || sub === "init") && has(/^-c(?![-])|^--(config|template)(=.*)?$/)) || rest.some((a) => /^ext::/i.test(a))) why("git option that runs other programs or loads foreign config");
       // 任意 git 子命令都检查 --output（log / show / diff / diff-tree / archive 等共享 diff_opt_parse）；特定子命令补查 -o / --output-directory / --prefix
@@ -1537,23 +1769,75 @@ export function classifyCommand(command, ctx = {}) {
       }
       return out;
     };
+    // [audit4 C3/C5] cp / install / mv 的 -t DIR、-tDIR、--target-directory[=]DIR：写的是 DIR 和「DIR/每个源的最后一级」；
+    // -T / --no-target-directory：cp -rT src dest 把 src 的内容铺进 dest，写到哪些名字看不到。
+    const SHORT_VAL = { cp: "S", install: "gmoS", mv: "S" };
+    const LONG_VAL = /^--(suffix|mode|owner|group|strip-program|context)$/;
+    const parseTargetDir = () => {
+      let dir; let noTarget = false; let recursive = false; let dd = false;
+      const pos = [];
+      for (let k = 0; k < argsW.length; k++) {
+        const aw = argsW[k];
+        const a = aw.text;
+        if (!dd && !aw.quoted && a === "--") { dd = true; continue; }
+        if (!dd && isFlag(aw)) {
+          if (a === "--no-target-directory") noTarget = true;
+          else if (/^--(recursive|archive)$/.test(a)) recursive = true;
+          else if (a.startsWith("--target-directory=")) dir = valueWord(a.slice(19));
+          else if (a === "--target-directory") { dir = argsW[k + 1] ?? null; k += 1; }
+          else if (a.startsWith("--")) { if (!a.includes("=") && LONG_VAL.test(a)) k += 1; }
+          else {
+            for (let j = 1; j < a.length; j++) {
+              const ch = a[j];
+              if (ch === "T") noTarget = true;
+              else if (ch === "r" || ch === "R" || ch === "a") recursive = true;
+              else if (ch === "t") { const r = a.slice(j + 1); if (r) dir = valueWord(r); else { dir = argsW[k + 1] ?? null; k += 1; } break; }
+              else if ((SHORT_VAL[lc] ?? "").includes(ch)) { if (!a.slice(j + 1)) k += 1; break; }
+            }
+          }
+          continue;
+        }
+        pos.push(aw);
+      }
+      return { dir, noTarget, recursive, pos };
+    };
+    const addIntoDir = (dirW, srcs) => {
+      addTarget(dirW);
+      for (const src of srcs) {
+        const base = String(src.text).replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? "";
+        if (base === "." || base === ".." || base === "") { why(lc + " copies directory contents whose names are not visible on the command line"); continue; }
+        const bareBase = String(src.bare ?? src.text).replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? "";
+        addTarget({ text: String(dirW.text).replace(/[\\/]+$/, "") + "/" + base, bare: String(dirW.bare ?? dirW.text).replace(/[\\/]+$/, "") + "/" + bareBase, dollar: Boolean(dirW.dollar || src.dollar), quoted: false });
+      }
+    };
     if (is(WRITE_ALL_ARGS)) {
       pushPositional(positional); // mv 的源也会被删掉，所以 mv 的每个参数都算写
+      if (lc === "mv") {
+        const td = parseTargetDir();
+        if (td.dir === null) why("mv -t without a directory");
+        else if (td.dir !== undefined) { addIntoDir(td.dir, td.pos); addWrite(); }
+      }
     } else if (is(WRITE_LAST_ARG)) {
       if (argsW.some(hasArgExpansion)) why(lc + " arguments use shell expansion");
-      let sawTargetDir = false;
       let installDirMode = false;
       for (let k = 0; k < argsW.length; k++) {
         const a = args[k];
         if (!argsW[k].quoted && a === "--") break;
         if (!isFlag(argsW[k])) continue;
         if (lc === "install" && (/^-[a-zA-Z]*[dD]/.test(a) || a === "--directory")) installDirMode = true;
-        if (a.startsWith("--target-directory=")) { sawTargetDir = true; addTargetText(a.slice(19)); }
-        else if (a === "--target-directory") { sawTargetDir = true; if (argsW[k + 1]) { addTarget(argsW[k + 1]); k += 1; } else why(lc + " --target-directory without a directory"); }
-        else if (/^-[a-zA-Z]*t(.+)$/.test(a)) { sawTargetDir = true; addTargetText(a.replace(/^-[a-zA-Z]*t/, "")); }
-        else if (/^-[a-zA-Z]*t$/.test(a)) { sawTargetDir = true; if (argsW[k + 1]) { addTarget(argsW[k + 1]); k += 1; } else why(lc + " -t without a directory"); }
       }
-      if (sawTargetDir) {
+      // [audit5 C9] cp -l/--link（硬链接）、-s/--symbolic-link：目标和源是同一份数据，之后写目标就是写源 → 源也按写目标查
+      if (lc === "cp" && args.some((a, k) => isFlag(argsW[k]) && (/^-[a-zA-Z]*[ls]/.test(a) && !a.startsWith("--") || /^--(link|symbolic-link)$/.test(a)))) {
+        pushPositional(positional);
+        addWrite();
+      }
+      const td = parseTargetDir();
+      if (td.noTarget && td.recursive) why(lc + " -T copies a directory's contents whose names are not visible on the command line");
+      if (td.dir === null) why(lc + " -t / --target-directory without a directory");
+      if (td.dir !== undefined && td.dir !== null) {
+        addIntoDir(td.dir, td.pos);
+        addWrite();
+      } else if (td.dir === null) {
         addWrite();
       } else if (installDirMode) {
         const instPos = collectPosSkipping(/^(-[gomtSZ]|--(group|owner|mode|suffix|backup))$/);
@@ -1617,7 +1901,7 @@ export function classifyCommand(command, ctx = {}) {
       const mkPos = collectPosSkipping(/^(-p|--tmpdir|--suffix)$/);
       for (const mp of mkPos) addTarget(mp);
       addWrite();
-    } else if (lc === "tar" || lc === "bsdtar") {
+    } else if (lc === "tar" || lc === "bsdtar" || lc === "gtar") {
       if (argsW.some(hasArgExpansion)) why(lc + " arguments use shell expansion");
       let dirSet = false;
       let creating = false;
@@ -1702,22 +1986,57 @@ export function classifyCommand(command, ctx = {}) {
       } else {
         if (!dirSet) addTargetText(".");
         // [audit2] 解包写到哪些路径由归档内容决定（可含 .git/hooks、package.json、.husky…），命令行上看不到 → 每次都问（-t/--list 只列目录除外）
-        const listing = args.some((a) => a === "--list" || (/^-?[A-Za-z]+$/.test(a) && /t/.test(a.replace(/^-/, "")) && !/x/.test(a)));
+        // [audit4 C11] 只列目录：有 t / --list，并且任何选项簇（或旧式第一个参数）里都没有 x / --extract / --get
+        // （之前按所有参数找 t，tar -x -f p.tar test 里的成员名 test 会被当成 -t）
+        const optLike = (a, idx) => (a.startsWith("-") && !a.startsWith("--")) || (idx === 0 && startIdx === 1);
+        const listing = args.some((a, idx) => a === "--list" || (optLike(a, idx) && /^-?[A-Za-z]+$/.test(a) && /t/.test(a.replace(/^-/, ""))))
+          && !args.some((a, idx) => /^--(extract|get|delete|append|update|catenate|concatenate|diff|compare)$/.test(a) || (optLike(a, idx) && /^-?[A-Za-z]+$/.test(a) && /x/.test(a.replace(/^-/, ""))));
         if (!listing) why(lc + " extracts an archive: member paths (e.g. .git/hooks, package.json) are not visible on the command line");
       }
       addWrite();
-    } else if (lc === "unzip" || lc === "7z" || lc === "7za") {
+    } else if (lc === "unzip" || lc === "7z" || lc === "7za" || lc === "7zz" || lc === "7zr") {
       if (argsW.some(hasArgExpansion)) why(lc + " arguments use shell expansion");
       for (let k = 0; k < args.length; k++) {
         if (args[k] === "-d") { if (argsW[k + 1]) addTarget(argsW[k + 1]); else why(lc + " -d without a directory"); }
         else if (/^-d(.+)$/.test(args[k])) addTargetText(args[k].slice(2));
         else if (/^-o./.test(args[k])) addTargetText(args[k].slice(2));
       }
-      if ((lc === "7z" || lc === "7za") && positional.length >= 2 && /^[aud]$/i.test(positional[0].text)) {
+      // [audit4 C2] unzip 只有「全部选项都是列目录 / 输出到屏幕类（-l -v -t -z -Z -p -c -q），且至少有一个」才算不解包；
+      // 归档名后面的参数也算（unzip -o p.zip -x -l：-x 后面的 -l 是排除名单，不是列目录）。
+      // 7z：只有 l / t / h / i / b 不写盘；a / u / d / rn 改写归档；其余（e / x / 不认识）都当解包。
+      const unzipListOnly = () => {
+        const flags = argsW.filter((x) => isFlag(x)).map((x) => x.text);
+        return flags.length > 0 && flags.every((f) => /^-[lvtzZpcq]+$/.test(f)) && flags.some((f) => /[lvtzZpc]/.test(f));
+      };
+      const sevenCmd = (positional[0]?.text ?? "").toLowerCase();
+      if (lc !== "unzip" && positional.length >= 2 && /^(a|u|d|rn)$/.test(sevenCmd)) {
         addTarget(positional[1]);
-      } else if (lc === "unzip" ? !args.some((a) => /^-[a-zA-Z]*[lvtpZ]/.test(a)) : (positional.length > 0 && /^[ex]$/i.test(positional[0].text))) {
+      } else if (lc === "unzip" ? !unzipListOnly() : !/^(l|t|h|i|b)$/.test(sevenCmd)) {
         // [audit2] 解包：成员路径看不到 → 每次都问
         why(lc + " extracts an archive: member paths (e.g. .git/hooks, package.json) are not visible on the command line");
+      }
+      addWrite();
+    } else if (UNPACKERS.has(lc)) {
+      why(lc + " extracts an archive or decodes files: written paths are not visible on the command line");
+      addWrite();
+    } else if (lc === "ar") {
+      if (argsW.some(hasArgExpansion)) why("ar arguments use shell expansion");
+      const op = (args[0] ?? "").replace(/^-/, "");
+      if (/x/.test(op)) why("ar x extracts members: written paths are not visible on the command line");
+      else if (/[rqdmsu]/.test(op)) { if (positional[1]) addTarget(positional[1]); else why("ar without an archive"); addWrite(); }
+    } else if (DECOMPRESSORS.has(lc)) {
+      if (argsW.some(hasArgExpansion)) why(lc + " arguments use shell expansion");
+      if (args.some((a) => /^-[a-zA-Z0-9]*r/.test(a) || a === "--recursive")) why(lc + " -r works on a directory tree: written names are not visible on the command line");
+      if (args.some((a) => /^-[a-zA-Z0-9]*S/.test(a) || /^--suffix/.test(a) || /^--output-dir/.test(a))) why(lc + " custom suffix / output directory: written names are not visible on the command line");
+      for (let k = 0; k < argsW.length; k++) {
+        if (!argsW[k].quoted && args[k] === "--") break;
+        if (args[k].startsWith("--output=")) addTargetText(args[k].slice(9));
+      }
+      const toStdout = args.some((a) => /^-[a-zA-Z0-9]*c/.test(a) || a === "--stdout" || a === "--to-stdout");
+      for (const pw of positional) {
+        addTarget(pw);
+        const out = String(pw.text).replace(/\.(t?gz|z|taz|t?zst|zstd|t?xz|t?lzma|tlz|t?bz2?|tbz2|lz4|t?lz|lzo|br)$/i, (m) => (/^\.t/i.test(m) && m.length > 3 ? ".tar" : ""));
+        if (out !== pw.text && !toStdout) addTargetText(out);
       }
       addWrite();
     } else if (lc === "zip") {
