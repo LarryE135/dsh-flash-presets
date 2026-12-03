@@ -415,8 +415,9 @@ async function bootHost(opts = {}) {
         if (ev === "agent/disposed") disposeHandler = fn;
         return () => {};
       },
+      // delivery-gate 调的是 workingDirectory.ensure(agent, signal)（与主插件一致），不是 resolve
       get: (n) => (n === "workingDirectory" ? {
-        resolve: () => {
+        ensure: () => {
           cwdCalls += 1;
           return new Promise((r) => { resolveGate = () => r(ws); });
         },
