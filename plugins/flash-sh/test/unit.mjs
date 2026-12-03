@@ -364,6 +364,11 @@ ok(mod.needsApproval("read-only", "read-only") === true && mod.needsApproval("re
     ok(got === rule, "C10 " + cmd + " → " + rule, got);
   }
   for (const cmd of ["git co main", "git st", "git hook run pre-commit", "git update-ref refs/heads/x HEAD", "git symbolic-ref HEAD refs/heads/x", "git replace a b", "git config core.hooksPath h", "git fast-import", "git maintenance start", "git for-each-repo --config=x gc"]) ok(!c(cmd).cacheable, "C10 每次都问：" + cmd, JSON.stringify(c(cmd).reasons));
+  // git lfs：按 lfs 子命令记忆；install / uninstall / update / migrate 与不认识的 lfs 子命令每次都问
+  for (const [cmd, rule] of [["git lfs pull", "sub:git lfs pull"], ["git lfs push origin main", "sub:git lfs push"], ["git lfs fetch --all", "sub:git lfs fetch"], ["git lfs track '*.psd'", "sub:git lfs track"], ["git lfs version", "sub:git lfs version"], ["git status && git lfs pull", "cmd:git,sub:git lfs pull"], ["git lfs install", "每次都问"], ["git lfs uninstall", "每次都问"], ["git lfs update", "每次都问"], ["git lfs migrate info", "每次都问"], ["git lfs smudge", "每次都问"], ["git lfs", "每次都问"], ["git -c x.y=z lfs pull", "每次都问"], ["git --git-dir=.git lfs pull", "每次都问"], ["git lfs fetch https://e.example/x", "每次都问"], ["git flow init", "每次都问"]]) {
+    const got = c(cmd).cacheable ? mod.approvalRules(c(cmd)).join() : "每次都问";
+    ok(got === rule, "lfs " + cmd + " → " + rule, got);
+  }
   ok(mod.approvalRules(c("git -C sub merge x > log")).join() === "sub:git merge,feat:>@git", "git merge 的 > 仍绑定到 git", mod.approvalRules(c("git -C sub merge x > log")).join());
   ok(mod.approvalRules(c("cp a b")).join() === "cmd:cp,feat:>@cp", "命令自己写文件（cp）也绑定到命令头");
   // 审计 P2-1：写到会被当代码 / 配置执行的路径 → 不可记忆；相近的普通文件不受影响

@@ -110,7 +110,9 @@ DSH 的工具管线默认不为任何工具弹审批（审批只用于沙箱升�
   `submodule [status/summary]`、`worktree list`、`config --get/--list`、`reflog [show]`、`notes [list/show]`）；其余子命令按子命令分别记：批准 `git commit` 只让 `git commit` 免问，
   `git add`、`git checkout`、`git branch 新分支`、`git tag v1` 各要再问一次；能改 hook / config / refs 而导致执行、或本身就执行别的程序的（`git hook` `update-ref` `symbolic-ref 名 目标`
   `replace` `fast-import` `config` 写 `maintenance start` `for-each-repo` `merge-index` `remote-*` `credential` `help -w` 等）**每次都问**；**不认识的子命令每次都问**
-  （`git co` / `git st` 这类别名，`git lfs` / `git flow` 等 PATH 里的 `git-<名>` 外部程序）；
+  （`git co` / `git st` 这类别名，`git flow` 等 PATH 里的 `git-<名>` 外部程序）；
+  **`git lfs` 按 lfs 子命令分别记**（`sub:git lfs pull`、`sub:git lfs push` …，`pull` `push` `fetch` `checkout` `ls-files` `status` `track` `untrack` `prune` `env` `version` `fsck` `locks` `lock` `unlock`，互不借用），
+  `git lfs install` / `uninstall` / `update` / `migrate`（改 hook / config、重写历史）和不认识的 lfs 子命令每次都问，远程写成 URL / 路径时也每次问；
   之后一条命令只要**全部命令名和全部特征**都批准过就不再问。例如先后批准过 `npm test` 和 `node a.js`，之后 `node a.js && npm test` 不再问；
   但 `node a.js | npm test` 多了 `|`、`node gen.js > out.txt` 多了 node 的 `>`、`node a.js && rm x` 多了 `rm`，各要再问一次。
   批准 `echo hi > notes.txt` 之后只有 `echo` 写工作区内文件免问，`cat f > out` 即使批准过 `cat` 也要再问（写文件的权限不能被别的命令借用）。

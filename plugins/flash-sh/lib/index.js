@@ -805,6 +805,9 @@ const isFlag = (w) => w.text.startsWith("-") && w.text !== "-";
 const GIT_KNOWN_SUBS = new Set(("add am annotate apply archive bisect blame branch bugreport bundle cat-file check-attr check-ignore check-mailmap check-ref-format checkout checkout--worker checkout-index cherry cherry-pick citool clean clone column commit commit-graph commit-tree config count-objects credential credential-cache credential-cache--daemon credential-store daemon describe diagnose diff diff-files diff-index diff-tree difftool difftool--helper fast-export fast-import fetch fetch-pack filter-branch fmt-merge-msg for-each-ref for-each-repo format-patch fsck fsck-objects fsmonitor--daemon gc get-tar-commit-id grep gui gitk hash-object help hook http-backend http-fetch http-push imap-send index-pack init init-db instaweb interpret-trailers log ls-files ls-remote ls-tree mailinfo mailsplit maintenance merge merge-base merge-file merge-index merge-octopus merge-one-file merge-ours merge-recursive merge-recursive-ours merge-recursive-theirs merge-resolve merge-subtree merge-tree mergetool mktag mktree multi-pack-index mv name-rev notes p4 pack-objects pack-redundant pack-refs patch-id pickaxe prune prune-packed pull push quiltimport range-diff read-tree rebase receive-pack reflog refs remote remote-ext remote-fd remote-ftp remote-ftps remote-http remote-https repack replace replay request-pull rerere reset restore rev-list rev-parse revert rm scalar send-email send-pack sh-i18n--envsubst shell shortlog show show-branch show-index show-ref sparse-checkout stage stash status stripspace submodule submodule--helper subtree svn switch symbolic-ref tag unpack-file unpack-objects update-index update-ref update-server-info upload-archive upload-archive--writer upload-pack var verify-commit verify-pack verify-tag version web--browse whatchanged worktree write-tree filter-repo").split(" "));
 // 只读子命令：不写仓库、不写工作树、不外连（只受当前仓库 config 影响，和 git status 同一风险等级）
 const GIT_RO_SUBS = new Set(("status log diff show blame annotate ls-files ls-tree rev-parse rev-list cat-file describe shortlog whatchanged show-branch show-ref for-each-ref name-rev merge-base count-objects diff-files diff-index diff-tree range-diff cherry check-ignore check-attr check-mailmap check-ref-format var version grep verify-commit verify-tag verify-pack get-tar-commit-id column stripspace show-index patch-id fsck fsck-objects").split(" "));
+// [lfs] git lfs 子命令：按 sub:git lfs <子命令> 分别记忆的；以及每次都问的（install / uninstall 改 hook 与全局/仓库 config，update 改 hook，migrate 重写历史）
+const GIT_LFS_MEMO = new Set("pull push fetch checkout ls-files status track untrack prune env version fsck locks lock unlock".split(" "));
+const GIT_LFS_ALWAYS = new Set("install uninstall update migrate".split(" "));
 /** 这次 git 调用是否只读（可共用 cmd:git）。sub 为 undefined（只有全局选项，如 git --version）也算只读。 */
 function gitReadOnlyUse(sub, subArgsW) {
   if (sub === undefined) return true;
@@ -1559,7 +1562,56 @@ export function classifyCommand(command, ctx = {}) {
       // 其余已知子命令按「git 子命令」分别记忆（sub:git commit ≠ sub:git checkout）；能改 hook / config / refs 而导致执行的每次都问；
       // 不认识的子命令（含 git co 这类别名、PATH 里的 git-<name> 外部程序）每次都问。
       const ro = gitReadOnlyUse(sub, argsW.slice(k + 1));
-      if (sub !== undefined && !ro) {
+      // [lfs] git lfs：认识的子命令按 sub:git lfs <子命令> 分别记忆（pull / push / fetch / checkout / ls-files / status / track …，互不借用）；
+      // 改 hook / config 或重写历史的（install / uninstall / update / migrate）和不认识的 lfs 子命令每次都问。git-lfs 是 PATH 里的外部程序，
+      // 全局选项（-c / --git-dir / -C …）与 cd 之后的规则在上面已经照旧判过。
+      if (sub === "lfs") {
+        const lw = argsW.slice(k + 1);
+        const ls = lw[0] && !isFlag(lw[0]) ? lw[0].text : undefined;
+        if (ls !== undefined && GIT_LFS_ALWAYS.has(ls)) why("git lfs " + ls + " changes hooks / git config or rewrites history");
+        else if (ls === undefined || !GIT_LFS_MEMO.has(ls)) why(lw[0] ? "git lfs " + lw[0].text + ": unknown git-lfs subcommand" : "git lfs without a subcommand");
+        else {
+          const la = lw.slice(1);
+          // fetch / pull / push 的第一个位置参数是远程：写成 URL 或路径时与 git fetch 一样每次问（地址本身就能带出数据）
+          if (/^(fetch|pull|push)$/.test(ls)) {
+            const LFS_VAL = /^(-I|--include|-X|--exclude)$/;
+            let repoArg;
+            for (let m = 0; m < la.length; m++) {
+              const sw = la[m];
+              if (!sw.quoted && sw.text === "--") { repoArg = la[m + 1]; break; }
+              if (isFlag(sw)) { if (!sw.text.includes("=") && LFS_VAL.test(sw.text)) m += 1; continue; }
+              repoArg = sw;
+              break;
+            }
+            if (repoArg !== undefined && (hasArgExpansion(repoArg) || /:\/\/|^[^\s\/:]+@[^\s:]+:|^[A-Za-z0-9._-]{2,}:|^[.\/\\~]|^[A-Za-z]:[\\/]|[\\/]/.test(repoArg.text) || /^ext::/i.test(repoArg.text))) {
+              why("git lfs " + ls + " contacts a URL or path given on the command line (like curl)");
+            }
+          }
+          // lock / unlock / locks 的 -r / --remote 指定远程：写成 URL 或路径时同样每次问
+          if (/^(lock|unlock|locks)$/.test(ls)) {
+            for (let m = 0; m < la.length; m++) {
+              const t = la[m].text;
+              if (!la[m].quoted && t === "--") break;
+              let v;
+              if (t === "-r" || t === "--remote") { v = la[m + 1]; m += 1; if (v === undefined) { why("git lfs " + ls + " " + t + " without a value"); continue; } }
+              else if (t.startsWith("--remote=")) v = valueWord(t.slice(9));
+              else if (/^-r.+/.test(t)) v = valueWord(t.slice(2));
+              if (v !== undefined && (hasArgExpansion(v) || /:\/\/|^[^\s\/:]+@[^\s:]+:|^[A-Za-z0-9._-]{2,}:|^[.\/\\~]|^[A-Za-z]:[\\/]|[\\/]/.test(v.text) || /^ext::/i.test(v.text))) why("git lfs " + ls + " contacts a URL or path given on the command line (like curl)");
+            }
+          }
+          // git lfs checkout --to <路径>：把对象写到任意路径 → 当写目标查
+          if (ls === "checkout") {
+            for (let m = 0; m < la.length; m++) {
+              const t = la[m].text;
+              if (!la[m].quoted && t === "--") break;
+              if (t === "--to") { if (la[m + 1]) { addTarget(la[m + 1]); addWrite(); } else why("git lfs checkout --to without target"); m += 1; }
+              else if (t.startsWith("--to=")) { addTargetText(t.slice(5)); addWrite(); }
+            }
+          }
+        }
+        if (!hadHead) heads.delete(head);
+        subHeads.add(head + " lfs " + (ls ?? ""));
+      } else if (sub !== undefined && !ro) {
         if (!GIT_KNOWN_SUBS.has(sub)) why("git " + sub + ": unknown subcommand (may be an alias or an external git-" + sub + " program)");
         const always = gitAlwaysAsk(sub, argsW.slice(k + 1));
         if (always) why("git " + sub + " " + always);

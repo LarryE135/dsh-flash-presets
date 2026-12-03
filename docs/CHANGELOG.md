@@ -23,6 +23,7 @@
 | 9 | 加固（fl-bash 运行时） | 插件启动的 flash-sh 子进程环境注入 `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n` = `safe.bareRepository=explicit`：工作区里手搓的裸仓库（`y.git`，config 里配 `core.fsmonitor` / alias / hooks）不会因为 `cd` 进去或在里面跑 git 被隐式识别（显式 `--git-dir=` 仍可用，分类器对它每次都问）。与用户已有的 `GIT_CONFIG_COUNT` 叠加（保留并重新编号，追加在最后），疑似凭据的条目（`extraheader` / token / password …、带账号密码的 URL）不传；修掉以前 `GIT_CONFIG_KEY_n` 因名字含 KEY 被剥掉、只剩 `COUNT` 导致子进程 git 报错的问题。需要 git ≥ 2.38（更老的 git 忽略该键） |
 | 10 | CI（B6） | Windows job 新增一步：直接用随包 `flash-sh.exe` 跑 `x='a}$(echo PWNED>pw.txt)${b'; echo "${!x}"`（`-c` 与脚本文件各一次，另有正常间接展开对照），断言 `pw.txt` 不存在、退出码非 0 |
 | 11 | 测试（第五轮） | `adversarial.mjs` 对抗用例 247 → 316 条（gate3 G4 的写仓库 git 子命令、别名、`link` / `cp -l`）、记忆仍生效 20 → 36 条（只读 git 子命令、`worktree list`、按子命令记忆）；`unit.mjs` 加 C10 规则表、`childEnv` 注入与叠加、真实 git 拒绝隐式裸仓库的端到端用例；第一轮 636 条、第二轮 426 条重放：0 条变松 |
+| 12 | 安全（fl-bash 审批，git lfs） | `git lfs` 从「每次都问」改为**按 lfs 子命令分别记忆**（`sub:git lfs pull`、`sub:git lfs push` …）：`pull` `push` `fetch` `checkout` `ls-files` `status` `track` `untrack` `prune` `env` `version` `fsck` `locks` `lock` `unlock` 批准一次即记住，各子命令之间、与 `git pull` / `git status` 之间互不借用；`install` `uninstall` `update` `migrate`（改 hook / config、重写历史）和不认识的 lfs 子命令仍每次问；`fetch` / `pull` / `push` 的远程、`lock` 系的 `--remote` 写成 URL 或路径时每次问，`checkout --to` 的路径按写目标查；`-c` / `--git-dir` / `-C` / `cd` 之后等全局规则不变，`git flow` 与 git 别名仍每次问。`adversarial.mjs` 对抗 316 → 348、借用 142 → 165、记忆仍生效 36 → 50，`unit.mjs` 加 16 条 lfs 规则表；第一轮 636 条、第二轮 426 条重放 0 条变化（语料里没有 `git lfs`） |
 
 ## 第六轮全量审计整改（2026-12-01，已合入 main，待下版汇总发布）
 
