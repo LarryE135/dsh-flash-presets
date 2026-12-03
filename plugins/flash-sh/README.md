@@ -28,14 +28,14 @@ coreutils / grep / sed / awk / diff / find / xargs 都编在 exe 里，与 GNU �
 
 ### 桌面端（推荐：插件页）
 
-1. 把 `fl-bash-1.0.0.tgz` 放到一个**不会被删的固定位置**，例如 `C:\Users\<你>\dsh-plugins\fl-bash-1.0.0.tgz`。
+1. 把 `fl-bash-1.0.2.tgz` 放到一个**不会被删的固定位置**，例如 `C:\Users\<你>\dsh-plugins\fl-bash-1.0.2.tgz`。
 2. 打开 DSH 桌面端 → 侧边栏 **插件** → **添加插件**，填 tgz 的**绝对路径**（插件管理器只接受绝对路径；
-   `C:\...\fl-bash-1.0.0.tgz` 或 `file:C:\...\fl-bash-1.0.0.tgz` 都行）。
+   `C:\...\fl-bash-1.0.2.tgz` 或 `file:C:\...\fl-bash-1.0.2.tgz` 都行）。
 3. 装好后**完全退出并重启**桌面端（桌面 profile 只在启动时应用补丁层）。
 
 > 命令行 `dsh plugin --profile desktop …` 在 npm 装的 `dsh` 上会被拒绝（"profile "desktop" is managed exclusively by the
 > Electron application"），桌面 profile 只能由桌面端自带的管理器改。web / 自定义 profile 可以用
-> `dsh plugin --profile web add C:\...\fl-bash-1.0.0.tgz`。
+> `dsh plugin --profile web add C:\...\fl-bash-1.0.2.tgz`。
 
 ### 手动安装（插件页不可用时）
 
@@ -84,7 +84,8 @@ profile 补丁会**整体替换**这一行的 `config`（DSH 的 patch 语义）
 | `maxTimeoutMs` | `600000` | 模型可请求的最大超时 |
 | `maxOutputBytes` | `30000` | stdout / stderr 各自回传上限：保留开头和结尾各一半（按 UTF-8 字符边界），中间写明省略了多少字节；完整输出写到临时文件并回传路径 |
 | `approval` | `sandboxed` | 何时请求你审批：`sandboxed`＝会话权限不是「完全访问」时（默认）；`read-only`＝只在会话为只读时；`off`＝从不（风险见下文） |
-| `approvalMemory` | `session` | `session`＝同一会话里同一类命令批准一次后不再问（危险命令除外）；`off`＝每次都问 |
+| `approvalMemory` | `session` | `session`＝按命令名记忆：同一会话里批准过的命令名与特征（`|` 管道；`>` 写文件、`&` 后台按命令名分别记）不再问，纯只读命令免问（危险命令、写到会被当代码执行的路径除外）；`off`＝每次都问（只读命令也问） |
+| `sandbox` | `auto` | `auto`＝有 DSH 沙箱（`ctx.sandbox`）时在沙箱里运行，审批对齐 DSH 原生 shell（见下文）；沙箱不可用时自动退回按命令审批。`off`＝始终按命令审批、不进沙箱。环境变量 `DSH_FL_BASH_SANDBOX=0` / `1` 覆盖 |
 | `allowNonWindows` | `false` | 仅供开发验证：非 Windows x64 也注册（需配 `binPath`；或 `DSH_FL_BASH_ANY_PLATFORM=1`） |
 
 `binPath` 写成空字符串等于没写（用内置 exe）。用环境变量 `DSH_FL_BASH_BIN` 换了 exe 时启动日志会写一行说明；
@@ -95,33 +96,101 @@ profile 补丁会**整体替换**这一行的 `config`（DSH 的 patch 语义）
 
 ### 安全提示与审批
 
-`fl_bash` 是一个普通子进程，**不受 DSH 文件沙箱约束**（DSH 的 bash / pwsh 在「工作区可写」下是被沙箱包住的，fl_bash 不是）。
+#### 在 DSH 沙箱里运行（默认，`sandbox: auto`）
+
+DSH 有沙箱提供者（`ctx.sandbox`，官方组合里是 `@deepseek-ai/dsh-sandbox-local`：Windows 上是 ACL 受限令牌 runner，Linux 上是 bwrap / Landlock）时，
+fl_bash 每次执行都先用 `ctx.sandbox.confine([flash-sh, --timeout, 秒, -c, 命令], 会话沙箱策略)` 包一层再启动，和原生 pwsh 工具的做法相同。边界与审批因此和原生一致：
+
+| 会话权限 | 文件效果 | 什么时候问你 |
+|---|---|---|
+| 只读 | 读随意；写（含工作区内）被拒 | 被拒后模型带 `sandbox_permissions` 重试时问，**每次问、不记忆** |
+| 工作区可写（默认） | 工作区和私有临时目录内随便写（含 `rm -rf`）；写工作区外被拒；读不受限；网络不管 | 同上；外加下面两类每次问 |
+| 完全访问 | 不包裹，和原来一样直接跑 | 从不问（没有更宽的模式可升级） |
+
+- 被沙箱拒绝时结果里带 `[sandbox: file access denied under <mode> mode]` 和升级提示（与原生逐字相同）。模型对**同一条命令**带上
+  `sandbox_permissions`（`workspace-write` / `danger-full-access`）和 `justification` 重试，才会弹审批；只认「允许一次」，批准**只对这一次调用有效**，
+  下一次还要再问。申请的模式等于当前模式不问；只能往更宽的模式升；等审批期间会话权限变了就不执行。
+- **命令分类器的逐条审批在沙箱模式下全部关闭**（`git status`、`npm test`、`node -e`、heredoc、`rm -rf dist`、普通 `git push`、`curl`、读工作区外都不问），
+  只保留两类**每次都问、不记忆**（这两类原生不问，是本插件比原生严的地方）：
+  1. **写工作区内会被当代码 / 配置执行的路径**：名单同下文（`.git/` 含 hooks、`package.json`、`.npmrc*`、`.env*`、`.vscode/`、`.github/workflows/`、
+     `*.ps1` / `*.sh` / `*.bat` / `*.cmd` 等）——这些文件之后会在**沙箱外**被执行（你自己在终端里 `git commit`、用 VS Code 打开）。
+     写目标在命令行上定不下来（`> "$f"`、`~/…`、`cd "$d"` 之后的相对路径）、解包（`tar x` / `unzip` / `7z x` 等，成员路径看不到）、`git config` 写入也按这一类问。
+     只看命令行上看得到的写法：程序在运行中自己写的文件（`npm install` 改 `package.json`、`node gen.js`）看不到，也不问。
+  2. **不可撤回的推送 / 发布**：`git push --force` / `-f` / `--force-with-lease` / `--force-if-includes` / `--mirror` / `--delete` / `-d` / `--prune`（含唯一前缀缩写）、
+     `+refspec`、`:branch`，以及 `npm` / `yarn` / `pnpm` 的 `publish` / `unpublish`；嵌在 `bash -c '…'`、`$(…)` 里，或参数来自变量（`git push $FLAGS`）也问。
+- `approval: off` 时这两类也不问（沙箱照样包裹）；`approval: read-only` 时只在只读会话里问。`approvalMemory` 在沙箱模式下不起作用。
+- 沙箱模式下不用待命进程（每次经 runner 新起一个受限进程）。Windows CI 实测：一次调用约 95 ms（runner 是 node 脚本），退回模式的待命进程约 3 ms、直接启动约 12 ms。
+- Windows ACL 沙箱是 `partial` 强制（硬链接、读取不受限），与原生 pwsh 的边界相同。
+
+#### 沙箱不可用时（退回模式）
+
+没有 `ctx.sandbox`、`confine` 抛错或返回无效结果、拿不到会话沙箱策略、沙箱 runner 失败过（那一次不重跑，报 `SANDBOX_UNAVAILABLE`），
+或 `sandbox: off` / `DSH_FL_BASH_SANDBOX=0` 时，fl_bash **自动退回按命令审批**（与 0.3.5 之前完全相同，下面各条），绝不在沙箱外无审批地跑；
+启动日志写明退回原因（同一原因只写一次）。退回模式下 `sandbox_permissions` 没有意义，被忽略。
+
+退回模式下 `fl_bash` 是一个普通子进程，**不受 DSH 文件沙箱约束**。
 DSH 的工具管线默认不为任何工具弹审批（审批只用于沙箱升级，以及个别工具自己要求的场合），所以本插件自己做审批闸：
 
 - **失败即关闭**：`approval` 不是 `off` 时，读不到会话权限模式也按「需要审批」处理；审批被拒绝 / 取消、审批策略为「从不」、
   没有审批渠道、**审批调用本身出错**，一律不执行。只有 `allowed-once` 放行。
 - **会话内记住（`approvalMemory: session`，默认）**：DSH 0.2.1-rc.5 – 0.2.2-rc.x 的审批接口只有「允许一次 / 拒绝 / 取消 / 不可用」四种结果，
   会话策略只有 `ask` / `never`，**没有**「本会话记住」或「始终允许」（查过 `@deepseek-ai/dsh-user-approval` 与审批卡片的源码）。
-  所以本插件自己记：同一个会话里，同一类命令批准一次后不再问。「同一类」= 命令里出现的**全部命令名**（排序去重）加上特征
-  （`|` 管道、`>` 写文件、`&` 后台）。例如批准过 `ls -la`，之后 `ls src` 不再问；但 `ls | head`、`ls > a.txt`、`ls && rm x` 都是新的一类，要再问。
-  审批框里会写明「批准后同类命令本会话不再问」的范围。记忆只在内存里，重启 DSH 或换会话就清空。
+  所以本插件自己记，**按单个命令名和特征分别记**：批准一条命令后，记下它的每个命令名（原样）、`|` 管道，以及**绑定到命令名**的 `>` 写文件和 `&` 后台
+  （记成「echo 的 `>`」「sleep 的 `&`」；管道里谁写文件就记谁，`{ …; } > f`、`done > f`、`fi > f`、`( … ) > f` 这类整块重定向只记到块里的命令名，块外的命令不沾光；
+  `&` 记到被放到后台的那段列表里的命令名，`ls & cat f` 只记 ls 的 `&`）；
+  **git 按白名单记**：只有明确只读的子命令共用「git」这一个命令名（`status` `log` `diff` `show` `blame` `ls-files` `ls-tree` `rev-parse` `rev-list` `cat-file` `describe` `shortlog` `grep`
+  `show-ref` `for-each-ref` `merge-base` `name-rev` `var` `version` `fsck` 等，以及只读用法：`branch` / `tag` 只列、`remote [-v]`、`remote get-url`、`stash list/show`、
+  `submodule [status/summary]`、`worktree list`、`config --get/--list`、`reflog [show]`、`notes [list/show]`）；其余子命令按子命令分别记：批准 `git commit` 只让 `git commit` 免问，
+  `git add`、`git checkout`、`git branch 新分支`、`git tag v1` 各要再问一次；能改 hook / config / refs 而导致执行、或本身就执行别的程序的（`git hook` `update-ref` `symbolic-ref 名 目标`
+  `replace` `fast-import` `config` 写 `maintenance start` `for-each-repo` `merge-index` `remote-*` `credential` `help -w` 等）**每次都问**；**不认识的子命令每次都问**
+  （`git co` / `git st` 这类别名，`git flow` 等 PATH 里的 `git-<名>` 外部程序）；
+  **`git lfs` 按 lfs 子命令分别记**（`sub:git lfs pull`、`sub:git lfs push` …，`pull` `push` `fetch` `checkout` `ls-files` `status` `track` `untrack` `prune` `env` `version` `fsck` `locks` `lock` `unlock`，互不借用），
+  `git lfs install` / `uninstall` / `update` / `migrate`（改 hook / config、重写历史）和不认识的 lfs 子命令每次都问，远程写成 URL / 路径时也每次问；
+  之后一条命令只要**全部命令名和全部特征**都批准过就不再问。例如先后批准过 `npm test` 和 `node a.js`，之后 `node a.js && npm test` 不再问；
+  但 `node a.js | npm test` 多了 `|`、`node gen.js > out.txt` 多了 node 的 `>`、`node a.js && rm x` 多了 `rm`，各要再问一次。
+  批准 `echo hi > notes.txt` 之后只有 `echo` 写工作区内文件免问，`cat f > out` 即使批准过 `cat` 也要再问（写文件的权限不能被别的命令借用）。
+  **写到会被别的工具当代码 / 配置执行的路径每次都问、不进记忆**：路径任意一级是 `.git`、`.husky`、`.githooks`、`.vscode`、`node_modules`，
+  `.venv`、`venv`、`.cargo`、`.idea`、`.devcontainer`、`.yarn`，
+  或在 `.github/workflows`、`.github/actions` 下；文件名是 `package.json`、`.npmrc*`、`.yarnrc*`、`.pnpmfile.[c|m]js`、`.env*`、`Makefile`、`.gitattributes`、`.gitmodules`、`.gitconfig`、
+  `conftest.py`、`sitecustomize.py`、`usercustomize.py`、`setup.py`、`pyproject.toml`、`build.rs`、`.pre-commit-config.yaml`、`lefthook*.yml`、
+  `.bashrc` / `.profile` / `.zshrc` 等；扩展名是 `.ps1` `.psm1` `.bat` `.cmd` `.sh` `.bash` `.exe` `.com` `.vbs` `.wsf` `.msi` `.lnk` 等。不分大小写；
+  按原样写法、相对工作区的解析结果和真实路径（跟随符号链接）各查一遍；Windows 上先去掉每级结尾的点 / 空格和 `:stream` 后缀，带 `~数字` 的 8.3 短名一律算；
+  通配写目标只要可能匹配到上述名字也算。检查的是**命令行上看得到的写目标**：重定向、`cp` / `mv` / `touch` / `tee` / `sed -i` 等的目标；
+  `cp` 复制到目录时按「目标目录/源的名字」再查一遍（`cp -a src/.husky .` 算写 `./.husky`），源以 `/.` 结尾（复制目录内容、写入的名字看不到）每次都问。
+  写到哪里由文件内容决定、命令行上看不到的写法另行处理：`tar` / `bsdtar` 解包（`-t` / `--list` 只列目录除外）、`unzip`（`-l` / `-v` / `-t` / `-p` / `-Z` 除外）、`7z x` / `7z e` **每次都问**；
+  上面那些按子命令记的 git 子命令不逐个检查会写哪些文件（可能改到 `package.json`、`.husky/` 等），只是按子命令分别记忆，不会因为批准过 `git status` 就放行。插件给 flash-sh 子进程注入 `safe.bareRepository=explicit`（叠加在已有的 `GIT_CONFIG_COUNT` 后面），工作区里的裸仓库不会被 git 隐式识别。
+  这份名单只挡最常见的「写了就会被自动执行」的入口，不保证写文件不会导致执行（例如已批准的 `npm test` 会运行测试文件本身）。
+  审批框里会写明这次批准后本会话不再问哪些命令名 / 特征。记忆只在内存里，重启 DSH 或换会话就清空。
+- **纯只读命令免审批**（`approvalMemory: session` 且读得到会话模式时；sandboxed 档的「工作区可写」会话和只读会话都适用）：命令里的每个命令名都在只读名单里
+  （flash-sh 内置 applet 或 shell 内建：`ls cat head tail wc grep sort uniq cut tr diff cmp basename dirname realpath pwd echo printf seq nl tac comm paste fold du md5sum sha256sum base64 test [ [[ true false`，
+  以及不带 `-exec/-execdir/-ok/-delete/-fprint*` 的 `find`、不带 `-i/-f` 且脚本里没有 `w/W/e/r` 的 `sed`、程序里没有 `system()` / 输出重定向 / 管道 / `getline` / `ARGV` / `ARGC` 的 `awk`），
+  没有写重定向（写 `/dev/null`、`2>&1` 可以）、没有后台 `&`、没有 `$(...)` / heredoc 等不可记忆语法、没有前置赋值或赋值类写法（`printf -v`、`${x:=…}`），且文件参数都在工作区（或临时目录）内时，直接执行不弹审批。
+  `jq` 不在名单里：flash-sh 默认先在 PATH 里找外部 jq，只有找不到才用内置版，所以它按普通命令名记忆。
+  命令名必须是裸名字（`./ls`、`/bin/cat` 不算）。分类器按命令行上能看到的路径判断是否读到工作区外：直接点名的外部路径、经符号链接 / 联接点出去的路径、
+  通配符实际命中的条目（逐个查真实路径）都会让命令不算只读，照常审批或按记忆处理；会跟随符号链接的递归选项（`diff -r`，`grep/ls/du` 的 `-R`/`-L`/`--dereference*`，`find -L/-H/-follow`）也不算只读。
+  这是尽力而为的静态判断，不是沙箱：程序在运行中自己决定读什么（例如 `md5sum -c` 按清单读文件）时分类器看不到。
+  `${!name}` / `${!name[i]}` 间接展开在 flash-sh 里会把变量值当 shell 代码再解析一遍，所以命令里出现它（`${!prefix*}`、`${!arr[@]}` 这类列名写法除外）就每次都问。`tee`、`xargs` 和外部程序都不在名单里。
 - **危险命令每次都问**（不进记忆）：`rm` / `rmdir` 带 `-r` / `-f`；写到工作区外（重定向含 `>|` `>>` `1>` `&>` `>&`、`tee`、`cp` / `mv` 的目标
   与 `mv` 的源、`sed -i`、`sort -o`、`uniq` 的输出、`tar -C` / `unzip -d`、`mkdir` / `touch` 等；临时目录与 `/dev/null` 除外；含 `$变量`、`~`、
   花括号展开、可能匹配 `..` 的 glob 的写目标按外部算；**按真实路径判断**，经符号链接 / 联接点写到外面也算；先 `cd` 出工作区再写相对路径也算；
   `/c/…`、`C:\…`、别的盘、UNC `\\host\share`、`CON` / `COM1` 等设备名按 Windows 规则判断）；工作目录在工作区外；`$(...)` / 反引号 / `<(...)` / here-document；
   命令名来自变量、带 glob / 花括号展开；给 `PATH` / `LD_PRELOAD` / `BASH_ENV` / `IFS` / `GIT_*` / `NODE_OPTIONS` 等赋值（前置、单独、`export` / `declare` / `read` / `printf -v`）；
-  套另一个 shell（`bash -c`、`pwsh`、`cmd /c`，含 `C:\…\cmd.exe`、`RM.exe` 这类带路径 / 大小写 / 扩展名的写法——比对前先归一化）、`eval` / `source` / `alias` / `hash` / `trap`、
+  套另一个 shell（`bash -c`、`pwsh`、`cmd /c`，含 `C:\…\cmd.exe`、`RM.exe` 这类带路径 / 大小写 / 扩展名的写法——比对前先归一化）、`eval` / `source` / `.`（点号执行脚本，含 `\.`、`'.'`）/ `alias` / `hash` / `trap`、
   `command` / `builtin` / `exec` / `env` / `xargs` / `sudo` / `coproc` / `npx` 之类的包装命令；解释器的内联代码（`python -c`、`node -e` / `-pe`、`perl -e` / `-pe` / `-M…`、`ruby -e`、`php -r`）、
   把代码从管道喂给解释器（`… | python3`）、`awk` 里的 `system()` / 管道 / 写文件、`sed` 的 `e` / `w`；`git push` / `clean` / `reset --hard` / `checkout .` / `restore` / `config`（写）/ `-c …` /
   `-C <工作区外>` 等；`find -delete` / `-exec` / `-fprint`；`chmod` / `chown` / `ln`；函数定义；`curl` / `wget` / `ssh` / `dd` / `kill` / `reg` / `setx` / `patch` / 包管理器等；参数里有 UNC 路径。
   这是一套保守的启发式规则，原则是**看不懂的写法一律每次都问**；规则键用原样的命令名，`/usr/bin/rm`、`RM.exe` 与 `rm` 互不借用批准。
-  对抗用例见 `test/adversarial.mjs`（247 条对抗 + 27 条良性写法）。仍然要知道：同一类里的命令参数不同也算同一类（批准过 `rm a.o` 后，工作区内的 `rm b.c` 不再问；
+  对抗用例见 `test/adversarial.mjs`（247 条对抗 + 29 条良性写法 + 52 条只读/记忆绕过 + 76 条跨命令借用/敏感写/解包/git 子命令/点号执行 + 11 条「记忆仍生效」+ 8 条病态通配）。仍然要知道：同一类里的命令参数不同也算同一类（批准过 `rm a.o` 后，工作区内的 `rm b.c` 不再问；
   批准过 `python3 x.py` 后，`python3 y.py` 不再问——脚本内容本身不受审查）。
 - **子进程环境脱敏**：名字里含 `KEY` / `PASSWORD` / `PASSWD` / `SECRET` / `TOKEN` / `CREDENTIAL` / `COOKIE` / `JWT`（不分大小写，`db_password` 也算）、
   以 `_PASS` / `_PWD` / `_PAT` / `_AUTH` / `_OAUTH` 为词（`DB_PASS`、`GITHUB_PAT`、`NPM_CONFIG__AUTH`、`SSH_AUTH_SOCK`；不误伤 `NODE_PATH` 这类 `*_PATH` 与 `GIT_AUTHOR_*`）、
   前缀为 `DSH_` / `AWS_` / `GITHUB_` / `GH_` / `NPM_CONFIG_` / `YARN_NPM_` / `AZURE_DEVOPS_` 的变量，以及**值**是带账号密码的 URL（`postgres://u:p@h`、
   `http://user:pw@proxy`）的变量，都不传给 flash-sh；`PATH`、`HOME`、`USERPROFILE`、`TEMP`、不带账号密码的代理等照常保留。
   影响：fl_bash 里的 `npm` 读不到 `NPM_CONFIG_*`（改读 `.npmrc`），`git` 走 ssh-agent 会失败（`SSH_AUTH_SOCK` 被去掉）。需要凭据的命令请让它自己读配置文件。
+  flash-sh 自己的控制变量里，**会改变命令查找 / 解析方式的 `FLASH_SH_*` 也不传**：`FLASH_SH_NO_APPLETS`（全部内置命令改走 PATH，只读免审批的前提就没了）、
+  `FLASH_SH_SELF_SH`（`sh` / `bash` 改走 PATH）、`FLASH_SH_APPLET`、`FLASH_SH_FAKE_DEV`、`FLASH_SH_NO_HOME`、值不是 `builtin` 的 `FLASH_SH_JQ`，以及以后新增、这里没列出的 `FLASH_SH_*`（名字不分大小写）。
+  照常传的只有：`FLASH_SH_JQ=builtin`（强制内置 jq）、`FLASH_SH_READ_BYTES`（逐字节读，排查用）、`FLASH_SH_NO_INPROC` / `FLASH_SH_NO_OUTBUF`（只影响性能 / 缓冲）。
+  插件自己不设任何 `FLASH_SH_*`。在 DSH 进程环境里设别的 `FLASH_SH_*` 对 fl_bash 不再生效；直接在命令行运行 `flash-sh.exe` 时照旧生效。
 - **大输出**：内存里只留头尾；完整输出流式写到临时目录下 `fl-bash-spill-*`（`mkdtemp` 新建、0700；文件名是 128 位随机数，`O_EXCL` 0600 新建），
   单个 DSH 进程累计上限 64 MB，超过就停写并在结果里注明。启动时清理 24 小时以前的残留目录：只删名字对、是真目录（不跟符号链接 / 联接点）、
   POSIX 上属主是自己、且里面只有 spill 日志文件的目录，逐个删文件再删空目录，不做递归删除。
@@ -132,7 +201,7 @@ DSH 的工具管线默认不为任何工具弹审批（审批只用于沙箱升�
 - **workdir**：相对路径按会话工作区解析；Windows 上 `/d/x` 按 `D:\x` 理解；`\\host\share`、`//host/share`、`\\.\设备` 这类路径在工作区之外时
   **连 stat 都不做就拒绝**（在 Windows 上访问网络共享本身就会向对方发 SMB 认证）。
 
-**`approval: off` 的风险**：模型生成的每条命令都会直接在你的电脑上、以你的用户权限执行，不经过 DSH 沙箱，也没有任何确认 ——
+**`approval: off` 的风险**（退回模式下；沙箱模式里沙箱仍然生效）：模型生成的每条命令都会直接在你的电脑上、以你的用户权限执行，不经过 DSH 沙箱，也没有任何确认 ——
 包括删除文件、改写工作区外的文件、联网上传、读取你能读到的任何文件。只建议在一次性的虚拟机 / 容器里，或你完全信任当前任务时使用；
 启动日志会为此打一条 warn。想少弹审批，优先用默认的会话内记忆，或把会话切到「完全访问」（那是 DSH 自己的、看得见的开关）。
 
@@ -140,7 +209,7 @@ DSH 的工具管线默认不为任何工具弹审批（审批只用于沙箱升�
 
 ## 内置命令的已知差异
 
-以下按 `flash-sh` 1.0.0（基于 `0.1.9` 定稿版升级开源，源码见 [`LarryE135/fl-bash`](https://github.com/LarryE135/fl-bash)；内置 coreutils / sed / awk / grep / diff / find / xargs / jq 全部自写并就地执行，不再链接 uutils / icu / fancy-regex，经 nightly `build-std` 编译后单文件体积由 7.51 MB 降至约 1.65 MB；stable 工具链构建约 2.3 MB、功能相同）逐项核对，并在 Windows x64 上实测过。
+以下按随包的 `flash-sh` 1.0.2 逐项核对（行为与 1.0.0 相同，1.0.2 只修了 `${!x}` 执行漏洞及其后续：nameref 的 `${!ref}`、`set -u`、间接下标只读、坏数组下标报错；1.0.0 基于 `0.1.9` 定稿版升级开源，源码见 [`LarryE135/fl-bash`](https://github.com/LarryE135/fl-bash)；内置 coreutils / sed / awk / grep / diff / find / xargs / jq 全部自写并就地执行，不再链接 uutils / icu / fancy-regex，经 nightly `build-std` 编译后单文件体积由 7.51 MB 降至约 1.65 MB；stable 工具链构建约 2.3 MB、功能相同）逐项核对，并在 Windows x64 上实测过。
 Windows 程序（`git`、`node`、`python`…）按 PATH 调用，不在此列。
 
 **awk**（POSIX 语言 + 常用 gawk 扩展：`length(arr)`、`tolower`、`-v`、正则 FS / RS、空 `FS=""` 逐字符切分、`printf %c`、`ENVIRON`、`getline` 各种形式、
@@ -221,9 +290,9 @@ PATH 上没有 jq 时用内置版本；设 `FLASH_SH_JQ=builtin` 可以强制使
 
 ### 与 bash / Git Bash 的其他已知差异
 
-0.1.2 实机测试（Windows 11 + DSH 0.2.2-rc.5，对照 Git Bash 5.2.37，108 个用例 15 处差异）列出的差异，现已对齐到随包发行的 1.0.0（0.1.4+ 补齐了 `sh`/`bash`/`cmp`/`nproc`/`/dev/urandom`/`time`/`type -a`/`timeout` 等能力，0.1.9/1.0.0 改用自写精简实现并新增 `--standby` 待命池）：
+0.1.2 实机测试（Windows 11 + DSH 0.2.2-rc.5，对照 Git Bash 5.2.37，108 个用例 15 处差异）列出的差异，现已对齐到随包发行的 1.0.2（与 1.0.0 相同；1.0.2 只修了 `${!x}` 执行漏洞及其后续，这些行为不变；0.1.4+ 补齐了 `sh`/`bash`/`cmp`/`nproc`/`/dev/urandom`/`time`/`type -a`/`timeout` 等能力，0.1.9/1.0.0 改用自写精简实现并新增 `--standby` 待命池）：
 
-| 项 | flash-sh 1.0.0（0.1.4+） | bash / Git Bash | 说明 |
+| 项 | flash-sh 1.0.2（0.1.4+） | bash / Git Bash | 说明 |
 | --- | --- | --- | --- |
 | `sh`、`bash` | **0.1.4 起可用**：`sh -c …`、`sh 脚本`、`bash -c …`、`bash 脚本` 都用 flash-sh 自己执行（Windows 上一律如此，不会调到 PATH 里的 Git Bash 或 System32 的 WSL `bash.exe`） | `/usr/bin/sh` | 行为等同 `bash`（不是 dash / POSIX 模式）。审批上 `sh -c` 与 `bash -c` 同等对待：每次都问 |
 | `cmp`、`nproc` | **0.1.4 起内置**（`cmp -s / -l / -b`；`nproc --all / --ignore`，认 `OMP_NUM_THREADS`） | 有 | |

@@ -233,6 +233,38 @@ delete process.env.DSH_HOST_TEST;
 res = await call(ctx, { command: "echo hi", bogus: 1 });
 ok(res.isError === true || /unknown argument|not a declared property/i.test(JSON.stringify(res)), "未知参数被拒", JSON.stringify(res).slice(0, 300));
 
+// 路线 A：新参数 sandbox_permissions / justification 被真实管线的参数 schema 接受（这里没有 agent → 退回模式，参数被忽略）
+res = await call(ctx, { command: "echo esc", sandbox_permissions: "danger-full-access", justification: "test", workdir: tmp });
+v = valueOf(res);
+ok(res.isError !== true && v && v.stdout === "esc\n", "管线接受 sandbox_permissions + justification 参数", JSON.stringify(res).slice(0, 300));
+res = await call(ctx, { command: "echo esc", sandbox_permissions: "root", justification: "test", workdir: tmp });
+ok(res.isError === true, "sandbox_permissions 不在枚举里 → 管线拒绝", JSON.stringify(res).slice(0, 300));
+// 沙箱模式的结果（带 sandbox 字段，含被拒 / 升级）必须通过真实 dsh-tools 的输出 schema 校验与渲染
+{
+  let validate;
+  try { validate = (await importHost("@deepseek-ai/dsh-tools")).validateJsonSchemaValue; } catch {}
+  const fakeSandbox = { confine: async (argv) => ({ argv: [...argv], enforcement: "full", denialSignatures: ["permission denied", "read-only file system", "access is denied"], runnerFailureRules: [] }) };
+  const sbAgent = { session: { id: "s-sb", cwd: tmp, header: { cwd: tmp } }, ctx: { get(name) {
+    if (name === "sandbox") return fakeSandbox;
+    if (name === "sandboxPolicy") return { resolve: ({ mode } = {}) => ({ mode: mode ?? "workspace-write", workspaceRoot: tmp, sessionId: "s-sb" }) };
+    if (name === "approval") return { request: async () => "allowed-once" };
+    if (name === "workingDirectory") return { ensure: async () => tmp };
+    return undefined;
+  } } };
+  const sdef = mod.toolDefinition(ctx, mod.resolveConfig({ enabled: true, binPath: bin }), bin);
+  const vals = [
+    await sdef.execute({ command: "echo in-sandbox" }, { agent: sbAgent, callId: "sb1" }),
+    await sdef.execute({ command: "echo denied >&2; echo 'x: Permission denied' >&2; exit 1" }, { agent: sbAgent, callId: "sb2" }),
+    await sdef.execute({ command: "echo escalated", sandbox_permissions: "danger-full-access", justification: "t" }, { agent: sbAgent, callId: "sb3" }),
+  ];
+  ok(vals[0].sandbox && vals[0].sandbox.mode === "workspace-write" && vals[1].sandbox.denied === true && vals[2].sandbox.mode === "danger-full-access", "沙箱模式结果带 sandbox 字段（正常 / 被拒 / 升级）", JSON.stringify(vals.map((x) => x.sandbox)));
+  if (typeof validate === "function") {
+    const bad = vals.map((x) => validate(mod.OUTPUT_SCHEMA, JSON.parse(JSON.stringify(x)), "value")).filter((x) => x.length > 0);
+    ok(bad.length === 0, "沙箱模式结果通过真实 dsh-tools 输出 schema 校验", JSON.stringify(bad));
+  }
+  ok(/\[sandbox: file access denied under workspace-write mode\]/.test(mod.renderResult(vals[1])), "被拒结果渲染出 [sandbox: …] 标记");
+}
+
 // ── 3. 审批闸：fl_bash 不受沙箱约束，会话不是「完全访问」时请求审批；同会话同类命令记住 ─────────────
 {
   let asked = 0;
@@ -259,10 +291,12 @@ ok(res.isError === true || /unknown argument|not a declared property/i.test(JSON
   try { await run("echo should-not-run > marker.txt", "a1b"); } catch (error) { threw = error.message; }
   ok(asked === 2 && /approval request failed/.test(threw) && !fs.existsSync(path.join(tmp, "marker.txt")), "审批调用出错 → 拒绝执行", threw);
   answer = "allowed-once";
-  let r = await run("pwd", "a2");
+  let r = await run("cd . && pwd", "a2"); // cd 不是只读免审批命令：走审批 + 记忆
   ok(asked === 3 && r.exitCode === 0 && r.stdout.trim().endsWith(path.basename(tmp)), "批准后执行，且用 workingDirectory.ensure 的目录", JSON.stringify(r));
-  r = await run("pwd -P", "a2b");
-  ok(asked === 3 && r.exitCode === 0, "同会话同类命令（pwd）不再问");
+  r = await run("cd . && pwd -P", "a2b");
+  ok(asked === 3 && r.exitCode === 0, "同会话已批准的命令名（cd、pwd）不再问");
+  r = await run("ls", "a2bb");
+  ok(asked === 3 && r.exitCode === 0, "纯只读命令（ls）不弹审批");
   r = await run("rm -rf nothing-here", "a2c");
   r = await run("rm -rf nothing-here", "a2d");
   ok(asked === 5, "rm -rf 每次都问");

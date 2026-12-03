@@ -14,9 +14,9 @@ An efficiency bundle for [DeepSeek Harness](https://github.com/deepseek-ai/deeps
 
 The premise is straightforward: compact context earlier, trim oversized tool output, disable rarely used tools, batch calls through `run_code`, and replace slow PowerShell / Git Bash cold starts on Windows with a single-binary native Bash interpreter. None of this raises the model's reasoning ceiling; it cuts the tokens and wall time spent on tasks the model can already solve.
 
-> Current version: 0.3.4 (for npm, always verify with `npm view dsh-flash-presets version`) · previous official release 0.3.2 · mis-published 0.3.3 (`deprecated` on npm, **not an official release**) · presets `lean-v3` / `balance` · plan mode `plan-mode v1` (1.0.0) · requires DSH `>=0.2.1-rc.5 <0.2.3-0` (CI-tested on `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.3`, and `0.2.2-rc.5` including Windows real-host runs)
+> Current version: 0.3.5 (for npm, always verify with `npm view dsh-flash-presets version`) · previous official release 0.3.4 · mis-published 0.3.3 (`deprecated` on npm, **not an official release**) · presets `lean-v3` / `balance` · plan mode `plan-mode v1` (1.0.0) · requires DSH `>=0.2.1-rc.5 <0.2.3-0` (CI-tested on `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.3`, and `0.2.2-rc.5` including Windows real-host runs)
 >
-> **Version pinning**: Always pin the exact version (`dsh-flash-presets@0.3.4` or `github:LarryE135/dsh-flash-presets#v0.3.4`). Do not use a `^0.3` range (it may resolve to the deprecated `0.3.3`), and do not install `0.2.5` (cannot create sessions on DSH `0.2.2-rc.1`, #19). On release day, pnpm 11's default 24-hour `minimumReleaseAge` cooldown can silently pull the previous release for bare package names — pinning `@0.3.4` or `#v0.3.4` avoids that.
+> **Version pinning**: Always pin the exact version (`dsh-flash-presets@0.3.5` or `github:LarryE135/dsh-flash-presets#v0.3.5`). Do not use a `^0.3` range (it may resolve to the deprecated `0.3.3`), and do not install `0.2.5` (cannot create sessions on DSH `0.2.2-rc.1`, #19). On release day, pnpm 11's default 24-hour `minimumReleaseAge` cooldown can silently pull the previous release for bare package names — pinning `@0.3.5` or `#v0.3.5` avoids that.
 
 ---
 
@@ -57,14 +57,14 @@ Installs the full bundle card (presets + plan mode + `run_code` speed-ups + lega
 
 ```console
 # From npm (pin exact version)
-dsh plugin --profile web add dsh-flash-presets@0.3.4
+dsh plugin --profile web add dsh-flash-presets@0.3.5
 
 # Or install the identical code from GitHub tag
-dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.3.4
+dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.3.5
 ```
 
 - `--profile` is typically `web` or `desktop` (entering the same spec in GUI **Plugins → Add plugin** is equivalent; presets do not activate under `headless`, and `acp` is untested).
-- To track unreleased fixes merged on `main`, replace `#v0.3.4` with `#main`.
+- To track unreleased fixes merged on `main`, replace `#v0.3.5` with `#main`.
 - **Applying changes**: reload the page for `web`; **fully quit and restart** the app for `desktop` (profile patches are read at startup only).
 
 ### Option 2: Offline / Install Script (Presets Only)
@@ -72,7 +72,7 @@ dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.3.4
 Download an archive from [Releases](https://github.com/LarryE135/dsh-flash-presets/releases) or clone the tag (uses the DSH 0.1.7+ plugin-row patch mechanism; the pre-0.1.7 directory layout was removed in 0.2.6):
 
 ```bash
-git clone --depth 1 -b v0.3.4 https://github.com/LarryE135/dsh-flash-presets.git
+git clone --depth 1 -b v0.3.5 https://github.com/LarryE135/dsh-flash-presets.git
 cd dsh-flash-presets
 bash scripts/install.sh --profile web            # Windows: scripts\install.ps1 -Profile web
 ```
@@ -216,9 +216,10 @@ Through the real DSH tool pipeline (`fl_bash` warm standby hits as low as **3 ms
 
 - **Self-contained**: `lib/fl-bash.js` and `vendor/win32-x64/flash-sh.exe` (~1.7 MB, single-binary Rust shell with built-in coreutils / `grep` / `sed` / `awk` / `jq` / `diff` / `find` / `xargs`; open-source at [`LarryE135/fl-bash`](https://github.com/LarryE135/fl-bash)) ship inside this package and never shadow `bash`, `pwsh`, or `run_code`.
 - **Platform behavior**: Registers `fl_bash` on Windows x64 only; macOS, Linux, and Windows ARM64 log one info line and skip gracefully. If the standalone `fl-bash` package is also installed, a process coordinator registers `fl_bash` only once (this bundle takes precedence).
-- **Security boundary (important)**: `fl_bash` runs **outside DSH's file sandbox** with your user privileges:
+- **Security boundary (important)**: when DSH has a sandbox provider (`ctx.sandbox`), every `fl_bash` run is wrapped with `ctx.sandbox.confine` into the same file sandbox as the built-in pwsh / bash tools (read-only / workspace-write / full-access behave the same), and approvals match the built-in tools: you are asked only when the model retries a sandbox-denied command with `sandbox_permissions` (allowed once, never remembered). Two extra cases always prompt: writes to workspace paths other tools run as code (`.git/`, `package.json`, `.npmrc`, `.env*`, `*.ps1`/`*.sh`, …) and force-push / remote-branch deletion / `npm publish`. **When no sandbox is available** it falls back to the per-command approval below (never unconfined without approval), and `fl_bash` then runs **outside DSH's file sandbox** with your user privileges:
   - Default `approval: "sandboxed"`: prompts for confirmation in every non-full-access session and fails closed if approval cannot be obtained;
-  - Per-session class memory caches benign command classes once approved, while dangerous commands (`rm -rf`, out-of-workspace writes resolved via `realpath`, UNC/device paths, `bash -c`/`eval`/inline interpreter execution, dangerous `tar`/`git` flags, mutations to `PATH`/`NODE_OPTIONS`/etc., and any unparseable syntax) **always prompt** (guarded by 247 adversarial regression cases);
+  - Pure read-only commands (`ls`/`cat`/`grep`/`find` without `-exec`/`-delete`, etc., with every file on the command line inside the workspace) run without a prompt (`jq` is not on that list, since it is looked up on `PATH` first);
+  - Other safe commands are remembered per session **by individual command name and feature**: `|`, plus `>` and `&` bound to the command that uses them (approving `echo … > f` does not let `cat` write files); git is allow-listed: only read-only subcommands (`status`/`log`/`diff`/`show`/`blame`/…) share the `git` name; every other subcommand (`commit`/`add`/`checkout`/…) is remembered per subcommand, and ones that rewrite hooks/config/refs, unknown subcommands, aliases (`git co`) and `git flow` are confirmed every time; `git lfs` is remembered per lfs subcommand (`sub:git lfs pull`), except `install`/`uninstall`/`update`/`migrate`, which always prompt. Dangerous commands **always prompt**: writes to paths other tools run as code or config (`.git/`, `.husky/`, `package.json`, `.npmrc`, `.env*`, `conftest.py`, `setup.py`, `build.rs`, `*.ps1`/`*.sh`, …), archive extraction (`tar -x`, `unzip`, `7z x`), `rm -rf`, out-of-workspace writes resolved via `realpath`, UNC/device paths, `bash -c`/`eval`/`source`/`. script`/inline interpreter execution, `${!name}` indirect expansion, dangerous `tar`/`git` flags, mutations to `PATH`/`NODE_OPTIONS`/etc., and any unparseable syntax (guarded by 348 adversarial cases + 52 read-only/memory bypass cases + 165 cross-command borrowing / sensitive-write / extraction / git-subcommand / dot-source cases). Sensitive paths are checked against the write targets visible on the command line; see the plugin README for exactly what is covered;
   - Strips credential-like environment variables (`*KEY*`, `*PASSWORD*`, `*PASSWD*`, `*SECRET*`, `*TOKEN*`, `*CREDENTIAL*`, `*COOKIE*`, `*JWT*`, `*OAUTH*`, `*_PASS`, `*_PWD`, `*_PAT`, `*_AUTH` excluding `GIT_AUTHOR_*`, plus prefixes `DSH_*`, `AWS_*`, `GITHUB_*`, `GH_*`, `NPM_CONFIG_*`, `YARN_NPM_*`, `AZURE_DEVOPS_*`) and URLs containing credentials before spawning;
   - Full documentation and compatibility notes: [`plugins/flash-sh/README.md`](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md) (Chinese) and [SECURITY.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/SECURITY.md).
 - **Turning it off**: toggle `fl-bash` off in the DSH Plugins page, set `- id: fl-bash` with `config: { enabled: false }` in `cordis.patch.yml`, or set `DSH_FL_BASH=0` (legacy `DSH_FLASH_SH=0` also works).
@@ -229,7 +230,7 @@ Through the real DSH tool pipeline (`fl_bash` warm standby hits as low as **3 ms
 - **Read-only `glob` / `grep` concurrency**: the `toolConcurrency` sub-feature of `flash-presets` marks read-only search tools as concurrency-safe at runtime and prints a one-line startup self-check:
 
 ```text
-[tool-concurrency] v0.3.4 生效｜targets=glob,grep｜sweep=500ms｜witness=glob=true grep=true｜scopes=1
+[tool-concurrency] v0.3.5 生效｜targets=glob,grep｜sweep=500ms｜witness=glob=true grep=true｜scopes=1
 ```
 
 > Setting `DSH_FLASH_PRESETS_CONCURRENCY=0` disables only `glob`/`grep` concurrency; it does not disable the profile-wide persistent PTC runtime.
@@ -325,7 +326,7 @@ node scripts/diag-preset-load.mjs --profile desktop
 ```console
 npm run verify                             # 13 authoritative checks (sync-lib, sync-fl-bash, core, session compat, YAML, structure, lint, bench leak guard, versions, compat gate, bench table, bash 3.2, ps1)
 node plugins/flash-sh/test/unit.mjs        # fl-bash unit tests
-node plugins/flash-sh/test/adversarial.mjs # fl-bash adversarial security suite (205 adversarial + 27 benign)
+node plugins/flash-sh/test/adversarial.mjs # fl-bash adversarial security suite (348 adversarial + 29 benign + 52 read-only/memory bypass + 165 borrowing/sensitive-write/extraction/git-subcommand/dot-source + 50 memory-still-works + 8 pathological glob)
 bash scripts/selftest.sh                   # Installer / uninstall / merger / publish-guard E2E tests
 node scripts/verify-session-compat.mjs     # 10 synthetic legacy-session checks + negative controls
 ```
@@ -337,6 +338,12 @@ node scripts/verify-session-compat.mjs     # 10 synthetic legacy-session checks 
 ## Version History
 
 Full changelog: [CHANGELOG](docs/CHANGELOG.md) (Chinese). Compatibility matrix: [versions & compatibility](docs/版本与兼容性.md) (Chinese).
+
+### v0.3.5
+
+- **Security fix (P0): bundled `flash-sh.exe` updated to fl-bash 1.0.2.** The 0.3.4 package on npm shipped **flash-sh 0.1.9** (`flash-sh --version` prints 0.1.9; exe sha256 `04c44cee…a60cd1`), where `${!x}` (indirect expansion) parsed the variable's value as code — e.g. `x='a}$(touch /tmp/PWNED)${b'; echo "${!x}"` actually ran `touch`. fl-bash 1.0.0 (swapped into `main` after 0.3.4, never published to npm) and 1.0.1 are affected too; versions before 0.1.9 were not tested but are most likely affected — **seeing 0.1.9 does not mean you are safe**. 1.0.2 reports `invalid variable name` and runs nothing. fl-bash users should upgrade to 0.3.5.
+- **fl-bash approvals (round-4 audit)**: git global options that switch repository (`--git-dir` / `--work-tree` / `-C` / `--bare` …), git after `cd`, `git clone` and `fetch` / `ls-remote` / `pull` with a URL or path are confirmed every time; `unzip` counts as listing only when every option is a listing option; `mv` / `cp` / `install` `-t` / `--target-directory` check `DIR/<source name>` against sensitive paths and `cp -rT` always asks; glob bracket expressions follow bash rules; files written by `gunzip` / `unzstd` / `xz -d` … are write targets, and `jar` / `cpio` / `pax` / `expand` … always ask.
+- Includes the sixth-round audit fixes and the fl-bash read-only auto-approval work (#66) merged to `main` after 0.3.4; see [CHANGELOG](docs/CHANGELOG.md).
 
 ### v0.3.4 (2026-11-27)
 

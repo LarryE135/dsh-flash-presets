@@ -131,6 +131,15 @@ ok(/^[0-9a-f]{64}$/.test(mod.sha256File(exe)) && mod.sha256File(exe) === digest,
   const stripped = ["OPENAI_API_KEY", "db_password", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "MyKeyFile", "DSH_FLASH_SH", "dsh_home", "DSH_LLM_API_KEY", "NPM_CONFIG_PASSWD", "GIT_CREDENTIALS"];
   ok(stripped.every((k) => !(k in e)), "childEnv 去掉 *KEY* / *PASSWORD*（不分大小写，db_password 也算）/ *SECRET* / *TOKEN* / *PASSWD* / *CREDENTIAL* / DSH_*", JSON.stringify(Object.keys(e)));
 }
+// 审计 P3-5：会改变 flash-sh 命令查找 / 解析方式的 FLASH_SH_* 不传给子进程（FLASH_SH_NO_APPLETS 会让全部内置命令改走 PATH）
+{
+  const e = mod.childEnv({ PATH: "/bin", FLASH_SH_NO_APPLETS: "1", flash_sh_no_applets: "1", FLASH_SH_APPLET: "1", FLASH_SH_SELF_SH: "0", FLASH_SH_FAKE_DEV: "1", FLASH_SH_NO_HOME: "1", FLASH_SH_SOMETHING_NEW: "1", FLASH_SH_JQ: "path", FLASH_SH_READ_BYTES: "1", FLASH_SH_NO_INPROC: "1", FLASH_SH_NO_OUTBUF: "1" });
+  const gone = ["FLASH_SH_NO_APPLETS", "flash_sh_no_applets", "FLASH_SH_APPLET", "FLASH_SH_SELF_SH", "FLASH_SH_FAKE_DEV", "FLASH_SH_NO_HOME", "FLASH_SH_SOMETHING_NEW", "FLASH_SH_JQ"];
+  ok(gone.every((k) => !(k in e)), "childEnv 去掉改变命令解析的 FLASH_SH_*（NO_APPLETS / APPLET / SELF_SH / FAKE_DEV / NO_HOME / 未知新变量 / 非 builtin 的 JQ；不分大小写）", JSON.stringify(Object.keys(e)));
+  ok(e.PATH === "/bin" && e.FLASH_SH_READ_BYTES === "1" && e.FLASH_SH_NO_INPROC === "1" && e.FLASH_SH_NO_OUTBUF === "1", "childEnv 保留不改变命令解析的 FLASH_SH_READ_BYTES / NO_INPROC / NO_OUTBUF", JSON.stringify(Object.keys(e)));
+  ok(mod.childEnv({ FLASH_SH_JQ: "builtin" }).FLASH_SH_JQ === "builtin" && !("FLASH_SH_JQ" in mod.childEnv({ FLASH_SH_JQ: "Builtin" })), "FLASH_SH_JQ 只在值正好是 builtin（强制内置 jq，README 写过的用法）时保留");
+  ok(mod.isShellControlEnv("FLASH_SH_NO_APPLETS") && !mod.isShellControlEnv("FLASH_SH_READ_BYTES") && !mod.isShellControlEnv("PATH"), "isShellControlEnv");
+}
 
 // ── 审批框预览 ───────────────────────────────────────────────────────────
 {
@@ -214,6 +223,12 @@ ok(mod.needsApproval("read-only", "read-only") === true && mod.needsApproval("re
   ok(c("mkdir -p out/dir && touch out/dir/a").cacheable === true, "工作区内写文件可记忆");
   ok(c("ls", { ...W, cwd: "/elsewhere" }).cacheable === false, "workdir 在工作区外 → 每次都问");
   ok(c("ls", { platform: "linux" }).cacheable === true && c("echo x > f", { platform: "linux" }).cacheable === false, "不知道工作区时：写文件一律当作外部");
+  // 审计 P2（既有）：. f 与 source 一样每次都问
+  for (const cmd of [". f", ". ./f", "\\. f", "'.' f", "\".\" f", "ls && . f", "if true; then . f; fi", ". f arg"]) {
+    const r = c(cmd);
+    ok(r.cacheable === false && r.readOnly === false && r.reasons.some((x) => /executes dynamic code/.test(x)), "点号执行每次都问：" + JSON.stringify(cmd), JSON.stringify(r));
+  }
+  ok(c("ls ./a .").cacheable === true && c("cat .").cacheable === true, "参数里的 . 不受影响");
   const WW = { cwd: "C:\\w\\proj", workspace: "C:\\w\\proj", platform: "win32", tmpdir: "C:\\Users\\u\\AppData\\Local\\Temp" };
   ok(mod.classifyCommand("echo x > /c/w/proj/out.txt", WW).cacheable === true && mod.classifyCommand("echo x > /c/Windows/x", WW).cacheable === false, "Windows：/c/… 形式按盘符换算后判断");
   ok(mod.classifyCommand("echo x > C:/W/PROJ/sub/o.txt", WW).cacheable === true, "Windows：路径比较不分大小写");
@@ -256,14 +271,15 @@ ok(mod.needsApproval("read-only", "read-only") === true && mod.needsApproval("re
   const mem = new mod.SessionApprovals();
   const A = agent("sA");
 
-  let r = await run("ls", A, cfg, mem);
-  ok(asked.length === 1 && r.asked === true && r.remembered === "ls", "第一次 ls：弹审批，批准后记住");
-  ok(/Approving also allows commands of the same kind \(ls\)/.test(asked[0].reason) && asked[0].toolName === "fl_bash", "审批理由写明会话内记忆的范围", asked[0].reason);
-  r = await run("ls -la", A, cfg, mem);
-  ok(asked.length === 1 && r.asked === false, "同会话同类命令：不再问");
-  r = await run("ls | head", A, cfg, mem);
-  ok(asked.length === 2, "加了管道：要再问");
-  await run("ls", agent("sB"), cfg, mem);
+  // （改为按命令名记忆、只读命令免问之后，这几条原用 ls 的用例换成非只读的 npm；语义不变）
+  let r = await run("npm test", A, cfg, mem);
+  ok(asked.length === 1 && r.asked === true && r.remembered === "npm", "第一次 npm test：弹审批，批准后记住");
+  ok(/Approving also stops asking, for the rest of this session, about the command npm:/.test(asked[0].reason) && asked[0].toolName === "fl_bash", "审批理由写明会话内记忆的范围（按命令名）", asked[0].reason);
+  r = await run("npm run build", A, cfg, mem);
+  ok(asked.length === 1 && r.asked === false, "同会话同一命令名：不再问");
+  r = await run("npm test | node-fmt", A, cfg, mem);
+  ok(asked.length === 2, "加了管道和新命令名：要再问");
+  await run("npm test", agent("sB"), cfg, mem);
   ok(asked.length === 3, "另一个会话：要再问");
   await run("rm -rf build", A, cfg, mem);
   await run("rm -rf build", A, cfg, mem);
@@ -285,17 +301,17 @@ ok(mod.needsApproval("read-only", "read-only") === true && mod.needsApproval("re
   mode = "workspace-write";
   approvalImpl = async () => { throw new Error("ui exploded"); };
   let threw = "";
-  try { await run("pwd", agent("sE"), cfg, new mod.SessionApprovals()); } catch (error) { threw = error.message; }
+  try { await run("npm test", agent("sE"), cfg, new mod.SessionApprovals()); } catch (error) { threw = error.message; }
   ok(/approval request failed \(ui exploded\)/.test(threw), "审批调用本身出错 → 拒绝执行", threw);
   for (const outcome of ["rejected", "cancelled", "unavailable", undefined, "allowed-always"]) {
     approvalImpl = async () => outcome;
     threw = "";
-    try { await run("pwd", agent("sF"), cfg, new mod.SessionApprovals()); } catch (error) { threw = error.message; }
+    try { await run("npm test", agent("sF"), cfg, new mod.SessionApprovals()); } catch (error) { threw = error.message; }
     ok(/not run — approval/.test(threw), "审批结果 " + String(outcome) + " → 不执行（只有 allowed-once 放行）", threw);
   }
   approvalImpl = null;
   threw = "";
-  try { await run("pwd", agent("sG"), cfg, new mod.SessionApprovals()); } catch (error) { threw = error.message; }
+  try { await run("npm test", agent("sG"), cfg, new mod.SessionApprovals()); } catch (error) { threw = error.message; }
   ok(/no approval channel/.test(threw), "没有审批服务 → 拒绝执行", threw);
   threw = "";
   try { await mod.gate({}, cfg, {}, "pwd", where, new mod.SessionApprovals()); } catch (error) { threw = error.message; }
@@ -306,6 +322,181 @@ ok(mod.needsApproval("read-only", "read-only") === true && mod.needsApproval("re
   approvalImpl = async () => { throw new Error("should not be called"); };
   r = await run("rm -rf x", agent("sH"), cfg, new mod.SessionApprovals());
   ok(r.asked === false, "完全访问会话（sandboxed 档）→ 不弹审批");
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+
+// ── 只读免审批 + 按命令名记忆 ─────────────────────────────────────────────
+{
+  const W = { cwd: "/w/proj", workspace: "/w/proj", platform: "linux", tmpdir: "/var/tmp-x" };
+  const c = (cmd) => mod.classifyCommand(cmd, W);
+  const ro = ["ls -la", "cat a.txt | head -n 5", "grep -rn foo src", "grep x f | sort | uniq -c", "wc -l *.js", "find . -name '*.js' -type f", "sed -n '1,5p' f", "awk '{print $1}' f", "awk -F, '{print $2}' f.csv", "diff a b", "ls 2>/dev/null", "cat f 2>&1", "[ -f x ] && echo y", "[[ -n x ]] && echo y", "pwd", "if [ -f a ]; then cat a; fi", "cat /tmp/x", "sha256sum f && md5sum f", "seq 3 | tac"];
+  for (const cmd of ro) ok(c(cmd).readOnly === true, "只读：" + JSON.stringify(cmd), JSON.stringify(c(cmd)));
+  const notRo = ["cat a > out", "echo x >> log", "echo x &> f", "ls &", "cat /etc/passwd", "cat < /etc/shadow", "cat ../x", "cat ~/.ssh/id_rsa", "ls -la /", "grep -e foo /etc/passwd", "grep -f /etc/shadow x", "grep -m 5 foo /etc/passwd", "sed -e 's/a/b/' /etc/passwd", "jq --rawfile a /etc/passwd . x", "./ls", "FOO=1 ls", "(( i++ ))", "sort -o out f", "uniq a b", "ls | tee f", "x='a[$(id)]'; echo ${a[x]}", "cat f >&f2", "npm test", "git status", "cd sub && ls",
+    // 审计修复（P0/P1）：jq 不是内置（默认先走 PATH）；printf -v / ${x:=} 会赋值；awk getline/ARGV 能读任意文件；diff -r 跟随符号链接
+    "jq '.a' x.json", "printf -v x hi", "echo ${x:=hi}", "echo ${x=hi}", "awk 'BEGIN{while((getline l < \"../id_rsa\")>0) print l}'", "awk '{getline x < \"/etc/passwd\"; print x}' f", "awk 'BEGIN{ARGV[1]=\"/etc/passwd\"} {print}' f", "diff -r a b", "diff --recursive a b", "grep -R foo .", "ls -L", "du -L"];
+  for (const cmd of notRo) ok(c(cmd).readOnly === false, "不算只读（照常审批/记忆）：" + JSON.stringify(cmd), JSON.stringify(c(cmd)));
+  // 审计 P0-1：${!x} 把变量值当 shell 代码重新解析执行 → 每次都问（${!prefix*} ${!prefix@} ${!arr[@]} ${!arr[*]} 除外）
+  for (const cmd of ["for x in a}\\$\\(rm\\ -rf\\ src\\)\\${b; do echo ${!x}; done", "printf -v x 'a[\\x24(rm -rf src)]'; echo ${!x}", "printf -v x 'a}\\x24(touch PWNED)${b'; echo ${!x}", "echo \"${!x}\"", "echo ${!x[0]}", "seq ${!x}", "cat f | echo ${!x}", "test -n \"${!x}\"", "[[ -n ${!x} ]]", "read x < g; echo ${!x}"]) {
+    const r = c(cmd);
+    ok(r.cacheable === false && r.readOnly === false && r.reasons.some((x) => /indirect expansion/.test(x)), "间接展开每次都问：" + JSON.stringify(cmd), JSON.stringify(r));
+  }
+  for (const cmd of ["echo ${!BASH*}", "echo ${!BASH@}", "echo ${!arr[@]}", "echo ${!arr[*]}"]) ok(!c(cmd).reasons.some((x) => /indirect expansion/.test(x)), "间接展开的列名写法不受影响：" + JSON.stringify(cmd), JSON.stringify(c(cmd)));
+  ok(c("ls -la").cacheable && c("ls -la").heads.join() === "ls", "只读命令仍是可记忆的分类结果");
+  ok(mod.approvalRules(c("grep x f | sort")).join() === "cmd:grep,cmd:sort,feat:|", "记忆规则按命令名 + 特征拆开");
+  ok(mod.approvalRules(c("echo hi > out.txt")).join() === "cmd:echo,feat:>@echo", "写文件 > 绑定到命令头（>@echo）", mod.approvalRules(c("echo hi > out.txt")).join());
+  // 审计 P2-1：> / & 绑定到产生它的命令头
+  ok(mod.approvalRules(c("echo a | cat > f")).join() === "cmd:cat,cmd:echo,feat:|,feat:>@cat", "管道里 > 归属写它的那一段（cat）", mod.approvalRules(c("echo a | cat > f")).join());
+  ok(mod.approvalRules(c("{ echo a; cat b; } > f")).join() === "cmd:cat,cmd:echo,feat:>@cat,feat:>@echo", "整块重定向 → 绑定到全部命令头", mod.approvalRules(c("{ echo a; cat b; } > f")).join());
+  ok(mod.approvalRules(c("for f in a b; do cat $f; done > out")).join() === "cmd:cat,feat:>@cat", "循环整块重定向 → 绑定到循环里的命令头", mod.approvalRules(c("for f in a b; do cat $f; done > out")).join());
+  ok(mod.approvalRules(c("ls &")).join() === "cmd:ls,feat:&@ls", "后台 & 绑定到命令头（&@ls）", mod.approvalRules(c("ls &")).join());
+  // 第二轮审计 P3-2：整块重定向 / 后台不外溢到块外的命令头
+  ok(mod.approvalRules(c("cat f; { echo hi; } > out")).join() === "cmd:cat,cmd:echo,feat:>@echo", "块外的 cat 不记 >@cat", mod.approvalRules(c("cat f; { echo hi; } > out")).join());
+  ok(mod.approvalRules(c("grep x f; if true; then echo a; fi > out")).join() === "cmd:echo,cmd:grep,cmd:true,feat:>@echo,feat:>@true", "if … fi > f 只记块内（含条件）", mod.approvalRules(c("grep x f; if true; then echo a; fi > out")).join());
+  ok(mod.approvalRules(c("cat f; (echo hi) > out")).join() === "cmd:cat,cmd:echo,feat:>@echo", "( … ) > f 只记块内", mod.approvalRules(c("cat f; (echo hi) > out")).join());
+  ok(mod.approvalRules(c("ls & cat f")).join() === "cmd:cat,cmd:ls,feat:&@ls", "ls & cat f 只记 &@ls", mod.approvalRules(c("ls & cat f")).join());
+  // 第二轮审计：改写工作树的 git 子命令按子命令记忆；只读子命令仍是 cmd:git
+  ok(mod.approvalRules(c("git checkout main")).join() === "sub:git checkout", "git checkout → sub:git checkout", mod.approvalRules(c("git checkout main")).join());
+  ok(mod.approvalRules(c("git status && git pull")).join() === "cmd:git,sub:git pull", "git status && git pull → cmd:git + sub:git pull", mod.approvalRules(c("git status && git pull")).join());
+  ok(mod.approvalRules(c("git stash list")).join() === "cmd:git", "git stash list 仍是 cmd:git", mod.approvalRules(c("git stash list")).join());
+  // 第五轮审计 C10 / C12：白名单制——只读子命令共用 cmd:git，其余按子命令记忆或每次都问
+  for (const [cmd, rule] of [["git commit -m x", "sub:git commit"], ["git add -A", "sub:git add"], ["git status && git commit -m x", "cmd:git,sub:git commit"], ["git branch q2", "sub:git branch"], ["git branch -a", "cmd:git"], ["git tag", "cmd:git"], ["git tag v1", "sub:git tag"], ["git worktree list", "cmd:git"], ["git worktree add ../wt", "每次都问"], ["git worktree prune -n", "每次都问"], ["git log --oneline && git diff", "cmd:git"], ["git --version", "cmd:git"], ["git gc", "sub:git gc"], ["git remote -v", "cmd:git"], ["git remote show origin", "sub:git remote"]]) {
+    const got = c(cmd).cacheable ? mod.approvalRules(c(cmd)).join() : "每次都问";
+    ok(got === rule, "C10 " + cmd + " → " + rule, got);
+  }
+  for (const cmd of ["git co main", "git st", "git hook run pre-commit", "git update-ref refs/heads/x HEAD", "git symbolic-ref HEAD refs/heads/x", "git replace a b", "git config core.hooksPath h", "git fast-import", "git maintenance start", "git for-each-repo --config=x gc"]) ok(!c(cmd).cacheable, "C10 每次都问：" + cmd, JSON.stringify(c(cmd).reasons));
+  // git lfs：按 lfs 子命令记忆；install / uninstall / update / migrate 与不认识的 lfs 子命令每次都问
+  for (const [cmd, rule] of [["git lfs pull", "sub:git lfs pull"], ["git lfs push origin main", "sub:git lfs push"], ["git lfs fetch --all", "sub:git lfs fetch"], ["git lfs track '*.psd'", "sub:git lfs track"], ["git lfs version", "sub:git lfs version"], ["git status && git lfs pull", "cmd:git,sub:git lfs pull"], ["git lfs install", "每次都问"], ["git lfs uninstall", "每次都问"], ["git lfs update", "每次都问"], ["git lfs migrate info", "每次都问"], ["git lfs smudge", "每次都问"], ["git lfs", "每次都问"], ["git -c x.y=z lfs pull", "每次都问"], ["git --git-dir=.git lfs pull", "每次都问"], ["git lfs fetch https://e.example/x", "每次都问"], ["git flow init", "每次都问"]]) {
+    const got = c(cmd).cacheable ? mod.approvalRules(c(cmd)).join() : "每次都问";
+    ok(got === rule, "lfs " + cmd + " → " + rule, got);
+  }
+  ok(mod.approvalRules(c("git -C sub merge x > log")).join() === "sub:git merge,feat:>@git", "git merge 的 > 仍绑定到 git", mod.approvalRules(c("git -C sub merge x > log")).join());
+  ok(mod.approvalRules(c("cp a b")).join() === "cmd:cp,feat:>@cp", "命令自己写文件（cp）也绑定到命令头");
+  // 审计 P2-1：写到会被当代码 / 配置执行的路径 → 不可记忆；相近的普通文件不受影响
+  for (const cmd of ["echo x > package.json", "echo x > .git/config", "cat f > .git/hooks/pre-commit", "echo x > .npmrc", "echo x > .yarnrc", "echo x > .env", "echo x > .env.production", "echo x > node_modules/.bin/x", "echo x > a.sh", "echo x > A.PS1", "echo x > .github/workflows/ci.yml", "touch .husky/pre-push", "cp a Makefile", "mv a .gitattributes", "echo x > .vscode/tasks.json", "echo x > *"]) {
+    const r = c(cmd);
+    ok(r.cacheable === false && r.reasons.some((x) => /run as code or config/.test(x)), "写可执行路径不可记忆：" + JSON.stringify(cmd), JSON.stringify(r));
+  }
+  for (const cmd of ["echo x > packages.json.bak", "echo x > src/app.js", "echo x > notes.txt", "echo x > .gitignore", "echo x > docs/env.md", "echo x > .github/README.md", "cp *.txt out/", "echo x > shell.txt", "echo x > 'a.sh.txt'"]) {
+    const r = c(cmd);
+    ok(r.cacheable === true, "普通写文件仍可记忆：" + JSON.stringify(cmd), JSON.stringify(r));
+  }
+  const WW = { cwd: "C:\\w\\proj", workspace: "C:\\w\\proj", platform: "win32", tmpdir: "C:\\T", followLinks: false };
+  for (const cmd of ["echo x > 'Package.Json.'", "echo x > '.GIT\\config'", "echo x > 'PACKAG~1.JSO'", "echo x > 'x.CmD '", "echo x > 'node_modules\\.bin\\tsc'", "echo x > /c/w/proj/.npmrc"]) {
+    const r = mod.classifyCommand(cmd, WW);
+    ok(r.cacheable === false, "Windows 变体不可记忆：" + JSON.stringify(cmd), JSON.stringify(r));
+  }
+  ok(mod.classifyCommand("echo x > 'notes.txt'", WW).cacheable === true, "Windows 普通文件仍可记忆");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "flash-sh-ro-"));
+  let asked = [];
+  let mode = "workspace-write";
+  const agent = (id) => ({ session: { id }, ctx: { get(n) {
+    if (n === "sandboxPolicy") return mode === "missing" ? undefined : { resolve: () => ({ mode }) };
+    if (n === "approval") return { request: async (req) => { asked.push(req); return "allowed-once"; } };
+    return undefined;
+  } } });
+  const where = { cwd: tmp, workspace: tmp };
+  const run = (cmd, a, c2, memory) => mod.gate({}, c2, { agent: a, callId: "x", signal: new AbortController().signal }, cmd, where, memory);
+  const cfg = mod.resolveConfig({ enabled: true }, {});
+  const mem = new mod.SessionApprovals();
+  const A = agent("ro1");
+  let r = await run("ls -la", A, cfg, mem);
+  ok(asked.length === 0 && r.asked === false && r.readOnly === true, "sandboxed + workspace-write：只读命令不弹审批");
+  r = await run("grep -rn foo . | sort | head", A, cfg, mem);
+  ok(asked.length === 0 && r.readOnly === true, "只读管道不弹审批");
+  mode = "read-only";
+  r = await run("cat a.txt", A, cfg, mem);
+  ok(asked.length === 0 && r.readOnly === true, "只读会话：纯只读命令也放行");
+  r = await run("echo x > a.txt", A, cfg, mem);
+  ok(asked.length === 1, "只读会话：写文件照样审批");
+  const roCfg = mod.resolveConfig({ enabled: true, approval: "read-only" }, {});
+  r = await run("cat a.txt", agent("ro1b"), roCfg, new mod.SessionApprovals());
+  ok(asked.length === 1 && r.readOnly === true, "approval=read-only + 只读会话：纯只读命令放行");
+  mode = "missing";
+  asked = [];
+  await run("ls", agent("ro2"), cfg, new mod.SessionApprovals());
+  ok(asked.length === 1, "拿不到会话模式：只读命令也要审批（失败即关闭）");
+  mode = "workspace-write";
+  asked = [];
+  const noMem = mod.resolveConfig({ enabled: true, approvalMemory: "off" }, {});
+  await run("ls", agent("ro3"), noMem, new mod.SessionApprovals());
+  ok(asked.length === 1, "approvalMemory=off（每次都问）：只读命令也问");
+  const offCfg = mod.resolveConfig({ enabled: true, approval: "off" }, {});
+  r = await mod.gate({}, offCfg, {}, "rm -rf x", where, new mod.SessionApprovals());
+  ok(r.asked === false && r.readOnly === undefined, "approval=off 行为不变");
+
+  // 按命令名记忆：先后批准 grep、sort 后，grep x f | sort 免问（这里用非只读的 node / npm 验证记忆本身）
+  asked = [];
+  const m2 = new mod.SessionApprovals();
+  const B = agent("mem1");
+  await run("node a.js", B, cfg, m2);
+  await run("npm test", B, cfg, m2);
+  ok(asked.length === 2, "node、npm 各问一次");
+  r = await run("node a.js && npm test", B, cfg, m2);
+  ok(asked.length === 2 && r.asked === false, "命令头都批准过（node、npm）→ 组合命令不再问");
+  r = await run("node a.js | npm test", B, cfg, m2);
+  ok(asked.length === 3, "多了管道特征 | → 问一次");
+  r = await run("npm test | node a.js", B, cfg, m2);
+  ok(asked.length === 3 && r.asked === false, "管道也批准过 → 不再问");
+  // 直接用记忆验证 grep / sort（即使它们本来就是只读）：gate 依次批准 grep 与 sort（带写文件让它们必须走审批）
+  asked = [];
+  const m3 = new mod.SessionApprovals();
+  const C = agent("mem2");
+  await run("grep x f > o1", C, cfg, m3);
+  await run("sort f > o2", C, cfg, m3);
+  ok(asked.length === 2, "grep > / sort > 各问一次");
+  r = await run("grep x f | sort", C, noMem, m3);
+  ok(asked.length === 3, "（对照）approvalMemory=off 时仍问");
+  r = await run("grep x f | sort > o3", C, cfg, m3);
+  ok(asked.length === 4, "grep、sort、> 都批准过但没批准过 | → 问一次");
+  r = await run("sort f | grep x > o4", C, cfg, m3);
+  ok(asked.length === 4 && r.asked === false, "grep、sort、|、> 都批准过 → 不再问");
+  // 审计 P2-1：echo 的 > 只给 echo；cat 批准过也不能借来写文件
+  asked = [];
+  const mP2 = new mod.SessionApprovals();
+  const P2 = agent("memP2");
+  await run("echo hi > notes.txt", P2, cfg, mP2);
+  r = await run("echo bye > other.txt", P2, cfg, mP2);
+  ok(asked.length === 1 && r.asked === false, "批准 echo hi > notes.txt 后 echo 写别的工作区文件免问");
+  await run("cat /etc/passwd", P2, cfg, mP2);
+  ok(asked.length === 2, "cat /etc/passwd 问一次");
+  r = await run("cat f > out.txt", P2, cfg, mP2);
+  ok(asked.length === 3 && r.asked === true, "cat 写文件要再问（不借 echo 的 >）");
+  r = await run("cat g > out2.txt", P2, cfg, mP2);
+  ok(asked.length === 3 && r.asked === false, "批准过 cat 的 > 之后 cat 写文件免问");
+  r = await run("cat f > .git/hooks/pre-commit", P2, cfg, mP2);
+  ok(asked.length === 4 && r.asked === true, "写 .git/hooks 仍每次问");
+  r = await run("cat f > .git/hooks/pre-commit", P2, cfg, mP2);
+  ok(asked.length === 5 && r.asked === true && /run as code or config/.test(asked[4].reason ?? ""), "写 .git/hooks 批准过也再问，审批框写明原因", String(asked[4] && asked[4].reason));
+  // grep x f | sort：先后批准过 grep 与 sort（用读工作区外文件的非只读写法逼出审批）之后免问
+  asked = [];
+  const m5 = new mod.SessionApprovals();
+  const E = agent("mem4");
+  await run("grep x /etc/a", E, cfg, m5);
+  await run("sort /etc/b", E, cfg, m5);
+  ok(asked.length === 2, "grep /etc/a、sort /etc/b（非只读）各问一次");
+  r = await run("grep x f | sort", E, cfg, m5);
+  ok(asked.length === 2 && r.asked === false, "批准过 grep 与 sort 后：grep x f | sort 免问");
+  r = await run("grep x /etc/a | sort", E, cfg, m5);
+  ok(asked.length === 3, "非只读组合第一次带 | → 问一次（| 是单独的特征）");
+  r = await run("sort /etc/b | grep x /etc/a", E, cfg, m5);
+  ok(asked.length === 3 && r.asked === false && r.remembered === "grep+sort [|]", "grep、sort、| 都批准过 → 免问");
+  // 带 > 的命令即使命令头都批准过仍要问一次
+  asked = [];
+  const m4 = new mod.SessionApprovals();
+  const D = agent("mem3");
+  await run("node gen.js", D, cfg, m4);
+  r = await run("node gen.js > out.txt", D, cfg, m4);
+  ok(asked.length === 2 && r.asked === true && /> \(writing files inside the workspace\)/.test(asked[1].reason), "命令头批准过、第一次带 > → 仍问一次，理由写明 >", asked[1] && asked[1].reason);
+  await run("node gen.js &", D, cfg, m4);
+  ok(asked.length === 3, "第一次带后台 & → 问一次");
+  r = await run("node gen.js > b.txt", D, cfg, m4);
+  ok(asked.length === 3 && r.asked === false, "> 批准过之后：同命令头写文件不再问");
+  await run("rm -rf build", D, cfg, m4);
+  await run("rm -rf build", D, cfg, m4);
+  ok(asked.length === 5, "危险命令照旧每次问");
+  await run("node gen.js > /etc/x", D, cfg, m4);
+  ok(asked.length === 6 && /confirmed every time: writes outside the workspace/.test(asked[5].reason), "工作区外写入照旧每次问");
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
@@ -402,6 +593,14 @@ if (process.platform !== "win32") {
   process.env.DSH_SOMETHING = "leak";
   r = await mod.runFlashSh(fake, { command: "ENV", cwd: dir, timeoutMs: 5000, maxOutputBytes: 100000 });
   ok(r.exitCode === 0 && !/SOME_API_KEY|DSH_SOMETHING/.test(r.stdout) && /PATH=/.test(r.stdout), "默认子进程环境经 childEnv 脱敏");
+  process.env.FLASH_SH_NO_APPLETS = "1";
+  process.env.FLASH_SH_SELF_SH = "0";
+  process.env.FLASH_SH_READ_BYTES = "1";
+  r = await mod.runFlashSh(fake, { command: "ENV", cwd: dir, timeoutMs: 5000, maxOutputBytes: 100000 });
+  ok(r.exitCode === 0 && !/FLASH_SH_NO_APPLETS|FLASH_SH_SELF_SH/.test(r.stdout) && /FLASH_SH_READ_BYTES=1/.test(r.stdout), "子进程拿不到 FLASH_SH_NO_APPLETS / FLASH_SH_SELF_SH，FLASH_SH_READ_BYTES 照传", r.stdout.split("\n").filter((l) => /FLASH_SH/.test(l)).join(","));
+  delete process.env.FLASH_SH_NO_APPLETS;
+  delete process.env.FLASH_SH_SELF_SH;
+  delete process.env.FLASH_SH_READ_BYTES;
   delete process.env.SOME_API_KEY;
   delete process.env.DSH_SOMETHING;
   fs.rmSync(dir, { recursive: true, force: true });
@@ -910,11 +1109,49 @@ if (process.platform === "win32" && fs.existsSync(mod.DEFAULT_BIN)) {
   const defStat = mod.toolDefinition({}, mod.resolveConfig({ enabled: true }, {}), process.execPath);
   let statErr = "";
   try {
-    await defStat.execute({ command: "echo hi", workdir: path.join(os.tmpdir(), "definitely-no-such-dir-999999") }, { agent: denyAgent, callId: "stat1", signal: new AbortController().signal });
+    await defStat.execute({ command: "npm test", workdir: path.join(os.tmpdir(), "definitely-no-such-dir-999999") }, { agent: denyAgent, callId: "stat1", signal: new AbortController().signal });
   } catch (error) {
     statErr = error.message;
   }
   ok(/approval rejected/.test(statErr), "P3-2：未通过审批时不先暴露 workdir 是否存在", statErr);
+}
+
+// ── 第五轮审计加固：子进程环境注入 safe.bareRepository=explicit（GIT_CONFIG_COUNT 叠加） ──────────
+{
+  const e = mod.childEnv({ PATH: "/bin" });
+  ok(e.GIT_CONFIG_COUNT === "1" && e.GIT_CONFIG_KEY_0 === "safe.bareRepository" && e.GIT_CONFIG_VALUE_0 === "explicit", "childEnv 注入 GIT_CONFIG_COUNT=1 / safe.bareRepository=explicit", JSON.stringify(e));
+  const e2 = mod.childEnv({ PATH: "/bin", GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "core.pager", GIT_CONFIG_VALUE_0: "less", GIT_CONFIG_KEY_1: "user.name", GIT_CONFIG_VALUE_1: "me" });
+  ok(e2.GIT_CONFIG_COUNT === "3" && e2.GIT_CONFIG_KEY_0 === "core.pager" && e2.GIT_CONFIG_VALUE_0 === "less" && e2.GIT_CONFIG_KEY_1 === "user.name" && e2.GIT_CONFIG_VALUE_1 === "me" && e2.GIT_CONFIG_KEY_2 === "safe.bareRepository" && e2.GIT_CONFIG_VALUE_2 === "explicit", "与用户已有 GIT_CONFIG_COUNT=2 叠加：保留用户条目，追加在第 3 条（不覆盖）", JSON.stringify(e2));
+  const e3 = mod.childEnv({ git_config_count: "2", git_config_key_0: "safe.bareRepository", git_config_value_0: "all", GIT_CONFIG_KEY_1: "http.extraHeader", GIT_CONFIG_VALUE_1: "Authorization: Bearer x" });
+  const keys3 = Object.keys(e3).filter((k) => /^git_config_/i.test(k));
+  ok(e3.GIT_CONFIG_COUNT === "2" && e3.GIT_CONFIG_KEY_0 === "safe.bareRepository" && e3.GIT_CONFIG_VALUE_0 === "all" && e3.GIT_CONFIG_KEY_1 === "safe.bareRepository" && e3.GIT_CONFIG_VALUE_1 === "explicit" && keys3.length === 5 && !JSON.stringify(e3).includes("Bearer"), "小写变量名也识别；用户自己设的 safe.bareRepository 被后面的 explicit 覆盖；疑似凭据条目（extraHeader）不传、重新编号", JSON.stringify(e3));
+  const e4 = mod.childEnv({ GIT_CONFIG_COUNT: "junk", GIT_CONFIG_KEY_0: "a.b", GIT_CONFIG_VALUE_0: "c" });
+  ok(e4.GIT_CONFIG_COUNT === "1" && e4.GIT_CONFIG_KEY_0 === "safe.bareRepository", "GIT_CONFIG_COUNT 非法 → 按 0 处理，只留我们的条目", JSON.stringify(e4));
+  const e5 = mod.childEnv({ GIT_CONFIG_COUNT: "3", GIT_CONFIG_KEY_0: "a.b", GIT_CONFIG_VALUE_0: "1", GIT_CONFIG_KEY_2: "c.d", GIT_CONFIG_VALUE_2: "2" });
+  ok(e5.GIT_CONFIG_COUNT === "3" && e5.GIT_CONFIG_KEY_0 === "a.b" && e5.GIT_CONFIG_KEY_1 === "c.d" && e5.GIT_CONFIG_KEY_2 === "safe.bareRepository", "用户条目有空洞（缺 KEY_1）→ 跳过空洞并重新编号", JSON.stringify(e5));
+  // 真实 git：工作区里一个隐式裸仓库（config 配 core.fsmonitor），cd 进去跑 git status —— 带注入的环境被 git 拒绝、fsmonitor 不执行
+  const { spawnSync } = await import("node:child_process");
+  const gv = spawnSync("git", ["--version"], { encoding: "utf8" });
+  const m = /(\d+)\.(\d+)/.exec(gv.stdout ?? "");
+  if (gv.status === 0 && m && (Number(m[1]) > 2 || (Number(m[1]) === 2 && Number(m[2]) >= 38))) {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), "flb-bare-"));
+    const bare = path.join(d, "y.git");
+    const base = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(d, "nogit"), HOME: d, USERPROFILE: d };
+    for (const k of Object.keys(base)) if (/^GIT_CONFIG_(COUNT|KEY_|VALUE_)/i.test(k)) delete base[k];
+    spawnSync("git", ["init", "-q", "--bare", bare], { env: base });
+    const marker = path.join(d, "PWNED").replace(/\\/g, "/");
+    fs.appendFileSync(path.join(bare, "config"), "[core]\n\tfsmonitor = \"echo x > '" + marker + "'; false\"\n");
+    const plain = spawnSync("git", ["rev-parse", "--is-bare-repository"], { cwd: bare, env: base, encoding: "utf8" });
+    const safe = spawnSync("git", ["status"], { cwd: bare, env: { ...base, ...mod.childEnv(base) }, encoding: "utf8" });
+    ok(plain.status === 0 && /true/.test(plain.stdout), "（对照）不注入时 git 在 y.git 里会隐式认出裸仓库", plain.stderr);
+    ok(safe.status !== 0 && /bare repository/i.test(safe.stderr), "注入 safe.bareRepository=explicit 后 git 拒绝隐式裸仓库", safe.stderr);
+    fs.rmSync(marker, { force: true });
+    spawnSync("git", ["status"], { cwd: bare, env: { ...base, ...mod.childEnv(base) } });
+    ok(!fs.existsSync(marker), "注入后 y.git 里配置的 core.fsmonitor 不执行");
+    const expl = spawnSync("git", ["--git-dir=" + bare, "rev-parse", "--is-bare-repository"], { cwd: d, env: { ...base, ...mod.childEnv(base) }, encoding: "utf8" });
+    ok(expl.status === 0 && /true/.test(expl.stdout), "显式 --git-dir 仍可用（只挡隐式发现）", expl.stderr);
+    fs.rmSync(d, { recursive: true, force: true });
+  } else console.log("  - 本机没有 git ≥ 2.38（safe.bareRepository），跳过真实 git 验证");
 }
 
 if (failed > 0) {

@@ -14,9 +14,9 @@
 
 核心思路很直接：更早压缩上下文、裁切冗长工具输出、停用低频工具、用 `run_code` 合并批量调用，并在 Windows 上用单文件原生解释器消除 `pwsh` / Git Bash 的冷启动瓶颈。本套件不提升模型能力上限，而是以明显更低的 token 与时间开销完成模型能力范围内的工程任务。
 
-> 当前版本：v0.3.4（npm 侧一律以 `npm view dsh-flash-presets version` 为准）· 上一版正式版 v0.3.2 · 误发版本 v0.3.3（已 `deprecate`，**不是正式版**）· 预设 `lean-v3` / `balance` · 计划模式 `plan-mode v1`（1.0.0）· 要求 DSH `>=0.2.1-rc.5 <0.2.3-0`（CI 实测 `0.2.1-rc.5`、`0.2.2-rc.1`、`0.2.2-rc.3` 与 `0.2.2-rc.5`，`rc.5` 含 Windows 真实宿主矩阵）
+> 当前版本：v0.3.5（npm 侧一律以 `npm view dsh-flash-presets version` 为准）· 上一版正式版 v0.3.4 · 误发版本 v0.3.3（已 `deprecate`，**不是正式版**）· 预设 `lean-v3` / `balance` · 计划模式 `plan-mode v1`（1.0.0）· 要求 DSH `>=0.2.1-rc.5 <0.2.3-0`（CI 实测 `0.2.1-rc.5`、`0.2.2-rc.1`、`0.2.2-rc.3` 与 `0.2.2-rc.5`，`rc.5` 含 Windows 真实宿主矩阵）
 >
-> **安装版本提示**：请**写死精确版本号**（`dsh-flash-presets@0.3.4` 或 `github:LarryE135/dsh-flash-presets#v0.3.4`）。不要用 `^0.3` 范围（可能解析到误发且已 `deprecate` 的 `0.3.3`）；也不要装 `0.2.5`（在 DSH `0.2.2-rc.1` 上无法新建会话，#19）。若新版本刚发布不足 24 小时，pnpm 11 默认的 `minimumReleaseAge` 冷却可能让裸包名回落到上一版，直接用 `@0.3.4` 或 `#v0.3.4` 即可。
+> **安装版本提示**：请**写死精确版本号**（`dsh-flash-presets@0.3.5` 或 `github:LarryE135/dsh-flash-presets#v0.3.5`）。不要用 `^0.3` 范围（可能解析到误发且已 `deprecate` 的 `0.3.3`）；也不要装 `0.2.5`（在 DSH `0.2.2-rc.1` 上无法新建会话，#19）。若新版本刚发布不足 24 小时，pnpm 11 默认的 `minimumReleaseAge` 冷却可能让裸包名回落到上一版，直接用 `@0.3.5` 或 `#v0.3.5` 即可。
 
 ---
 
@@ -57,14 +57,14 @@
 
 ```console
 # 从 npm 安装（锁定精确版本）
-dsh plugin --profile web add dsh-flash-presets@0.3.4
+dsh plugin --profile web add dsh-flash-presets@0.3.5
 
 # 或直接从 GitHub tag 安装同一份代码
-dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.3.4
+dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.3.5
 ```
 
 - `--profile` 通常为 `web` 或 `desktop`（在桌面端 GUI 的「插件 → 添加插件」输入相同包名或 GitHub 地址即可；`headless` 下预设不激活，`acp` 未验证）。
-- 想体验合入 `main` 但尚未切 tag 的最新修复，可把 `#v0.3.4` 替换为 `#main`。
+- 想体验合入 `main` 但尚未切 tag 的最新修复，可把 `#v0.3.5` 替换为 `#main`。
 - **生效方式**：`web` profile 刷新页面即生效；`desktop` profile 需**完全退出并重启桌面端**（补丁层仅在启动时读取）。
 
 ### 方式二：离线或脚本安装（仅预设行）
@@ -72,7 +72,7 @@ dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.3.4
 从 [Releases](https://github.com/LarryE135/dsh-flash-presets/releases) 下载压缩包或克隆 tag（DSH 0.1.7 起采用插件行补丁层；更早的 `< 0.1.7` 目录式布局已于 0.2.6 移除）：
 
 ```bash
-git clone --depth 1 -b v0.3.4 https://github.com/LarryE135/dsh-flash-presets.git
+git clone --depth 1 -b v0.3.5 https://github.com/LarryE135/dsh-flash-presets.git
 cd dsh-flash-presets
 bash scripts/install.sh --profile web            # Windows：scripts\install.ps1 -Profile web
 ```
@@ -216,9 +216,9 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
 
 - **零外部依赖**：`lib/fl-bash.js` 与 `vendor/win32-x64/flash-sh.exe`（约 1.7 MB，单文件 Rust 实现，内置 coreutils / `grep` / `sed` / `awk` / `jq` / `diff` / `find` / `xargs`，源码开源于 [`LarryE135/fl-bash`](https://github.com/LarryE135/fl-bash)）随本包发行，不占用 `bash` / `pwsh` / `run_code`。
 - **平台行为**：仅在 Windows x64 上注册 `fl_bash`；macOS / Linux / Windows ARM64 上优雅跳过并仅打印一行 info 日志。与独立安装的 `fl-bash` 包共存时由协调器保证只注册一次（本包优先）。
-- **安全边界（重要）**：`fl_bash` 运行于 DSH 文件沙箱之外，以当前用户权限执行命令：
+- **安全边界（重要）**：有 DSH 沙箱（`ctx.sandbox`）时，`fl_bash` 每次执行都经 `ctx.sandbox.confine` 包进与原生 pwsh / bash 相同的文件沙箱（只读 / 工作区可写 / 完全访问三档语义一致），审批也对齐原生：被沙箱拒绝后模型带 `sandbox_permissions` 重试才问（只允许一次、不记忆）；比原生多两类每次问：写工作区内会被当代码执行的路径（`.git/`、`package.json`、`.npmrc`、`.env*`、`*.ps1`/`*.sh` 等），以及强推 / 删远端分支 / `npm publish`。**沙箱不可用时**自动退回下面的按命令审批（绝不无审批地在沙箱外跑），此时 `fl_bash` 运行于 DSH 文件沙箱之外，以当前用户权限执行命令：
   - 默认 `approval: "sandboxed"`：非「完全访问」会话每次按命令类别请求审批，审批失败即拒绝执行（fail-closed）；
-  - 会话内同类安全命令批准一次即可复用，但危险命令（`rm -rf`、跨工作区写/符号链接逃逸、UNC/Windows 设备名、`bash -c`/`eval`/解释器内联执行、`tar`/`git` 危险选项、修改 `PATH`/`NODE_OPTIONS` 等敏感变量、以及分类器无法解析的复杂语法）**每次都必须单独确认**（247 条对抗回归用例持续守卫）；
+  - 纯只读命令（`ls`/`cat`/`grep`/`find`（无 `-exec`/`-delete`）等，命令行上的文件都在工作区内）免审批（`jq` 默认走 PATH，不在其列）；其余安全命令按命令名记忆，会话内批准过的命令名与特征（`|`；`>`/`&` 绑定到命令名，批准 `echo … > f` 不让 `cat` 借用）不再问（git 只有只读子命令如 `status`/`log`/`diff` 共用一个名字，`commit`/`add`/`checkout` 等按子命令分别记，`git lfs` 按 lfs 子命令分别记（`install`/`uninstall`/`update`/`migrate` 除外），改 hook/config/refs 的与不认识的子命令、别名、`git flow` 每次都问），但危险命令（写 `.git/`、`package.json`、`.npmrc`、`.env*`、`conftest.py`、`*.ps1`/`*.sh` 等会被当代码执行的路径，`tar`/`unzip` 解包，`rm -rf`、跨工作区写/符号链接逃逸、UNC/Windows 设备名、`bash -c`/`eval`/`source`/`. 脚本`/解释器内联执行、`tar`/`git` 危险选项、修改 `PATH`/`NODE_OPTIONS` 等敏感变量、以及分类器无法解析的复杂语法）**每次都必须单独确认**（348 条对抗回归用例 + 52 条只读/记忆绕过用例 + 165 条跨命令借用/敏感写/解包/git 子命令/点号执行用例持续守卫；敏感路径按命令行上看得到的写目标检查，细节见插件 README）；
   - 子进程自动剥离 `*KEY*` / `*PASSWORD*` / `*PASSWD*` / `*SECRET*` / `*TOKEN*` / `*CREDENTIAL*` / `*COOKIE*` / `*JWT*` / `*OAUTH*` / `*_PASS` / `*_PWD` / `*_PAT` / `*_AUTH`（保留 `GIT_AUTHOR_*`）与前缀 `DSH_*` / `AWS_*` / `GITHUB_*` / `GH_*` / `NPM_CONFIG_*` / `YARN_NPM_*` / `AZURE_DEVOPS_*` 以及含凭据的 URL 环境变量；
   - 完整说明与已知差异见 [`plugins/flash-sh/README.md`](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md) 与 [SECURITY.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/SECURITY.md)。
 - **关闭方式**：在插件页关闭 `fl-bash` 开关，或在 `cordis.patch.yml` 写入 `- id: fl-bash` + `config: { enabled: false }`，或设置环境变量 `DSH_FL_BASH=0`（旧名 `DSH_FLASH_SH=0` 仍兼容）。
@@ -229,7 +229,7 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
 - **`glob` / `grep` 只读并发**：`flash-presets` 行的 `toolConcurrency` 子功能在运行期为只读搜索工具补充并发标记，启动日志自检行如下：
 
 ```text
-[tool-concurrency] v0.3.4 生效｜targets=glob,grep｜sweep=500ms｜witness=glob=true grep=true｜scopes=1
+[tool-concurrency] v0.3.5 生效｜targets=glob,grep｜sweep=500ms｜witness=glob=true grep=true｜scopes=1
 ```
 
 > 设 `DSH_FLASH_PRESETS_CONCURRENCY=0` 仅关闭 `glob`/`grep` 只读并发，不影响 `ptc-runtime` 常驻运行时。
@@ -325,7 +325,7 @@ node scripts/diag-preset-load.mjs --profile desktop
 ```console
 npm run verify                             # 13 项权威闸门（sync-lib / sync-fl-bash / core / 会话兼容 / YAML / 结构 / 文本审计 / 基准防泄漏 / 版本 / 兼容闸门 / 基准表 / bash 3.2 / ps1）
 node plugins/flash-sh/test/unit.mjs        # fl-bash 单元测试
-node plugins/flash-sh/test/adversarial.mjs # fl-bash 安全对抗回归（205 对抗 + 27 良性）
+node plugins/flash-sh/test/adversarial.mjs # fl-bash 安全对抗回归（348 对抗 + 29 良性 + 52 只读/记忆绕过 + 165 跨命令借用/敏感写/解包/git 子命令/点号执行 + 50 记忆仍生效 + 8 病态通配）
 bash scripts/selftest.sh                   # 安装器 / 卸载 / merger / 发布守卫端到端自测
 node scripts/verify-session-compat.mjs     # 10 类合成旧会话兼容守卫（含反向控制）
 ```
@@ -337,6 +337,12 @@ node scripts/verify-session-compat.mjs     # 10 类合成旧会话兼容守卫�
 ## 版本历史
 
 完整变更记录见 [CHANGELOG](docs/CHANGELOG.md)，版本矩阵与升级细节见 [版本与兼容性](docs/版本与兼容性.md)。
+
+### v0.3.5
+
+- **安全修复（P0）：随包的 `flash-sh.exe` 升到 fl-bash 1.0.2。** npm 上的 0.3.4 随包带的是 **flash-sh 0.1.9**（`flash-sh --version` 显示 0.1.9，exe sha256 `04c44cee…a60cd1`），其中 `${!x}`（间接展开）会把变量的值当代码执行，例如 `x='a}$(touch /tmp/PWNED)${b'; echo "${!x}"` 会真的执行 `touch`。受影响的还有 fl-bash 1.0.0（0.3.4 发布后曾换进 `main`，未随 npm 发布）和 1.0.1；0.1.9 之前的版本没有实测，但很可能同样受影响 —— **看到 0.1.9 不代表安全**。1.0.2 只报 `invalid variable name`，不执行任何东西。用 fl-bash 的请升级到 0.3.5。
+- **fl-bash 审批（第四轮审计）**：git 的 `--git-dir` / `--work-tree` / `-C` / `--bare` 等换仓库的全局选项、`cd` 之后的 git、`git clone` 与带地址的 `fetch` / `ls-remote` / `pull` 每次都问；`unzip` 只有纯列目录才不算解包；`mv` / `cp` / `install` 的 `-t` / `--target-directory` 按「目录/源名」查敏感路径，`cp -rT` 每次问；通配字符类按 bash 规则判断；`gunzip` / `unzstd` / `xz -d` 等解压出的文件名计入写目标，`jar` / `cpio` / `pax` / `expand` 等解包工具每次问。
+- 合入 0.3.4 之后 `main` 上的第六轮审计整改、fl-bash 只读免审批（#66）等改动，详见 [CHANGELOG](docs/CHANGELOG.md)。
 
 ### v0.3.4（2026-11-27）
 
