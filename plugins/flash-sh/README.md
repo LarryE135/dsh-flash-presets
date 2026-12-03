@@ -171,7 +171,7 @@ DSH 的工具管线默认不为任何工具弹审批（审批只用于沙箱升�
 
 ## 内置命令的已知差异
 
-以下按 `flash-sh` 1.0.0（基于 `0.1.9` 定稿版升级开源，源码见 [`LarryE135/fl-bash`](https://github.com/LarryE135/fl-bash)；内置 coreutils / sed / awk / grep / diff / find / xargs / jq 全部自写并就地执行，不再链接 uutils / icu / fancy-regex，经 nightly `build-std` 编译后单文件体积由 7.51 MB 降至约 1.65 MB；stable 工具链构建约 2.3 MB、功能相同）逐项核对，并在 Windows x64 上实测过。
+以下按随包的 `flash-sh` 1.0.2 逐项核对（行为与 1.0.0 相同，1.0.2 只修了 `${!x}` 执行漏洞及其后续：nameref 的 `${!ref}`、`set -u`、间接下标只读、坏数组下标报错；1.0.0 基于 `0.1.9` 定稿版升级开源，源码见 [`LarryE135/fl-bash`](https://github.com/LarryE135/fl-bash)；内置 coreutils / sed / awk / grep / diff / find / xargs / jq 全部自写并就地执行，不再链接 uutils / icu / fancy-regex，经 nightly `build-std` 编译后单文件体积由 7.51 MB 降至约 1.65 MB；stable 工具链构建约 2.3 MB、功能相同）逐项核对，并在 Windows x64 上实测过。
 Windows 程序（`git`、`node`、`python`…）按 PATH 调用，不在此列。
 
 **awk**（POSIX 语言 + 常用 gawk 扩展：`length(arr)`、`tolower`、`-v`、正则 FS / RS、空 `FS=""` 逐字符切分、`printf %c`、`ENVIRON`、`getline` 各种形式、
@@ -252,9 +252,9 @@ PATH 上没有 jq 时用内置版本；设 `FLASH_SH_JQ=builtin` 可以强制使
 
 ### 与 bash / Git Bash 的其他已知差异
 
-0.1.2 实机测试（Windows 11 + DSH 0.2.2-rc.5，对照 Git Bash 5.2.37，108 个用例 15 处差异）列出的差异，现已对齐到随包发行的 1.0.0（1.0.2 只修了 `${!x}` 执行漏洞，这些行为不变；0.1.4+ 补齐了 `sh`/`bash`/`cmp`/`nproc`/`/dev/urandom`/`time`/`type -a`/`timeout` 等能力，0.1.9/1.0.0 改用自写精简实现并新增 `--standby` 待命池）：
+0.1.2 实机测试（Windows 11 + DSH 0.2.2-rc.5，对照 Git Bash 5.2.37，108 个用例 15 处差异）列出的差异，现已对齐到随包发行的 1.0.2（与 1.0.0 相同；1.0.2 只修了 `${!x}` 执行漏洞及其后续，这些行为不变；0.1.4+ 补齐了 `sh`/`bash`/`cmp`/`nproc`/`/dev/urandom`/`time`/`type -a`/`timeout` 等能力，0.1.9/1.0.0 改用自写精简实现并新增 `--standby` 待命池）：
 
-| 项 | flash-sh 1.0.0（0.1.4+） | bash / Git Bash | 说明 |
+| 项 | flash-sh 1.0.2（0.1.4+） | bash / Git Bash | 说明 |
 | --- | --- | --- | --- |
 | `sh`、`bash` | **0.1.4 起可用**：`sh -c …`、`sh 脚本`、`bash -c …`、`bash 脚本` 都用 flash-sh 自己执行（Windows 上一律如此，不会调到 PATH 里的 Git Bash 或 System32 的 WSL `bash.exe`） | `/usr/bin/sh` | 行为等同 `bash`（不是 dash / POSIX 模式）。审批上 `sh -c` 与 `bash -c` 同等对待：每次都问 |
 | `cmp`、`nproc` | **0.1.4 起内置**（`cmp -s / -l / -b`；`nproc --all / --ignore`，认 `OMP_NUM_THREADS`） | 有 | |

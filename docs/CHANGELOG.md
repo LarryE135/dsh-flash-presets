@@ -8,13 +8,16 @@
 
 ## 0.3.5（待发布）：安全修复 · 随包 flash-sh.exe 升到 fl-bash 1.0.2
 
-> **请升级**：0.3.4 随包的 `flash-sh.exe` 是 fl-bash 1.0.0，`${!x}` 间接展开会把变量 `x` 的值当成代码解析执行（例：`x='a}$(touch /tmp/PWNED)${b'; echo "${!x}"` 会执行 `touch`），fl-bash 1.0.1 同样受影响。fl-bash 1.0.2 改为先校验目标是否为合法变量名，非法时报 `invalid variable name`（退出码 1），什么都不执行。
+> **请升级**：npm 上 0.3.4 随包的 `flash-sh.exe` 是 **flash-sh 0.1.9**（`--version` 显示 0.1.9，1,725,952 B，sha256 `04c44cee9ad5ebbf8726fc11269f70c9b7f6bcf5d5f55ecb6ba09cac13a60cd1`，从 npm 下载 `dsh-flash-presets-0.3.4.tgz` 解包实算），不是之前写的 fl-bash 1.0.0。`${!x}` 间接展开会把变量 `x` 的值当成代码解析执行（例：`x='a}$(touch /tmp/PWNED)${b'; echo "${!x}"` 会执行 `touch`）。受影响范围：flash-sh 0.1.9（已实测）、fl-bash 1.0.0（0.3.4 发布后由 #62/#63 换进 `main`，未随 npm 发布）、1.0.1；0.1.9 之前的版本源码不在 fl-bash 仓库里、没有实测，但很可能同样受影响 —— 看到 0.1.9 不代表安全。fl-bash 1.0.2 改为先校验目标是否为合法变量名，非法时报 `invalid variable name`（退出码 1），什么都不执行。
 
 | # | 类别 | 内容 |
 |---|---|---|
-| 1 | 安全（fl-bash，P0） | `plugins/flash-sh/vendor/win32-x64/flash-sh.exe` 与包根 `vendor/win32-x64/flash-sh.exe` 换成 fl-bash **1.0.2**（`x86_64-pc-windows-gnu`，sha256 `610789b62f474291bd41bfb3fc10c33619fdf7669db06a0532d4e6bb0359e5e5`），`.sha256` 与 `check-flash-sh.ps1` 的期望值同步；`plugins/flash-sh` 版本 1.0.0 → 1.0.2（与 exe `--version` 一致）。分类器侧对 `${!x}` 每次都问的缓解（#66）保留 |
+| 1 | 安全（fl-bash，P0） | `plugins/flash-sh/vendor/win32-x64/flash-sh.exe` 与包根 `vendor/win32-x64/flash-sh.exe` 换成 fl-bash **1.0.2**（含 fl-bash #3 的后续修复：nameref 的 `${!ref}`、`set -u`、间接下标只读、坏数组下标不再落到默认元素）。构建方式与 fl-bash v1.0.1 正式附件相同：`BUILD_STD=1 ./build-dist.sh`（nightly `build-std` + `panic=immediate-abort`），`x86_64-pc-windows-gnu`，mingw-w64 gcc 14 / binutils 2.44 链接 **msvcrt.dll**，不带 LLVM libunwind / UCRT，第三方许可清单不变；`SOURCE_DATE_EPOCH` 固定为 fl-bash 提交时间，重编逐字节一致。1,753,600 B，sha256 `29e447e7c623e813e0686a891b42155cbc0022b2e135246f11bf8260865442d9`，`.sha256` 与 `check-flash-sh.ps1` 的期望值同步。**发版前须核对**：这份 exe 是候选附件，fl-bash v1.0.2 Release 上传的必须是同一文件（sha256 相同）；不同则用 Release 附件替换并同步 2 份 exe、2 份 `.sha256`、`check-flash-sh.ps1` 与本行。`plugins/flash-sh` 版本 1.0.0 → 1.0.2（与 exe `--version` 一致）。分类器侧对 `${!x}` 每次都问的缓解（#66）保留 |
 | 2 | 版本 | `package.json` / `package-lock.json` / `marketplace/plugin.json` / README 安装引用 0.3.4 → 0.3.5 |
 | 3 | 汇总 | 0.3.4 之后已合入 `main` 的第六轮全量审计整改（下一节）与 fl-bash 只读免审批 + 按命令名记忆（PR #66）随本版一起发布 |
+| 4 | 安全（fl-bash 审批，P1） | **第四轮审计的 3 条零审批执行链**（0.3.4 同样存在）：① git 全局选项 `--git-dir` / `--work-tree` / `-C` / `--bare` / `--namespace` / `--super-prefix` / `--attr-source` / `--exec-path` 换了仓库或帮助程序目录，以及同一条命令里 `cd` 之后再跑 git，一律每次都问、不借用 `cmd:git` 记忆（`-c` 本来就每次问）；写进名字以 `.git` 结尾的目录、或写进已有 `HEAD` + `objects/` 的目录（手搓的裸仓库）算敏感写。② `unzip` 只有全部选项都是列目录 / 输出到屏幕类（`-l -v -t -z -Z -p -c -q`）才不算解包，`unzip -o p.zip -x -l` 每次问；`7z` 只有 `l / t / h / i / b` 不写盘，不认识的命令当解包；`tar` 只列目录要求任何选项簇里都没有 `x` / `--extract`（`tar -x -f p.tar test` 里的成员名不再被当成 `-t`）。③ `mv` / `cp` / `install` 的 `-t DIR`、`-tDIR`、`--target-directory[=]DIR` 把 DIR 和「DIR/每个源的最后一级」都当写入目标查敏感路径（`mv --target-directory=.git/hooks x`、`cp -t . payload/package.json` 每次问） |
+| 5 | 安全（fl-bash 审批，P2） | `cp -rT` / `--no-target-directory` 递归复制时目录内容铺进目标、名字看不见 → 每次问；写目标的通配按 bash 规则解析字符类（`[]e]`、`[[:alpha:]]`、`[!x]`），并匹配目录里现有的名字，判不清（不闭合的 `[:`）就按命中敏感名处理；`gunzip` / `unzstd` / `xz -d` / `bunzip2` / `lz4` / `brotli` 等把输入文件和解压出的文件名（去掉后缀或 `-o` 的值）当写入目标，`-r` / 自定义后缀每次问；`gtar` 按 tar 处理，`jar` / `cpio` / `pax` / `star` / `unrar` / `unar` / `lha` / `cabextract` / `ditto` / `uudecode` / Windows `expand` / `extrac32` 等解包工具每次问，`ar x` 每次问；`git clone`、`git archive --remote`、`git fetch` / `ls-remote` / `pull` 带 URL 或路径时与 curl 一样每次问，按远程名的 `fetch` / `ls-remote` 单独按子命令记忆 |
+| 6 | 测试 | `test/adversarial.mjs` 跨命令借用用例 76 → 142 条（第四轮 gate3 复现逐条变成弹审批）、记忆仍生效用例 11 → 20 条；第一轮 636 条、第二轮 426 条判定重放：0 条变松，1 条变严（`git fetch` 从 `cmd:git` 改为 `sub:git fetch`） |
 
 ## 第六轮全量审计整改（2026-12-01，已合入 main，待下版汇总发布）
 

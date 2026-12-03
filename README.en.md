@@ -230,7 +230,7 @@ Through the real DSH tool pipeline (`fl_bash` warm standby hits as low as **3 ms
 - **Read-only `glob` / `grep` concurrency**: the `toolConcurrency` sub-feature of `flash-presets` marks read-only search tools as concurrency-safe at runtime and prints a one-line startup self-check:
 
 ```text
-[tool-concurrency] v0.3.4 生效｜targets=glob,grep｜sweep=500ms｜witness=glob=true grep=true｜scopes=1
+[tool-concurrency] v0.3.5 生效｜targets=glob,grep｜sweep=500ms｜witness=glob=true grep=true｜scopes=1
 ```
 
 > Setting `DSH_FLASH_PRESETS_CONCURRENCY=0` disables only `glob`/`grep` concurrency; it does not disable the profile-wide persistent PTC runtime.
@@ -340,7 +340,8 @@ Full changelog: [CHANGELOG](docs/CHANGELOG.md) (Chinese). Compatibility matrix: 
 
 ### v0.3.5
 
-- **Security fix (P0): bundled `flash-sh.exe` updated to fl-bash 1.0.2.** 0.3.4 shipped fl-bash 1.0.0, where `${!x}` (indirect expansion) parsed the variable's value as code — e.g. `x='a}$(touch /tmp/PWNED)${b'; echo "${!x}"` actually ran `touch` (1.0.1 is affected too). 1.0.2 reports `invalid variable name` and runs nothing. fl-bash users should upgrade to 0.3.5.
+- **Security fix (P0): bundled `flash-sh.exe` updated to fl-bash 1.0.2.** The 0.3.4 package on npm shipped **flash-sh 0.1.9** (`flash-sh --version` prints 0.1.9; exe sha256 `04c44cee…a60cd1`), where `${!x}` (indirect expansion) parsed the variable's value as code — e.g. `x='a}$(touch /tmp/PWNED)${b'; echo "${!x}"` actually ran `touch`. fl-bash 1.0.0 (swapped into `main` after 0.3.4, never published to npm) and 1.0.1 are affected too; versions before 0.1.9 were not tested but are most likely affected — **seeing 0.1.9 does not mean you are safe**. 1.0.2 reports `invalid variable name` and runs nothing. fl-bash users should upgrade to 0.3.5.
+- **fl-bash approvals (round-4 audit)**: git global options that switch repository (`--git-dir` / `--work-tree` / `-C` / `--bare` …), git after `cd`, `git clone` and `fetch` / `ls-remote` / `pull` with a URL or path are confirmed every time; `unzip` counts as listing only when every option is a listing option; `mv` / `cp` / `install` `-t` / `--target-directory` check `DIR/<source name>` against sensitive paths and `cp -rT` always asks; glob bracket expressions follow bash rules; files written by `gunzip` / `unzstd` / `xz -d` … are write targets, and `jar` / `cpio` / `pax` / `expand` … always ask.
 - Includes the sixth-round audit fixes and the fl-bash read-only auto-approval work (#66) merged to `main` after 0.3.4; see [CHANGELOG](docs/CHANGELOG.md).
 
 ### v0.3.4 (2026-11-27)

@@ -229,7 +229,7 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
 - **`glob` / `grep` 只读并发**：`flash-presets` 行的 `toolConcurrency` 子功能在运行期为只读搜索工具补充并发标记，启动日志自检行如下：
 
 ```text
-[tool-concurrency] v0.3.4 生效｜targets=glob,grep｜sweep=500ms｜witness=glob=true grep=true｜scopes=1
+[tool-concurrency] v0.3.5 生效｜targets=glob,grep｜sweep=500ms｜witness=glob=true grep=true｜scopes=1
 ```
 
 > 设 `DSH_FLASH_PRESETS_CONCURRENCY=0` 仅关闭 `glob`/`grep` 只读并发，不影响 `ptc-runtime` 常驻运行时。
@@ -339,7 +339,8 @@ node scripts/verify-session-compat.mjs     # 10 类合成旧会话兼容守卫�
 
 ### v0.3.5
 
-- **安全修复（P0）：随包的 `flash-sh.exe` 升到 fl-bash 1.0.2。** 0.3.4 带的是 fl-bash 1.0.0，其中 `${!x}`（间接展开）会把变量的值当代码执行，例如 `x='a}$(touch /tmp/PWNED)${b'; echo "${!x}"` 会真的执行 `touch`（1.0.1 同样受影响）。1.0.2 只报 `invalid variable name`，不执行任何东西。用 fl-bash 的请升级到 0.3.5。
+- **安全修复（P0）：随包的 `flash-sh.exe` 升到 fl-bash 1.0.2。** npm 上的 0.3.4 随包带的是 **flash-sh 0.1.9**（`flash-sh --version` 显示 0.1.9，exe sha256 `04c44cee…a60cd1`），其中 `${!x}`（间接展开）会把变量的值当代码执行，例如 `x='a}$(touch /tmp/PWNED)${b'; echo "${!x}"` 会真的执行 `touch`。受影响的还有 fl-bash 1.0.0（0.3.4 发布后曾换进 `main`，未随 npm 发布）和 1.0.1；0.1.9 之前的版本没有实测，但很可能同样受影响 —— **看到 0.1.9 不代表安全**。1.0.2 只报 `invalid variable name`，不执行任何东西。用 fl-bash 的请升级到 0.3.5。
+- **fl-bash 审批（第四轮审计）**：git 的 `--git-dir` / `--work-tree` / `-C` / `--bare` 等换仓库的全局选项、`cd` 之后的 git、`git clone` 与带地址的 `fetch` / `ls-remote` / `pull` 每次都问；`unzip` 只有纯列目录才不算解包；`mv` / `cp` / `install` 的 `-t` / `--target-directory` 按「目录/源名」查敏感路径，`cp -rT` 每次问；通配字符类按 bash 规则判断；`gunzip` / `unzstd` / `xz -d` 等解压出的文件名计入写目标，`jar` / `cpio` / `pax` / `expand` 等解包工具每次问。
 - 合入 0.3.4 之后 `main` 上的第六轮审计整改、fl-bash 只读免审批（#66）等改动，详见 [CHANGELOG](docs/CHANGELOG.md)。
 
 ### v0.3.4（2026-11-27）
