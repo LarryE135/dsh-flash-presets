@@ -349,6 +349,16 @@ ok(mod.needsApproval("read-only", "read-only") === true && mod.needsApproval("re
   ok(mod.approvalRules(c("{ echo a; cat b; } > f")).join() === "cmd:cat,cmd:echo,feat:>@cat,feat:>@echo", "整块重定向 → 绑定到全部命令头", mod.approvalRules(c("{ echo a; cat b; } > f")).join());
   ok(mod.approvalRules(c("for f in a b; do cat $f; done > out")).join() === "cmd:cat,feat:>@cat", "循环整块重定向 → 绑定到循环里的命令头", mod.approvalRules(c("for f in a b; do cat $f; done > out")).join());
   ok(mod.approvalRules(c("ls &")).join() === "cmd:ls,feat:&@ls", "后台 & 绑定到命令头（&@ls）", mod.approvalRules(c("ls &")).join());
+  // 第二轮审计 P3-2：整块重定向 / 后台不外溢到块外的命令头
+  ok(mod.approvalRules(c("cat f; { echo hi; } > out")).join() === "cmd:cat,cmd:echo,feat:>@echo", "块外的 cat 不记 >@cat", mod.approvalRules(c("cat f; { echo hi; } > out")).join());
+  ok(mod.approvalRules(c("grep x f; if true; then echo a; fi > out")).join() === "cmd:echo,cmd:grep,cmd:true,feat:>@echo,feat:>@true", "if … fi > f 只记块内（含条件）", mod.approvalRules(c("grep x f; if true; then echo a; fi > out")).join());
+  ok(mod.approvalRules(c("cat f; (echo hi) > out")).join() === "cmd:cat,cmd:echo,feat:>@echo", "( … ) > f 只记块内", mod.approvalRules(c("cat f; (echo hi) > out")).join());
+  ok(mod.approvalRules(c("ls & cat f")).join() === "cmd:cat,cmd:ls,feat:&@ls", "ls & cat f 只记 &@ls", mod.approvalRules(c("ls & cat f")).join());
+  // 第二轮审计：改写工作树的 git 子命令按子命令记忆；只读子命令仍是 cmd:git
+  ok(mod.approvalRules(c("git checkout main")).join() === "sub:git checkout", "git checkout → sub:git checkout", mod.approvalRules(c("git checkout main")).join());
+  ok(mod.approvalRules(c("git status && git pull")).join() === "cmd:git,sub:git pull", "git status && git pull → cmd:git + sub:git pull", mod.approvalRules(c("git status && git pull")).join());
+  ok(mod.approvalRules(c("git stash list")).join() === "cmd:git", "git stash list 仍是 cmd:git", mod.approvalRules(c("git stash list")).join());
+  ok(mod.approvalRules(c("git -C sub merge x > log")).join() === "sub:git merge,feat:>@git", "git merge 的 > 仍绑定到 git", mod.approvalRules(c("git -C sub merge x > log")).join());
   ok(mod.approvalRules(c("cp a b")).join() === "cmd:cp,feat:>@cp", "命令自己写文件（cp）也绑定到命令头");
   // 审计 P2-1：写到会被当代码 / 配置执行的路径 → 不可记忆；相近的普通文件不受影响
   for (const cmd of ["echo x > package.json", "echo x > .git/config", "cat f > .git/hooks/pre-commit", "echo x > .npmrc", "echo x > .yarnrc", "echo x > .env", "echo x > .env.production", "echo x > node_modules/.bin/x", "echo x > a.sh", "echo x > A.PS1", "echo x > .github/workflows/ci.yml", "touch .husky/pre-push", "cp a Makefile", "mv a .gitattributes", "echo x > .vscode/tasks.json", "echo x > *"]) {

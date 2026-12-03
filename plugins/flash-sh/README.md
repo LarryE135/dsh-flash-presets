@@ -103,15 +103,25 @@ DSH 的工具管线默认不为任何工具弹审批（审批只用于沙箱升�
 - **会话内记住（`approvalMemory: session`，默认）**：DSH 0.2.1-rc.5 – 0.2.2-rc.x 的审批接口只有「允许一次 / 拒绝 / 取消 / 不可用」四种结果，
   会话策略只有 `ask` / `never`，**没有**「本会话记住」或「始终允许」（查过 `@deepseek-ai/dsh-user-approval` 与审批卡片的源码）。
   所以本插件自己记，**按单个命令名和特征分别记**：批准一条命令后，记下它的每个命令名（原样）、`|` 管道，以及**绑定到命令名**的 `>` 写文件和 `&` 后台
-  （记成「echo 的 `>`」「sleep 的 `&`」；管道里谁写文件就记谁，`{ …; } > f`、`done > f` 这类整块重定向记到块里的每个命令名）；
+  （记成「echo 的 `>`」「sleep 的 `&`」；管道里谁写文件就记谁，`{ …; } > f`、`done > f`、`fi > f`、`( … ) > f` 这类整块重定向只记到块里的命令名，块外的命令不沾光；
+  `&` 记到被放到后台的那段列表里的命令名，`ls & cat f` 只记 ls 的 `&`）；
+  **会改写工作树的 git 子命令按子命令分别记**（`checkout` `switch` `merge` `pull` `rebase` `reset` `restore` `apply` `am` `stash`（`list`/`show` 除外）`cherry-pick` `revert` `clone`
+  `read-tree` `checkout-index` `submodule`（`status`/`summary` 除外）`mv` `rm` `bisect` `sparse-checkout` `worktree`）：批准 `git checkout main` 只让 `git checkout` 免问，
+  `git merge`、`git pull` 各要再问一次；`git status` / `git log` / `git diff` / `git add` / `git commit` 等其余子命令照旧共用「git」这一个命令名；
   之后一条命令只要**全部命令名和全部特征**都批准过就不再问。例如先后批准过 `npm test` 和 `node a.js`，之后 `node a.js && npm test` 不再问；
   但 `node a.js | npm test` 多了 `|`、`node gen.js > out.txt` 多了 node 的 `>`、`node a.js && rm x` 多了 `rm`，各要再问一次。
   批准 `echo hi > notes.txt` 之后只有 `echo` 写工作区内文件免问，`cat f > out` 即使批准过 `cat` 也要再问（写文件的权限不能被别的命令借用）。
   **写到会被别的工具当代码 / 配置执行的路径每次都问、不进记忆**：路径任意一级是 `.git`、`.husky`、`.githooks`、`.vscode`、`node_modules`，
-  或在 `.github/workflows`、`.github/actions` 下；文件名是 `package.json`、`.npmrc`、`.yarnrc*`、`.pnpmfile.cjs`、`.env*`、`Makefile`、`.gitattributes`、`.gitmodules`、`.gitconfig`、
+  `.venv`、`venv`、`.cargo`、`.idea`、`.devcontainer`、`.yarn`，
+  或在 `.github/workflows`、`.github/actions` 下；文件名是 `package.json`、`.npmrc*`、`.yarnrc*`、`.pnpmfile.[c|m]js`、`.env*`、`Makefile`、`.gitattributes`、`.gitmodules`、`.gitconfig`、
+  `conftest.py`、`sitecustomize.py`、`usercustomize.py`、`setup.py`、`pyproject.toml`、`build.rs`、`.pre-commit-config.yaml`、`lefthook*.yml`、
   `.bashrc` / `.profile` / `.zshrc` 等；扩展名是 `.ps1` `.psm1` `.bat` `.cmd` `.sh` `.bash` `.exe` `.com` `.vbs` `.wsf` `.msi` `.lnk` 等。不分大小写；
   按原样写法、相对工作区的解析结果和真实路径（跟随符号链接）各查一遍；Windows 上先去掉每级结尾的点 / 空格和 `:stream` 后缀，带 `~数字` 的 8.3 短名一律算；
-  通配写目标只要可能匹配到上述名字也算。适用于所有写入方式（重定向、`cp` / `mv` / `touch` / `tee` 的目标等）。
+  通配写目标只要可能匹配到上述名字也算。检查的是**命令行上看得到的写目标**：重定向、`cp` / `mv` / `touch` / `tee` / `sed -i` 等的目标；
+  `cp` 复制到目录时按「目标目录/源的名字」再查一遍（`cp -a src/.husky .` 算写 `./.husky`），源以 `/.` 结尾（复制目录内容、写入的名字看不到）每次都问。
+  写到哪里由文件内容决定、命令行上看不到的写法另行处理：`tar` / `bsdtar` 解包（`-t` / `--list` 只列目录除外）、`unzip`（`-l` / `-v` / `-t` / `-p` / `-Z` 除外）、`7z x` / `7z e` **每次都问**；
+  上面那些改写工作树的 git 子命令不逐个检查会写哪些文件（可能改到 `package.json`、`.husky/` 等），只是按子命令分别记忆，不会因为批准过 `git status` 就放行。
+  这份名单只挡最常见的「写了就会被自动执行」的入口，不保证写文件不会导致执行（例如已批准的 `npm test` 会运行测试文件本身）。
   审批框里会写明这次批准后本会话不再问哪些命令名 / 特征。记忆只在内存里，重启 DSH 或换会话就清空。
 - **纯只读命令免审批**（`approvalMemory: session` 且读得到会话模式时；sandboxed 档的「工作区可写」会话和只读会话都适用）：命令里的每个命令名都在只读名单里
   （flash-sh 内置 applet 或 shell 内建：`ls cat head tail wc grep sort uniq cut tr diff cmp basename dirname realpath pwd echo printf seq nl tac comm paste fold du md5sum sha256sum base64 test [ [[ true false`，
@@ -132,7 +142,7 @@ DSH 的工具管线默认不为任何工具弹审批（审批只用于沙箱升�
   把代码从管道喂给解释器（`… | python3`）、`awk` 里的 `system()` / 管道 / 写文件、`sed` 的 `e` / `w`；`git push` / `clean` / `reset --hard` / `checkout .` / `restore` / `config`（写）/ `-c …` /
   `-C <工作区外>` 等；`find -delete` / `-exec` / `-fprint`；`chmod` / `chown` / `ln`；函数定义；`curl` / `wget` / `ssh` / `dd` / `kill` / `reg` / `setx` / `patch` / 包管理器等；参数里有 UNC 路径。
   这是一套保守的启发式规则，原则是**看不懂的写法一律每次都问**；规则键用原样的命令名，`/usr/bin/rm`、`RM.exe` 与 `rm` 互不借用批准。
-  对抗用例见 `test/adversarial.mjs`（247 条对抗 + 27 条良性写法 + 52 条只读/记忆绕过 + 40 条跨命令借用/敏感写/点号执行）。仍然要知道：同一类里的命令参数不同也算同一类（批准过 `rm a.o` 后，工作区内的 `rm b.c` 不再问；
+  对抗用例见 `test/adversarial.mjs`（247 条对抗 + 29 条良性写法 + 52 条只读/记忆绕过 + 76 条跨命令借用/敏感写/解包/git 子命令/点号执行 + 11 条「记忆仍生效」+ 8 条病态通配）。仍然要知道：同一类里的命令参数不同也算同一类（批准过 `rm a.o` 后，工作区内的 `rm b.c` 不再问；
   批准过 `python3 x.py` 后，`python3 y.py` 不再问——脚本内容本身不受审查）。
 - **子进程环境脱敏**：名字里含 `KEY` / `PASSWORD` / `PASSWD` / `SECRET` / `TOKEN` / `CREDENTIAL` / `COOKIE` / `JWT`（不分大小写，`db_password` 也算）、
   以 `_PASS` / `_PWD` / `_PAT` / `_AUTH` / `_OAUTH` 为词（`DB_PASS`、`GITHUB_PAT`、`NPM_CONFIG__AUTH`、`SSH_AUTH_SOCK`；不误伤 `NODE_PATH` 这类 `*_PATH` 与 `GIT_AUTHOR_*`）、
