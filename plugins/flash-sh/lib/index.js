@@ -15,9 +15,13 @@
 //
 // 安全面（2026-11-24 审计修复，见 README「安全」）：
 //   · 审批闸失败即关闭：拿不到会话权限模式也要审批；审批服务缺失 / 调用出错一律拒绝执行。
-//   · 会话级记忆：同一会话里同一类命令（命令名集合 + 管道/重定向等特征）批准一次后不再问；
+//   · 只读免审批：命令里全是内置只读命令（ls cat grep sed(无 -i/w/e) awk(无 system/重定向/管道) find(无 -exec/-delete) …）、
+//     不写文件、不后台、参数不指向工作区外、分类器判为可记忆时，sandboxed / 只读会话里直接执行（approvalMemory=off 时仍每次问）。
+//   · 会话级记忆：按单个命令名 + 特征（| 管道；> 写文件、& 后台绑定到命令头，如 >@echo）分别记；一条命令的全部命令名与特征都批准过就不再问；
+//     写到会被当代码执行的路径（.git/ package.json .npmrc .env* node_modules/ *.ps1/*.sh … 见 EXEC_*）不可记忆；
 //     危险命令（rm -r/-f、写到工作区外、shell 套 shell、内联代码、eval/source、git push/clean/reset --hard …）每次都问。
-//   · 子进程环境脱敏 childEnv()：名字含 KEY/PASSWORD/PASSWD/SECRET/TOKEN/CREDENTIAL 的变量与所有 DSH_* 不传给子进程。
+//   · 子进程环境脱敏 childEnv()：名字含 KEY/PASSWORD/PASSWD/SECRET/TOKEN/CREDENTIAL 的变量与所有 DSH_* 不传给子进程；
+//     会改变 flash-sh 命令解析的 FLASH_SH_*（NO_APPLETS、SELF_SH、APPLET、非 builtin 的 JQ …）也不传。
 //   · 大输出内存有界：只留头尾（UTF-8 字符边界），超出部分流式写到 mkdtemp 目录下的 0600 文件（进程内总量 ≤ 64 MB），
 //     结果里给出路径；启动时清理 24 小时前的残留目录。
 //   · 超时：exe 的 --timeout 杀整棵进程树并在 stderr 打标记；插件再加 5 秒硬杀。靠标记区分「真超时」与「脚本自己 exit 124」。
@@ -73,7 +77,7 @@ function buildSchemasteryConfig(Schema) {
     maxOutputBytes: Schema.natural().min(1).default(DEFAULTS.maxOutputBytes).description("stdout / stderr 各自回传给模型的最大字节数（保留头尾）"),
     allowNonWindows: Schema.boolean().default(DEFAULTS.allowNonWindows).description("仅供开发验证：允许在非 Windows x64 上注册（需同时给 binPath）"),
     approval: Schema.union(APPROVAL_MODES).default(DEFAULTS.approval).description("何时请求用户审批：sandboxed=会话不是完全访问时（默认）；read-only=仅会话为只读时；off=从不（风险见 README）"),
-    approvalMemory: Schema.union(MEMORY_MODES).default(DEFAULTS.approvalMemory).description("session=同一会话里同类命令批准一次后不再问（危险命令除外）；off=每次都问"),
+    approvalMemory: Schema.union(MEMORY_MODES).default(DEFAULTS.approvalMemory).description("session=按命令名记忆：同一会话里批准过的命令名与特征（管道/写文件/后台）不再问，纯只读命令免问（危险命令除外）；off=每次都问"),
   });
 }
 
@@ -219,10 +223,25 @@ export function isSecretEnv(name, value = "") {
   return SECRET_PREFIX.test(name) || SECRET_NAME.test(name) || URL_WITH_CREDENTIALS.test(String(value));
 }
 
+// [audit P3-5] flash-sh 自己读的 FLASH_SH_* 控制变量里，会改变命令查找 / 解析方式的不传给子进程：
+//   FLASH_SH_NO_APPLETS（全部内置命令改走 PATH）、FLASH_SH_APPLET（把参数当 applet 调用）、FLASH_SH_SELF_SH（sh / bash 改走 PATH）、
+//   FLASH_SH_FAKE_DEV（设备路径映射）、FLASH_SH_NO_HOME、FLASH_SH_JQ（非 builtin 的值 = 默认先走 PATH），以及将来新增的、这里没列出的 FLASH_SH_*（失败即关闭）。
+// 保留：FLASH_SH_JQ=builtin（强制内置 jq，README 写过的用法，只会更安全）、FLASH_SH_READ_BYTES（逐字节读，排查用）、
+//   FLASH_SH_NO_INPROC / FLASH_SH_NO_OUTBUF（只影响性能 / 缓冲）。插件自己不设任何 FLASH_SH_* 变量。名字不分大小写（Windows 环境变量不分大小写）。
+const SHELL_ENV_KEEP = new Set(["FLASH_SH_READ_BYTES", "FLASH_SH_NO_INPROC", "FLASH_SH_NO_OUTBUF"]);
+/** 这个 FLASH_SH_* 变量会不会被 childEnv 剥掉（会改变 flash-sh 的命令查找 / 解析方式）。 */
+export function isShellControlEnv(name, value = "") {
+  const up = String(name).toUpperCase();
+  if (!up.startsWith("FLASH_SH_")) return false;
+  if (SHELL_ENV_KEEP.has(up)) return false;
+  if (up === "FLASH_SH_JQ" && String(value) === "builtin") return false;
+  return true;
+}
+
 /**
  * 传给 flash-sh 的环境：去掉疑似凭据——名字含 KEY/PASSWORD/PASSWD/SECRET/TOKEN/CREDENTIAL/COOKIE/JWT、
  * 以 _PAT / _AUTH 为词（GIT_AUTHOR_* 除外），前缀 DSH_/AWS_/GITHUB_/GH_/NPM_CONFIG_/YARN_NPM_/AZURE_DEVOPS_，
- * 以及值是带账号密码的 URL 的变量。
+ * 以及值是带账号密码的 URL 的变量；另外去掉会改变 flash-sh 命令解析的 FLASH_SH_*（isShellControlEnv）。
  */
 export function childEnv(env = process.env) {
   const out = {};
@@ -231,6 +250,7 @@ export function childEnv(env = process.env) {
     const v = env[k];
     if (v === undefined) continue;
     if (isSecretEnv(k, v)) continue;
+    if (isShellControlEnv(k, v)) continue;
     out[k] = v;
   }
   return out;
@@ -268,6 +288,11 @@ const STORED_SUBST = /\$\(|`/;
 const SED_LEGACY_DANGER = /(^|[;\n{}])\s*([0-9$,]+|\/[^/]*\/)?\s*!?\s*[ewWrR](\s|$)|\/[gpiImMe0-9]*[ewW]\s*($|[;}\s])/;
 const INTERPRETER_RE = /^(python[\d.]*|pythonw[\d.]*|py|pypy[\d.]*|node|nodejs|deno|bun|ts-node|tsx|ruby[\d.]*|irb|jruby|perl[\d.]*|php[\d.]*|lua[\d.]*|luajit|tclsh[\d.]*|wish[\d.]*|rscript|r|julia|osascript|jshell|groovy|scala|kotlin|kotlinc|swift|csi|jrunscript|cscript|wscript|mshta|awk|gawk|mawk|nawk)$/;
 const AWKS = new Set(["awk", "gawk", "mawk", "nawk"]);
+// 只读免审批的命令头（flash-sh 内置 applet / shell 内建，只读、不执行别的程序）。find / sed / awk / printf 另有参数检查；tee / xargs / env 等不在内。
+// jq 不在内：flash-sh 默认先走 PATH 找外部 jq（FLASH_SH_JQ=builtin 才强制内置）。
+const READONLY_HEADS = new Set(["ls", "cat", "head", "tail", "wc", "grep", "sort", "uniq", "cut", "tr", "diff", "cmp", "basename", "dirname", "realpath", "pwd", "echo", "printf", "seq", "nl", "tac", "comm", "paste", "fold", "du", "md5sum", "sha256sum", "base64", "test", "[", "true", "false", "find", "sed", "awk"]);
+// 这些命令的参数只是字面文本、不当作文件读，不做「参数指向工作区外」检查
+const READONLY_TEXT_ONLY = new Set(["echo", "printf", "seq", "basename", "dirname", "true", "false"]);
 // 改变权限 / 链接 / 系统状态 / 网络 / 进程 / 补丁：每次都问
 const ALWAYS_DANGEROUS = new Set(["dd", "mkfs", "format", "diskpart", "fdisk", "parted", "mount", "umount", "reg", "regedit", "regsvr32", "rundll32", "msiexec", "certutil", "bitsadmin", "shutdown", "reboot", "halt", "poweroff", "kill", "killall", "pkill", "taskkill", "tskill", "setx", "schtasks", "sc", "net", "net1", "netsh", "fsutil", "subst", "msbuild", "pcalua", "icacls", "cacls", "takeown", "attrib", "bcdedit", "chsh", "crontab", "systemctl", "service", "launchctl", "curl", "wget", "ssh", "scp", "sftp", "rsync", "nc", "ncat", "netcat", "socat", "telnet", "ftp", "tftp", "chmod", "chown", "chgrp", "chattr", "setfacl", "xattr", "ln", "mklink", "junction", "patch", "mshta", "wscript", "cscript", "explorer", "invoke-expression", "iex", "useradd", "userdel", "usermod", "passwd", "visudo", "apt", "apt-get", "yum", "dnf", "pacman", "brew", "choco", "winget", "scoop", "pip", "pip3", "uv", "robocopy", "xcopy"]);
 const WRITE_ALL_ARGS = new Set(["touch", "mkdir", "rm", "rmdir", "tee", "truncate", "unlink", "shred", "del", "erase", "rd", "mv", "move", "ren", "rename"]);
@@ -610,6 +635,62 @@ function globTargetPrefix(word) {
   return word.text;
 }
 
+// [audit P2] 写到「会被别的工具当代码 / 配置执行」的路径：不可记忆，每次都问（批准过同一条也再问）。
+// 看路径的每一级（原样写法、相对工作区的解析结果、跟随符号链接后的真实路径），不分大小写；
+// Windows 上先去掉每级结尾的点和空格、:stream 数据流后缀，带 ~数字 的级（8.3 短名）一律算。通配目标：模式可能匹配到下面任何名字就算。
+const EXEC_DIRS = new Set([".git", ".husky", ".githooks", ".vscode", "node_modules", ".venv", "venv", ".cargo", ".idea", ".devcontainer", ".yarn"]);
+const EXEC_NAMES = /^(package\.json|\.npmrc.*|\.yarnrc.*|\.pnpmfile\.[cm]?js|conftest\.py|sitecustomize\.py|usercustomize\.py|setup\.py|pyproject\.toml|build\.rs|\.pre-commit-config\.ya?ml|lefthook.*\.ya?ml|\.env.*|makefile|gnumakefile|\.gitattributes|\.gitmodules|\.gitconfig|\.bashrc|\.bash_profile|\.bash_login|\.profile|\.zshrc|\.zshenv|\.zprofile|\.inputrc)$/;
+const EXEC_EXTS = /\.(ps1|psm1|psd1|bat|cmd|sh|bash|zsh|exe|com|vbs|vbe|wsf|wsh|msi|scr|lnk)$/;
+const EXEC_SAMPLES = [...EXEC_DIRS, "conftest.py", "setup.py", "pyproject.toml", "build.rs", ".pre-commit-config.yaml", ".github", "package.json", ".npmrc", ".yarnrc", ".yarnrc.yml", ".pnpmfile.cjs", ".env", ".env.local", "makefile", ".gitattributes", ".gitmodules", ".gitconfig", ".bashrc", ".profile", ".zshrc", "x.ps1", "x.bat", "x.cmd", "x.sh", "x.exe", "x.com", "x.vbs"];
+function execPathHit(comps, win) {
+  const cs = comps.map((c) => {
+    let x = c.toLowerCase();
+    if (win) x = x.replace(/:.*$/s, "").replace(/[.\s]+$/, "");
+    return x;
+  }).filter((x) => x !== "" && x !== ".");
+  for (let k = 0; k < cs.length; k++) {
+    const c = cs[k];
+    if (win && /~\d/.test(c)) return "8.3 short name " + c;
+    if (EXEC_DIRS.has(c)) return c + "/";
+    if (c === ".github" && /^(workflows|actions)$/.test(cs[k + 1] ?? "")) return ".github/" + cs[k + 1] + "/";
+  }
+  const base = cs[cs.length - 1] ?? "";
+  if (EXEC_NAMES.test(base) || EXEC_EXTS.test(base)) return base;
+  return undefined;
+}
+function execWriteTarget(word, dirs, ctx, plat) {
+  const win = plat === "win32";
+  const P = win ? path.win32 : path.posix;
+  const raw = String(word.text ?? "");
+  const kinds = expansionOf(word);
+  if (kinds.includes("glob")) {
+    // 通配：每一级里带通配的部分按模式匹配样本名
+    for (const part of (word.bare ?? raw).split(/[\\/]/)) {
+      if (!/[*?[]|[@!+*?]\(/.test(part)) continue;
+      if (/[@!+*?]\(/.test(part)) return "glob pattern " + raw;
+      let re;
+      try { re = new RegExp("^" + part.replace(/[.+^${}()|\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".").replace(/\[!/g, "[^") + "$", "i"); } catch { return "glob pattern " + raw; }
+      if (EXEC_SAMPLES.some((n) => re.test(n))) return "glob pattern " + raw;
+    }
+  }
+  const hit = execPathHit(raw.split(/[\\/]/), win);
+  if (hit) return hit;
+  if (ctx.workspace === undefined) return undefined;
+  for (const d of dirs) {
+    if (d === undefined) continue;
+    let t = raw;
+    if (win && isMsysDrive(t)) t = t[1].toUpperCase() + ":" + (t.slice(2) || "\\");
+    const abs = P.resolve(d, t);
+    for (const cand of [abs, realpathLoose(abs, P)]) {
+      if (typeof cand !== "string") continue;
+      const rel = P.relative(ctx.workspace, cand);
+      const h = execPathHit(rel.split(/[\\/]/).filter((x) => x !== ".."), win);
+      if (h) return h;
+    }
+  }
+  return undefined;
+}
+
 // 解引号 / 去转义后以 - 开头（含 \-e、''-c、'-rf' 等：bash / flash-sh 都按选项传给命令）即算选项
 const isFlag = (w) => w.text.startsWith("-") && w.text !== "-";
 
@@ -774,21 +855,62 @@ export function classifyCommand(command, ctx = {}) {
   if (flags.complexArith) why("complex or ambiguous (( ... )) expression");
   const heads = new Set();
   const features = new Set();
+  // 只读免审批判定：任何拿不准的地方都置 false（失败即关闭）；最终还要求 cacheable、无 > / & 特征
+  // 原文任何位置（含单引号里）出现 $( 或反引号也不放行：变量值在算术 / 数组下标求值时可能触发存起来的命令替换。
+  // 注意：这只是原文检查，printf 的 \x24 / for 赋值的 \$\( 能造出不含 $( 原文的载荷；真正的执行入口 ${!x} 另在 classifyCommand 末尾每次都问，
+  // 赋值类写法（${x:=}、printf -v）也不算只读。
+  let readOnly = !/\$\{[#!]?[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?:?=/.test(String(command)) && !flags.substitution && !flags.heredoc && !flags.unbalanced && !flags.complexArith && !flags.background && !STORED_SUBST.test(String(command));
   if (flags.background) features.add("&");
+  // [audit P2] 写文件 > 绑定到具体命令头：哪一段（管道 / 列表里的一条简单命令）产生的写，记成 >@该命令头；
+  // 产生写的段没有命令头（done > f、} > f、( … ) > f 这类整块重定向）→ 绑定到这条命令里的全部命令头。
+  const writeHeads = new Set();
+  let segWrote = false;
+  let segHead;
+  const addWrite = () => { features.add(">"); segWrote = true; };
+  // [audit2 P3-2] 整块重定向（} > f、done > f、fi > f、) > f）只绑定到块内的命令头，不再外溢到块外（cat f; { echo hi; } > out 不记 >@cat）。
+  // headSeq：按出现顺序记下每段的命令头；blockStack：块开始时 headSeq 的长度；segBlock：本段闭合的块里的命令头（undefined = 本段没闭合块）。
+  const headSeq = [];
+  const blockStack = [];
+  let segBlock;
+  // & 同理只绑定到被放到后台的那段列表里的命令头：ls & cat f 只记 &@ls
+  const bgHeads = new Set();
+  let segBg = false;
+  let pipeStart = 0;
+  const flushWrite = () => {
+    if (segWrote) {
+      if (segHead !== undefined) writeHeads.add(segHead);
+      else if (segBlock !== undefined && segBlock.length > 0) for (const h of segBlock) writeHeads.add(h);
+      else writeHeads.add("*");
+    }
+    if (segBg) {
+      const hs = [...headSeq.slice(pipeStart), ...(segBlock ?? [])];
+      if (hs.length > 0) for (const h of hs) bgHeads.add(h); else bgHeads.add("*");
+    }
+    segWrote = false; segHead = undefined; segBlock = undefined; segBg = false;
+  };
+  const openBlock = () => blockStack.push(headSeq.length);
+  const closeBlock = () => { const at = blockStack.pop(); segBlock = at === undefined ? undefined : [...new Set([...(segBlock ?? []), ...headSeq.slice(at)])]; };
+  // [audit2] 会改写工作树的 git 子命令按「git 子命令」分别记忆（sub:git checkout ≠ sub:git merge），不和 git status 等共用 cmd:git
+  const subHeads = new Set();
   const plat = ctx.platform ?? process.platform;
   const PP = plat === "win32" ? path.win32 : path.posix;
   // 切段
   const segments = [];
+  const segOps = []; // 每段前面的运算符（第一段 undefined）：( 开块，) 闭块
   let cur = [];
+  let curOp;
   for (const t of tokens) {
     if (t.type === "op") {
       if (t.text === "|" || t.text === "|&") features.add("|");
       if (t.text === ";;") why("case statement");
       segments.push(cur);
+      segOps.push(curOp);
       cur = [];
+      curOp = t.text;
     } else cur.push(t);
   }
   segments.push(cur);
+  segOps.push(curOp);
   // 写目标：{ w, cwds }；cwds 是这一段可能所在的目录（cd 之后会变；undefined = 不知道）
   const writeTargets = [];
   let cwds = [ctx.cwd];
@@ -796,9 +918,70 @@ export function classifyCommand(command, ctx = {}) {
   const addTargetText = (text) => writeTargets.push({ w: { text, bare: text, dollar: /\$/.test(text), quoted: false }, cwds: cwds.slice() });
   const outsideFor = (text, dirs) => dirs.some((d) => isOutsideWorkspace(text, { ...ctx, cwd: d }));
   const valueWord = (text) => ({ text, bare: text, dollar: /\$/.test(text), quoted: false });
+  // 只读命令的参数（路径）是否落在工作区外 / 无法判定：是 → 不算只读（走普通审批 / 记忆；只看命令行上可见的路径）
+  // [audit] 最后一级是通配的参数：列出所在目录，名字可能匹配的条目（按 * ? [..] 粗略匹配，含点文件）里只要有一个
+  // 在工作区外（符号链接 / 联接点），就不算只读。目录不存在 → 没有条目 → 不影响。
+  const globHitsOutside = (cw, dirText) => {
+    try {
+      const last = cw.text.split(/[\\/]/).pop();
+      if (/[@!+*?]\(/.test(last)) return true;
+      // [audit2] 不再把通配编成 JS 正则（*a*a*a*… 会指数回溯、a[* 会直接抛 SyntaxError）。
+      // 粗略且偏保守：[...] 一律当「任意一个字符」（含 []x]、[[:alpha:]]、[!x] 这类写法，多匹配只会让命令不算只读），线性时间匹配。
+      const toks = [];
+      for (let i = 0; i < last.length; i++) {
+        const ch = last[i];
+        if (ch === "*") { if (toks[toks.length - 1] !== "*") toks.push("*"); }
+        else if (ch === "?") toks.push("?");
+        else if (ch === "[") { const j = last.indexOf("]", i + 2); if (j < 0) return true; toks.push("?"); i = j; }
+        else toks.push(plat === "win32" ? ch.toLowerCase() : ch);
+      }
+      const match = (name) => { // 经典「回到上一个 *」通配匹配，O(n·m)
+        const s = plat === "win32" ? name.toLowerCase() : name;
+        let i = 0, j = 0, star = -1, mark = 0;
+        while (i < s.length) {
+          if (j < toks.length && (toks[j] === "?" || toks[j] === s[i])) { i++; j++; }
+          else if (j < toks.length && toks[j] === "*") { star = j++; mark = i; }
+          else if (star >= 0) { j = star + 1; i = ++mark; }
+          else return false;
+        }
+        while (j < toks.length && toks[j] === "*") j++;
+        return j === toks.length;
+      };
+      for (const d of cwds) {
+        let entries = [];
+        try { entries = fs.readdirSync(PP.resolve(d, dirText)); } catch { continue; }
+        for (const e of entries) if (match(e) && outsideFor(PP.join(dirText, e), [d])) return true;
+      }
+      return false;
+    } catch { return true; } // 失败即关闭：拿不准 → 不算只读
+  };
+  const readsOutside = (word) => {
+    if (word === undefined || word.dollar || word.ansiEscape) return true;
+    const cands = [];
+    if (isFlag(word)) {
+      const t = word.text;
+      const eq = t.indexOf("=");
+      if (eq >= 0) cands.push(valueWord(t.slice(eq + 1)));
+      else if (/^-[A-Za-z0-9]/.test(t) && /[\\/~]|\.\./.test(t)) cands.push(valueWord(t.replace(/^-[A-Za-z0-9]+?(?=[\\/~.])/, "")));
+    } else cands.push(word);
+    for (const cw of cands) {
+      const text = globTargetPrefix(cw);
+      if (text === undefined || text === "" || outsideFor(text, cwds)) return true;
+      if (text !== cw.text && globHitsOutside(cw, text)) return true; // [audit] cat n* 命中 notes -> ~/.ssh/id_rsa
+      if (plat === "win32" && hasUncRef(cw.text)) return true;
+    }
+    return false;
+  };
   let funcDef = /(^|[\s;&|({])function\s+[A-Za-z_]/.test(command) || /(^|[\s;&|({])[^\s;&|(){}<>'"`$]+\s*\(\s*\)/.test(command);
   let sawArith = false;
-  for (const seg of segments) {
+  for (let si = 0; si < segments.length; si++) {
+    const seg = segments[si];
+    flushWrite();
+    // 后台的范围：bash 把 & 之前直到上一个 & 的整个列表（含 && / || / ; 连起来的命令和块）放到后台；宁可多绑，从上一个 & 之后算起
+    if (segOps[si] === "&") pipeStart = headSeq.length;
+    segBg = segOps[si + 1] === "&";
+    if (segOps[si] === "(") openBlock();
+    else if (segOps[si] === ")") closeBlock();
     // Windows 上任意位置的 UNC 路径（命令头、输入重定向 <、[[ ]]、for 列表、--opt=//... 等）都会触发 SMB 外连，整段统一拦
     if (plat === "win32" && seg.some((t) => t.type === "word" && hasUncRef(t.text))) {
       why("touches a network share or device path (UNC)");
@@ -815,19 +998,23 @@ export function classifyCommand(command, ctx = {}) {
           if (nm && DANGER_VAR.test(nm)) why("arithmetic assigns " + nm + " (changes how commands are found or run)");
         }
         sawArith = true;
+        readOnly = false; // (( )) 只改 shell 变量，但不在只读免审批范围内（保守）
         continue;
       }
       if (t.type === "redir") {
         const target = seg[k + 1] && seg[k + 1].type === "word" ? seg[k + 1] : undefined;
         if (target) k += 1;
+        // 只读判定：输入重定向 < 的文件也要在工作区内；<> 读写打开 → 不算只读；<<< 是字面文本
+        if (t.op === "<" && readsOutside(target)) readOnly = false;
+        if (t.op === "<>") readOnly = false;
         if (t.op === ">&" || t.op === "<&") {
-          if (target && !/^\d+-?$|^-$/.test(target.text)) { if (t.op === ">&") features.add(">"); addTarget(target); }
+          if (target && !/^\d+-?$|^-$/.test(target.text)) { if (t.op === ">&") addWrite(); addTarget(target); }
           continue;
         }
         if (t.op.startsWith(">") || t.op === "<>") {
-          if (!target) { features.add(">"); why("redirection without a target"); }
+          if (!target) { addWrite(); why("redirection without a target"); }
           else {
-            if (!(target.text === "/dev/null" || /^nul$/i.test(target.text))) features.add(">");
+            if (!(target.text === "/dev/null" || /^nul$/i.test(target.text))) addWrite();
             addTarget(target);
           }
         }
@@ -846,6 +1033,7 @@ export function classifyCommand(command, ctx = {}) {
       }
     };
     let w = 0;
+    if (words.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=/.test(words[0].text)) readOnly = false; // 带前置赋值 / 纯赋值 → 不免审批
     // 前置赋值：给会改变命令查找 / 执行方式的变量赋值（PATH、LD_PRELOAD、BASH_ENV、IFS、GIT_*、NODE_OPTIONS…）→ 每次都问
     while (w < words.length && /^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=/.test(words[w].text) && !/^["']/.test(words[w].raw ?? "")) {
       const nm = words[w].text.replace(/(\[.*)?\+?=.*$/s, "");
@@ -853,11 +1041,17 @@ export function classifyCommand(command, ctx = {}) {
       scanSubscriptDanger(words[w].text, "assignment");
       w += 1;
     }
-    while (w < words.length && KEYWORDS.has(words[w].text) && !words[w].quoted) w += 1;
+    while (w < words.length && KEYWORDS.has(words[w].text) && !words[w].quoted) {
+      const kw = words[w].text;
+      if (kw === "{" || kw === "if" || kw === "while" || kw === "until") openBlock();
+      else if (kw === "}" || kw === "fi" || kw === "done") closeBlock();
+      w += 1;
+    }
     if (w >= words.length) continue;
     const hw = words[w];
     const head0 = hw.text;
     if ((head0 === "for" || head0 === "select") && !hw.quoted) {
+      openBlock();
       const loopVar = words[w + 1];
       if (loopVar && (DANGER_VAR.test(loopVar.text) || hasArgExpansion(loopVar))) {
         why(head0 + " assigns " + loopVar.text + " (changes how commands are found or run)");
@@ -866,6 +1060,11 @@ export function classifyCommand(command, ctx = {}) {
     }
     if (head0 === "[[" && !hw.quoted) {
       heads.add("[[");
+      headSeq.push("[[");
+      for (const x of words.slice(w + 1)) {
+        if (x.type !== "word" || (!x.quoted && /^(\]\]|&&|\|\||\(|\)|!|==?|!=|=~|<|>|-[a-zA-Z]{1,2})$/.test(x.text))) continue;
+        if (readsOutside(x)) { readOnly = false; break; }
+      }
       if (STORED_SUBST.test(command) && words.slice(w + 1).some((x) => /^-(eq|ne|lt|le|gt|ge)$/.test(x.text))) why("[[ arithmetic comparison may evaluate a command substitution stored in a variable");
       continue;
     }
@@ -875,9 +1074,57 @@ export function classifyCommand(command, ctx = {}) {
     const names = commandNames(head0, hw.raw);
     const is = (set) => names.some((n) => set.has(n));
     const lc = names[names.length - 1] ?? "";
+    const hadHead = heads.has(head);
     heads.add(head);
+    headSeq.push(head);
+    segHead = head;
     const argsW = words.slice(w + 1);
     const args = argsW.map((x) => x.text);
+    // 只读免审批：命令头必须是名单里的裸名字（不含路径、不来自变量）；find / sed / awk 再查危险参数；其余参数不能指向工作区外
+    if (!READONLY_HEADS.has(head0) || hw.dollar || /[\\/]/.test(hw.raw ?? head0)) readOnly = false;
+    else {
+      if (head0 === "printf" && args.some((a) => /^-v/.test(a))) readOnly = false; // [audit] printf -v 给变量赋值
+      if (head0 === "awk" && argsW.some((a) => /\bgetline\b|\bARGV\b|\bARGC\b/.test(a.text))) readOnly = false; // [audit] getline < 任意文件 / 改 ARGV
+      if (/^(grep|ls|du|diff|find)$/.test(head0) && args.some((a) => /^-[a-zA-Z]*[RL]|^--(dereference|recursive|directories=recurse)|^-(follow|H)$/.test(a))) readOnly = false; // [audit] 跟随符号链接
+      if (head0 === "diff" && args.some((a) => /^-[a-zA-Z]*r|^--recursive/.test(a))) readOnly = false; // [audit] flash-sh diff -r 会进入目录里的符号链接
+      if (head0 === "find" && args.some((a) => /^-(delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)$/.test(a) || /^-(exec|ok|fprint|fls)/.test(a))) readOnly = false;
+      if (head0 === "sed" && args.some((a) => /^-[a-zA-Z]*[if]/.test(a) || /^--(in-place|file)/.test(a))) readOnly = false;
+      if (head0 === "awk" && args.some((a) => /^-[a-zA-Z]*[fEliWpdo]/.test(a) || /^--/.test(a) && !/^--(field-separator|assign)(=|$)/.test(a))) readOnly = false;
+      if (head0 === "sort" && args.some((a) => /^-[a-zA-Z]*o/.test(a) || /^--(output|compress-program)/.test(a))) readOnly = false;
+      if (head0 === "uniq" && args.filter((a) => !a.startsWith("-")).length >= 2) readOnly = false;
+      if (head0 === "jq" && args.some((a) => /^-[a-zA-Z]*f/.test(a) || /^--(from-file|rawfile|slurpfile|library-path)/.test(a) || /^-L/.test(a))) readOnly = false;
+      if (!READONLY_TEXT_ONLY.has(head0)) {
+        // 程序 / 模式参数（awk / sed / grep / jq 的第一个位置参数）不当路径检查，但不许带 $ 展开。
+        // 用 -e / -f / --regexp / --expression / --source 等给程序时没有位置程序参数 → 全部参数都按路径查（宁可多问）
+        let progIdx = -1;
+        if (head0 === "grep" || head0 === "sed" || head0 === "awk" || head0 === "jq") {
+          const viaFlag =
+            (head0 === "grep" && args.some((a) => /^-[a-zA-Z]*[ef]/.test(a) || /^--(regexp|file)/.test(a))) ||
+            (head0 === "sed" && args.some((a) => /^-[a-zA-Z]*[ef]/.test(a) || /^--(expression|file)/.test(a))) ||
+            (head0 === "awk" && args.some((a) => /^-[a-zA-Z]*[ef]/.test(a) || /^--(source|file|exec)/.test(a))) ||
+            (head0 === "jq" && args.some((a) => /^--(arg|argjson|args|jsonargs|indent)$/.test(a)));
+          if (!viaFlag) {
+            for (let k = 0; k < argsW.length; k++) {
+              const a = argsW[k];
+              if (!a.quoted && a.text === "--") { progIdx = k + 1 < argsW.length ? k + 1 : -1; break; }
+              if (isFlag(a)) {
+                if (head0 === "awk" && /^-[vF]$/.test(a.text)) k += 1; // -v x=1 / -F ,
+                continue;
+              }
+              progIdx = k;
+              break;
+            }
+          }
+        }
+        for (let k = 0; k < argsW.length; k++) {
+          const a = argsW[k];
+          if (k === progIdx) { if (a.dollar || a.ansiEscape) readOnly = false; continue; }
+          if (head0 === "awk" && k > 0 && /^-[vF]$/.test(argsW[k - 1].text)) { if (a.dollar || a.ansiEscape) readOnly = false; continue; }
+          if (!a.quoted && a.text === "--") continue;
+          if (readsOutside(a)) { readOnly = false; break; }
+        }
+      } else if (argsW.some((a) => a.ansiEscape)) readOnly = false;
+    }
     const headExp = expansionOf(hw);
     if (hw.dollar) why("command name comes from a variable");
     else if (headExp.length && head0 !== "[") why("command name uses shell expansion (" + headExp.join(", ") + ")");
@@ -885,6 +1132,8 @@ export function classifyCommand(command, ctx = {}) {
     if (is(SHELLS)) why("runs another shell (" + lc + ")");
     if (is(WRAPPERS)) why("wrapper command (" + lc + ") runs an arbitrary command");
     if (is(EVALS)) why(lc + " executes dynamic code or changes command lookup");
+    // [audit P2] 点号执行脚本 `. f`（含 \. '.' "."）与 source 相同：commandNames 会去掉结尾的点，名字变成空，上面那条匹配不到
+    else if (/^\.[.\s]*$/.test(head0)) why(". (source) executes dynamic code or changes command lookup");
     if (is(ALWAYS_DANGEROUS)) why(lc + " is always confirmed");
     // 按名字赋值的内建命令碰到危险变量
     if (is(ASSIGNING_BUILTINS)) {
@@ -1148,6 +1397,14 @@ export function classifyCommand(command, ctx = {}) {
         if (d === undefined || outsideFor(globTargetPrefix(d) ?? "$", cwds)) why("git operates on a directory outside the workspace");
       }
       const sub = args[k];
+      // [audit2] 会改写工作树（写到哪些文件由分支 / 补丁 / 远端内容决定，敏感路径检查看不到）的子命令：按子命令分别记忆。
+      // stash list/show、submodule status/summary（以及不带动作）只读，仍归 cmd:git。
+      const GIT_WT_SUBS = /^(checkout|switch|merge|pull|rebase|reset|restore|apply|am|stash|cherry-pick|revert|clone|read-tree|checkout-index|submodule|mv|rm|bisect|sparse-checkout|worktree)$/;
+      const wtReadOnly = (sub === "stash" && /^(list|show)$/.test(args[k + 1] ?? "")) || (sub === "submodule" && /^(status|summary)?$/.test(args[k + 1] ?? ""));
+      if (sub !== undefined && GIT_WT_SUBS.test(sub) && !wtReadOnly) {
+        if (!hadHead) heads.delete(head);
+        subHeads.add(head + " " + sub);
+      }
       const subArgsW = argsW.slice(k + 1);
       const rest = args.slice(k + 1);
       const has = (re) => rest.some((a) => re.test(a));
@@ -1182,17 +1439,17 @@ export function classifyCommand(command, ctx = {}) {
         const sa = subArgsW[m].text;
         if (!subArgsW[m].quoted && sa === "--") break;
         if (sa === "--output" || (sub === "archive" && sa === "-o") || (sub === "format-patch" && (sa === "-o" || sa === "--output-directory")) || (sub === "checkout-index" && sa === "--prefix")) {
-          if (subArgsW[m + 1]) { addTarget(subArgsW[m + 1]); features.add(">"); } else why("git " + sub + " output option without target");
+          if (subArgsW[m + 1]) { addTarget(subArgsW[m + 1]); addWrite(); } else why("git " + sub + " output option without target");
           m += 1;
-        } else if (sa.startsWith("--output=")) { addTargetText(sa.slice(9)); features.add(">"); }
-        else if ((sub === "archive" || sub === "format-patch") && /^-o(.+)$/.test(sa)) { addTargetText(sa.slice(2)); features.add(">"); }
-        else if (sub === "format-patch" && sa.startsWith("--output-directory=")) { addTargetText(sa.slice(19)); features.add(">"); }
-        else if (sub === "checkout-index" && sa.startsWith("--prefix=")) { addTargetText(sa.slice(9)); features.add(">"); }
+        } else if (sa.startsWith("--output=")) { addTargetText(sa.slice(9)); addWrite(); }
+        else if ((sub === "archive" || sub === "format-patch") && /^-o(.+)$/.test(sa)) { addTargetText(sa.slice(2)); addWrite(); }
+        else if (sub === "format-patch" && sa.startsWith("--output-directory=")) { addTargetText(sa.slice(19)); addWrite(); }
+        else if (sub === "checkout-index" && sa.startsWith("--prefix=")) { addTargetText(sa.slice(9)); addWrite(); }
       }
-      if (sub === "format-patch" && !has(/^--stdout$/)) { features.add(">"); addTargetText("."); }
+      if (sub === "format-patch" && !has(/^--stdout$/)) { addWrite(); addTargetText("."); }
       if (sub === "bundle" && rest[0] === "create") {
         const bTarget = subArgsW.slice(1).find((sa) => !isFlag(sa));
-        features.add(">");
+        addWrite();
         if (bTarget) addTarget(bTarget); else why("git bundle create without target");
       }
       if (sub === "clone" || sub === "init") {
@@ -1204,13 +1461,13 @@ export function classifyCommand(command, ctx = {}) {
           if (!dd && !sa.quoted && sa.text === "--") { dd = true; continue; }
           if (!dd && isFlag(sa)) {
             if (sa.text === "--separate-git-dir") {
-              features.add(">");
+              addWrite();
               if (subArgsW[m + 1]) addTarget(subArgsW[m + 1]); else why("git --separate-git-dir without target");
               m += 1;
               continue;
             }
             if (sa.text.startsWith("--separate-git-dir=")) {
-              features.add(">");
+              addWrite();
               addTargetText(sa.text.slice(19));
               continue;
             }
@@ -1220,8 +1477,8 @@ export function classifyCommand(command, ctx = {}) {
           pos.push(sa);
         }
         const target = sub === "clone" ? (pos.length >= 2 ? pos[pos.length - 1] : undefined) : pos[0];
-        if (target) { features.add(">"); addTarget(target); }
-        else if (sub === "clone") { features.add(">"); addTargetText("."); why("git clone fetches from a remote and writes into the workspace"); }
+        if (target) { addWrite(); addTarget(target); }
+        else if (sub === "clone") { addWrite(); addTargetText("."); why("git clone fetches from a remote and writes into the workspace"); }
       }
     }
     // make / npm / pnpm / yarn / cargo / cmake / go 换目录或换入口文件
@@ -1256,16 +1513,16 @@ export function classifyCommand(command, ctx = {}) {
         if (/^(run|generate|install|tool)$/.test(p0)) why("go " + p0 + " executes code or installs binaries");
         for (let k = 0; k < argsW.length; k++) {
           if (!argsW[k].quoted && args[k] === "--") break;
-          if (args[k] === "-o") { if (argsW[k + 1]) addTarget(argsW[k + 1]); else why("go -o without target"); features.add(">"); k += 1; }
-          else if (/^-o=(.+)$/.test(args[k])) { addTargetText(args[k].slice(3)); features.add(">"); }
-          else if (/^-o(.+)$/.test(args[k])) { addTargetText(args[k].slice(2)); features.add(">"); }
+          if (args[k] === "-o") { if (argsW[k + 1]) addTarget(argsW[k + 1]); else why("go -o without target"); addWrite(); k += 1; }
+          else if (/^-o=(.+)$/.test(args[k])) { addTargetText(args[k].slice(3)); addWrite(); }
+          else if (/^-o(.+)$/.test(args[k])) { addTargetText(args[k].slice(2)); addWrite(); }
         }
       }
       if (family === "npm" && (args.some((a) => a === "-g" || a === "--global" || /^--location=global$/i.test(a)) || (lc === "yarn" && p0 === "global"))) why(lc + " global install modifies outside the workspace");
       if ((lc === "npm" && /^(exec|x)$/.test(p0)) || ((lc === "pnpm" || lc === "yarn") && p0 === "dlx") || (lc === "bun" && p0 === "x")) why(lc + " " + p0 + " downloads and runs a package");
     }
     // 写文件参数
-    const pushPositional = (list) => { for (const a of list) addTarget(a); if (list.length > 0) features.add(">"); };
+    const pushPositional = (list) => { for (const a of list) addTarget(a); if (list.length > 0) addWrite(); };
     const collectPosSkipping = (valFlagRe) => {
       const out = [];
       let dd = false;
@@ -1297,7 +1554,7 @@ export function classifyCommand(command, ctx = {}) {
         else if (/^-[a-zA-Z]*t$/.test(a)) { sawTargetDir = true; if (argsW[k + 1]) { addTarget(argsW[k + 1]); k += 1; } else why(lc + " -t without a directory"); }
       }
       if (sawTargetDir) {
-        features.add(">");
+        addWrite();
       } else if (installDirMode) {
         const instPos = collectPosSkipping(/^(-[gomtSZ]|--(group|owner|mode|suffix|backup))$/);
         pushPositional(instPos);
@@ -1305,26 +1562,37 @@ export function classifyCommand(command, ctx = {}) {
         const dest = positional[positional.length - 1];
         if (expansionOf(dest).includes("glob")) why(lc + " destination uses glob expansion");
         pushPositional([dest]);
+        // [audit2] cp 到目录时真正写的是 dest/源的名字（cp -a src/.husky .、cp -r payload/. .）：按源的最后一级补一个写目标；
+        // 源以 /. 结尾或带通配时写到哪些名字看不到 → 每次都问
+        if (positional.length >= 2) {
+          for (const src of positional.slice(0, -1)) {
+            const base = String(src.text).replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? "";
+            if (base === "." || base === "..") { why(lc + " copies directory contents whose names are not visible on the command line"); continue; }
+            const t = String(dest.text).replace(/[\\/]+$/, "") + "/" + base;
+            const bareBase = String(src.bare ?? src.text).replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? "";
+            addTarget({ text: t, bare: String(dest.bare ?? dest.text).replace(/[\\/]+$/, "") + "/" + bareBase, dollar: false, quoted: false }); // 通配源：按模式可能匹配的名字查（execWriteTarget 的通配分支）
+          }
+        }
       }
     } else if (lc === "sed" && args.some((a) => /^-[a-zA-Z]*i/.test(a) || a.startsWith("--in-place"))) {
       const hasScriptFlag = args.some((a) => /^-[a-hj-zA-Z]*[ef]/.test(a) || a.startsWith("--expression") || a.startsWith("--file"));
       pushPositional(hasScriptFlag ? positional : positional.slice(1));
-      features.add(">");
+      addWrite();
     } else if (lc === "sort" || lc === "shuf") {
       if (argsW.some(hasArgExpansion)) why(lc + " arguments use shell expansion");
       for (let k = 0; k < argsW.length; k++) {
         const a = args[k];
         if (!argsW[k].quoted && a === "--") break;
         if (lc === "sort" && (a === "--compress-program" || a.startsWith("--compress-program="))) why("sort --compress-program runs an arbitrary command");
-        if (a === "--output") { if (argsW[k + 1]) { addTarget(argsW[k + 1]); k += 1; } else why(lc + " --output without a target"); features.add(">"); }
-        else if (a.startsWith("--output=")) { addTargetText(a.slice(9)); features.add(">"); }
+        if (a === "--output") { if (argsW[k + 1]) { addTarget(argsW[k + 1]); k += 1; } else why(lc + " --output without a target"); addWrite(); }
+        else if (a.startsWith("--output=")) { addTargetText(a.slice(9)); addWrite(); }
         else if (!a.startsWith("--")) {
           const om = /^-[a-zA-Z]*o(.*)$/.exec(a);
           if (om) {
             if (om[1]) addTargetText(om[1]);
             else if (argsW[k + 1]) { addTarget(argsW[k + 1]); k += 1; }
             else why(lc + " -o without a target");
-            features.add(">");
+            addWrite();
           }
         }
       }
@@ -1337,7 +1605,7 @@ export function classifyCommand(command, ctx = {}) {
       if (args.some((a) => a === "--filter" || a.startsWith("--filter="))) why("split --filter runs a shell command");
       const sPos = collectPosSkipping(/^(-[abClnt]|--(suffix-length|bytes|line-bytes|lines|number|separator|additional-suffix|filter))$/);
       if (sPos.length >= 2) pushPositional(sPos.slice(1));
-      else { addTargetText("."); features.add(">"); }
+      else { addTargetText("."); addWrite(); }
     } else if (lc === "mktemp") {
       if (argsW.some(hasArgExpansion)) why("mktemp arguments use shell expansion");
       for (let k = 0; k < argsW.length; k++) {
@@ -1348,7 +1616,7 @@ export function classifyCommand(command, ctx = {}) {
       }
       const mkPos = collectPosSkipping(/^(-p|--tmpdir|--suffix)$/);
       for (const mp of mkPos) addTarget(mp);
-      features.add(">");
+      addWrite();
     } else if (lc === "tar" || lc === "bsdtar") {
       if (argsW.some(hasArgExpansion)) why(lc + " arguments use shell expansion");
       let dirSet = false;
@@ -1431,8 +1699,13 @@ export function classifyCommand(command, ctx = {}) {
       }
       if (creating) {
         if (archiveFile) addTarget(archiveFile);
-      } else if (!dirSet) addTargetText(".");
-      features.add(">");
+      } else {
+        if (!dirSet) addTargetText(".");
+        // [audit2] 解包写到哪些路径由归档内容决定（可含 .git/hooks、package.json、.husky…），命令行上看不到 → 每次都问（-t/--list 只列目录除外）
+        const listing = args.some((a) => a === "--list" || (/^-?[A-Za-z]+$/.test(a) && /t/.test(a.replace(/^-/, "")) && !/x/.test(a)));
+        if (!listing) why(lc + " extracts an archive: member paths (e.g. .git/hooks, package.json) are not visible on the command line");
+      }
+      addWrite();
     } else if (lc === "unzip" || lc === "7z" || lc === "7za") {
       if (argsW.some(hasArgExpansion)) why(lc + " arguments use shell expansion");
       for (let k = 0; k < args.length; k++) {
@@ -1442,16 +1715,19 @@ export function classifyCommand(command, ctx = {}) {
       }
       if ((lc === "7z" || lc === "7za") && positional.length >= 2 && /^[aud]$/i.test(positional[0].text)) {
         addTarget(positional[1]);
+      } else if (lc === "unzip" ? !args.some((a) => /^-[a-zA-Z]*[lvtpZ]/.test(a)) : (positional.length > 0 && /^[ex]$/i.test(positional[0].text))) {
+        // [audit2] 解包：成员路径看不到 → 每次都问
+        why(lc + " extracts an archive: member paths (e.g. .git/hooks, package.json) are not visible on the command line");
       }
-      features.add(">");
+      addWrite();
     } else if (lc === "zip") {
       if (argsW.some(hasArgExpansion)) why("zip arguments use shell expansion");
       for (let k = 0; k < argsW.length; k++) {
         if (!argsW[k].quoted && args[k] === "--") break;
         if (args[k] === "-O" || args[k] === "--out" || args[k] === "-b") {
           if (argsW[k + 1]) { addTarget(argsW[k + 1]); k += 1; } else why("zip " + args[k] + " without target");
-          features.add(">");
-        } else if (args[k].startsWith("--out=")) { addTargetText(args[k].slice(6)); features.add(">"); }
+          addWrite();
+        } else if (args[k].startsWith("--out=")) { addTargetText(args[k].slice(6)); addWrite(); }
       }
       const zPos = collectPosSkipping(/^(-[btxiPnsO]|-tt|--out|--temp-path)$/);
       if (zPos[0]) pushPositional([zPos[0]]);
@@ -1471,24 +1747,46 @@ export function classifyCommand(command, ctx = {}) {
       }
     }
   }
+  flushWrite();
   if (funcDef) why("defines a function");
   const outside = [];
+  const execHits = [];
   for (const { w: tw, cwds: dirs } of writeTargets) {
     const text = globTargetPrefix(tw);
     if (text === undefined || outsideFor(text, dirs)) outside.push(tw.text);
+    else {
+      const hit = execWriteTarget(tw, dirs, ctx, plat);
+      if (hit !== undefined) execHits.push(hit);
+    }
   }
+  if (execHits.length > 0) why("writes to a path other tools run as code or config (" + [...new Set(execHits)].slice(0, 3).join(", ") + ")");
   if (outside.length > 0) why("writes outside the workspace (" + outside.slice(0, 3).join(", ") + (outside.length > 3 ? ", …" : "") + ")");
   if (ctx.cwd !== undefined && ctx.workspace !== undefined && isOutsideWorkspace(ctx.cwd, { ...ctx, cwd: ctx.workspace })) why("working directory is outside the workspace");
+  // 原文（含单引号内）有 $( / 反引号，且某个参数里有 ${name[...]} 数组下标展开：下标按算术求值，会执行存在变量里的命令替换
+  // （x='a[$(rm x)]'; echo ${a[x]}）→ 每次都问
+  if (STORED_SUBST.test(command) && tokens.some((t) => t.type === "word" && t.dollar && /\$\{[#!]?[A-Za-z_][A-Za-z0-9_]*\[/.test(t.raw ?? t.text))) why("array subscript may evaluate a command substitution stored in a variable");
+  // [audit] ${!x} / ${!x[i]}：flash-sh 把 x 的值拼成 "${值}" 再整段解析执行（值里的 $(...) / 反引号会运行；
+  // 值可来自 printf -v '\x24(...)'、for x in a}\$\(...\)、read、BASH_REMATCH…）。只放过 ${!prefix*} ${!prefix@} ${!arr[@]} ${!arr[*]}
+  if (/\$\{!(?![A-Za-z_][A-Za-z0-9_]*(?:[*@]|\[[*@]\])\})/.test(String(command))) why("indirect expansion ${!name} re-parses a variable's value as shell code");
   // 原文（含单引号内）出现 $( 或反引号时不给："x='a[$(rm -rf ~)]'; (( x ))" 在 bash 里会执行 rm（数组下标求值）
   if (heads.size === 0 && sawArith && !STORED_SUBST.test(command)) heads.add("((");
-  if (heads.size === 0 && reasons.length === 0) why("no command recognised");
-  const key = [...heads].sort().join("+") + (features.size ? " [" + [...features].sort().join("") + "]" : "");
-  return { key, heads: [...heads].sort(), features: [...features].sort(), cacheable: reasons.length === 0, reasons };
+  if (heads.size === 0 && subHeads.size === 0 && reasons.length === 0) why("no command recognised");
+  const key = [...heads, ...subHeads].sort().join("+") + (features.size ? " [" + [...features].sort().join("") + "]" : "");
+  const cacheable = reasons.length === 0;
+  readOnly = readOnly && cacheable && heads.size > 0 && subHeads.size === 0 && !features.has(">") && !features.has("&");
+  // 记忆规则里的 > / & 绑定到命令头（>@echo、&@sleep）；| 仍是独立特征
+  const headList = [...heads].sort();
+  const allHeads = [...new Set([...headSeq, ...heads])].sort(); // 含按子命令记忆的 git 段的命令头（> / & 仍绑定到原样命令名）
+  const bound = new Set();
+  if (features.has(">")) for (const h of writeHeads.has("*") ? allHeads : [...writeHeads]) bound.add(">@" + h);
+  if (features.has(">") && writeHeads.size === 0) for (const h of allHeads) bound.add(">@" + h); // 拿不准归属 → 全部命令头
+  if (features.has("&")) for (const h of bgHeads.size === 0 || bgHeads.has("*") ? allHeads : [...bgHeads]) bound.add("&@" + h); // 拿不准 → 全部命令头
+  return { key, heads: headList, subcommands: [...subHeads].sort(), features: [...features].sort(), boundFeatures: [...bound].sort(), cacheable, readOnly, reasons };
 }
 
 // ── 会话级审批记忆 ─────────────────────────────────────────────────────────────────────────
 const MAX_SESSIONS = 256;
-const MAX_RULES_PER_SESSION = 128;
+const MAX_RULES_PER_SESSION = 256;
 
 export class SessionApprovals {
   constructor() {
@@ -1519,10 +1817,30 @@ export class SessionApprovals {
     const set = this.rulesOf(session, true);
     if (set === undefined) return false;
     if (set.size >= MAX_RULES_PER_SESSION) set.delete(set.values().next().value);
+    set.delete(key); // 重新批准的规则挪到末尾，淘汰时最后才轮到
     set.add(key);
     return true;
   }
+  /** 一组规则是否全部批准过（空组 → false，失败即关闭）。 */
+  hasAll(session, keys) {
+    const set = this.rulesOf(session, false);
+    return set !== undefined && keys.length > 0 && keys.every((k) => set.has(k));
+  }
+  addAll(session, keys) {
+    let ok = keys.length > 0;
+    for (const k of keys) ok = this.add(session, k) && ok;
+    return ok;
+  }
 }
+
+/** 按单个命令名 + 特征拆出的会话记忆规则：cmd:<命令头原样>、sub:<git 改写工作树的子命令，如 git checkout>、feat:|、feat:>@<命令头>、feat:&@<命令头>。
+ *  [audit P2] 写文件 > 与后台 & 绑定到产生它的命令头：批准 echo hi > notes.txt 只让 echo 的写重定向免问。 */
+export function approvalRules(cls) {
+  const bound = cls.boundFeatures ?? [];
+  return [...cls.heads.map((h) => "cmd:" + h), ...(cls.subcommands ?? []).map((s) => "sub:" + s), ...cls.features.filter((f) => f === "|").map((f) => "feat:" + f), ...bound.map((f) => "feat:" + f)];
+}
+
+const FEATURE_TEXT = { "|": "| (pipes)", ">": "> (writing files inside the workspace)", "&": "& (background jobs)" };
 
 // ── 工具定义 ────────────────────────────────────────────────────────────────────────────────
 export const DESCRIPTION = [
@@ -1637,14 +1955,19 @@ export async function gate(ctx, cfg, exec, command, where, memory, log) {
   const modeText = mode === undefined ? "unknown (could not read the session permission mode)" : mode;
   const cls = classifyCommand(command, where);
   const session = exec && exec.agent ? exec.agent.session : undefined;
+  // 只读免审批：会话模式必须读得到（拿不到 → 照旧审批）；approvalMemory=off（每次都问）时不放行
+  if (cls.readOnly && mode !== undefined && cfg.approvalMemory === "session") return { asked: false, mode, readOnly: true };
   const remember = cfg.approvalMemory === "session" && cls.cacheable && session !== undefined;
-  if (remember && memory.has(session, cls.key)) return { asked: false, mode, remembered: cls.key };
+  const rules = remember ? approvalRules(cls) : [];
+  if (remember && memory.hasAll(session, rules)) return { asked: false, mode, remembered: cls.key };
   const approval = serviceOf(ctx, exec, "approval");
   if (approval === undefined || typeof approval.request !== "function" || !exec || exec.agent === undefined) {
     throw new Error("fl_bash: not run — this call needs user approval (session mode: " + modeText + "; fl_bash is not sandboxed) but no approval channel is available");
   }
   const scopeNote = remember
-    ? "Approving also allows commands of the same kind (" + cls.key + ") for the rest of this session."
+    ? "Approving also stops asking, for the rest of this session, about " +
+      [(() => { const hs = [...cls.heads, ...(cls.subcommands ?? [])]; return hs.length ? "the command" + (hs.length > 1 ? "s " : " ") + hs.join(", ") : ""; })(), [...cls.features.filter((f) => f === "|"), ...(cls.boundFeatures ?? [])].map((f) => { const at = f.indexOf("@"); return at > 0 ? (FEATURE_TEXT[f.slice(0, at)] ?? f.slice(0, at)) + " by " + f.slice(at + 1) : FEATURE_TEXT[f] ?? f; }).join(", ")].filter(Boolean).join(" and ") +
+      ": later commands that only use already-approved command names and features run without asking (dangerous commands are still confirmed every time)."
     : "This command will be confirmed every time" + (cls.reasons.length ? ": " + cls.reasons.join("; ") : "") + ".";
   let outcome;
   try {
@@ -1661,7 +1984,7 @@ export async function gate(ctx, cfg, exec, command, where, memory, log) {
   if (outcome !== "allowed-once") {
     throw new Error("fl_bash: not run — approval " + String(outcome) + " (session mode: " + modeText + "; fl_bash is not sandboxed)");
   }
-  if (remember && memory.add(session, cls.key) && log) log("info", "session approval remembered for: " + cls.key);
+  if (remember && memory.addAll(session, rules) && log) log("info", "session approval remembered for: " + rules.join(", "));
   return { asked: true, mode, remembered: remember ? cls.key : undefined };
 }
 

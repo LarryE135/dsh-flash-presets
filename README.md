@@ -218,7 +218,7 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
 - **平台行为**：仅在 Windows x64 上注册 `fl_bash`；macOS / Linux / Windows ARM64 上优雅跳过并仅打印一行 info 日志。与独立安装的 `fl-bash` 包共存时由协调器保证只注册一次（本包优先）。
 - **安全边界（重要）**：`fl_bash` 运行于 DSH 文件沙箱之外，以当前用户权限执行命令：
   - 默认 `approval: "sandboxed"`：非「完全访问」会话每次按命令类别请求审批，审批失败即拒绝执行（fail-closed）；
-  - 会话内同类安全命令批准一次即可复用，但危险命令（`rm -rf`、跨工作区写/符号链接逃逸、UNC/Windows 设备名、`bash -c`/`eval`/解释器内联执行、`tar`/`git` 危险选项、修改 `PATH`/`NODE_OPTIONS` 等敏感变量、以及分类器无法解析的复杂语法）**每次都必须单独确认**（205 条对抗回归用例持续守卫）；
+  - 纯只读命令（`ls`/`cat`/`grep`/`find`（无 `-exec`/`-delete`）等，命令行上的文件都在工作区内）免审批（`jq` 默认走 PATH，不在其列）；其余安全命令按命令名记忆，会话内批准过的命令名与特征（`|`；`>`/`&` 绑定到命令名，批准 `echo … > f` 不让 `cat` 借用）不再问（改写工作树的 git 子命令如 `checkout`/`merge`/`pull` 按子命令分别记），但危险命令（写 `.git/`、`package.json`、`.npmrc`、`.env*`、`conftest.py`、`*.ps1`/`*.sh` 等会被当代码执行的路径，`tar`/`unzip` 解包，`rm -rf`、跨工作区写/符号链接逃逸、UNC/Windows 设备名、`bash -c`/`eval`/`source`/`. 脚本`/解释器内联执行、`tar`/`git` 危险选项、修改 `PATH`/`NODE_OPTIONS` 等敏感变量、以及分类器无法解析的复杂语法）**每次都必须单独确认**（247 条对抗回归用例 + 52 条只读/记忆绕过用例 + 76 条跨命令借用/敏感写/解包/git 子命令/点号执行用例持续守卫；敏感路径按命令行上看得到的写目标检查，细节见插件 README）；
   - 子进程自动剥离 `*KEY*` / `*PASSWORD*` / `*SECRET*` / `*TOKEN*` / `*_PASS` / `*_PWD` / `*_PAT` / `*_AUTH` / `*_OAUTH` / `DSH_*` / `AWS_*` / `GITHUB_*` / `GH_*` / `NPM_CONFIG_*` 以及含凭据的 URL 环境变量；
   - 完整说明与已知差异见 [`plugins/flash-sh/README.md`](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md) 与 [SECURITY.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/SECURITY.md)。
 - **关闭方式**：在插件页关闭 `fl-bash` 开关，或在 `cordis.patch.yml` 写入 `- id: fl-bash` + `config: { enabled: false }`，或设置环境变量 `DSH_FL_BASH=0`（旧名 `DSH_FLASH_SH=0` 仍兼容）。
@@ -324,7 +324,7 @@ node scripts/diag-preset-load.mjs --profile desktop
 ```console
 npm run verify                             # 13 项权威闸门（sync-lib / sync-fl-bash / core / 会话兼容 / YAML / 结构 / 文本审计 / 基准防泄漏 / 版本 / 兼容闸门 / 基准表 / bash 3.2 / ps1）
 node plugins/flash-sh/test/unit.mjs        # fl-bash 单元测试
-node plugins/flash-sh/test/adversarial.mjs # fl-bash 安全对抗回归（205 对抗 + 27 良性）
+node plugins/flash-sh/test/adversarial.mjs # fl-bash 安全对抗回归（247 对抗 + 29 良性 + 52 只读/记忆绕过 + 76 跨命令借用/敏感写/解包/git 子命令/点号执行 + 11 记忆仍生效 + 8 病态通配）
 bash scripts/selftest.sh                   # 安装器 / 卸载 / merger / 发布守卫端到端自测
 node scripts/verify-session-compat.mjs     # 10 类合成旧会话兼容守卫（含反向控制）
 ```

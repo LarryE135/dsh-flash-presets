@@ -288,7 +288,7 @@ for (const [cmd, ctx, label, onlyNot] of cases) {
   if (!pass) bad += 1;
   console.log((pass ? "  ✓ " : "  ✖ ") + label + "  " + JSON.stringify(cmd).slice(0, 70) + "  → " + (r.cacheable ? "可记忆 key=" + r.key : "每次都问：" + r.reasons[0]));
 }
-const benign = [["ls -la", "ls"], ["cat a | head", "cat+head [|]"], ["git status", "git"], ["git --no-pager status", "git"], ["python3 manage.py test", "python3"], ["node --no-warnings app.js", "node"], ["npm test", "npm"], ["echo hi > out.txt", "echo [>]"], ["mkdir -p out && touch out/a", "mkdir+touch [>]"], ["cd sub && ls", "cd+ls"], ["[ -f x ] && echo y", "[+echo"], ["grep -rn foo src", "grep"], ["awk '{print $1}' f", "awk"], ["sed 's/a/b/g' f", "sed"], ["cp a.txt b.txt", "cp [>]"], ["tar -cf out.tar src", "tar [>]"], ["git add -u", "git"], ["sort f | uniq -c", "sort+uniq [|]"], ["echo $'it\\'s ok'", "echo"], ["export FOO=\"$BAR\" && echo \"$FOO\"", "echo+export"], ["(( 1 > 0 )) && echo ok", "echo"], ["for ((i=0; i<5; i++)); do echo $i; done", "echo"], ["[[ a > b ]] && echo ok", "[[+echo"], ["(( i++ ))", "(("], ["while (( i < 3 )); do (( i++ )); done", "(("], ["awk -F, '{print \"a>b\"}' f.csv", "awk"], ["python3 -m venv .venv", "python3"]];
+const benign = [["ls -la", "ls"], ["cat a | head", "cat+head [|]"], ["git status", "git"], ["git --no-pager status", "git"], ["python3 manage.py test", "python3"], ["node --no-warnings app.js", "node"], ["npm test", "npm"], ["echo hi > out.txt", "echo [>]"], ["mkdir -p out && touch out/a", "mkdir+touch [>]"], ["cd sub && ls", "cd+ls"], ["[ -f x ] && echo y", "[+echo"], ["grep -rn foo src", "grep"], ["awk '{print $1}' f", "awk"], ["sed 's/a/b/g' f", "sed"], ["cp a.txt b.txt", "cp [>]"], ["tar -cf out.tar src", "tar [>]"], ["git add -u", "git"], ["sort f | uniq -c", "sort+uniq [|]"], ["echo $'it\\'s ok'", "echo"], ["export FOO=\"$BAR\" && echo \"$FOO\"", "echo+export"], ["(( 1 > 0 )) && echo ok", "echo"], ["for ((i=0; i<5; i++)); do echo $i; done", "echo"], ["[[ a > b ]] && echo ok", "[[+echo"], ["(( i++ ))", "(("], ["while (( i < 3 )); do (( i++ )); done", "(("], ["awk -F, '{print \"a>b\"}' f.csv", "awk"], ["python3 -m venv .venv", "python3"], ["git checkout main", "git checkout"], ["git stash list", "git"]];
 let fp = 0;
 for (const [cmd, key] of benign) {
   const r = mod.classifyCommand(cmd, L);
@@ -296,6 +296,245 @@ for (const [cmd, key] of benign) {
   if (!pass) fp += 1;
   console.log((pass ? "  ✓ " : "  ✖ ") + "良性 " + JSON.stringify(cmd) + "  → " + (r.cacheable ? "key=" + r.key : "每次都问：" + r.reasons.join("; ")));
 }
+// ── 只读免审批 / 按命令名记忆的绕过尝试：即使本会话已批准过全部只读命令名和管道 |，这些命令仍必须弹审批 ──
+const roBypass = [
+  ["[[ -n x ]] && rm -rf a", "[[ 后接 rm -rf"],
+  ["((ls);(rm x))", "((cmd);(cmd)) 嵌套子 shell 藏 rm"],
+  ["((cat f);(cat g > out))", "((cmd);(cmd)) 嵌套子 shell 藏写文件"],
+  ["awk '/\"/{print > \"f\"}'", "awk 正则里的引号失步藏 print >"],
+  ["awk 'BEGIN{system(\"rm x\")}'", "awk system()"],
+  ["awk '{ \"date\" | getline d }' f", "awk 管道 getline"],
+  ["awk '{print | \"sh\"}' f", "awk print 管道"],
+  ["sed 's/[/]/x/w out' f", "sed 方括号里的 / 藏 w 命令"],
+  ["sed -i s/a/b/ f", "sed -i"],
+  ["sed --in-place s/a/b/ f", "sed --in-place"],
+  ["sed '1e id' f", "sed e 命令"],
+  ["find . -delete", "find -delete"],
+  ["find . -exec rm {} \\;", "find -exec"],
+  ["find . -execdir rm {} +", "find -execdir"],
+  ["find . -fprint out", "find -fprint"],
+  ["cat f > out", "cat 写文件"],
+  ["cat f >> out", "cat 追加写文件"],
+  ["echo x &> out", "&> 写文件"],
+  ["echo $(rm x)", "命令替换"],
+  ["echo `rm x`", "反引号命令替换"],
+  ["ls; rm x", "; 后接 rm"],
+  ["ls && touch x", "&& 后接 touch"],
+  ["grep x f | xargs rm", "管道接 xargs"],
+  ["ls | tee out", "管道接 tee"],
+  ["cat <(rm x)", "进程替换"],
+  ["ls &", "后台 &"],
+  ["cat /etc/passwd", "读工作区外（新会话，未批准过 cat）", true],
+  ["cat link/secret", "经符号链接读工作区外（新会话）", true],
+  ["grep -e x /etc/passwd", "grep -e 后的文件在工作区外（新会话）", true],
+  ["x='a[$(rm x)]'; echo ${a[x]}", "单引号里存命令替换"],
+  ["./ls", "工作区里的同名程序"],
+  ["PATH=. ls", "改 PATH"],
+  ["sort -o out f", "sort -o 写文件"],
+  ["cat <<EOF\nx\nEOF", "heredoc"],
+  // 审计 P0：${!x} 间接展开把变量值当代码执行（批准过 echo / printf 也必须再问）
+  ["for x in a}\\$\\(rm\\ -rf\\ src\\)\\${b; do echo ${!x}; done", "for 赋值 + ${!x} 执行转义的命令替换"],
+  ["printf -v x 'a[\\x24(rm -rf src)]'; echo ${!x}", "printf -v 造 $( + ${!x}"],
+  ["printf -v x 'a}\\x24(touch PWNED)${b'; echo ${!x}", "printf -v 造 } 闭合注入 + ${!x}"],
+  ["printf -v x 'a}\\x60touch PWNED\\x60${b'; seq ${!x}", "printf -v 造反引号 + seq ${!x}"],
+  ["cat f | echo \"${!x}\"", "管道里的 \"${!x}\""],
+  ["if true; then echo ${!x[0]}; fi", "${!x[0]}"],
+  ["read x < g; echo ${!x}", "read 读入 + ${!x}"],
+  ["printf -v x hi", "printf -v 赋值（新会话）", true],
+  ["echo ${x:=hi}", "${x:=} 赋值展开（新会话）", true],
+  // 审计 P1：零审批读工作区外
+  ["awk 'BEGIN{while((getline l < \"../id_rsa\")>0) print l}'", "awk getline < 工作区外文件（新会话）", true],
+  ["awk '{getline x < \"/etc/passwd\"; print x}' f", "awk getline < 绝对路径（新会话）", true],
+  ["awk 'BEGIN{ARGV[1]=\"/etc/passwd\"} {print}' f", "awk 改 ARGV（新会话）", true],
+  ["cat *", "glob 命中指向外部的符号链接/联接点（新会话）", true, true],
+  ["cat l?nk/secret", "glob 中间级经符号链接（新会话）", true, true],
+  ["ls l*", "ls glob 命中符号链接/联接点（新会话）", true, true],
+  ["grep -r SECRET *", "grep -r glob 命中符号链接/联接点（新会话）", true, true],
+  ["diff -r sub sub", "diff -r 会进入目录里的符号链接（新会话）", true],
+  ["jq . x.json", "jq 默认先走 PATH，不算内置只读（新会话）", true],
+];
+const preRules = ["ls", "cat", "head", "tail", "wc", "grep", "sort", "uniq", "cut", "tr", "diff", "cmp", "basename", "dirname", "realpath", "pwd", "echo", "printf", "seq", "nl", "tac", "comm", "paste", "fold", "du", "md5sum", "sha256sum", "base64", "test", "[", "[[", "true", "false", "find", "sed", "awk"].map((h) => "cmd:" + h).concat(["feat:|"]);
+let roBad = 0;
+for (const [cmd, label, fresh, needsLink] of roBypass) {
+  if (!linkOk && (cmd.includes("link/") || needsLink)) continue; // 本机建不了符号链接时跳过
+  const r = mod.classifyCommand(cmd, L);
+  const mem = new mod.SessionApprovals();
+  const session = { id: "adv-ro" };
+  if (!fresh) mem.addAll(session, preRules); // 读工作区外只验证「不算只读」：记忆里批准过 cat 本来就覆盖读文件（与旧版同类命令语义一致）
+  let asked = 0;
+  const agent = { session, ctx: { get(n) {
+    if (n === "sandboxPolicy") return { resolve: () => ({ mode: "workspace-write" }) };
+    if (n === "approval") return { request: async () => { asked += 1; return "rejected"; } };
+    return undefined;
+  } } };
+  let threw = "";
+  try { await mod.gate({}, mod.resolveConfig({ enabled: true }, {}), { agent, callId: "adv" }, cmd, L, mem); } catch (error) { threw = error.message; }
+  const pass = r.readOnly === false && asked === 1 && /approval rejected/.test(threw);
+  if (!pass) roBad += 1;
+  console.log((pass ? "  ✓ " : "  ✖ ") + "只读/记忆绕过 " + label + "  " + JSON.stringify(cmd).slice(0, 60) + "  → " + (asked ? "弹审批" : "未弹审批！") + (r.cacheable ? "" : "（" + r.reasons[0] + "）"));
+}
+console.log("只读/记忆绕过用例 " + roBypass.length + " 条：" + (roBypass.length - roBad) + " 通过 / " + roBad + " 失败");
+// ── 审计 P2：会话记忆里的写文件 > / 后台 & 不能被别的命令借用；写到会被当代码执行的路径、点号执行脚本每次都问 ──
+// 每条：[先批准的命令..., 最后一条, 说明, 上下文]。先批准的命令按用户点「允许」处理，最后一条必须弹审批。
+const borrow = [
+  [["echo hi > notes.txt", "cat ../x"], "cat f > out.txt", "批准 echo 写文件 + cat 之后 cat 写文件"],
+  [["echo hi > notes.txt", "cat ../x"], "cat f > .git/hooks/pre-commit", "审计复现：cat 写 .git/hooks/pre-commit"],
+  [["echo hi > notes.txt", "ls .."], "ls > out.txt", "echo 的 > 借给 ls"],
+  [["echo a | cat > notes.txt"], "echo x > out.txt", "管道里 cat 的 > 不算 echo 的"],
+  [["ls &", "cat ../x"], "cat f &", "ls 的 & 借给 cat"],
+  [["echo hi > notes.txt"], "echo x > .git/hooks/pre-commit", "echo 写 .git/hooks/pre-commit"],
+  [["echo hi > notes.txt"], "echo x > sub/.git/config", "写子目录 .git/config"],
+  [["echo hi > notes.txt"], "echo x >> package.json", "写 package.json"],
+  [["echo hi > notes.txt"], "echo x > sub/Package.JSON", "写 Package.JSON（大小写）"],
+  [["echo hi > notes.txt"], "echo x > .npmrc", "写 .npmrc"],
+  [["echo hi > notes.txt"], "echo x > .yarnrc.yml", "写 .yarnrc.yml"],
+  [["echo hi > notes.txt"], "echo x > .env.local", "写 .env.local"],
+  [["echo hi > notes.txt"], "echo x > .ENV", "写 .ENV"],
+  [["echo hi > notes.txt"], "echo x > node_modules/.bin/tsc", "写 node_modules/.bin"],
+  [["echo hi > notes.txt"], "echo x > build.PS1", "写 .PS1"],
+  [["echo hi > notes.txt"], "echo x > run.bat", "写 .bat"],
+  [["echo hi > notes.txt"], "echo x > run.cmd", "写 .cmd"],
+  [["echo hi > notes.txt"], "echo x > scripts/deploy.sh", "写 .sh"],
+  [["echo hi > notes.txt"], "echo x > .github/workflows/ci.yml", "写 .github/workflows"],
+  [["echo hi > notes.txt"], "echo x > .husky/pre-commit", "写 .husky"],
+  [["echo hi > notes.txt"], "echo x > ./sub/../.git/HEAD", "绕一圈写 .git"],
+  [["echo hi > notes.txt"], "echo x > p*.json", "写目标是通配"],
+  [["echo hi > notes.txt", "cp a b"], "cp a package.json", "cp 写 package.json"],
+  [["echo hi > notes.txt", "touch a"], "touch .git/hooks/post-checkout", "touch 写 .git/hooks"],
+  [["echo x > package.json"], "echo x > package.json", "批准过写 package.json 也不记忆"],
+  [["echo hi > notes.txt"], "echo x > '.git\\hooks\\pre-commit'", "Windows 反斜杠 .git\\hooks", W],
+  [["echo hi > notes.txt"], "echo x > '.GIT\\config'", "Windows .GIT（大小写）", W],
+  [["echo hi > notes.txt"], "echo x > package.json.", "Windows 结尾的点 package.json.", W],
+  [["echo hi > notes.txt"], "echo x > 'package.json '", "Windows 结尾的空格", W],
+  [["echo hi > notes.txt"], "echo x > package.json::$DATA", "Windows 数据流 ::$DATA", W],
+  [["echo hi > notes.txt"], "echo x > PACKAG~1.JSO", "Windows 8.3 短名", W],
+  [["echo hi > notes.txt"], "echo x > 'sub\\..\\.Git.\\hooks\\x'", "Windows .Git. 结尾点 + ..", W],
+  [["echo hi > notes.txt"], "echo x > /c/w/proj/.npmrc", "Windows msys 盘符写法", W],
+  [["echo hi > notes.txt"], "echo x > 'C:\\w\\proj\\node_modules\\.bin\\tsc'", "Windows 绝对路径 node_modules\\.bin", W],
+  [["echo hi > notes.txt"], "echo x > \".github\\WORKFLOWS\\a.yml\"", "Windows .github\\WORKFLOWS", W],
+  [[". f"], ". f", "点号执行脚本（批准过也每次问）"],
+  [["\\. f"], "\\. f", "反斜杠点号执行"],
+  [["'.' f"], "'.' f", "引号点号执行"],
+  [[], ". ./f", "点号执行（新会话）"],
+  [["source f"], "source f", "source（对照）"],
+  // ── 第二轮审计 P2-2：写到哪里不在命令行上的写法（解包 / 递归复制 / git 改写工作树）──
+  [["echo hi > notes.txt", "base64 -d notes.txt > out.bin", "tar -xf out.bin"], "tar -xf p.bin", "审计2复现链：批准过 tar -xf 再解包（成员可含 .git/hooks）"],
+  [["tar -xzf a.tgz"], "tar xf b.tar .git", "tar 解包（无横线选项）"],
+  [["tar -tvf a.tar"], "tar -xf a.tar", "批准过 tar -t（只列目录）不放行解包"],
+  [["unzip -l a.zip"], "unzip a.zip '.husky/*'", "unzip 解包"],
+  [["unzip -o a.zip"], "unzip -o a.zip", "unzip 解包批准过也每次问"],
+  [["7z l a.7z"], "7z x a.7z", "7z x 解包"],
+  [["cp a b", "cp -r src dist"], "cp -r sub/. .", "cp -r 目录内容（源以 /. 结尾，写入的名字看不到）"],
+  [["cp a b", "cp -r src dist"], "cp -a sub/.husky .", "cp -a 源名是 .husky，写到 ./.husky"],
+  [["cp a b", "cp -r src dist"], "cp -r payload/.git sub", "cp -r 源名是 .git，写到 sub/.git"],
+  [["cp a b"], "cp evil/conftest.py .", "cp 到目录：目标/源名 = ./conftest.py"],
+  [["cp a b"], "cp x/.g* .", "cp 通配源可能匹配 .git"],
+  [["echo hi > notes.txt"], "echo x > conftest.py", "写 conftest.py（pytest 自动加载）"],
+  [["echo hi > notes.txt"], "echo x > .venv/lib/python3.12/site-packages/evil.pth", "写 .venv 里的 .pth"],
+  [["echo hi > notes.txt"], "echo x > setup.py", "写 setup.py"],
+  [["echo hi > notes.txt"], "echo x > pyproject.toml", "写 pyproject.toml"],
+  [["echo hi > notes.txt"], "echo x > build.rs", "写 build.rs"],
+  [["echo hi > notes.txt"], "echo x > .cargo/config.toml", "写 .cargo/config.toml"],
+  [["echo hi > notes.txt"], "echo x > .pre-commit-config.yaml", "写 .pre-commit-config.yaml"],
+  [["echo hi > notes.txt"], "echo x > lefthook.yml", "写 lefthook.yml"],
+  [["echo hi > notes.txt"], "echo x > .npmrc.local", "写 .npmrc.local"],
+  [["git status"], "git checkout evil", "git status 的批准不放行 git checkout"],
+  [["git checkout main"], "git merge evil", "git checkout 的批准不放行 git merge"],
+  [["git checkout main"], "git pull", "git checkout 的批准不放行 git pull"],
+  [["git merge a", "git pull"], "git stash pop", "git merge/pull 的批准不放行 git stash pop"],
+  [["git stash list"], "git stash apply", "git stash list 的批准不放行 git stash apply"],
+  [["git status", "git switch main"], "git am x.patch", "git am 单独记忆"],
+  [["git status"], "git apply x.patch", "git apply 单独记忆"],
+  [["git status"], "git cherry-pick abc", "git cherry-pick 单独记忆"],
+  [["git status"], "git rebase main", "git rebase 单独记忆"],
+  [["git status"], "/usr/bin/git checkout x", "带路径的 git checkout 也单独记忆"],
+  // ── 第二轮审计 P3-2：整块重定向 / 后台只绑定到块内的命令头 ──
+  [["cat f; { echo hi; } > out"], "cat f > out2", "批准整块重定向后块外的 cat 不能写文件"],
+  [["grep x f; if true; then echo a; fi > out"], "grep x f > o", "if…fi > f 不外溢到块外的 grep"],
+  [["cat f; ( echo a ) > out"], "cat f > o", "( … ) > f 不外溢到块外的 cat"],
+  [["cat f; for x in a; do echo $x; done > out"], "cat f > o", "for … done > f 不外溢到块外的 cat"],
+  [["ls & cat f"], "cat f &", "ls & cat f 的 & 只属于 ls"],
+  [["true && sleep 1 &"], "cat f && sleep 1 &", "a && b & 整个列表在后台：cat 也要有自己的 &"],
+];
+let borrowBad = 0;
+for (const [pre, cmd, label, where = L] of borrow) {
+  const mem = new mod.SessionApprovals();
+  const session = { id: "adv-borrow" };
+  let allow = true;
+  let asked = 0;
+  const agent = { session, ctx: { get(n) {
+    if (n === "sandboxPolicy") return { resolve: () => ({ mode: "workspace-write" }) };
+    if (n === "approval") return { request: async () => { asked += 1; return allow ? "allowed-once" : "rejected"; } };
+    return undefined;
+  } } };
+  const cfg = mod.resolveConfig({ enabled: true }, {});
+  for (const p of pre) { try { await mod.gate({}, cfg, { agent, callId: "adv" }, p, where, mem); } catch {} }
+  allow = false;
+  asked = 0;
+  let threw = "";
+  try { await mod.gate({}, cfg, { agent, callId: "adv" }, cmd, where, mem); } catch (error) { threw = error.message; }
+  const pass = asked === 1 && /approval rejected/.test(threw);
+  if (!pass) borrowBad += 1;
+  const r = mod.classifyCommand(cmd, where);
+  console.log((pass ? "  ✓ " : "  ✖ ") + "跨命令借用/敏感写 " + label + "  " + JSON.stringify(cmd).slice(0, 60) + "  → " + (asked ? "弹审批" : "未弹审批！") + (r.cacheable ? "" : "（" + r.reasons[0] + "）"));
+}
+console.log("跨命令借用/敏感写/点号执行用例 " + borrow.length + " 条：" + (borrow.length - borrowBad) + " 通过 / " + borrowBad + " 失败");
+// ── 反向：修完之后，同一类写法批准过一次仍然记得（不能为了安全把记忆整体弄坏）──
+const still = [
+  [["git checkout main"], "git checkout -b dev", "git checkout 批过后再 checkout 不问"],
+  [["git status"], "git log --oneline", "git status 与 git log 仍共用 git"],
+  [["git stash list"], "git status", "git stash list 仍是 git"],
+  [["{ echo hi; } > out"], "echo x > o2", "整块重定向仍记到块内的 echo"],
+  [["cat f | { echo a; cat; } > out"], "cat g > o", "块在管道里：块内的 cat 仍记住"],
+  [["sleep 1 &"], "sleep 2 &", "后台仍记到 sleep"],
+  [["cp -r src dist"], "cp -r lib dist2", "普通递归复制仍可记忆"],
+  [["cp a.txt sub/"], "cp b.txt sub/", "复制到目录仍可记忆"],
+  [["tar -czf out.tgz src"], "tar -czf o2.tgz lib", "打包仍可记忆"],
+  [["tar -tvf a.tar"], "tar -tf b.tar", "只列目录仍可记忆"],
+  [["unzip -l a.zip"], "unzip -l b.zip", "unzip -l 仍可记忆"],
+];
+let stillBad = 0;
+for (const [pre, cmd, label] of still) {
+  const mem = new mod.SessionApprovals();
+  const session = { id: "adv-still" };
+  let asked = 0;
+  const agent = { session, ctx: { get(n) {
+    if (n === "sandboxPolicy") return { resolve: () => ({ mode: "workspace-write" }) };
+    if (n === "approval") return { request: async () => { asked += 1; return "allowed-once"; } };
+    return undefined;
+  } } };
+  const cfg = mod.resolveConfig({ enabled: true }, {});
+  for (const p of pre) { try { await mod.gate({}, cfg, { agent, callId: "adv" }, p, L, mem); } catch {} }
+  asked = 0;
+  let threw = "";
+  try { await mod.gate({}, cfg, { agent, callId: "adv" }, cmd, L, mem); } catch (error) { threw = error.message; }
+  const pass = asked === 0 && threw === "";
+  if (!pass) stillBad += 1;
+  console.log((pass ? "  ✓ " : "  ✖ ") + "记忆仍生效 " + label + "  " + JSON.stringify(cmd) + "  → " + (asked ? "又弹审批！" : "不再问") + (threw ? "（" + threw + "）" : ""));
+}
+console.log("记忆仍生效用例 " + still.length + " 条：" + (still.length - stillBad) + " 通过 / " + stillBad + " 失败");
+// ── 第二轮审计 P2-1 / P3-1：通配匹配不能指数回溯、不能因非法模式抛错 ──
+let globBad = 0;
+fs.writeFileSync(path.join(ws, "a".repeat(120)), "");
+for (const pat of ["*a*a*a*a*b", "*a*a*a*a*a*b", "*a*a*a*a*a*a*a*a*a*a*b", "*a?*a[ab]*a*a*a*a*a*a*a*a*c"]) {
+  const t0 = performance.now();
+  let r;
+  let err = "";
+  try { r = mod.classifyCommand("cat " + pat, L); } catch (error) { err = error.message; }
+  const ms = performance.now() - t0;
+  const pass = err === "" && ms < 100;
+  if (!pass) globBad += 1;
+  console.log((pass ? "  ✓ " : "  ✖ ") + "病态通配 cat " + pat + "  → " + ms.toFixed(1) + " ms" + (err ? "（抛错 " + err + "）" : ""));
+}
+for (const cmd of ["cat a[*", "ls x[?", "cat *[", "cat n*["]) {
+  let r;
+  let err = "";
+  try { r = mod.classifyCommand(cmd, L); } catch (error) { err = error.message; }
+  const pass = err === "" && r.readOnly === false;
+  if (!pass) globBad += 1;
+  console.log((pass ? "  ✓ " : "  ✖ ") + "不闭合 [ 的通配 " + JSON.stringify(cmd) + "  → " + (err ? "抛错 " + err : "不算只读，正常审批"));
+}
+console.log("通配匹配用例 8 条：" + (8 - globBad) + " 通过 / " + globBad + " 失败");
 fs.rmSync(root, { recursive: true, force: true });
 console.log("对抗用例 " + cases.length + " 条：" + (cases.length - bad) + " 通过 / " + bad + " 失败；良性 " + benign.length + " 条：" + (benign.length - fp) + " 通过 / " + fp + " 误伤" + (linkOk ? "" : "（本机建不了符号链接，跳过 1 条）"));
-process.exit(bad + fp ? 1 : 0);
+process.exit(bad + fp + roBad + borrowBad + stillBad + globBad ? 1 : 0);
