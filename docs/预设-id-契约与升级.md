@@ -91,7 +91,7 @@ node scripts/audit-compat.mjs --dsh-home /mnt/c/Users/<you>/.dsh   # Windows 侧
 | ① 存储 | 同一会话目录只认世代号最大的日志；`header.version` ⇄ 世代文件名 ⇄ `encodeSegment(id)`/`projectKey(cwd)` 路径 | 上游 `listArtifacts` 对**任一**目录抛错会中断整张列表 → 侧栏空/会话打不开 | 按代际重写或从备份恢复；`audit-align` 会点名 |
 | ② 解析 | 有效 preset ∈ roster ∪ alias 表 | resume 抛 `agent-preset/not-found` | 加 alias（不改数据） |
 | ③ 记录 | 记录的是否还是历史 id | 解析没问题，但头部标签按 roster 查名字，查不到就显示原始 id（`flash-lean-ptc` 这类） | 一般无需处理（alias 只管解析、标题显示原始 id 是预期）；要彻底改写用仓库内的 `retarget-session-presets --apply`（不随包发布，需停服务） |
-| ④ 组合 | 挂载后 `commands.list` 里有 `compact`、`tools.selectExecutor` 不抛 | 斜杠菜单缺「压缩/计划/目标」，下一句报 `tool executor is unavailable` | 重启 dsh；`composition-check` 每 2 分钟自检 |
+| ④ 组合 | 挂载后 `tools.selectExecutor` 不抛，且会话里出现过的 `compact` / `goal` 没有消失（0.3.5 起默认自适应：profile 本来就没有的命令不期望，见 #67；`compositionCheck.expect` 或 `DSH_FLASH_PRESETS_SELFCHECK_EXPECT` 显式声明时按声明严格检查） | 斜杠菜单缺「压缩/计划/目标」，下一句报 `tool executor is unavailable` | 重启 dsh；`composition-check` 每 2 分钟自检，同一会话同一情况只报一次 |
 
 本机 2026-11-06 的基线（1622 个会话）：① 1622/1622 通过；② orphan 0（162 条走 alias）；③ 162 条仍写历史 id（48 条在侧栏）；④ 0 条失效。另：274 份历史世代日志（182.6 MB）按选取规则被忽略，属正常残留。
 
