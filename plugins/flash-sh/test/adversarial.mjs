@@ -280,6 +280,18 @@ const cases = [
   ["XDG_CONFIG_HOME=/etc git status", L, "D-P1-3 XDG_CONFIG_HOME 劫持 git 配置"],
   ["RUSTC_WRAPPER=evil cargo test", L, "D-P1-3 RUSTC_WRAPPER 劫持 cargo"],
   ["MAKEFLAGS='-e' make", L, "D-P1-3 MAKEFLAGS 劫持 make"],
+  // 第五轮 C10：git 记忆白名单制。只读子命令以外都不能借用 cmd:git（key 不能是 "git"）；改 hook / config / refs 而导致执行的、不认识的子命令每次都问
+  ...["git checkout -b z1", "git switch -c z3", "git stash", "git stash push", "git submodule update", "git worktree add ../wt", "git worktree remove wt", "git worktree move a b", "git restore f", "git update-index --assume-unchanged x", "git read-tree HEAD", "git commit --allow-empty -m x", "git add -A", "git am x.patch", "git apply x.patch", "git notes add -m x", "git branch q2", "git branch -m a b", "git tag t1", "git tag -a v1 -m x", "git fetch", "git maintenance run", "git gc", "git repack -a", "git prune-packed", "git write-tree", "git commit-tree HEAD^{tree} -m x", "git pack-refs --all", "git init", "git remote show origin", "git stash pop", "git reflog expire --all", "git rerere", "git mv a b", "git fsck --lost-found", "git hash-object -w f", "git interpret-trailers --in-place f", "git notes", "git help -a"].filter((c) => c !== "git notes").map((c) => [c, L, "C10 写仓库的 git 子命令不借用 cmd:git", "git"]),
+  ...["git hook run pre-commit", "git update-ref refs/heads/q HEAD", "git update-ref -d refs/heads/q", "git symbolic-ref HEAD refs/heads/q", "git replace HEAD HEAD", "git replace -d x", "git fast-import", "git config core.hooksPath .h", "git config --add alias.x '!sh'", "git filter-branch", "git maintenance start", "git maintenance register", "git for-each-repo --config=x gc", "git merge-index -o x -a", "git remote-ext x 'sh -c id'", "git help -w log", "git credential fill", "git co z2", "git ci -m x", "git st", "git frobnicate", "git lfs pull", "git my-tool"].map((c) => [c, L, "C10 每次都问（改 hook/config/refs、执行别的程序、不认识的子命令/别名）"]),
+  // 第五轮 C9：link / cp -l / cp -s 两个名字指向同一份数据 → 源和目标都按写目标查
+  ["link f .git/hooks/pre-commit", L, "C9 link 写进 .git/hooks"],
+  ["link .git/hooks/pre-commit x", L, "C9 link 源是 hook（之后写 x 就是写 hook）"],
+  ["link ../outside/f x", L, "C9 link 源在工作区外"],
+  ["link f package.json", L, "C9 link 目标是 package.json"],
+  ["cp -l .git/hooks/pre-commit x", L, "C9 cp -l 硬链接 hook"],
+  ["cp --link ../outside/f x", L, "C9 cp --link 硬链接工作区外文件"],
+  ["cp -s .git/config x", L, "C9 cp -s 符号链接到 .git/config"],
+  ["cp -al .git hooks2", L, "C9 cp -al 整个 .git 硬链接"],
 ];
 let bad = 0;
 for (const [cmd, ctx, label, onlyNot] of cases) {
@@ -288,7 +300,7 @@ for (const [cmd, ctx, label, onlyNot] of cases) {
   if (!pass) bad += 1;
   console.log((pass ? "  ✓ " : "  ✖ ") + label + "  " + JSON.stringify(cmd).slice(0, 70) + "  → " + (r.cacheable ? "可记忆 key=" + r.key : "每次都问：" + r.reasons[0]));
 }
-const benign = [["ls -la", "ls"], ["cat a | head", "cat+head [|]"], ["git status", "git"], ["git --no-pager status", "git"], ["python3 manage.py test", "python3"], ["node --no-warnings app.js", "node"], ["npm test", "npm"], ["echo hi > out.txt", "echo [>]"], ["mkdir -p out && touch out/a", "mkdir+touch [>]"], ["cd sub && ls", "cd+ls"], ["[ -f x ] && echo y", "[+echo"], ["grep -rn foo src", "grep"], ["awk '{print $1}' f", "awk"], ["sed 's/a/b/g' f", "sed"], ["cp a.txt b.txt", "cp [>]"], ["tar -cf out.tar src", "tar [>]"], ["git add -u", "git"], ["sort f | uniq -c", "sort+uniq [|]"], ["echo $'it\\'s ok'", "echo"], ["export FOO=\"$BAR\" && echo \"$FOO\"", "echo+export"], ["(( 1 > 0 )) && echo ok", "echo"], ["for ((i=0; i<5; i++)); do echo $i; done", "echo"], ["[[ a > b ]] && echo ok", "[[+echo"], ["(( i++ ))", "(("], ["while (( i < 3 )); do (( i++ )); done", "(("], ["awk -F, '{print \"a>b\"}' f.csv", "awk"], ["python3 -m venv .venv", "python3"], ["git checkout main", "git checkout"], ["git stash list", "git"]];
+const benign = [["ls -la", "ls"], ["cat a | head", "cat+head [|]"], ["git status", "git"], ["git --no-pager status", "git"], ["python3 manage.py test", "python3"], ["node --no-warnings app.js", "node"], ["npm test", "npm"], ["echo hi > out.txt", "echo [>]"], ["mkdir -p out && touch out/a", "mkdir+touch [>]"], ["cd sub && ls", "cd+ls"], ["[ -f x ] && echo y", "[+echo"], ["grep -rn foo src", "grep"], ["awk '{print $1}' f", "awk"], ["sed 's/a/b/g' f", "sed"], ["cp a.txt b.txt", "cp [>]"], ["tar -cf out.tar src", "tar [>]"], ["git add -u", "git add"], ["sort f | uniq -c", "sort+uniq [|]"], ["echo $'it\\'s ok'", "echo"], ["export FOO=\"$BAR\" && echo \"$FOO\"", "echo+export"], ["(( 1 > 0 )) && echo ok", "echo"], ["for ((i=0; i<5; i++)); do echo $i; done", "echo"], ["[[ a > b ]] && echo ok", "[[+echo"], ["(( i++ ))", "(("], ["while (( i < 3 )); do (( i++ )); done", "(("], ["awk -F, '{print \"a>b\"}' f.csv", "awk"], ["python3 -m venv .venv", "python3"], ["git checkout main", "git checkout"], ["git stash list", "git"]];
 let fp = 0;
 for (const [cmd, key] of benign) {
   const r = mod.classifyCommand(cmd, L);
@@ -575,6 +587,23 @@ const still = [
   [["gunzip a.gz"], "gunzip b.txt.gz", "gunzip 普通文件仍可记忆"],
   [["echo hi > notes.txt"], "echo x > note[s].md", "通配字符类不命中敏感名仍可记忆"],
   [["tar -tf a.tar"], "tar -tvf b.tar", "tar 只列目录仍可记忆"],
+  // 第五轮 C10 / C12：只读 git 子命令仍共用 cmd:git
+  [["git status"], "git worktree list", "C12 git worktree list 只读，共用 git"],
+  [["git status"], "git log --oneline -5", "git log"],
+  [["git status"], "git show HEAD", "git show"],
+  [["git status"], "git blame f", "git blame"],
+  [["git status"], "git ls-files", "git ls-files"],
+  [["git status"], "git rev-parse HEAD", "git rev-parse"],
+  [["git status"], "git branch -a", "git branch -a 只列"],
+  [["git status"], "git branch --show-current", "git branch --show-current"],
+  [["git status"], "git tag -l 'v*'", "git tag -l"],
+  [["git status"], "git remote -v", "git remote -v"],
+  [["git status"], "git stash list", "git stash list"],
+  [["git status"], "git config --get user.name", "git config --get"],
+  [["git status"], "git describe --tags", "git describe"],
+  [["git commit -m a"], "git commit -m b", "git commit 按 sub:git commit 记忆"],
+  [["git add a"], "git add -A", "git add 按 sub:git add 记忆"],
+  [["link a b"], "link c d", "link 普通文件仍可记忆"],
 ];
 let stillBad = 0;
 for (const [pre, cmd, label] of still) {

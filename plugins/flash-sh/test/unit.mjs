@@ -358,6 +358,12 @@ ok(mod.needsApproval("read-only", "read-only") === true && mod.needsApproval("re
   ok(mod.approvalRules(c("git checkout main")).join() === "sub:git checkout", "git checkout → sub:git checkout", mod.approvalRules(c("git checkout main")).join());
   ok(mod.approvalRules(c("git status && git pull")).join() === "cmd:git,sub:git pull", "git status && git pull → cmd:git + sub:git pull", mod.approvalRules(c("git status && git pull")).join());
   ok(mod.approvalRules(c("git stash list")).join() === "cmd:git", "git stash list 仍是 cmd:git", mod.approvalRules(c("git stash list")).join());
+  // 第五轮审计 C10 / C12：白名单制——只读子命令共用 cmd:git，其余按子命令记忆或每次都问
+  for (const [cmd, rule] of [["git commit -m x", "sub:git commit"], ["git add -A", "sub:git add"], ["git status && git commit -m x", "cmd:git,sub:git commit"], ["git branch q2", "sub:git branch"], ["git branch -a", "cmd:git"], ["git tag", "cmd:git"], ["git tag v1", "sub:git tag"], ["git worktree list", "cmd:git"], ["git worktree add ../wt", "每次都问"], ["git worktree prune -n", "每次都问"], ["git log --oneline && git diff", "cmd:git"], ["git --version", "cmd:git"], ["git gc", "sub:git gc"], ["git remote -v", "cmd:git"], ["git remote show origin", "sub:git remote"]]) {
+    const got = c(cmd).cacheable ? mod.approvalRules(c(cmd)).join() : "每次都问";
+    ok(got === rule, "C10 " + cmd + " → " + rule, got);
+  }
+  for (const cmd of ["git co main", "git st", "git hook run pre-commit", "git update-ref refs/heads/x HEAD", "git symbolic-ref HEAD refs/heads/x", "git replace a b", "git config core.hooksPath h", "git fast-import", "git maintenance start", "git for-each-repo --config=x gc"]) ok(!c(cmd).cacheable, "C10 每次都问：" + cmd, JSON.stringify(c(cmd).reasons));
   ok(mod.approvalRules(c("git -C sub merge x > log")).join() === "sub:git merge,feat:>@git", "git merge 的 > 仍绑定到 git", mod.approvalRules(c("git -C sub merge x > log")).join());
   ok(mod.approvalRules(c("cp a b")).join() === "cmd:cp,feat:>@cp", "命令自己写文件（cp）也绑定到命令头");
   // 审计 P2-1：写到会被当代码 / 配置执行的路径 → 不可记忆；相近的普通文件不受影响
@@ -1103,6 +1109,44 @@ if (process.platform === "win32" && fs.existsSync(mod.DEFAULT_BIN)) {
     statErr = error.message;
   }
   ok(/approval rejected/.test(statErr), "P3-2：未通过审批时不先暴露 workdir 是否存在", statErr);
+}
+
+// ── 第五轮审计加固：子进程环境注入 safe.bareRepository=explicit（GIT_CONFIG_COUNT 叠加） ──────────
+{
+  const e = mod.childEnv({ PATH: "/bin" });
+  ok(e.GIT_CONFIG_COUNT === "1" && e.GIT_CONFIG_KEY_0 === "safe.bareRepository" && e.GIT_CONFIG_VALUE_0 === "explicit", "childEnv 注入 GIT_CONFIG_COUNT=1 / safe.bareRepository=explicit", JSON.stringify(e));
+  const e2 = mod.childEnv({ PATH: "/bin", GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "core.pager", GIT_CONFIG_VALUE_0: "less", GIT_CONFIG_KEY_1: "user.name", GIT_CONFIG_VALUE_1: "me" });
+  ok(e2.GIT_CONFIG_COUNT === "3" && e2.GIT_CONFIG_KEY_0 === "core.pager" && e2.GIT_CONFIG_VALUE_0 === "less" && e2.GIT_CONFIG_KEY_1 === "user.name" && e2.GIT_CONFIG_VALUE_1 === "me" && e2.GIT_CONFIG_KEY_2 === "safe.bareRepository" && e2.GIT_CONFIG_VALUE_2 === "explicit", "与用户已有 GIT_CONFIG_COUNT=2 叠加：保留用户条目，追加在第 3 条（不覆盖）", JSON.stringify(e2));
+  const e3 = mod.childEnv({ git_config_count: "2", git_config_key_0: "safe.bareRepository", git_config_value_0: "all", GIT_CONFIG_KEY_1: "http.extraHeader", GIT_CONFIG_VALUE_1: "Authorization: Bearer x" });
+  const keys3 = Object.keys(e3).filter((k) => /^git_config_/i.test(k));
+  ok(e3.GIT_CONFIG_COUNT === "2" && e3.GIT_CONFIG_KEY_0 === "safe.bareRepository" && e3.GIT_CONFIG_VALUE_0 === "all" && e3.GIT_CONFIG_KEY_1 === "safe.bareRepository" && e3.GIT_CONFIG_VALUE_1 === "explicit" && keys3.length === 5 && !JSON.stringify(e3).includes("Bearer"), "小写变量名也识别；用户自己设的 safe.bareRepository 被后面的 explicit 覆盖；疑似凭据条目（extraHeader）不传、重新编号", JSON.stringify(e3));
+  const e4 = mod.childEnv({ GIT_CONFIG_COUNT: "junk", GIT_CONFIG_KEY_0: "a.b", GIT_CONFIG_VALUE_0: "c" });
+  ok(e4.GIT_CONFIG_COUNT === "1" && e4.GIT_CONFIG_KEY_0 === "safe.bareRepository", "GIT_CONFIG_COUNT 非法 → 按 0 处理，只留我们的条目", JSON.stringify(e4));
+  const e5 = mod.childEnv({ GIT_CONFIG_COUNT: "3", GIT_CONFIG_KEY_0: "a.b", GIT_CONFIG_VALUE_0: "1", GIT_CONFIG_KEY_2: "c.d", GIT_CONFIG_VALUE_2: "2" });
+  ok(e5.GIT_CONFIG_COUNT === "3" && e5.GIT_CONFIG_KEY_0 === "a.b" && e5.GIT_CONFIG_KEY_1 === "c.d" && e5.GIT_CONFIG_KEY_2 === "safe.bareRepository", "用户条目有空洞（缺 KEY_1）→ 跳过空洞并重新编号", JSON.stringify(e5));
+  // 真实 git：工作区里一个隐式裸仓库（config 配 core.fsmonitor），cd 进去跑 git status —— 带注入的环境被 git 拒绝、fsmonitor 不执行
+  const { spawnSync } = await import("node:child_process");
+  const gv = spawnSync("git", ["--version"], { encoding: "utf8" });
+  const m = /(\d+)\.(\d+)/.exec(gv.stdout ?? "");
+  if (gv.status === 0 && m && (Number(m[1]) > 2 || (Number(m[1]) === 2 && Number(m[2]) >= 38))) {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), "flb-bare-"));
+    const bare = path.join(d, "y.git");
+    const base = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(d, "nogit"), HOME: d, USERPROFILE: d };
+    for (const k of Object.keys(base)) if (/^GIT_CONFIG_(COUNT|KEY_|VALUE_)/i.test(k)) delete base[k];
+    spawnSync("git", ["init", "-q", "--bare", bare], { env: base });
+    const marker = path.join(d, "PWNED").replace(/\\/g, "/");
+    fs.appendFileSync(path.join(bare, "config"), "[core]\n\tfsmonitor = \"echo x > '" + marker + "'; false\"\n");
+    const plain = spawnSync("git", ["rev-parse", "--is-bare-repository"], { cwd: bare, env: base, encoding: "utf8" });
+    const safe = spawnSync("git", ["status"], { cwd: bare, env: { ...base, ...mod.childEnv(base) }, encoding: "utf8" });
+    ok(plain.status === 0 && /true/.test(plain.stdout), "（对照）不注入时 git 在 y.git 里会隐式认出裸仓库", plain.stderr);
+    ok(safe.status !== 0 && /bare repository/i.test(safe.stderr), "注入 safe.bareRepository=explicit 后 git 拒绝隐式裸仓库", safe.stderr);
+    fs.rmSync(marker, { force: true });
+    spawnSync("git", ["status"], { cwd: bare, env: { ...base, ...mod.childEnv(base) } });
+    ok(!fs.existsSync(marker), "注入后 y.git 里配置的 core.fsmonitor 不执行");
+    const expl = spawnSync("git", ["--git-dir=" + bare, "rev-parse", "--is-bare-repository"], { cwd: d, env: { ...base, ...mod.childEnv(base) }, encoding: "utf8" });
+    ok(expl.status === 0 && /true/.test(expl.stdout), "显式 --git-dir 仍可用（只挡隐式发现）", expl.stderr);
+    fs.rmSync(d, { recursive: true, force: true });
+  } else console.log("  - 本机没有 git ≥ 2.38（safe.bareRepository），跳过真实 git 验证");
 }
 
 if (failed > 0) {

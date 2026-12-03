@@ -86,6 +86,38 @@ jobs:
           & $exe $repro
           exit $LASTEXITCODE
 
+      # 第四/五轮审计 B6：直接用随包发出的 flash-sh.exe 跑 ${!x} 代码执行的原始复现（不经过分类器），
+      # 断言 pw.txt 没被创建、退出码非 0；脚本文件与 -c 各跑一遍，并用正常的间接展开做对照（证明参数确实传进去了）。
+      - name: flash-sh.exe 的 ${!x} 不执行代码（Windows，B6）
+        if: runner.os == 'Windows' && !cancelled()
+        shell: pwsh
+        timeout-minutes: 3
+        run: |
+          $exe = (Resolve-Path plugins/flash-sh/vendor/win32-x64/flash-sh.exe).Path
+          $dir = Join-Path $env:RUNNER_TEMP 'b6'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          Set-Location $dir
+          $bad = 0
+          $ctl = 'y=ok; x=y; echo "${!x}"'
+          $out = & $exe -c $ctl
+          Write-Host "对照 -c: rc=$LASTEXITCODE out=$out"
+          if ($LASTEXITCODE -ne 0 -or "$out" -ne 'ok') { Write-Host "::error::对照用例（正常间接展开）没得到 ok，参数传递有问题"; $bad++ }
+          $cmd = 'x=''a}$(echo PWNED>pw.txt)${b''; echo "${!x}"'
+          Write-Host "载荷: $cmd"
+          $script = Join-Path $dir 'b6.sh'
+          [IO.File]::WriteAllText($script, $cmd + "`n")
+          foreach ($mode in @('-c', 'script')) {
+            Remove-Item -Force -ErrorAction SilentlyContinue pw.txt
+            if ($mode -eq '-c') { $o = & $exe -c $cmd 2>&1 } else { $o = & $exe $script 2>&1 }
+            $rc = $LASTEXITCODE
+            $made = Test-Path pw.txt
+            Write-Host "$mode : rc=$rc pw.txt=$made out=$o"
+            if ($made) { Write-Host "::error::$mode 方式下 pw.txt 被创建：`${!x} 执行了代码"; $bad++ }
+            if ($rc -eq 0) { Write-Host "::error::$mode 方式下退出码是 0（应报错退出）"; $bad++ }
+          }
+          if ($bad -ne 0) { exit 1 }
+          Write-Host "B6：随包 exe 对 `${!x} 载荷报错退出、未执行代码"
+
       # 0.1.4（0.1.2 实机报告 P1 / P2）：自检脚本在 PowerShell 7 与 Windows PowerShell 5.1 下都要正确判定第 3 项
       # （以前 $LASTEXITCODE = -1 遮住自动变量，pwsh 7 下误报「执行异常：退出码 -1，输出：ok」）；
       # 以及 exe 的 --version、vendor sha256、自检脚本里的期望值与 package.json 一致。
