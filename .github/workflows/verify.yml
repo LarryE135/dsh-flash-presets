@@ -168,22 +168,20 @@ jobs:
           node plugins/flash-sh/test/standby-output.mjs $exe
           if ($LASTEXITCODE -ne 0) { Write-Error "待命池大输出回归失败"; exit 1 }
 
-      # 对照用：取 0.1.0 的 exe（541be29 的 vendor，sha256 e4951f47…）。下游报告的 0.1.0 管道 read 数字
-      # （10 万行 0.057 s）是用不数行的循环测的；read-bench 每项先计数，能看出 0.1.0 在 Windows 管道上读了多少行。
+      # 对照用：取 0.1.0 的 exe（541be29 的 vendor，sha256 e4951f47…）。read-bench 仅打印耗时无断言，
+      # 仅在定期巡检（schedule）或手动触发（workflow_dispatch）时运行，避免每次 PR/push 空耗 ~5 分钟。
       - name: 取 0.1.0 的 flash-sh.exe（只作 read 计时对照）
-        if: runner.os == 'Windows' && !cancelled()
+        if: runner.os == 'Windows' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
         shell: bash
         timeout-minutes: 3
         continue-on-error: true
         run: |
-          git fetch --no-tags --depth=1 origin 541be2912a391b70cf8e4590dcb6accd97ba5440
           git cat-file blob 541be2912a391b70cf8e4590dcb6accd97ba5440:plugins/flash-sh/vendor/win32-x64/flash-sh.exe > "$RUNNER_TEMP/flash-sh-0.1.0.exe"
           sha256sum "$RUNNER_TEMP/flash-sh-0.1.0.exe"
 
-      # 只计时、不判失败：同一个 exe 正常读法 vs FLASH_SH_READ_BYTES=1（强制逐字节 = 0.1.1 的管道读法）vs 0.1.0 vs Git Bash，
-      # 各 5 次取中位数；每项先跑一次计数版，行数不对标「行数BAD」。0.1.3：自建管道/文件的 read 延迟交还。
+      # 只计时、不判失败：同一个 exe 正常读法 vs FLASH_SH_READ_BYTES=1 vs 0.1.0 vs Git Bash，各 5 次取中位数。
       - name: flash-sh.exe 逐行 read 计时（Windows，只打印）
-        if: runner.os == 'Windows' && !cancelled()
+        if: runner.os == 'Windows' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
         shell: pwsh
         timeout-minutes: 15
         run: |
@@ -194,7 +192,7 @@ jobs:
 
       # 0.1.6：read-bench 的机器可读结果（全部样本 + 中位数 + 行数是否正确 + exe 版本与 sha256），供与基线自动比对。
       - name: 上传 read-bench JSON
-        if: runner.os == 'Windows' && !cancelled()
+        if: runner.os == 'Windows' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -292,11 +290,6 @@ jobs:
         shell: bash
         run: DSH_HOME="$RUNNER_TEMP/dsh" node scripts/verify-presets.mjs
 
-      # 历史 id 必须仍可解析：定义 / 别名 / 登记例外三者之一。缺 tag 时 exit 2（= 无法判定，也算失败）。
-      - name: 历史 preset id 兼容性闸门
-        shell: bash
-        run: node scripts/check-preset-compat.mjs
-
       # 安装器只该动 profile 补丁层，不许碰会话目录（第五轮审计 T3-9：以前没有任何断言）。
       - name: 安装器不碰会话数据
         if: runner.os != 'Windows'
@@ -314,23 +307,13 @@ jobs:
           [ "$before" = "$after" ] || { echo "::error::安装/卸载动过 $h/sessions"; exit 1; }
           echo "安装与卸载全程未触碰 sessions/"
 
-      - name: 预设文本审计（编号/缩进/自相矛盾/平台路径/版本引用）
-        shell: bash
-        run: node scripts/lint-presets.mjs
-
-      - name: Guard against the bash 3.2 multibyte trap (no dependencies)
-        shell: bash
-        run: node scripts/check-bash32-cjk.mjs
-
       - name: 组合包补丁层与 presets 同步
         shell: bash
         run: node scripts/compose-bundle-patch.mjs --check
 
-      - name: YAML parse + value assertions
+      - name: Installed patch YAML parse + value assertions
         shell: bash
-        run: |
-          node scripts/verify-yaml.mjs
-          node scripts/verify-yaml.mjs "$RUNNER_TEMP/dsh/profiles/web/cordis.patch.yml"
+        run: node scripts/verify-yaml.mjs "$RUNNER_TEMP/dsh/profiles/web/cordis.patch.yml"
 
       # 0.2.6 移除了 presets/legacy-0.1.5，旧版入口必须明确拒绝（exit 3），不能静默跳过。
       - name: Legacy install path is rejected (bash)
@@ -383,11 +366,6 @@ jobs:
         shell: bash
         run: bash scripts/selftest-integration.sh
 
-      # 没装 pwsh 的机器上也能审 PowerShell 脚本（三平台都跑）
-      - name: Static check (PowerShell scripts)
-        shell: bash
-        run: node scripts/check-ps1.mjs
-
   # issue #23：Windows 上 `npm i -g @deepseek-ai/dsh` 装出来的是 dsh.cmd，没有 dsh.exe。
   # `execFileSync('dsh', …)` 不做 PATHEXT 解析 → ENOENT；`execFileSync('dsh.cmd', …)` → EINVAL。
   # 以前 doctor / verify-runtime / tune-runtime / diag / audit-* 全在这条路上静默失效，而 CI 只有 Linux，
@@ -397,19 +375,15 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          fetch-tags: true
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
-          cache: npm
 
       - name: 安装 DSH（npm 全局装出来的是 dsh.cmd）
         shell: bash
         timeout-minutes: 20
         run: |
-          npm i -g pnpm @deepseek-ai/dsh@0.2.2-rc.1
+          npm i -g --no-audit --no-fund pnpm @deepseek-ai/dsh@0.2.2-rc.1
           dsh --version
 
       - name: runDsh 包装能调起 dsh

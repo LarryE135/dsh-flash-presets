@@ -115,16 +115,21 @@ function checkB(dir, profile) {
 
 function applyB(dir, st, profile) {
   if (st.ok) return 'already';
-  let body = (st.text || '').replace(/\s*$/, '');
-  // 空补丁层常见写法是字面量 `[]` 或 `[ ]`（flow 数组）：直接追加 block sequence 会变成非法 YAML，
-  // 必须先把这行空数组去掉。
-  const bodyLines = body.split(/\r?\n/);
-  if (/^\s*\[\s*\]\s*$/.test(bodyLines[bodyLines.length - 1] ?? '')) {
-    bodyLines.pop();
-    body = bodyLines.join('\n').replace(/\s*$/, '');
-  }
-  const next = (body ? body + '\n' : '') + BLOCK + '\n';
   const original = st.text ?? '';
+  const eol = /\r\n/.test(original) ? '\r\n' : '\n';
+  let body = original.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\s*$/, '');
+  // 空补丁层常见写法是字面量 `[]` 或 `[ ]`（flow 数组，可能后面还跟着注释行）：
+  // 直接追加 block sequence 会变成非法 YAML，若文件中没有其他实质条目则全部剥掉空数组行。
+  const rawLines = body ? body.split('\n') : [];
+  const hasRealEntry = rawLines.some((l) => {
+    const t = l.trim();
+    return t.length > 0 && !t.startsWith('#') && !/^\[\s*\](?:\s*#.*)?$/.test(t);
+  });
+  if (!hasRealEntry && rawLines.length > 0) {
+    body = rawLines.filter((l) => !/^\s*\[\s*\](?:\s*#.*)?$/.test(l)).join('\n').replace(/\s*$/, '');
+  }
+  const nextLf = (body ? body + '\n' : '') + BLOCK + '\n';
+  const next = eol === '\r\n' ? nextLf.replace(/\n/g, '\r\n') : nextLf;
   const bak = backup(st.file);
   fs.writeFileSync(st.file, next);
   // 写完立刻用 dump-config 验一遍；配置坏了就回滚，不留半成品。
@@ -141,18 +146,21 @@ function applyB(dir, st, profile) {
 
 // --revert：把 --apply 追加的托管块撤掉（安装器卸载时调用；块在托管块之外，必须单独删）。
 function revertB(dir, st) {
-  const text = st.text || '';
+  const original = st.text || '';
+  const eol = /\r\n/.test(original) ? '\r\n' : '\n';
+  const text = original.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
   const start = text.indexOf(MARK);
   if (start < 0) return 'nothing';
   const at = text.indexOf('executionMode: persistent-in-memory', start);
   if (at < 0) return 'nothing';
-  const nl = text.indexOf(String.fromCharCode(10), at);
+  const nl = text.indexOf('\n', at);
   const end = nl < 0 ? text.length : nl + 1;
-  let next = text.slice(0, start) + text.slice(end);
+  let nextLf = text.slice(0, start) + text.slice(end);
   // 撤块之后如果只剩注释/空行，补回 `[]`：DSH 要求补丁文件是顶层数组，
   // 注释-only 会被解析成 undefined，整个 profile 起不来（第三轮审计 R1-2）。
-  const hasEntry = next.split(/\r?\n/).some((l) => l.trim() && !l.trim().startsWith('#'));
-  if (!hasEntry) next = next.replace(/\s+$/, '') + (next.trim() ? String.fromCharCode(10) : '') + '[]' + String.fromCharCode(10);
+  const hasEntry = nextLf.split('\n').some((l) => l.trim() && !l.trim().startsWith('#'));
+  if (!hasEntry) nextLf = nextLf.replace(/\s+$/, '') + (nextLf.trim() ? '\n' : '') + '[]\n';
+  const next = eol === '\r\n' ? nextLf.replace(/\n/g, '\r\n') : nextLf;
   const bak = backup(st.file);
   fs.writeFileSync(st.file, next);
   const left = fs.readFileSync(st.file, 'utf8');

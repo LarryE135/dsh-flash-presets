@@ -210,7 +210,7 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
 | **精简·PTC v3（lean-v3）** | `flash-lean-ptc-v3` | 13 | 0.25 / 20k | **默认**。预算控制最强，适合绝大多数日常开发与脚本任务 |
 | **精简·PTC v3 balance** | `flash-lean-ptc-v3-balance` | 3 | 0.25 / 20k | 仅保留语言/范围、禁写密钥、连败两次换路子 3 条，适合攻坚与开放探索 |
 
-> 逐项源码原理见 [技术文档 · 省 token 的四套机制](docs/技术文档-省token四机制.md)。相对官方 PTC 预设，本包默认移除了 `time-context`（无当前日期时间）、`tool-schedule`（无定时任务）与 `tool-plugin-market`（对话内不装插件），并将 `tool-workflow` / `tool-ralph` / `workflow-ptc` / `tool-subagent-codex` / `tool-subagent-claude-code` 设为禁用。
+> 逐项源码原理见 [技术文档 · 省 token 的四套机制](docs/技术文档-省token四机制.md)。相对官方 PTC 预设，本包默认移除了 `time-context`（无当前日期时间）与 `tool-schedule`（无定时任务），并将 6 个低频插件（`tool-plugin-manager` / `tool-workflow` / `tool-ralph` / `workflow-ptc` / `tool-subagent-codex` / `tool-subagent-claude-code`）设为 `disabled: true`。
 
 ### 2. `fl-bash`：Windows x64 内置 Bash 工具（默认开启）
 
@@ -219,7 +219,7 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
 - **安全边界（重要）**：有 DSH 沙箱（`ctx.sandbox`）时，`fl_bash` 每次执行都经 `ctx.sandbox.confine` 包进与原生 pwsh / bash 相同的文件沙箱（只读 / 工作区可写 / 完全访问三档语义一致），审批也对齐原生：被沙箱拒绝后模型带 `sandbox_permissions` 重试才问（只允许一次、不记忆）；比原生多两类每次问：写工作区内会被当代码执行的路径（`.git/`、`package.json`、`.npmrc`、`.env*`、`*.ps1`/`*.sh` 等），以及强推 / 删远端分支 / `npm publish`。**沙箱不可用时**自动退回下面的按命令审批（绝不无审批地在沙箱外跑），此时 `fl_bash` 运行于 DSH 文件沙箱之外，以当前用户权限执行命令：
   - 默认 `approval: "sandboxed"`：非「完全访问」会话每次按命令类别请求审批，审批失败即拒绝执行（fail-closed）；
   - 纯只读命令（`ls`/`cat`/`grep`/`find`（无 `-exec`/`-delete`）等，命令行上的文件都在工作区内）免审批（`jq` 默认走 PATH，不在其列）；其余安全命令按命令名记忆，会话内批准过的命令名与特征（`|`；`>`/`&` 绑定到命令名，批准 `echo … > f` 不让 `cat` 借用）不再问（git 只有只读子命令如 `status`/`log`/`diff` 共用一个名字，`commit`/`add`/`checkout` 等按子命令分别记，`git lfs` 按 lfs 子命令分别记（`install`/`uninstall`/`update`/`migrate` 除外），改 hook/config/refs 的与不认识的子命令、别名、`git flow` 每次都问），但危险命令（写 `.git/`、`package.json`、`.npmrc`、`.env*`、`conftest.py`、`*.ps1`/`*.sh` 等会被当代码执行的路径，`tar`/`unzip` 解包，`rm -rf`、跨工作区写/符号链接逃逸、UNC/Windows 设备名、`bash -c`/`eval`/`source`/`. 脚本`/解释器内联执行、`tar`/`git` 危险选项、修改 `PATH`/`NODE_OPTIONS` 等敏感变量、以及分类器无法解析的复杂语法）**每次都必须单独确认**（348 条对抗回归用例 + 52 条只读/记忆绕过用例 + 165 条跨命令借用/敏感写/解包/git 子命令/点号执行用例持续守卫；敏感路径按命令行上看得到的写目标检查，细节见插件 README）；
-  - 子进程自动剥离 `*KEY*` / `*PASSWORD*` / `*SECRET*` / `*TOKEN*` / `*_PASS` / `*_PWD` / `*_PAT` / `*_AUTH` / `*_OAUTH` / `DSH_*` / `AWS_*` / `GITHUB_*` / `GH_*` / `NPM_CONFIG_*` 以及含凭据的 URL 环境变量；
+  - 子进程自动剥离 `*KEY*` / `*PASSWORD*` / `*PASSWD*` / `*SECRET*` / `*TOKEN*` / `*CREDENTIAL*` / `*COOKIE*` / `*JWT*` / `*OAUTH*` / `*_PASS` / `*_PWD` / `*_PAT` / `*_AUTH`（保留 `GIT_AUTHOR_*`）与前缀 `DSH_*` / `AWS_*` / `GITHUB_*` / `GH_*` / `NPM_CONFIG_*` / `YARN_NPM_*` / `AZURE_DEVOPS_*` 以及含凭据的 URL 环境变量；
   - 完整说明与已知差异见 [`plugins/flash-sh/README.md`](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md) 与 [SECURITY.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/SECURITY.md)。
 - **关闭方式**：在插件页关闭 `fl-bash` 开关，或在 `cordis.patch.yml` 写入 `- id: fl-bash` + `config: { enabled: false }`，或设置环境变量 `DSH_FL_BASH=0`（旧名 `DSH_FLASH_SH=0` 仍兼容）。
 
@@ -270,7 +270,8 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
 - id: fl-bash
   config:
     enabled: true                        # Windows x64 Bash 工具（env: DSH_FL_BASH=0）
-    approval: sandboxed                  # sandboxed | always | read-only | off
+    approval: sandboxed                  # sandboxed | read-only | off
+    approvalMemory: session              # session | off（同类安全命令会话内免重复确认；危险命令每次必确认）
 ```
 
 > 0.3.2 及以前按旧行 ID（`flash-presets-core` / `plan-mode-ui` / `flash-presets-alias` / `delivery-gate` / `flash-sh`）写的覆盖升级后仍会被自动读回换算并打印日志提示；若只需关闭计划模式，请设 `planMode: { enabled: false }`，**不要关闭整行 `flash-presets`**（否则会连带关闭旧会话兼容与并发优化）。

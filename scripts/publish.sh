@@ -31,7 +31,7 @@ fail() { echo "✖ $1" >&2; shift; for line in "$@"; do echo "  $line" >&2; done
 
 # ② package.json 的版本必须与标签一致
 PKG_VERSION="$(node -p 'require("./package.json").version' 2>/dev/null || echo '')"
-[ "$PKG_VERSION" = "${TAG#v}" ] || fail "package.json 版本（$PKG_VERSION）与标签（$TAG）不一致" "改 package.json / README / CHANGELOG 后重新打标签"
+[ "$PKG_VERSION" = "${TAG#v}" ] || fail "package.json 版本（${PKG_VERSION}）与标签（${TAG}）不一致" "改 package.json / README / CHANGELOG 后重新打标签"
 
 # ③ 标签必须正好指在 HEAD 上（不是「祖先」）：0.2.9 就是从 tag 之后的提交发的 npm（第六轮 U2-1）。
 if [ "$(git rev-parse HEAD)" != "$(git rev-parse "$TAG^{commit}")" ]; then
@@ -41,12 +41,15 @@ if [ "$(git rev-parse HEAD)" != "$(git rev-parse "$TAG^{commit}")" ]; then
 fi
 
 # ③b 标签那次 CI 必须是绿的（0.2.9 的 tag run 是红的，npm 仍在 1 分钟后发出去了）。
-# 本轮修正：原来是「有 gh 就查、查不到就跳过、conclusion 为空也放行」——这三条都会在
-# 真正需要拦的时候放行（gh 没登录、run 还在跑、run 列表为空）。现在改成 fail-closed：
-# 证明不了绿就不发，确要跳过必须显式 ALLOW_UNKNOWN_CI=1。
+# 本轮修正：按最新已完成的 verify.yml run 判定（忽略被覆盖取消的旧 run），且解析自定义 GH_PROXY 主机/端口。
 GH_PROXY="${GH_PROXY:-http://127.0.0.1:10808}"
 gh_() {
-  if (exec 3<>/dev/tcp/127.0.0.1/10808) 2>/dev/null; then
+  local _hp="${GH_PROXY#*://}"
+  _hp="${_hp%%/*}"
+  _hp="${_hp##*@}"
+  local _h="${_hp%:*}"
+  local _p="${_hp##*:}"
+  if [ -n "$_h" ] && [ -n "$_p" ] && [ "$_h" != "$_p" ] && (exec 3<>"/dev/tcp/$_h/$_p") 2>/dev/null; then
     HTTPS_PROXY="$GH_PROXY" HTTP_PROXY="$GH_PROXY" gh "$@"
   else
     gh "$@"
@@ -55,7 +58,7 @@ gh_() {
 
 if command -v gh >/dev/null 2>&1; then
   RUNS_JSON="$(mktemp)"
-  if gh_ run list --workflow verify.yml --commit "$(git rev-parse "$TAG^{commit}")" --limit 30 --json conclusion,status,event,name >"$RUNS_JSON" 2>/dev/null; then
+  if gh_ run list --workflow verify.yml --commit "$(git rev-parse "$TAG^{commit}")" --limit 30 --json conclusion,status,event,name,createdAt,databaseId >"$RUNS_JSON" 2>/dev/null; then
     CI_RC=0
     CI_MSG="$(node -e '
 const fs = require("fs");
@@ -64,10 +67,16 @@ if (!Array.isArray(runs)) { console.error("invalid-json"); process.exit(2); }
 if (runs.length === 0) { console.error("empty"); process.exit(3); }
 const pending = runs.filter((r) => r.status !== "completed");
 if (pending.length > 0) { console.error("pending:" + [...new Set(pending.map((r) => r.status))].join(",")); process.exit(4); }
-const bad = runs.filter((r) => !["success", "skipped", "neutral"].includes(r.conclusion));
-if (bad.length > 0) { console.error("bad:" + [...new Set(bad.map((r) => r.conclusion || "null"))].join(",")); process.exit(5); }
-const ok = runs.filter((r) => r.conclusion === "success");
-if (ok.length === 0) { console.error("no-success"); process.exit(6); }
+const sorted = runs.slice().sort((a, b) => {
+  const ta = Date.parse(a.createdAt || "") || 0;
+  const tb = Date.parse(b.createdAt || "") || 0;
+  if (tb !== ta) return tb - ta;
+  return (Number(b.databaseId) || 0) - (Number(a.databaseId) || 0);
+});
+const decisive = sorted.find((r) => !["skipped", "neutral"].includes(r.conclusion));
+if (!decisive) { console.error("no-success"); process.exit(6); }
+if (decisive.conclusion !== "success") { console.error("bad:" + (decisive.conclusion || "null")); process.exit(5); }
+const ok = sorted.filter((r) => r.conclusion === "success");
 console.log(ok.length);
 ' "$RUNS_JSON" 2>&1)" || CI_RC=$?
     rm -f "$RUNS_JSON"

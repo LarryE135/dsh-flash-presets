@@ -20,10 +20,50 @@ function walk(dir) {
     else if (/\.(sh|bash)$/.test(e.name)) scan(p);
   }
 }
+// 剥离真正的 shell 注释（不误切引号内、${TAG#v} / ${#VAR} 内的 `#`）
+function stripBashComment(line) {
+  let inSq = false;
+  let inDq = false;
+  let braceDepth = 0;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inSq) {
+      if (ch === "'") inSq = false;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < line.length) {
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inDq = !inDq;
+      continue;
+    }
+    if (!inDq && ch === "'") {
+      inSq = true;
+      continue;
+    }
+    if (ch === '$' && line[i + 1] === '{') {
+      braceDepth += 1;
+      i += 1;
+      continue;
+    }
+    if (braceDepth > 0 && ch === '}') {
+      braceDepth -= 1;
+      continue;
+    }
+    if (!inDq && braceDepth === 0 && ch === '#') {
+      if (i === 0 || /[\s;|&()]/.test(line[i - 1])) {
+        return line.slice(0, i);
+      }
+    }
+  }
+  return line;
+}
+
 function scan(p) {
   fs.readFileSync(p, 'utf8').split('\n').forEach((line, i) => {
-    const hash = line.indexOf('#');
-    const code = hash === -1 ? line : line.slice(0, hash);   // 注释部分不检查
+    const code = stripBashComment(line);   // 仅跳过真正的注释部分
     BAD.lastIndex = 0;
     let m;
     while ((m = BAD.exec(code)) !== null) {

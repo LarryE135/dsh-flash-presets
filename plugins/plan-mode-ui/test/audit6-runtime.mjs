@@ -359,6 +359,86 @@ async function bootHost(opts = {}) {
   ok("P1-R11: client.js 写 global 时只在 S.source === 'default' 时镜像到 S[k]", clientSrc.includes('if (S.source === "default")'));
   ok("P2 client.js: dispose 置 disposed=true 并清理 HUD", clientSrc.includes("disposed = true;") && clientSrc.includes("hud(false)"));
   ok("P2 client.js: Entry 点击递增 closeToken", clientSrc.includes("S.closeToken += 1;"));
+  ok("R7-P3 client.js: commit 收尾仅在 !disposed 时 pull()", clientSrc.includes("if (!disposed) pull();"));
+}
+
+// ── R7-P2-1: 跨回合 full 档批准（Turn 1 产出计划、Turn 2 批准退出）不丢 PHASE 2 ──
+{
+  const h = await bootHost({ tier: "full", scope: "always" });
+  try {
+    h.fire("session/event", h.session, { type: "turn/start", turn: 1 });
+    await flush();
+    h.fire("session/event", h.session, { type: "assistant/message", turn: 1, message: { content: [{ type: "text", text: "Turn 1 计划" }] } });
+    h.fire("session/event", h.session, { type: "turn/end", turn: 1 });
+    h.setPlanActive(false);
+    h.fire("session/event", h.session, { type: "plan/mode", data: { active: false }, turn: 2 });
+    await flush();
+    ok("R7-P2-1: Turn 1 产出计划、Turn 2 批准退出仍投递 PHASE 2", h.steers.some((s) => s.includes("PHASE 2")), JSON.stringify(h.steers));
+  } finally { rmSync(h.root, { recursive: true, force: true }); }
+}
+
+// ── R7-P2-2: 相对 cwd='.' 下 isPlanArtifactPath 不触发无限递归 RangeError ──
+{
+  const h = await bootHost({ tier: "full", scope: "always", noPlanSvc: true, noProj: true });
+  try {
+    h.session.cwd = ".";
+    let threw = null;
+    try {
+      h.fire("session/event", h.session, { type: "user/message", source: { kind: "user" }, content: [{ type: "text", text: "写计划" }], turn: 1 });
+      h.fire("session/event", h.session, { type: "turn/start", turn: 1 });
+      h.fire("session/event", h.session, { type: "tool/call", name: "write_file", arguments: { path: ".plan-mode/plan.md" }, turn: 1 });
+      h.fire("session/event", h.session, { type: "tool/result", turn: 1 });
+    } catch (e) { threw = e; }
+    ok("R7-P2-2: 相对 cwd='.' 不触发 isPlanArtifactPath 栈溢出", threw === null, threw);
+  } finally { rmSync(h.root, { recursive: true, force: true }); }
+}
+
+// ── R7-P2-5: delivery-gate 在 await resolveCwd 期间防并发双跑 & disposed 不复活状态 ──
+{
+  const dgProbe = join(here, "..", "lib", ".dg-r7-probe-" + process.pid + ".js");
+  writeFileSync(dgProbe, readFileSync(join(repoRoot, "lib", "delivery-gate.js"), "utf8"));
+  const dRoot = mkdtempSync(join(tmpdir(), "dg-r7-"));
+  const ws = join(dRoot, "ws");
+  mkdirSync(ws, { recursive: true });
+  writeFileSync(join(ws, "verify.sh"), "echo fail-output\nexit 1\n");
+  try {
+    const dg = await import(pathToFileURL(dgProbe).href);
+    let stopHandler = null;
+    let disposeHandler = null;
+    let resolveGate;
+    let cwdCalls = 0;
+    const dgCtx = {
+      systemPrompt: { section: () => () => {} },
+      effect: (fn) => fn(),
+      on: (ev, fn) => {
+        if (ev === "agent/turn-stopping") stopHandler = fn;
+        if (ev === "agent/disposed") disposeHandler = fn;
+        return () => {};
+      },
+      // delivery-gate 调的是 workingDirectory.ensure(agent, signal)（与主插件一致），不是 resolve
+      get: (n) => (n === "workingDirectory" ? {
+        ensure: () => {
+          cwdCalls += 1;
+          return new Promise((r) => { resolveGate = () => r(ws); });
+        },
+      } : undefined),
+    };
+    dg.apply(dgCtx, { enabled: true, scripts: ["verify.sh"], maxRounds: 2, timeoutMs: 5000 });
+    let steered = 0;
+    const agent = { session: { id: "dg-race" }, steer() { steered += 1; } };
+    const p1 = stopHandler({ agent, turn: 1 });
+    const p2 = stopHandler({ agent, turn: 1 });
+    // 第二个并发调用在 await resolveCwd 之前已被 inflightKeys 拦住
+    ok("R7-P2-5: delivery-gate 并发 turn-stopping 仅进入一次 resolveCwd", cwdCalls === 1, cwdCalls);
+    // 在 resolveCwd 返回前销毁会话：不应触发 steer
+    disposeHandler({ agent });
+    resolveGate();
+    await Promise.all([p1, p2]);
+    ok("R7-P2-5: delivery-gate 会话在途销毁后不再 steer 也不复活状态", steered === 0, steered);
+  } finally {
+    rmSync(dgProbe, { force: true });
+    rmSync(dRoot, { recursive: true, force: true });
+  }
 }
 
 if (failed > 0) {

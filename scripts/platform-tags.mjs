@@ -12,12 +12,12 @@
  */
 const TAGS = [
   {
-    re: /^(\s*)disabled: !!js process\.platform === 'win32'\s*$/gm,
+    re: /^([ \t]*)disabled: !!js process\.platform === 'win32'[ \t]*(?=\r?$)/gm,
     want: platform => platform === 'win32',
     note: "tool-bash：Windows 上禁用",
   },
   {
-    re: /^(\s*)disabled: !!js process\.platform !== 'win32'\s*$/gm,
+    re: /^([ \t]*)disabled: !!js process\.platform !== 'win32'[ \t]*(?=\r?$)/gm,
     want: platform => platform !== 'win32',
     note: "tool-pwsh：非 Windows 上禁用",
   },

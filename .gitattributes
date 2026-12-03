@@ -12,6 +12,7 @@
 *.cmd   text eol=crlf
 *.bat   text eol=crlf
 *.png   binary
+*.webp  binary
 *.zip   binary
 # flash-sh.exe（plugins/flash-sh/vendor）：按字节保存，sha256 在 .sha256 与 check-flash-sh.ps1 里各记一份
 *.exe   binary

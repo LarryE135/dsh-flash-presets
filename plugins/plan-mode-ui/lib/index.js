@@ -7,11 +7,11 @@
 // keeps the value on disk so it survives reloads and reaches the model through
 // ctx.systemPrompt.
 
-import { readFileSync, writeFileSync, mkdirSync, renameSync, existsSync, statSync, readdirSync, openSync, readSync, closeSync, unlinkSync, realpathSync } from "node:fs";
+import { readFileSync, writeFileSync, writeSync, mkdirSync, renameSync, existsSync, statSync, readdirSync, openSync, readSync, closeSync, unlinkSync, realpathSync } from "node:fs";
 import { zstdDecompressSync } from "node:zlib";
 import { createUserMessage } from "@deepseek-ai/dsh-llm";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import { deriveProgress, syncLine } from "./progress.js";
 import { scheduleCompositionCheck } from "./composition-check.js";
@@ -576,7 +576,11 @@ function decidePlanning(ctx, session, key, evTurn, prompt) {
   if (headlessForced() || headlessPromptOnly()) {
     // 无头环境（含 =prompt 的只注入模式）：不桥接、不门控；顺手退出可能残留的原生计划模式
     gateStats.off += 1;
-    if (bridgeTier.has(key) || bridgeOwned.has(key)) { cancelIntent.add(key); nativeLeave(ctx, agents.get(key), key); }
+    if (bridgeTier.has(key) || bridgeOwned.has(key)) {
+      const agent = agents.get(key);
+      if (agent !== undefined) cancelIntent.add(key);
+      nativeLeave(ctx, agent, key);
+    }
     return;
   }
   if (st.scope === "first" && evTurn !== undefined && evTurn !== 1) { gateStats.scope += 1; return; }
@@ -964,10 +968,11 @@ function isPlanArtifactPath(rawPath, cwd) {
   const isPosixAbs = norm.startsWith("/");
   const ci = isWinAbs || process.platform === "win32";
   const hasCwd = typeof cwd === "string" && cwd.length > 0;
+  const absCwd = hasCwd ? resolve(cwd) : "";
   let rel = null;
   if (isWinAbs || isPosixAbs) {
     if (!hasCwd) return false;
-    const normCwd = stripWinExtended(realpathLoose(cwd).replace(/\\/g, "/"));
+    const normCwd = stripWinExtended(realpathLoose(absCwd).replace(/\\/g, "/"));
     const cwdIsWin = /^[a-zA-Z]:(\/|$)/.test(normCwd);
     const cwdIsPosix = normCwd.startsWith("/");
     if (isWinAbs && !cwdIsWin) return false;
@@ -988,10 +993,10 @@ function isPlanArtifactPath(rawPath, cwd) {
   } else {
     const normalized = normalizePosixSegments(norm);
     if (normalized.length === 0 || normalized === ".." || normalized.startsWith("../")) return false;
-    // 若 cwd 已知，按真实路径复核以挡住 .plan-mode/link -> ../src 符号链接逃逸
+    // 若 cwd 已知，先规范为绝对路径再复核以挡住 .plan-mode/link -> ../src 符号链接逃逸，且避免相对 cwd 触发无限递归
     if (hasCwd) {
-      const joined = join(cwd, normalized);
-      return isPlanArtifactPath(joined, cwd);
+      const joined = resolve(absCwd, normalized);
+      return isPlanArtifactPath(joined, absCwd);
     }
     rel = normalized;
   }
@@ -1267,11 +1272,12 @@ function releaseIfOff(ctx, key) {
   if (key === undefined || settingsFor(key).tier !== "off") return false;
   if (!bridgeTier.has(key) && !bridgeOwned.has(key)) return false;
   const agent = agents.get(key);
-  const proj = agent === undefined ? { available: false } : planProjection(ctx, agent.session);
+  if (agent === undefined) { bridgeTier.delete(key); return false; }
+  const proj = planProjection(ctx, agent.session);
   if (proj.available && !proj.active) { bridgeTier.delete(key); unmarkOwned(key); return false; }   // 早已退出：只清簿记
   gateStats.released = (gateStats.released || 0) + 1;
   cancelIntent.add(key);
-  nativeLeave(ctx, agents.get(key), key);
+  nativeLeave(ctx, agent, key);
   return true;
 }
 
@@ -1307,18 +1313,18 @@ function resolveCwd(session) {
   };
   const direct = ["cwd", "dir", "workspace", "workdir"];
   for (const f of direct) {
-    if (isDir(session[f])) return session[f];
+    if (isDir(session[f])) return resolve(session[f]);
   }
   for (const f of ["meta", "metadata", "header", "info", "state"]) {
     const box = session[f];
-    if (box !== null && typeof box === "object" && isDir(box.cwd)) return box.cwd;
+    if (box !== null && typeof box === "object" && isDir(box.cwd)) return resolve(box.cwd);
   }
   const id = session.id !== undefined ? session.id : session.sessionId;
   if (id === undefined || id === null) return null;
   const ck = dshHome() + "|" + String(id);
   if (cwdCache.has(ck)) return cwdCache.get(ck);
   const head = sessionHeader(session);
-  const cwd = head === null ? null : head.cwd;
+  const cwd = head === null || !head.cwd ? null : resolve(head.cwd);
   // 只缓存解析成功的 cwd：首轮会话头可能尚未落盘，不能把 null 永久焊死在缓存里（第六轮审计 P1-R7）
   if (cwd !== null) capSet(cwdCache, ck, cwd);
   return cwd;
@@ -1425,12 +1431,16 @@ function sleepSync(ms) {
 // 等锁超时绝不无锁硬写，陈旧锁先原子 rename 再 unlink（避免 TOCTOU 删掉别人刚拿到的新锁）。
 function withLock(lock, fn) {
   const dir = join(dshHome(), "plan-mode-ui");
+  const token = process.pid + ":" + Date.now() + ":" + Math.random().toString(36).slice(2);
   let fd = null;
   try { mkdirSync(dir, { recursive: true }); } catch (error) {}
   for (let i = 0; i < 120 && fd === null; i++) {
     try {
       fd = openSync(lock, "wx");
+      try { writeSync(fd, token); } catch (error) {}
     } catch (error) {
+      // 非 EEXIST（如 EACCES/EROFS/ENOENT）：立刻抛出真实错误，避免同步阻塞事件循环 1.2s
+      if (error && error.code !== "EEXIST") throw error;
       try {
         if (Date.now() - statSync(lock).mtimeMs > 3000) {
           const stale = lock + ".stale." + process.pid + "." + Date.now();
@@ -1449,7 +1459,10 @@ function withLock(lock, fn) {
     return fn();
   } finally {
     try { closeSync(fd); } catch (error) {}
-    try { unlinkSync(lock); } catch (error) {}
+    // 仅当锁文件仍归本调用方所有时才 unlink，防止因陈旧锁回收误删新持有者的锁
+    try {
+      if (readFileSync(lock, "utf8") === token) unlinkSync(lock);
+    } catch (error) {}
   }
 }
 
@@ -1989,10 +2002,13 @@ export default {
             // 3：只有"规划阶段真的写过东西"才把这次关闭当作批准。空跑一场（用户开了一下计划模式
             // 又关掉、或桥接开了随即退出）不该往普通对话里塞一段 PHASE 2，那会表现为"没让它规划，
             // 却突然收到一段执行指令"。没产出 → 当作取消：清掉执行阶段记录，下个回合照常判断。
-            // 「已产出」的判据：本回合的 planningProduced 命中，或存的是 null（规划阶段确有助手输出、
-            // 只是回合号未知），或记录里已标 produced。
+            // 「已产出」的判据：本回合或规划期间更早回合的 planningProduced 命中（允许跨回合批准，
+            // 如 Turn 1 产出计划、Turn 2 用户点击批准），或存的是 null（回合号未知），或记录里已标 produced。
             const producedVal = planningProduced.get(key);
-            const produced = producedVal === turn || producedVal === null
+            // 回合号与产出记录都拿不到（阶段记录已被 turn/end 清掉，如 full 档先驳回、之后才批准）时
+            // 沿用 0.3.4 的口径按「已产出」处理，照常投递 PHASE 2（bridge-fixes F2）；#65 只是把跨回合批准补进来，不收紧这一条。
+            const produced = (producedVal !== undefined && (producedVal === null || turn === undefined || producedVal <= turn))
+              || (producedVal === undefined && turn === undefined)
               || (rec !== undefined && rec.produced === true);
             if (governingTier === "full" && !produced) {
               gateStats.phase2Skipped = (gateStats.phase2Skipped || 0) + 1;
@@ -2002,6 +2018,7 @@ export default {
               forgetPlanned(key);
               return;
             }
+            planningProduced.delete(key);
             if (governingTier === "full" && !sendPhase2(agent, key, turn) && agent === undefined) pendingPhase2.set(key, turn);
           }
         } else if (type === "turn/end") {

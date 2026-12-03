@@ -327,7 +327,9 @@ if (fs.existsSync(path.join(pluginDir, 'package.json'))) {
     if (standaloneInstalled) info('用户补丁里有 ' + sid + ' 的覆盖：属于单独安装的 ' + pkgName + ' 那一行（与本包的 fl-bash 行并存时只注册一个 fl_bash，本包那一行优先）');
     else warn('用户补丁里有 ' + sid + ' 的覆盖，但 ' + pkgName + ' 没有作为独立组合包安装：这条覆盖不起作用；改用本包时写到 id: fl-bash 的 config 下');
   }
-  if (/flashSh\s*:/.test(raw)) info('用户补丁里有 flashSh（预览版写法）：仍由 fl-bash 组件行读回生效；建议改写到 id: fl-bash 的 config 下');
+  if (rawNorm.split('\n').some((l) => !l.trim().startsWith('#') && /flashSh\s*:/.test(l))) {
+    info('用户补丁里有 flashSh（预览版写法）：仍由 fl-bash 组件行读回生效；建议改写到 id: fl-bash 的 config 下');
+  }
 }
 // fl-bash 随包发行（0.3.4 起）：exe 是否完整（下载中断 / 杀软隔离时会缺或被截断）；旧的 dsh-flash-sh 0.1.x 同时作为组合包装着时提示
 if (fs.existsSync(path.join(pluginDir, 'lib', 'fl-bash.js'))) {
@@ -497,6 +499,11 @@ if (flag('--fix')) {
     const backup = patchPath + '.bak-doctor-' + stamp;
     fs.writeFileSync(backup, raw, 'utf8');
     fs.writeFileSync(patchPath, resolvePlatformTags(raw), 'utf8');
+    // 已就地修复的 !!js 项移出 problems，避免 --fix 成功后仍返回退出码 1
+    for (let i = problems.length - 1; i >= 0; i--) {
+      if (problems[i].startsWith('含 !!js 标签')) problems.splice(i, 1);
+    }
+    tagLines.length = 0;
     ok('已解析并写回；原文件备份到 ' + path.basename(backup));
     info('如需回滚：cp "' + backup + '" "' + patchPath + '"');
   }
