@@ -795,3 +795,65 @@ jobs:
             ln -s "$DSH_NM" plugins/plan-mode-ui/node_modules
           fi
           cd plugins/plan-mode-ui && bash test/run.sh
+
+  # 路线 A（fl-bash 进 DSH 沙箱）实机验证：用真实 DSH 0.2.2-rc.5 的沙箱提供者 @deepseek-ai/dsh-sandbox-local
+  # （Windows = ACL 受限令牌 runner；Linux = bwrap）包住真实的 flash-sh，测 workspace-write / read-only 下：
+  # git status/add/commit、npm/node、工作区内写成功、工作区外写被拒、带 sandbox_permissions 重试触发审批、${!x} / eval 载荷写工作区外被拒、
+  # 超时 / 取消杀树、argv 原样传递、启动延迟（直接 / 待命 / 沙箱）。Windows 阻断；Linux 只作参考（fl-bash 只在 Windows 注册）。
+  fl-bash-sandbox:
+    name: fl-bash sandbox (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    continue-on-error: ${{ matrix.os != 'windows-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    defaults:
+      run:
+        shell: bash
+    env:
+      DSH_VERSION: '0.2.2-rc.5'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+
+      - name: 安装 DSH（独立前缀）
+        timeout-minutes: 5
+        run: |
+          T="${RUNNER_TEMP//\\//}"
+          echo "T=$T" >> "$GITHUB_ENV"
+          npm i --prefix "$T/dsh-host" --no-audit --no-fund "@deepseek-ai/dsh@$DSH_VERSION"
+          echo "DSH_NM=$T/dsh-host/node_modules" >> "$GITHUB_ENV"
+          node -e 'console.log("dsh-sandbox-local", require(process.argv[1] + "/@deepseek-ai/dsh-sandbox-local/package.json").version)' "$T/dsh-host/node_modules"
+          git --version; npm --version; node --version
+
+      - name: Linux：装 bubblewrap、放开非特权 user namespace，按 fl-bash e09b001 编 flash-sh
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bwrap --ro-bind / / --dev /dev true && echo "bwrap ok"
+          git clone -q https://github.com/LarryE135/fl-bash.git "$T/fl-bash"
+          git -C "$T/fl-bash" checkout -q e09b001c812a011b8bcf874c0cd8ebefe84a99a7
+          (cd "$T/fl-bash" && cargo build --release --locked -q)
+          echo "FLB_BIN=$T/fl-bash/target/release/flash-sh" >> "$GITHUB_ENV"
+
+      - name: Windows：用随包 flash-sh.exe
+        if: runner.os == 'Windows'
+        run: |
+          echo "FLB_BIN=plugins/flash-sh/vendor/win32-x64/flash-sh.exe" >> "$GITHUB_ENV"
+          "plugins/flash-sh/vendor/win32-x64/flash-sh.exe" --version
+
+      - name: fl-bash 在真实 DSH 沙箱里（test/sandbox-real.mjs）
+        timeout-minutes: 8
+        run: |
+          FLASH_SH_TEST_BIN="$FLB_BIN" DSH_HOST_NM="$DSH_NM" SANDBOX_REQUIRE=1 SANDBOX_REPORT="$T/sandbox-real.json" \
+            node plugins/flash-sh/test/sandbox-real.mjs
+
+      - name: 结果 JSON
+        if: always()
+        run: cat "$T/sandbox-real.json" || true

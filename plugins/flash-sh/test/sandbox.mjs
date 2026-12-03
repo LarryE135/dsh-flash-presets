@@ -1,0 +1,334 @@
+#!/usr/bin/env node
+// 路线 A 单元测试：fl_bash 经 ctx.sandbox.confine 在 DSH 沙箱里运行时的审批行为（不需要 DSH、不需要真实 exe）。
+//   · confine 的调用参数（[exe, --timeout, s, -c, command] + 会话策略 + signal）
+//   · 升级：sandbox_permissions + justification → ctx.approval，只认 allowed-once，单次有效、不记忆；完全访问下不问
+//   · 沙箱模式下只剩两类每次都问：(a) 写工作区内敏感路径（含写目标定不下来、解包、git config 写入）(b) 强推 / 删远端分支 / 发布
+//   · 拒绝标记与升级提示、runner 失败、退回分类器（无 ctx.sandbox / confine 抛错 / 结果无效 / config.sandbox=off / 拿不到策略）
+//   · 沙箱模式下不用待命进程
+// 用一个假的 exe（node 脚本，记下每次调用）和一个假的 runner（node 脚本：pass / deny / fail 三种行为）。
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const mod = await import(pathToFileURL(path.join(here, "..", "lib", "index.js")).href);
+
+let failed = 0;
+let passed = 0;
+const ok = (cond, label, extra = "") => {
+  if (cond) { passed += 1; console.log("  ✓ " + label); }
+  else { failed += 1; console.log("  ✖ " + label + (extra ? "  " + String(extra).slice(0, 400) : "")); }
+};
+const rejects = async (p, re, label) => {
+  try { await p; ok(false, label, "did not throw"); } catch (e) { ok(re.test(String(e && e.message)), label, e && e.message); }
+};
+
+// ── 夹具 ──
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "flb-sbx-"));
+const ws = fs.mkdtempSync(path.join(os.homedir(), "flb-sbx-ws-"));
+for (const d of ["src", ".git/hooks", "dist", ".github/workflows"]) fs.mkdirSync(path.join(ws, d), { recursive: true });
+for (const f of ["src/a.js", "package.json", "README.md", "build.sh"]) fs.writeFileSync(path.join(ws, f), "x\n");
+const LOG = path.join(tmp, "calls.log");
+const bin = path.join(tmp, "fake-flash-sh.mjs");
+fs.writeFileSync(bin, `#!/usr/bin/env node
+import fs from "node:fs";
+fs.appendFileSync(process.env.FLB_TEST_LOG, JSON.stringify({ argv: process.argv.slice(2), temp: process.env.TEMP ?? null }) + "\\n");
+const i = process.argv.indexOf("-c");
+process.stdout.write("ran:" + process.argv[i + 1] + "\\n");
+`);
+fs.chmodSync(bin, 0o755);
+const runner = path.join(tmp, "fake-runner.mjs");
+fs.writeFileSync(runner, `import { spawnSync } from "node:child_process";
+const a = process.argv.slice(2);
+const sim = a[a.indexOf("--sim") + 1];
+const rest = a.slice(a.indexOf("--") + 1);
+if (sim === "deny") { process.stderr.write("flash-sh: /outside/x: Access is denied. (os error 5)\\n"); process.exit(1); }
+if (sim === "fail") { process.stderr.write("windows-acl-run: CreateRestrictedToken failed (Win32 5)\\n"); process.exit(127); }
+const r = spawnSync(rest[0], rest.slice(1), { stdio: "inherit" });
+process.exit(r.status ?? 1);
+`);
+process.env.FLB_TEST_LOG = LOG;
+const calls = () => (fs.existsSync(LOG) ? fs.readFileSync(LOG, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+const resetCalls = () => { try { fs.rmSync(LOG); } catch {} };
+
+function fakeSandbox(opts = {}) {
+  const sb = {
+    sim: opts.sim ?? "pass",
+    confineCalls: [],
+    throwWith: opts.throwWith,
+    result: opts.result,
+    async confine(argv, policy, signal) {
+      sb.confineCalls.push({ argv: [...argv], policy: { ...policy }, signal });
+      if (sb.throwWith) throw sb.throwWith;
+      if (sb.result) return sb.result;
+      return {
+        argv: [process.execPath, runner, "--sim", sb.sim, "--", ...argv],
+        enforcement: "partial",
+        denialSignatures: ["access is denied", "access to the path", "permission denied", "operation not permitted"],
+        runnerFailureRules: [{ allowedExitCodes: [127], fatalSignatures: ["windows-acl-run: "] }],
+      };
+    },
+  };
+  return sb;
+}
+function harness(opts = {}) {
+  const { mode = "workspace-write", outcome = "allowed-once", cfg = {}, policy = true, approvalSvc = true, standbyPool = null } = opts;
+  const sandbox = "sandbox" in opts ? opts.sandbox : fakeSandbox();
+  const asked = [];
+  const state = { mode, outcomes: Array.isArray(outcome) ? [...outcome] : null };
+  const session = { id: "sess-1", header: { cwd: ws }, cwd: ws };
+  const services = {
+    sandbox,
+    sandboxPolicy: policy ? { resolve: ({ session: s, mode: m } = {}) => ({ mode: m ?? state.mode, workspaceRoot: ws, ...(s ? { sessionId: s.id } : {}) }) } : undefined,
+    approval: approvalSvc ? { request: async (req) => { asked.push(req); if (state.onAsk) state.onAsk(req); return state.outcomes ? state.outcomes.shift() : outcome; } } : undefined,
+  };
+  const ctx = { get: (n) => services[n] };
+  const logs = [];
+  const full = mod.resolveConfig({ enabled: true, ...cfg }, {});
+  const def = mod.toolDefinition(ctx, full, bin, { log: (lvl, m) => logs.push(lvl + ": " + m), standbyPool });
+  const exec = { agent: { session }, callId: "call-1" };
+  const run = (args, e = exec) => def.execute(typeof args === "string" ? { command: args } : args, e);
+  return { def, run, asked, state, services, sandbox, logs, exec };
+}
+
+console.log("fl-bash 沙箱（路线 A）单元测试");
+
+// ── 1. confine 调用参数 ──
+{
+  resetCalls();
+  const h = harness();
+  const ac = new AbortController();
+  const r = await h.run({ command: "echo hi > src/out.txt", timeoutMs: 1500 }, { ...h.exec, signal: ac.signal });
+  const c = h.sandbox.confineCalls[0];
+  ok(c !== undefined, "沙箱可用时每次调用都 confine");
+  ok(JSON.stringify(c.argv) === JSON.stringify([bin, "--timeout", "1.5", "-c", "echo hi > src/out.txt"]), "confine argv = [exe, --timeout, 秒, -c, command]", JSON.stringify(c && c.argv));
+  ok(c.policy.mode === "workspace-write" && c.policy.workspaceRoot === ws && c.policy.sessionId === "sess-1", "confine 策略 = 会话策略（mode / workspaceRoot / sessionId）", JSON.stringify(c.policy));
+  ok(c.signal === ac.signal, "confine 带上调用的 AbortSignal");
+  ok(r.exitCode === 0 && r.stdout === "ran:echo hi > src/out.txt\n", "经 runner 跑到 exe，输出原样返回", JSON.stringify(r));
+  ok(r.sandbox && r.sandbox.mode === "workspace-write" && r.sandbox.denied === false && r.sandbox.enforcement === "partial", "结果带 sandbox 事实（mode / denied / enforcement）", JSON.stringify(r.sandbox));
+  ok(h.asked.length === 0, "普通写工作区：0 审批");
+  ok(calls().length === 1, "exe 只跑一次");
+  ok(h.logs.some((l) => /running inside the DSH sandbox/.test(l)), "首次进沙箱写一条日志");
+  const v = mod.OUTPUT_SCHEMA.properties.sandbox;
+  ok(v && v.additionalProperties === false && Object.keys(r.sandbox).every((k) => k in v.properties), "sandbox 字段在 OUTPUT_SCHEMA 里");
+}
+
+// ── 2. 原来要问、沙箱模式下不问的命令 ──
+{
+  const h = harness();
+  const free = [
+    "git status", "git add -A && git commit -m wip", "git log --oneline | head -5", "git diff", "git checkout -b feat", "git pull", "git push", "git push -u origin main", "git push origin main 2>&1 | tail -5", "rm -f x && git push",
+    "rm -rf dist", "mkdir -p out && cp src/a.js out/", "cat > notes.md <<'EOF'\nhello\nEOF", "sed -i 's/a/b/' src/a.js", "echo x > src/b.ts",
+    "npm install", "npm test 2>&1 | tail", "npm run build", "node -e \"console.log(1)\"", "npx tsc --noEmit", "python -c 'print(1)'", "cargo build", "make",
+    "curl -sS https://example.com", "cat /etc/hosts", "ls ..", "cd src && ls", "echo $(date) > src/when.txt", "x=1; echo ${!x}", "bash -c 'echo hi > src/c.txt'", "git clean -fdx", "git reset --hard HEAD~1",
+  ];
+  for (const c of free) {
+    const before = h.asked.length;
+    await h.run(c);
+    ok(h.asked.length === before, "0 审批：" + c.replace(/\n/g, "⏎"), h.asked.slice(before).map((x) => x.reason).join(" | "));
+  }
+}
+
+// ── 3. (a) 敏感路径：每次问、不记忆 ──
+{
+  const sensitive = [
+    "echo x >> package.json", "cp src/a.js .git/hooks/pre-commit", "sed -i 's/a/b/' build.sh", "touch .env.local", "echo '{}' > .vscode/tasks.json",
+    "echo on: push > .github/workflows/ci.yml", "printf x > .npmrc", "echo x > tools/run.ps1", "echo x > a.bat", "echo x > a.cmd", "mv src/a.js .husky/pre-push",
+    "tar xf a.tar", "unzip -o a.zip", "echo x > \"$OUT\"", "echo x > ~/proj/package.json", "cd \"$D\" && echo x > hooks/pre-commit", "git config core.hooksPath .h", "git config --global alias.x '!sh'",
+  ];
+  for (const c of sensitive) {
+    const h = harness();
+    await h.run(c).catch(() => {});
+    await h.run(c).catch(() => {});
+    ok(h.asked.length === 2, "每次问（2 次调用 2 次）：" + c, "asked=" + h.asked.length);
+  }
+  const h = harness({ outcome: "rejected" });
+  resetCalls();
+  await rejects(h.run("echo x >> package.json"), /not run — approval rejected/, "敏感路径被拒绝 → 不执行");
+  ok(calls().length === 0 && h.sandbox.confineCalls.length === 0, "被拒绝时 exe 与 confine 都没调用");
+  const h2 = harness();
+  await h2.run("echo x >> package.json");
+  ok(/inside the DSH sandbox/.test(h2.asked[0].reason) && /package\.json/.test(h2.asked[0].reason) && /echo x >> package\.json/.test(h2.asked[0].reason), "审批原因写明沙箱内、敏感路径与命令", h2.asked[0] && h2.asked[0].reason);
+}
+
+// ── 4. (b) 强推 / 删远端 / 发布：每次问 ──
+{
+  const risky = [
+    "git push -f", "git push --force origin main", "git push --force-with-lease", "git push --force-if-includes --force-with-lease", "git push --mirror", "git push --delete origin old",
+    "git push -d origin old", "git push origin :old", "git push origin +main", "git push origin +main:main", "git -C . push -f", "git -c x.y=z push --force", "git push -uf origin main",
+    "git push --forc origin", "git push --mirr", "git push --prune origin", "bash -c 'git push -f'", "echo $(git push -f)", "git add -A && git commit -m x && git push --force",
+    "npm publish", "npm publish --access public", "yarn publish", "yarn npm publish", "pnpm publish -r", "npm unpublish pkg@1.0.0", "npx npm publish", "git push $FLAGS", "npm $CMD",
+  ];
+  for (const c of risky) {
+    const h = harness();
+    await h.run(c).catch(() => {});
+    await h.run(c).catch(() => {});
+    ok(h.asked.length === 2, "每次问：" + c, "asked=" + h.asked.length);
+  }
+  ok(mod.remoteRiskReasons("git push origin main").length === 0 && mod.remoteRiskReasons("npm run build").length === 0 && mod.remoteRiskReasons("git push -u origin main").length === 0 && mod.remoteRiskReasons("git push -o ci.skip").length === 0, "普通 push / npm run / -u / -o 值不算强推");
+}
+
+// ── 5. 升级审批 ──
+{
+  let h = harness();
+  await rejects(h.run({ command: "echo x > /outside", sandbox_permissions: "danger-full-access" }), /requires a justification/, "sandbox_permissions 没有 justification → 参数错误");
+  await rejects(h.run({ command: "echo x", justification: "because" }), /only valid together with sandbox_permissions/, "只有 justification → 参数错误");
+  await rejects(h.run({ command: "echo x", sandbox_permissions: "danger-full-access", justification: "  " }), /non-empty sentence/, "justification 为空白 → 参数错误");
+  await rejects(h.run({ command: "echo x", sandbox_permissions: "root", justification: "x" }), /invalid sandbox_permissions/, "sandbox_permissions 不在枚举里 → 参数错误");
+  ok(h.asked.length === 0 && h.sandbox.confineCalls.length === 0, "参数错误时不问、不 confine");
+
+  h = harness();
+  const same = await h.run({ command: "echo x > src/y", sandbox_permissions: "workspace-write", justification: "same mode" });
+  ok(h.asked.length === 0 && h.sandbox.confineCalls[0].policy.mode === "workspace-write" && same.sandbox.mode === "workspace-write", "申请的模式等于当前模式 → 不问，照常 confine");
+
+  h = harness();
+  resetCalls();
+  const esc = await h.run({ command: "echo x > /etc/outside", sandbox_permissions: "danger-full-access", justification: "needs to write the global config" });
+  ok(h.asked.length === 1 && /^escalate sandbox to danger-full-access: needs to write the global config/.test(h.asked[0].reason), "升级到 danger-full-access：问一次，原因 = escalate sandbox to …: justification", h.asked[0] && h.asked[0].reason);
+  ok(h.asked[0].toolName === "fl_bash" && h.asked[0].callId === "call-1" && h.asked[0].agent === h.exec.agent, "审批请求带 toolName / callId / agent");
+  ok(h.sandbox.confineCalls.length === 0 && esc.sandbox.mode === "danger-full-access" && calls().length === 1, "批准到完全访问 → 不包裹直接跑（与原生一致）");
+  await h.run({ command: "echo x > /etc/outside", sandbox_permissions: "danger-full-access", justification: "again" });
+  ok(h.asked.length === 2, "同一升级再来一次 → 再问（allowed-once 不记忆）");
+  await h.run("echo x > /etc/outside");
+  ok(h.asked.length === 2 && h.sandbox.confineCalls.length === 1 && h.sandbox.confineCalls[0].policy.mode === "workspace-write", "不带升级参数的下一次调用回到会话模式（批准只对那一次有效）");
+
+  for (const [outcome, re] of [["rejected", /user rejected escalating/], ["cancelled", /was cancelled/], ["unavailable", /no approval channel is available/]]) {
+    h = harness({ outcome });
+    resetCalls();
+    await rejects(h.run({ command: "echo x > /etc/o", sandbox_permissions: "danger-full-access", justification: "x" }), re, "升级结果 " + outcome + " → 报错");
+    ok(calls().length === 0 && h.sandbox.confineCalls.length === 0, "升级 " + outcome + " 时什么都没执行");
+  }
+  h = harness({ approvalSvc: false });
+  await rejects(h.run({ command: "echo x", sandbox_permissions: "danger-full-access", justification: "x" }), /no approval service is composed/, "没有审批服务 → 升级不可用");
+
+  h = harness({ mode: "read-only" });
+  await h.run({ command: "echo x > src/y", sandbox_permissions: "workspace-write", justification: "write the build output" });
+  ok(h.asked.length === 1 && h.sandbox.confineCalls[0].policy.mode === "workspace-write", "只读会话升级到 workspace-write：问一次，confine 用 workspace-write");
+  await h.run("echo x > src/y");
+  ok(h.asked.length === 1 && h.sandbox.confineCalls[1].policy.mode === "read-only", "只读会话的下一次调用仍是 read-only");
+
+  h = harness({ mode: "danger-full-access" });
+  resetCalls();
+  await rejects(h.run({ command: "echo x", sandbox_permissions: "workspace-write", justification: "x" }), /not strictly wider/, "完全访问会话申请更窄模式 → 参数错误");
+  const f1 = await h.run({ command: "echo x", sandbox_permissions: "danger-full-access", justification: "x" });
+  const f2 = await h.run("echo x >> package.json && git push -f && npm publish");
+  ok(h.asked.length === 0 && h.sandbox.confineCalls.length === 0 && f1.sandbox.mode === "danger-full-access" && f2.exitCode === 0, "完全访问会话：从不问、不 confine（含敏感路径与强推，与原生 / c222b8a 一致）");
+
+  h = harness();
+  h.state.onAsk = () => { h.state.mode = "read-only"; };
+  resetCalls();
+  await rejects(h.run({ command: "echo x", sandbox_permissions: "danger-full-access", justification: "x" }), /policy changed while the escalation approval was pending/, "审批等待期间会话策略变了 → 不执行");
+  ok(calls().length === 0, "策略变化时 exe 没跑");
+
+  h = harness();
+  await h.run({ command: "echo x >> package.json", sandbox_permissions: "danger-full-access", justification: "x" });
+  ok(h.asked.length === 2, "升级 + 敏感路径：两个审批都要过");
+}
+
+// ── 6. 拒绝标记与升级提示 ──
+{
+  const h = harness({ sandbox: fakeSandbox({ sim: "deny" }) });
+  const r = await h.run("echo x > /outside/x");
+  ok(r.exitCode === 1 && r.sandbox.denied === true && r.sandbox.escalation === true, "命中拒绝方言 → sandbox.denied=true，可升级", JSON.stringify(r.sandbox));
+  const text = mod.renderResult(r);
+  ok(text.includes("[sandbox: file access denied under workspace-write mode]") && text.includes(mod.ESCALATION_HINT), "渲染带原生同款拒绝标记与升级提示", text);
+  ok(h.asked.length === 0, "被沙箱拒绝本身不弹审批");
+  ok(mod.matchesSignature(0, "Access is denied", ["access is denied"]) === false, "退出码 0 不算拒绝");
+  const h2 = harness();
+  const ok2 = await h2.run("echo fine");
+  ok(ok2.sandbox.denied === false && !mod.renderResult(ok2).includes("[sandbox:"), "正常结果不带标记");
+}
+
+// ── 7. runner 失败 → 这次报错不重跑，之后退回分类器 ──
+{
+  const sb = fakeSandbox({ sim: "fail" });
+  const h = harness({ sandbox: sb });
+  resetCalls();
+  await rejects(h.run("mkdir out"), /SANDBOX_UNAVAILABLE — the sandbox runner failed/, "runner 失败（windows-acl-run: + 127）→ SANDBOX_UNAVAILABLE");
+  ok(calls().length === 0, "runner 失败时命令没执行、也没有被重跑");
+  ok(h.logs.some((l) => /sandbox runner failed/.test(l)), "runner 失败写日志");
+  await h.run("mkdir out");
+  ok(sb.confineCalls.length === 1 && h.asked.length === 1 && calls().length === 1, "之后的调用退回分类器（mkdir 问一次）且不再 confine");
+  await h.run("mkdir out");
+  ok(h.asked.length === 1, "退回模式下分类器会话记忆照常（mkdir 第二次不问）");
+  ok(h.logs.some((l) => /falling back to per-command approval: the sandbox runner failed/.test(l)), "退回原因写日志");
+
+  const sb2 = fakeSandbox({ result: { argv: [path.join(tmp, "no-such-runner")], enforcement: "partial", denialSignatures: [], runnerFailureRules: [] } });
+  const h2 = harness({ sandbox: sb2 });
+  await rejects(h2.run("echo x"), /SANDBOX_UNAVAILABLE/, "runner 可执行文件不存在（spawn ENOENT）→ SANDBOX_UNAVAILABLE");
+}
+
+// ── 8. 退回路径：与 c222b8a 的分类器完全相同 ──
+{
+  const cases = [
+    ["没有 ctx.sandbox", { sandbox: undefined }, /no ctx\.sandbox provider/],
+    ["confine 抛 SANDBOX_UNAVAILABLE", { sandbox: fakeSandbox({ throwWith: Object.assign(new Error("no backend"), { code: "SANDBOX_UNAVAILABLE" }) }) }, /confine failed \(SANDBOX_UNAVAILABLE: no backend\)/],
+    ["confine 结果无效（enforcement 不认识）", { sandbox: fakeSandbox({ result: { argv: ["x"], enforcement: "none", denialSignatures: [], runnerFailureRules: [] } }) }, /invalid confinement result/],
+    ["config.sandbox=off", { cfg: { sandbox: "off" } }, /config\.sandbox=off/],
+    ["拿不到会话策略", { policy: false }, /could not resolve the session sandbox policy/],
+  ];
+  for (const [label, opts, logRe] of cases) {
+    const h = harness(opts);
+    resetCalls();
+    await h.run("ls");
+    const lsAsked = h.asked.length;
+    await h.run("mkdir out");
+    await h.run("mkdir out2");
+    await h.run("git push");
+    await h.run("git push");
+    const expectLs = opts.policy === false ? 1 : 0; // 拿不到会话模式 → 只读也照旧审批（c222b8a）
+    ok(lsAsked === expectLs, label + "：只读命令按分类器（" + expectLs + " 次）", "asked=" + lsAsked);
+    ok(h.asked.length === expectLs + 1 + 2, label + "：mkdir 问一次后记住、git push 每次问（分类器原样）", "asked=" + h.asked.length);
+    ok(h.asked.every((x) => /outside the DSH sandbox/.test(x.reason)), label + "：审批原因是分类器的（沙箱外）");
+    ok(calls().length === 5, label + "：命令照常执行");
+    ok(h.logs.some((l) => logRe.test(l)), label + "：日志写明退回原因", h.logs.join(" | "));
+    ok(h.logs.filter((l) => logRe.test(l)).length === 1, label + "：同一原因只记一次日志");
+  }
+  ok(mod.resolveConfig({}, { DSH_FL_BASH_SANDBOX: "0" }).sandbox === "off" && mod.resolveConfig({ sandbox: "off" }, { DSH_FL_BASH_SANDBOX: "1" }).sandbox === "auto" && mod.resolveConfig({}, {}).sandbox === "auto", "DSH_FL_BASH_SANDBOX=0/1 覆盖 config.sandbox，默认 auto");
+  ok(mod.validateConfig({ sandbox: "bogus" }).issues !== undefined && mod.validateConfig({ sandbox: "off" }).value.sandbox === "off" && mod.validateConfig({}).value.sandbox === "auto", "config.sandbox 校验（auto / off）");
+  const h = harness({ sandbox: undefined });
+  await h.run({ command: "mkdir z", sandbox_permissions: "danger-full-access", justification: "x" });
+  ok(h.asked.length === 1 && /outside the DSH sandbox/.test(h.asked[0].reason), "退回模式下 sandbox_permissions 被忽略，照分类器审批");
+}
+
+// ── 9. approval 配置在沙箱模式下的含义 ──
+{
+  let h = harness({ cfg: { approval: "off" } });
+  await h.run("echo x >> package.json && git push -f");
+  ok(h.asked.length === 0 && h.sandbox.confineCalls.length === 1, "approval=off：沙箱照样包裹，(a)(b) 不问");
+  h = harness({ cfg: { approval: "read-only" } });
+  await h.run("echo x >> package.json");
+  ok(h.asked.length === 0, "approval=read-only：工作区可写会话里 (a)(b) 不问");
+  h = harness({ cfg: { approval: "read-only" }, mode: "read-only" });
+  await h.run("echo x >> package.json");
+  ok(h.asked.length === 1, "approval=read-only：只读会话里 (a) 照问");
+}
+
+// ── 10. 沙箱模式不用待命进程 ──
+{
+  let takes = 0;
+  let warms = 0;
+  const pool = { take() { takes += 1; return null; }, scheduleWarm() { warms += 1; } };
+  const h = harness({ standbyPool: pool });
+  await h.run("echo a");
+  await h.run("echo b");
+  ok(takes === 0 && warms === 0, "沙箱模式：不取也不预热待命进程", "takes=" + takes + " warms=" + warms);
+  const h2 = harness({ standbyPool: pool, sandbox: undefined });
+  await h2.run("ls");
+  ok(takes === 1 && warms === 1, "退回模式：照常用待命进程（c222b8a 行为）", "takes=" + takes + " warms=" + warms);
+}
+
+// ── 11. 工具参数 ──
+{
+  const h = harness();
+  const p = h.def.parameters.properties;
+  ok(JSON.stringify(p.sandbox_permissions.enum) === JSON.stringify(["workspace-write", "danger-full-access"]) && p.justification.type === "string", "参数里有 sandbox_permissions（enum）与 justification");
+  ok(/sandbox_permissions/.test(mod.DESCRIPTION) && /\[sandbox: file access denied under <mode> mode\]/.test(mod.DESCRIPTION), "工具描述教模型认拒绝标记与升级");
+  await rejects(h.run({ command: "ls", bogus: 1 }), /unknown argument/, "未知参数仍拒绝");
+}
+
+fs.rmSync(ws, { recursive: true, force: true });
+fs.rmSync(tmp, { recursive: true, force: true });
+console.log(failed === 0 ? "沙箱单元测试 " + passed + " 项：全部通过" : "沙箱单元测试：" + failed + " 项失败（共 " + (passed + failed) + "）");
+process.exit(failed === 0 ? 0 : 1);

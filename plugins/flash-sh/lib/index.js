@@ -48,9 +48,11 @@ export const DEFAULTS = Object.freeze({
   allowNonWindows: false,
   approval: "sandboxed",
   approvalMemory: "session",
+  sandbox: "auto",
 });
 const APPROVAL_MODES = ["read-only", "sandboxed", "off"];
 const MEMORY_MODES = ["session", "off"];
+const SANDBOX_MODES = ["auto", "off"];
 
 /** 审批框里命令预览的上限（字符）。 */
 export const PREVIEW_MAX_CHARS = 2000;
@@ -77,7 +79,8 @@ function buildSchemasteryConfig(Schema) {
     maxOutputBytes: Schema.natural().min(1).default(DEFAULTS.maxOutputBytes).description("stdout / stderr 各自回传给模型的最大字节数（保留头尾）"),
     allowNonWindows: Schema.boolean().default(DEFAULTS.allowNonWindows).description("仅供开发验证：允许在非 Windows x64 上注册（需同时给 binPath）"),
     approval: Schema.union(APPROVAL_MODES).default(DEFAULTS.approval).description("何时请求用户审批：sandboxed=会话不是完全访问时（默认）；read-only=仅会话为只读时；off=从不（风险见 README）"),
-    approvalMemory: Schema.union(MEMORY_MODES).default(DEFAULTS.approvalMemory).description("session=按命令名记忆：同一会话里批准过的命令名与特征（管道/写文件/后台）不再问，纯只读命令免问（危险命令除外）；off=每次都问"),
+    approvalMemory: Schema.union(MEMORY_MODES).default(DEFAULTS.approvalMemory).description("session=按命令名记忆：同一会话里批准过的命令名与特征（管道/写文件/后台）不再问，纯只读命令免问（危险命令除外）；off=每次都问（只用于沙箱不可用时的退回模式）"),
+    sandbox: Schema.union(SANDBOX_MODES).default(DEFAULTS.sandbox).description("auto=有 DSH 沙箱（ctx.sandbox）时在沙箱里运行，审批对齐 DSH 原生 shell，沙箱不可用时自动退回按命令审批；off=始终按命令审批、不进沙箱。也可用环境变量 DSH_FL_BASH_SANDBOX=0 / 1 覆盖"),
   });
 }
 
@@ -90,6 +93,7 @@ const FIELD_TYPES = {
   allowNonWindows: "boolean",
   approval: "approval",
   approvalMemory: "memory",
+  sandbox: "sandbox",
 };
 
 /** 不依赖任何库的 Standard Schema（v1）实现：cordis 只调用 Config["~standard"].validate。 */
@@ -111,11 +115,13 @@ export function validateConfig(input) {
     else if (kind === "string") ok = typeof v === "string";
     else if (kind === "count") ok = typeof v === "number" && Number.isInteger(v) && v >= 1;
     else if (kind === "approval") ok = APPROVAL_MODES.includes(v);
+    else if (kind === "sandbox") ok = SANDBOX_MODES.includes(v);
     else ok = MEMORY_MODES.includes(v);
     if (!ok) {
       const expect = kind === "count" ? "a positive integer"
         : kind === "approval" ? "one of " + APPROVAL_MODES.join(" / ")
         : kind === "memory" ? "one of " + MEMORY_MODES.join(" / ")
+        : kind === "sandbox" ? "one of " + SANDBOX_MODES.join(" / ")
         : "a " + kind;
       issues.push({ message: "$." + key + " expected " + expect + " but got " + JSON.stringify(v), path: [key] });
     }
@@ -188,6 +194,10 @@ export function resolveConfig(config, env = process.env) {
   }
   if (!APPROVAL_MODES.includes(merged.approval)) merged.approval = DEFAULTS.approval;
   if (!MEMORY_MODES.includes(merged.approvalMemory)) merged.approvalMemory = DEFAULTS.approvalMemory;
+  const sbFlag = envOf(env, "_SANDBOX");
+  if (sbFlag === "0") merged.sandbox = "off";
+  if (sbFlag === "1") merged.sandbox = "auto";
+  if (!SANDBOX_MODES.includes(merged.sandbox)) merged.sandbox = DEFAULTS.sandbox;
   return merged;
 }
 
@@ -2070,8 +2080,11 @@ export function classifyCommand(command, ctx = {}) {
   if (funcDef) why("defines a function");
   const outside = [];
   const execHits = [];
+  // [sandbox] 写目标在命令行上定不下来（$ / ~ / 花括号展开、目录段通配、cd 到定不下来的目录之后）：沙箱模式下按「可能是敏感路径」每次问
+  const opaqueWrites = [];
   for (const { w: tw, cwds: dirs } of writeTargets) {
     const text = globTargetPrefix(tw);
+    if (text === undefined || dirs.some((d) => d === undefined)) opaqueWrites.push(tw.text);
     if (text === undefined || outsideFor(text, dirs)) outside.push(tw.text);
     else {
       const hit = execWriteTarget(tw, dirs, ctx, plat);
@@ -2100,7 +2113,7 @@ export function classifyCommand(command, ctx = {}) {
   if (features.has(">")) for (const h of writeHeads.has("*") ? allHeads : [...writeHeads]) bound.add(">@" + h);
   if (features.has(">") && writeHeads.size === 0) for (const h of allHeads) bound.add(">@" + h); // 拿不准归属 → 全部命令头
   if (features.has("&")) for (const h of bgHeads.size === 0 || bgHeads.has("*") ? allHeads : [...bgHeads]) bound.add("&@" + h); // 拿不准 → 全部命令头
-  return { key, heads: headList, subcommands: [...subHeads].sort(), features: [...features].sort(), boundFeatures: [...bound].sort(), cacheable, readOnly, reasons };
+  return { key, heads: headList, subcommands: [...subHeads].sort(), features: [...features].sort(), boundFeatures: [...bound].sort(), cacheable, readOnly, reasons, execHits: [...new Set(execHits)], opaqueWrites };
 }
 
 // ── 会话级审批记忆 ─────────────────────────────────────────────────────────────────────────
@@ -2161,6 +2174,220 @@ export function approvalRules(cls) {
 
 const FEATURE_TEXT = { "|": "| (pipes)", ">": "> (writing files inside the workspace)", "&": "& (background jobs)" };
 
+// ── DSH 沙箱（路线 A：与原生 pwsh / bash 工具同一套边界与审批）────────────────────────────────
+// 有 ctx.sandbox（@deepseek-ai/dsh-sandbox-local 等）且会话不是完全访问时，每次调用都用
+//   ctx.sandbox.confine([flash-sh, "--timeout", s, "-c", command], 会话沙箱策略)
+// 包一层再启动（与 pwsh-sandbox 的 confine 用法相同）。沙箱就是边界：命令分类器不再逐条审批，只保留两类每次都问：
+//   (a) 写工作区内会被当代码 / 配置执行的路径（.git/、package.json、.npmrc、.env*、.vscode/、.github/workflows/、*.ps1/*.sh/*.bat/*.cmd …，
+//       名单同 EXEC_*；写目标定不下来、解包、git config 写入也算），因为这些文件之后会在沙箱外被执行；
+//   (b) 推送 / 发布类不可撤回的对外动作：git push --force/-f/--force-with-lease/--mirror/--delete/--prune、+refspec、:branch，
+//       npm / yarn / pnpm publish（含 unpublish）。
+// 被沙箱拒绝时结果里带 [sandbox: file access denied under <mode> mode]；模型对同一条命令带 sandbox_permissions + justification 重试时
+// 走 ctx.approval（只认 allowed-once，单次有效，不记忆），与 @deepseek-ai/dsh-sandbox 的 approveEscalation 语义一致。
+// 沙箱不可用（没有 ctx.sandbox、confine 抛错、拿不到会话策略、config.sandbox=off）→ 退回上面的命令分类器审批（行为与 c222b8a 相同），
+// 绝不在沙箱外无审批地跑；退回原因写日志。
+export const SANDBOX_MODE_ORDER = ["read-only", "workspace-write", "danger-full-access"];
+/** 某个生效模式可以升级到的更宽模式（@deepseek-ai/dsh-sandbox WIDER_MODES）。 */
+export const WIDER_MODES = Object.freeze({ "read-only": ["workspace-write", "danger-full-access"], "workspace-write": ["danger-full-access"] });
+/** sandbox_permissions 的取值（@deepseek-ai/dsh-sandbox ESCALATION_TARGETS）。 */
+export const ESCALATION_TARGETS = Object.freeze(["workspace-write", "danger-full-access"]);
+
+/** 原生的拒绝标记与升级提示（@deepseek-ai/dsh-sandbox sandboxDenialMarker / escalationHintMarker，逐字相同）。 */
+export function sandboxDenialMarker(mode) {
+  return "[sandbox: file access denied under " + mode + " mode]";
+}
+export const ESCALATION_HINT = "[sandbox: escalation available — retry this exact command once with sandbox_permissions (the narrowest wider mode that suffices) + justification; the approval prompt asks the user]";
+
+/** 升级参数配对校验（与 validateEscalationArgs 同文）。不合法抛错，什么都不执行。 */
+export function validateEscalationArgs(sandboxPermissions, justification) {
+  if (sandboxPermissions !== undefined && typeof sandboxPermissions !== "string") throw new Error("fl_bash: invalid sandbox_permissions: expected one of " + ESCALATION_TARGETS.join(" / "));
+  if (justification !== undefined && typeof justification !== "string") throw new Error("fl_bash: invalid justification: expected a string");
+  if (sandboxPermissions !== undefined && !ESCALATION_TARGETS.includes(sandboxPermissions)) throw new Error("fl_bash: invalid sandbox_permissions: expected one of " + ESCALATION_TARGETS.join(" / "));
+  if (sandboxPermissions !== undefined && justification === undefined) throw new Error("fl_bash: invalid escalation: sandbox_permissions requires a justification");
+  if (justification !== undefined && sandboxPermissions === undefined) throw new Error("fl_bash: invalid escalation: justification is only valid together with sandbox_permissions");
+  if (justification !== undefined && justification.trim().length === 0) throw new Error("fl_bash: invalid justification: expected a non-empty sentence");
+}
+
+/**
+ * 单次升级审批（@deepseek-ai/dsh-sandbox approveEscalation 的同义实现，不引入依赖）：
+ * 申请的模式等于当前生效模式 → 不问；必须严格更宽；没有审批服务 / 没有 agent → 拒绝；只有 allowed-once 放行，且只对这一次调用有效。
+ * 完全访问会话里没有更宽的模式：申请 workspace-write 报参数错误，申请 danger-full-access 等于当前模式、不问——与原生一致。
+ */
+export async function approveEscalation(approval, exec, { requestedMode, justification, effectiveMode, command }) {
+  if (requestedMode === effectiveMode) return effectiveMode;
+  if (!(WIDER_MODES[effectiveMode] ?? []).includes(requestedMode)) {
+    throw new Error("fl_bash: sandbox escalation to \"" + requestedMode + "\" is not strictly wider than this call's current \"" + effectiveMode + "\" mode");
+  }
+  if (approval === undefined || typeof approval.request !== "function") throw new Error("fl_bash: sandbox escalation to \"" + requestedMode + "\" requires approval, but no approval service is composed");
+  if (!exec || exec.agent === undefined) throw new Error("fl_bash: sandbox escalation to \"" + requestedMode + "\" requires approval, but the call has no agent to route it through");
+  let outcome;
+  try {
+    outcome = await approval.request({
+      agent: exec.agent,
+      toolName: TOOL_NAME,
+      ...(exec.callId !== undefined ? { callId: exec.callId } : {}),
+      reason: "escalate sandbox to " + requestedMode + ": " + justification + "\nCommand:\n" + commandPreview(command),
+      ...(exec.signal !== undefined ? { signal: exec.signal } : {}),
+    });
+  } catch (error) {
+    throw new Error("fl_bash: not run — the approval request failed (" + errorText(error) + ")");
+  }
+  if (outcome === "allowed-once") return requestedMode;
+  if (outcome === "rejected") throw new Error("fl_bash: the user rejected escalating this command to \"" + requestedMode + "\"; it stays denied, so stop and explain instead of working around it");
+  if (outcome === "cancelled") {
+    if (exec.signal && exec.signal.aborted) throw exec.signal.reason ?? new Error("fl_bash: cancelled");
+    throw new Error("fl_bash: approval for escalating to \"" + requestedMode + "\" was cancelled");
+  }
+  throw new Error("fl_bash: sandbox escalation to \"" + requestedMode + "\" requires approval, but no approval channel is available (" + String(outcome) + ")");
+}
+
+// (b) 推送 / 发布：按 shell 运算符粗切成段（不看引号：bash -c 'git push -f'、$(git push -f) 也能切出来，多切只会多问），
+// 每段里找 git … push 与 npm / yarn / pnpm … publish。
+const PUSH_RISK_LONG = ["--force", "--force-with-lease", "--force-if-includes", "--mirror", "--delete", "--prune"];
+function pushRiskOption(tok) {
+  const t = tok.replace(/=.*$/s, "");
+  if (/^--[a-z]/.test(t)) {
+    // git 接受唯一前缀的长选项缩写（--mirr、--del、--pru）：是风险选项的前缀（至少 --xx）就算
+    if (t.length < 4) return false;
+    return PUSH_RISK_LONG.some((o) => o.startsWith(t));
+  }
+  if (/^-[A-Za-z0-9]+$/.test(t)) return /[fd]/.test(t.slice(1).split("o")[0]); // -o 之后是它的值
+  return false;
+}
+function shellSegments(text) {
+  return String(text).split(/&&|\|\||[;|&\n()`{}]|\$\(|<\(|>\(/).map((seg) => seg.trim()).filter(Boolean);
+}
+function segWords(seg) {
+  return seg.split(/\s+/).map((w) => w.replace(/^["']+|["']+$/g, "").replace(/\\(.)/g, "$1")).filter(Boolean);
+}
+/** (b) 不可撤回的推送 / 发布：返回原因列表（空 = 不问）。 */
+export function remoteRiskReasons(command) {
+  const out = [];
+  for (const seg of shellSegments(command)) {
+    const w = segWords(seg);
+    const gi = w.findIndex((x) => /(^|[\\/])git(\.exe)?$/i.test(x));
+    if (gi >= 0) {
+      const pi = w.findIndex((x, k) => k > gi && x === "push");
+      if (pi >= 0) {
+        const args = w.slice(pi + 1);
+        const pos = args.filter((x) => !x.startsWith("-"));
+        if (args.some(pushRiskOption)) out.push("git push with a force / mirror / delete / prune option rewrites or deletes remote branches");
+        else if (pos.slice(1).some((x) => x.startsWith("+") || x.startsWith(":")) || (pos.length === 1 && /^[+:]/.test(pos[0]))) out.push("git push with a +refspec / :branch forces or deletes a remote branch");
+        else if (args.some((x) => /[$`]/.test(x))) out.push("git push arguments use shell expansion (could be a force push)");
+      } else if (w.slice(gi + 1).some((x) => /^[$`]/.test(x) || /^["']?\$/.test(x))) {
+        // git $sub …：子命令要展开后才知道
+        const sub = w.slice(gi + 1).find((x) => !x.startsWith("-"));
+        if (sub !== undefined && /[$`]/.test(sub)) out.push("git subcommand comes from shell expansion (could be a force push)");
+      }
+    }
+    const ni = w.findIndex((x) => /(^|[\\/])(npm|pnpm|yarn)(\.cmd|\.exe|\.ps1)?$/i.test(x));
+    if (ni >= 0) {
+      const rest = w.slice(ni + 1);
+      if (rest.some((x) => /^(un)?publish$/i.test(x))) out.push("publishes (or unpublishes) a package to a registry");
+      else {
+        const sub = rest.find((x) => !x.startsWith("-"));
+        if (sub !== undefined && /[$`]/.test(sub)) out.push("package-manager subcommand comes from shell expansion (could be publish)");
+      }
+    }
+  }
+  return [...new Set(out)];
+}
+
+const OPAQUE_WRITE_REASON = /extracts an archive|decodes files|written (names|paths) are not visible|member paths/;
+/**
+ * 沙箱模式下这条命令还要不要问（返回原因；空 = 不问）。只有 (a) 写工作区内敏感路径 与 (b) 推送 / 发布两类；
+ * 其余（普通写、rm -rf、git push、网络、读工作区外、内联代码…）都交给沙箱，与原生一致。
+ */
+export function sandboxAskReasons(command, where = {}) {
+  const reasons = [];
+  let cls;
+  try { cls = classifyCommand(command, where); } catch (error) { return ["could not analyse the command (" + errorText(error) + ")"]; }
+  if (cls.execHits && cls.execHits.length > 0) reasons.push("writes to a path other tools run as code or config outside the sandbox (" + cls.execHits.slice(0, 3).join(", ") + ")");
+  if (cls.opaqueWrites && cls.opaqueWrites.length > 0) reasons.push("writes to a path that cannot be determined from the command line (" + cls.opaqueWrites.slice(0, 3).join(", ") + "), which may be a path other tools run as code");
+  for (const r of cls.reasons) {
+    if (OPAQUE_WRITE_REASON.test(r)) reasons.push(r);
+    else if (/changes git config/.test(r)) reasons.push("writes git config (.git/config is read by git outside the sandbox): " + r);
+  }
+  reasons.push(...remoteRiskReasons(command));
+  return [...new Set(reasons)];
+}
+
+/** 会话的完整沙箱策略（mode / workspaceRoot / sessionId …）；拿不到时 undefined。 */
+function sandboxPolicyOf(ctx, exec, mode) {
+  if (!exec || exec.agent === undefined) return undefined;
+  const policy = serviceOf(ctx, exec, "sandboxPolicy");
+  if (policy === undefined || typeof policy.resolve !== "function") return undefined;
+  try {
+    const r = policy.resolve({ session: exec.agent.session, ...(mode !== undefined ? { mode } : {}) });
+    if (!r || typeof r.mode !== "string" || !SANDBOX_MODE_ORDER.includes(r.mode) || typeof r.workspaceRoot !== "string" || r.workspaceRoot === "") return undefined;
+    return r;
+  } catch (error) {
+    return undefined;
+  }
+}
+
+/** confine 结果是否可用（与 dsh-ops session-execution 的校验相同：enforcement 必须是 full / partial，argv 非空）。 */
+function validConfinement(c) {
+  return Boolean(c && Array.isArray(c.argv) && c.argv.length > 0 && c.argv.every((x) => typeof x === "string") && (c.enforcement === "full" || c.enforcement === "partial"));
+}
+
+/** 失败的结果是否命中当前后端的拒绝方言（@deepseek-ai/dsh-sandbox matchesSignature）。 */
+export function matchesSignature(exitCode, stderr, signatures) {
+  if (exitCode === 0 || exitCode === null || exitCode === undefined) return false;
+  const text = String(stderr ?? "").toLowerCase();
+  return (signatures ?? []).some((s) => typeof s === "string" && s.trim() !== "" && text.includes(s.toLowerCase()));
+}
+
+/** 沙箱 runner 自己失败（命令根本没跑）：@deepseek-ai/dsh-sandbox classifyRunnerFailure。 */
+export function classifyRunnerFailure(exitCode, stderr, rules) {
+  if (exitCode === null || exitCode === undefined || exitCode === 0) return undefined;
+  const lines = String(stderr ?? "").split(/\r?\n/);
+  for (const rule of rules ?? []) {
+    if (Array.isArray(rule.allowedExitCodes) && !rule.allowedExitCodes.includes(exitCode)) continue;
+    const info = new Set((rule.informationalLines ?? []).map((l) => String(l).toLowerCase()));
+    const fatal = (rule.fatalSignatures ?? []).filter((s) => typeof s === "string" && s.trim().length > 0).map((s) => s.toLowerCase());
+    for (const line of lines) {
+      const l = line.toLowerCase();
+      if (info.has(l)) continue;
+      if (fatal.some((s) => l.includes(s))) return { detail: line };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * 每个插件实例一份的沙箱状态：记下退回原因（同一原因只记一次日志），以及 runner 已被证明起不来（之后的调用直接退回分类器）。
+ */
+export class SandboxState {
+  constructor(log) {
+    this.log = log;
+    this.logged = new Set();
+    this.broken = undefined;
+    this.confinedOnce = false;
+  }
+  note(level, key, message) {
+    if (this.logged.has(key)) return;
+    this.logged.add(key);
+    if (this.log) this.log(level, message);
+  }
+}
+
+/**
+ * 决定这次调用怎么跑：
+ *   { kind: "fallback", reason }                 → 走命令分类器审批（c222b8a 原样）
+ *   { kind: "direct", mode, policy }              → 完全访问（会话本身，或升级批准到 danger-full-access）：不包裹直接跑
+ *   { kind: "confined", mode, policy, sandbox }   → confine 后在沙箱里跑
+ */
+export function sandboxRoute(ctx, cfg, exec, state) {
+  if (cfg.sandbox === "off") return { kind: "fallback", reason: "config.sandbox=off (or DSH_FL_BASH_SANDBOX=0)" };
+  if (state && state.broken) return { kind: "fallback", reason: state.broken };
+  const sandbox = serviceOf(ctx, exec, "sandbox");
+  if (sandbox === undefined || typeof sandbox.confine !== "function") return { kind: "fallback", reason: "no ctx.sandbox provider in this composition" };
+  const policy = sandboxPolicyOf(ctx, exec);
+  if (policy === undefined) return { kind: "fallback", reason: "could not resolve the session sandbox policy (no agent / ctx.sandboxPolicy)" };
+  return { kind: policy.mode === "danger-full-access" ? "direct" : "confined", mode: policy.mode, policy, sandbox };
+}
+
 // ── 工具定义 ────────────────────────────────────────────────────────────────────────────────
 export const DESCRIPTION = [
   "Run a Bash-syntax command or script on Windows (flash-sh, a fast built-in Bash-compatible shell; no Git Bash/WSL needed).",
@@ -2172,6 +2399,8 @@ export const DESCRIPTION = [
   "Not available: interactive job control (fg/bg). Windows programs (git, node, python, npm...) run from PATH (both ; and : PATH separators work).",
   "Paths: use / ; C:\\x and /c/x both work; ~ is the user profile; /tmp maps to the temp dir (including workdir); pwd/mktemp/realpath print /c/... style.",
   "Each call is a fresh non-interactive shell (no stdin) in the session workspace; exit code, stdout and stderr are returned.",
+  "May run under the DSH file sandbox: a blocked write shows `[sandbox: file access denied under <mode> mode]`; do not work around it,",
+  "retry the exact command once with sandbox_permissions + justification (asks the user) or keep writes in the workspace.",
 ].join(" ");
 
 export const OUTPUT_SCHEMA = Object.freeze({
@@ -2187,6 +2416,12 @@ export const OUTPUT_SCHEMA = Object.freeze({
     spillPath: { type: "string" },
     stderrSpillPath: { type: "string" },
     error: { type: "string" },
+    sandbox: {
+      type: "object",
+      additionalProperties: false,
+      required: ["mode", "denied"],
+      properties: { mode: { type: "string" }, denied: { type: "boolean" }, enforcement: { type: "string" }, escalation: { type: "boolean" } },
+    },
   },
 });
 
@@ -2205,6 +2440,10 @@ export function renderResult(v) {
   if (v.error) marks.push("[error: " + v.error + "]");
   if (v.timedOut) marks.push("[timed out; process tree killed]");
   if (v.exitCode !== 0) marks.push("[exit code: " + v.exitCode + "]");
+  if (v.sandbox && v.sandbox.denied) {
+    marks.push(sandboxDenialMarker(v.sandbox.mode));
+    if (v.sandbox.escalation) marks.push(ESCALATION_HINT);
+  }
   return [body, ...marks].join("\n");
 }
 
@@ -2896,7 +3135,7 @@ export function spawnExitCode(code, spawnError, killedBy = null) {
  * 注：工具调用始终非交互、stdin 关闭（普通模式 stdio[0]="ignore"；--standby 模式在读完 FSH1 帧后
  * 立刻切为 NUL / /dev/null），不向命令传递 stdin。
  */
-export function runFlashSh(bin, { command, cwd, timeoutMs, maxOutputBytes, signal, env, graceMs = GUARD_GRACE_MS, closeDeadlineMs = CLOSE_DEADLINE_MS, standbyPool = null }) {
+export function runFlashSh(bin, { command, cwd, timeoutMs, maxOutputBytes, signal, env, graceMs = GUARD_GRACE_MS, closeDeadlineMs = CLOSE_DEADLINE_MS, standbyPool = null, wrap = null }) {
   if (signal?.aborted) {
     return Promise.resolve({ exitCode: 130, stdout: "", stderr: "", timedOut: false, truncated: false, error: "cancelled" });
   }
@@ -2904,11 +3143,13 @@ export function runFlashSh(bin, { command, cwd, timeoutMs, maxOutputBytes, signa
     // 按实际毫秒传（1600 ms → "1.6"），不再向上取整成整秒：exe 的提示是 "timed out after 1.6s"（0.1.2 实机报告 P5）
     const secs = timeoutSeconds(timeoutMs);
     const effEnv = env ?? childEnv(process.env);
-    let child = standbyPool ? standbyPool.take() : null;
+    // wrap：沙箱模式下由 ctx.sandbox.confine 包好的完整 argv（runner … -- flash-sh --timeout s -c command）；此时不用待命进程
+    let child = standbyPool && !wrap ? standbyPool.take() : null;
     const viaStandby = child !== null;
     if (!viaStandby) {
       try {
-        child = spawn(bin, ["--timeout", String(secs), "-c", command], {
+        const argv = wrap ? wrap.argv : [bin, "--timeout", String(secs), "-c", command];
+        child = spawn(argv[0], argv.slice(1), {
           cwd,
           env: effEnv,
           windowsHide: true,
@@ -3007,6 +3248,7 @@ export function runFlashSh(bin, { command, cwd, timeoutMs, maxOutputBytes, signa
         else if (c.truncated && c.spillCapped) problems.push("full " + c.label + " saved only up to the " + (SPILL_TOTAL_CAP >> 20) + " MB spill cap");
       }
       if (problems.length) result.error = problems.join("; ");
+      if (spawnError) Object.defineProperty(result, "spawnFailed", { value: true, enumerable: false });
       resolve(result);
       // 返回结果后再在下一事件循环 tick 异步预热下一条命令的待命进程（不阻塞本次调用返回）
       if (standbyPool && !spawnError) {
@@ -3058,10 +3300,12 @@ export function resolveWorkdir(workdir, base, workspace, platform = process.plat
 }
 
 export function toolDefinition(ctx, cfg, bin, opts = {}) {
-  const known = ["command", "workdir", "timeoutMs", "description"];
+  const known = ["command", "workdir", "timeoutMs", "description", "sandbox_permissions", "justification"];
   const memory = opts.memory ?? new SessionApprovals();
   const log = opts.log;
   const standbyPool = opts.standbyPool ?? null;
+  const sandboxState = opts.sandboxState ?? new SandboxState(log);
+  const runPlain = (command, cwd, timeoutMs, signal) => runFlashSh(bin, { command, cwd, timeoutMs, maxOutputBytes: cfg.maxOutputBytes, signal, env: childEnv(process.env), standbyPool });
   return {
     name: TOOL_NAME,
     description: DESCRIPTION,
@@ -3072,6 +3316,8 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
         workdir: { type: "string", description: "Working directory (absolute, or relative to the session workspace). Defaults to the workspace." },
         timeoutMs: { type: "number", description: "Timeout in ms (default " + cfg.timeoutMs + ", max " + cfg.maxTimeoutMs + "); the whole process tree is killed on expiry." },
         description: { type: "string", description: "Optional short human-readable description." },
+        sandbox_permissions: { type: "string", enum: [...ESCALATION_TARGETS], description: "The narrowest wider sandbox mode for a one-shot retry of the exact command the sandbox just denied; the retry asks the user for approval." },
+        justification: { type: "string", description: "Required with sandbox_permissions: one sentence for the user explaining why this exact command needs the wider access." },
       },
       required: ["command"],
       additionalProperties: false,
@@ -3087,17 +3333,93 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
       const extra = Object.keys(a).filter((k) => !known.includes(k));
       if (extra.length > 0) throw new Error("fl_bash: unknown argument(s) " + extra.join(", ") + "; accepted: " + known.join(", "));
       if (typeof a.command !== "string" || a.command.trim() === "") throw new Error("fl_bash: command must be a non-empty string");
+      validateEscalationArgs(a.sandbox_permissions, a.justification);
       let timeoutMs = a.timeoutMs === undefined ? cfg.timeoutMs : a.timeoutMs;
       if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error("fl_bash: timeoutMs must be a positive number");
       timeoutMs = Math.min(timeoutMs, cfg.maxTimeoutMs);
       const workspace = await resolveCwd(ctx, exec);
       const base = workspace ?? process.cwd();
       const cwd = resolveWorkdir(a.workdir, base, workspace);
-      await gate(ctx, cfg, exec, a.command, { cwd, workspace }, memory, log);
+      const route = sandboxRoute(ctx, cfg, exec, sandboxState);
+      if (route.kind === "fallback") {
+        // ── 退回：沙箱不可用，按命令分类器审批（与 c222b8a 完全相同；sandbox_permissions 在这里没有意义，忽略）──
+        sandboxState.note("info", "fallback:" + route.reason, "sandbox not used, falling back to per-command approval: " + route.reason);
+        await gate(ctx, cfg, exec, a.command, { cwd, workspace }, memory, log);
+        let isDir = false;
+        try { isDir = (await fs.promises.stat(cwd)).isDirectory(); } catch (error) {}
+        if (!isDir) throw new Error("fl_bash: workdir is not an existing directory: " + cwd);
+        return runPlain(a.command, cwd, timeoutMs, exec.signal);
+      }
+      // ── 沙箱路线：先升级审批（单次、不记忆），再看 (a)(b) 两类每次都问，再 confine ──
+      const standing = route.policy;
+      let mode = standing.mode;
+      if (a.sandbox_permissions !== undefined) {
+        mode = await approveEscalation(serviceOf(ctx, exec, "approval"), exec, { requestedMode: a.sandbox_permissions, justification: a.justification, effectiveMode: standing.mode, command: a.command });
+        if (mode !== standing.mode) {
+          exec.signal?.throwIfAborted?.();
+          const now = sandboxPolicyOf(ctx, exec);
+          if (!now || now.mode !== standing.mode || now.workspaceRoot !== standing.workspaceRoot) throw new Error("fl_bash: not run — the session sandbox policy changed while the escalation approval was pending");
+        }
+      }
+      if (needsApproval(cfg.approval, standing.mode)) {
+        const reasons = sandboxAskReasons(a.command, { cwd, workspace });
+        if (reasons.length > 0) {
+          const approval = serviceOf(ctx, exec, "approval");
+          if (approval === undefined || typeof approval.request !== "function" || exec.agent === undefined) {
+            throw new Error("fl_bash: not run — this command needs user approval (" + reasons[0] + ") but no approval channel is available");
+          }
+          let outcome;
+          try {
+            outcome = await approval.request({
+              agent: exec.agent,
+              toolName: TOOL_NAME,
+              ...(exec.callId !== undefined ? { callId: exec.callId } : {}),
+              reason: "fl_bash runs inside the DSH sandbox (session mode: " + standing.mode + (mode !== standing.mode ? ", this call escalated to " + mode : "") + "), but this command is confirmed every time: " + reasons.join("; ") + ".\nCommand:\n" + commandPreview(a.command),
+              ...(exec.signal !== undefined ? { signal: exec.signal } : {}),
+            });
+          } catch (error) {
+            throw new Error("fl_bash: not run — the approval request failed (" + errorText(error) + "); fl_bash refuses to run without an explicit approval");
+          }
+          if (outcome !== "allowed-once") throw new Error("fl_bash: not run — approval " + String(outcome) + " (" + reasons[0] + ")");
+        }
+      }
       let isDir = false;
       try { isDir = (await fs.promises.stat(cwd)).isDirectory(); } catch (error) {}
       if (!isDir) throw new Error("fl_bash: workdir is not an existing directory: " + cwd);
-      return runFlashSh(bin, { command: a.command, cwd, timeoutMs, maxOutputBytes: cfg.maxOutputBytes, signal: exec.signal, env: childEnv(process.env), standbyPool });
+      const env = childEnv(process.env);
+      if (mode === "danger-full-access") {
+        // 会话本身是完全访问，或这次升级被批准到完全访问：与原生一样不包裹
+        const r = await runFlashSh(bin, { command: a.command, cwd, timeoutMs, maxOutputBytes: cfg.maxOutputBytes, signal: exec.signal, env, standbyPool: route.kind === "direct" ? standbyPool : null });
+        return { ...r, sandbox: { mode, denied: false } };
+      }
+      const secs = timeoutSeconds(timeoutMs);
+      let confinement;
+      try {
+        confinement = await route.sandbox.confine([bin, "--timeout", secs, "-c", a.command], { ...standing, mode }, exec.signal);
+        if (!validConfinement(confinement)) throw new Error("invalid confinement result (no argv / unknown enforcement)");
+      } catch (error) {
+        if (exec.signal && exec.signal.aborted) throw error;
+        // confine 失败：这次不跑沙箱，退回分类器审批（绝不无审批地在沙箱外跑）
+        const why = (error && error.code ? error.code + ": " : "") + errorText(error);
+        sandboxState.note("warn", "confine:" + why, "ctx.sandbox.confine failed (" + why + "); this call falls back to per-command approval");
+        await gate(ctx, cfg, exec, a.command, { cwd, workspace }, memory, log);
+        return runPlain(a.command, cwd, timeoutMs, exec.signal);
+      }
+      if (!sandboxState.confinedOnce) {
+        sandboxState.confinedOnce = true;
+        if (log) log("info", "running inside the DSH sandbox (mode " + mode + ", enforcement " + confinement.enforcement + "); per-command approval is off except for sensitive-path writes and force-push / publish");
+      }
+      const r = await runFlashSh(bin, { command: a.command, cwd, timeoutMs, maxOutputBytes: cfg.maxOutputBytes, signal: exec.signal, env, wrap: { argv: confinement.argv } });
+      const failure = r.spawnFailed || r.exitCode === null ? undefined : classifyRunnerFailure(r.exitCode, r.stderr, confinement.runnerFailureRules);
+      if (r.spawnFailed || failure !== undefined) {
+        // runner 自己起不来：命令没有执行。和原生一样不重跑这一次；之后的调用退回分类器审批。
+        const detail = failure ? failure.detail : (r.error ?? "spawn failed");
+        sandboxState.broken = "the sandbox runner failed (" + detail + ")";
+        if (log) log("warn", "sandbox runner failed before the command ran (" + detail + "); later calls fall back to per-command approval");
+        throw new Error("fl_bash: SANDBOX_UNAVAILABLE — the sandbox runner failed before the command ran (" + detail + "); the command did not run. Later calls use per-command approval instead; retry once.");
+      }
+      const denied = matchesSignature(r.exitCode, r.stderr, confinement.denialSignatures);
+      return { ...r, sandbox: { mode, denied, enforcement: confinement.enforcement, ...(denied && (WIDER_MODES[mode] ?? []).length > 0 ? { escalation: true } : {}) } };
     },
   };
 }
@@ -3220,7 +3542,7 @@ export function presetsRowHint(ctx) {
   }
 }
 
-const COMPARED_FIELDS = ["approval", "approvalMemory", "timeoutMs", "maxTimeoutMs", "maxOutputBytes", "binPath", "allowNonWindows"];
+const COMPARED_FIELDS = ["approval", "approvalMemory", "sandbox", "timeoutMs", "maxTimeoutMs", "maxOutputBytes", "binPath", "allowNonWindows"];
 /** 两边配置不同的字段（让位时写进 warn，告诉用户哪边生效）。 */
 export function configDiff(a, b) {
   const out = [];
@@ -3300,7 +3622,7 @@ export function createPlugin({ owner = "fl-bash" } = {}) {
           claim.active = true;
           log("info", "fl_bash registered (" + d.bin + ")" + (claim.waiting ? " (took over after the other fl_bash went away)" : ""));
           // 只在真正生效时提醒（让位的那一行配置不生效，提醒它反而误导）
-          if (cfg.approval === "off") log("warn", "approval is off: fl_bash runs every command without asking, outside the DSH sandbox");
+          if (cfg.approval === "off") log("warn", "approval is off: fl_bash never asks — inside the DSH sandbox the sandbox still applies, but when it is unavailable commands run outside it without asking");
           claim.waiting = false;
         } catch (error) {
           claim.waiting = true;

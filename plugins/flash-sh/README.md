@@ -85,6 +85,7 @@ profile 补丁会**整体替换**这一行的 `config`（DSH 的 patch 语义）
 | `maxOutputBytes` | `30000` | stdout / stderr 各自回传上限：保留开头和结尾各一半（按 UTF-8 字符边界），中间写明省略了多少字节；完整输出写到临时文件并回传路径 |
 | `approval` | `sandboxed` | 何时请求你审批：`sandboxed`＝会话权限不是「完全访问」时（默认）；`read-only`＝只在会话为只读时；`off`＝从不（风险见下文） |
 | `approvalMemory` | `session` | `session`＝按命令名记忆：同一会话里批准过的命令名与特征（`|` 管道；`>` 写文件、`&` 后台按命令名分别记）不再问，纯只读命令免问（危险命令、写到会被当代码执行的路径除外）；`off`＝每次都问（只读命令也问） |
+| `sandbox` | `auto` | `auto`＝有 DSH 沙箱（`ctx.sandbox`）时在沙箱里运行，审批对齐 DSH 原生 shell（见下文）；沙箱不可用时自动退回按命令审批。`off`＝始终按命令审批、不进沙箱。环境变量 `DSH_FL_BASH_SANDBOX=0` / `1` 覆盖 |
 | `allowNonWindows` | `false` | 仅供开发验证：非 Windows x64 也注册（需配 `binPath`；或 `DSH_FL_BASH_ANY_PLATFORM=1`） |
 
 `binPath` 写成空字符串等于没写（用内置 exe）。用环境变量 `DSH_FL_BASH_BIN` 换了 exe 时启动日志会写一行说明；
@@ -95,7 +96,39 @@ profile 补丁会**整体替换**这一行的 `config`（DSH 的 patch 语义）
 
 ### 安全提示与审批
 
-`fl_bash` 是一个普通子进程，**不受 DSH 文件沙箱约束**（DSH 的 bash / pwsh 在「工作区可写」下是被沙箱包住的，fl_bash 不是）。
+#### 在 DSH 沙箱里运行（默认，`sandbox: auto`）
+
+DSH 有沙箱提供者（`ctx.sandbox`，官方组合里是 `@deepseek-ai/dsh-sandbox-local`：Windows 上是 ACL 受限令牌 runner，Linux 上是 bwrap / Landlock）时，
+fl_bash 每次执行都先用 `ctx.sandbox.confine([flash-sh, --timeout, 秒, -c, 命令], 会话沙箱策略)` 包一层再启动，和原生 pwsh 工具的做法相同。边界与审批因此和原生一致：
+
+| 会话权限 | 文件效果 | 什么时候问你 |
+|---|---|---|
+| 只读 | 读随意；写（含工作区内）被拒 | 被拒后模型带 `sandbox_permissions` 重试时问，**每次问、不记忆** |
+| 工作区可写（默认） | 工作区和私有临时目录内随便写（含 `rm -rf`）；写工作区外被拒；读不受限；网络不管 | 同上；外加下面两类每次问 |
+| 完全访问 | 不包裹，和原来一样直接跑 | 从不问（没有更宽的模式可升级） |
+
+- 被沙箱拒绝时结果里带 `[sandbox: file access denied under <mode> mode]` 和升级提示（与原生逐字相同）。模型对**同一条命令**带上
+  `sandbox_permissions`（`workspace-write` / `danger-full-access`）和 `justification` 重试，才会弹审批；只认「允许一次」，批准**只对这一次调用有效**，
+  下一次还要再问。申请的模式等于当前模式不问；只能往更宽的模式升；等审批期间会话权限变了就不执行。
+- **命令分类器的逐条审批在沙箱模式下全部关闭**（`git status`、`npm test`、`node -e`、heredoc、`rm -rf dist`、普通 `git push`、`curl`、读工作区外都不问），
+  只保留两类**每次都问、不记忆**（这两类原生不问，是本插件比原生严的地方）：
+  1. **写工作区内会被当代码 / 配置执行的路径**：名单同下文（`.git/` 含 hooks、`package.json`、`.npmrc*`、`.env*`、`.vscode/`、`.github/workflows/`、
+     `*.ps1` / `*.sh` / `*.bat` / `*.cmd` 等）——这些文件之后会在**沙箱外**被执行（你自己在终端里 `git commit`、用 VS Code 打开）。
+     写目标在命令行上定不下来（`> "$f"`、`~/…`、`cd "$d"` 之后的相对路径）、解包（`tar x` / `unzip` / `7z x` 等，成员路径看不到）、`git config` 写入也按这一类问。
+     只看命令行上看得到的写法：程序在运行中自己写的文件（`npm install` 改 `package.json`、`node gen.js`）看不到，也不问。
+  2. **不可撤回的推送 / 发布**：`git push --force` / `-f` / `--force-with-lease` / `--force-if-includes` / `--mirror` / `--delete` / `-d` / `--prune`（含唯一前缀缩写）、
+     `+refspec`、`:branch`，以及 `npm` / `yarn` / `pnpm` 的 `publish` / `unpublish`；嵌在 `bash -c '…'`、`$(…)` 里，或参数来自变量（`git push $FLAGS`）也问。
+- `approval: off` 时这两类也不问（沙箱照样包裹）；`approval: read-only` 时只在只读会话里问。`approvalMemory` 在沙箱模式下不起作用。
+- 沙箱模式下不用待命进程（每次经 runner 新起一个受限进程）。Windows CI 实测：一次调用约 95 ms（runner 是 node 脚本），退回模式的待命进程约 3 ms、直接启动约 12 ms。
+- Windows ACL 沙箱是 `partial` 强制（硬链接、读取不受限），与原生 pwsh 的边界相同。
+
+#### 沙箱不可用时（退回模式）
+
+没有 `ctx.sandbox`、`confine` 抛错或返回无效结果、拿不到会话沙箱策略、沙箱 runner 失败过（那一次不重跑，报 `SANDBOX_UNAVAILABLE`），
+或 `sandbox: off` / `DSH_FL_BASH_SANDBOX=0` 时，fl_bash **自动退回按命令审批**（与 0.3.5 之前完全相同，下面各条），绝不在沙箱外无审批地跑；
+启动日志写明退回原因（同一原因只写一次）。退回模式下 `sandbox_permissions` 没有意义，被忽略。
+
+退回模式下 `fl_bash` 是一个普通子进程，**不受 DSH 文件沙箱约束**。
 DSH 的工具管线默认不为任何工具弹审批（审批只用于沙箱升级，以及个别工具自己要求的场合），所以本插件自己做审批闸：
 
 - **失败即关闭**：`approval` 不是 `off` 时，读不到会话权限模式也按「需要审批」处理；审批被拒绝 / 取消、审批策略为「从不」、
@@ -168,7 +201,7 @@ DSH 的工具管线默认不为任何工具弹审批（审批只用于沙箱升�
 - **workdir**：相对路径按会话工作区解析；Windows 上 `/d/x` 按 `D:\x` 理解；`\\host\share`、`//host/share`、`\\.\设备` 这类路径在工作区之外时
   **连 stat 都不做就拒绝**（在 Windows 上访问网络共享本身就会向对方发 SMB 认证）。
 
-**`approval: off` 的风险**：模型生成的每条命令都会直接在你的电脑上、以你的用户权限执行，不经过 DSH 沙箱，也没有任何确认 ——
+**`approval: off` 的风险**（退回模式下；沙箱模式里沙箱仍然生效）：模型生成的每条命令都会直接在你的电脑上、以你的用户权限执行，不经过 DSH 沙箱，也没有任何确认 ——
 包括删除文件、改写工作区外的文件、联网上传、读取你能读到的任何文件。只建议在一次性的虚拟机 / 容器里，或你完全信任当前任务时使用；
 启动日志会为此打一条 warn。想少弹审批，优先用默认的会话内记忆，或把会话切到「完全访问」（那是 DSH 自己的、看得见的开关）。
 
