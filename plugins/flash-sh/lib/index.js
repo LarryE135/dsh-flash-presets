@@ -1364,6 +1364,19 @@ export function classifyCommand(command, ctx = {}) {
     if (is(ALWAYS_DANGEROUS)) why(lc + " is always confirmed");
     // [P1-2] 发布 / 撤包 / 改 owner·access·dist-tag / 发 GitHub Release：不可撤回，每次都问，不进会话记忆（不借用 cmd:npm 等批准）
     for (const r of publishRiskFor(names, argsW)) why(r);
+    // [P3] csplit -f PREFIX / --prefix=PREFIX：按 PREFIX00、PREFIX01… 写文件（flash-sh 没有内置 csplit，走 PATH 上的外部程序）
+    if (lc === "csplit" || lc === "gcsplit") {
+      for (let k = 0; k < argsW.length; k++) {
+        const t = argsW[k].text;
+        let pre;
+        if (t === "-f" || t === "--prefix") pre = argsW[k + 1];
+        else if (/^-f./.test(t)) pre = { ...argsW[k], text: t.slice(2), bare: String(argsW[k].bare ?? t).slice(2) };
+        else if (/^--prefix=/.test(t)) pre = { ...argsW[k], text: t.slice(9), bare: String(argsW[k].bare ?? t).slice(9) };
+        if (pre === undefined) continue;
+        addTarget({ ...pre, text: pre.text + "00", bare: String(pre.bare ?? pre.text) + "00" });
+        addWrite();
+      }
+    }
     // npm / pnpm / yarn / bun init|create：写 package.json（scripts 在沙箱外被 npm 执行），不跟 cmd:npm 共用批准
     if (names.some((n) => /^(npm|pnpm|yarn|bun)$/.test(n))) {
       const sub0 = argsW.find((x) => !x.text.startsWith("-"));
@@ -1721,6 +1734,7 @@ export function classifyCommand(command, ctx = {}) {
         (sub === "worktree" && has(/^(add|remove|prune|move)$/)) ||
         (sub === "remote" && has(/^(add|set-url|remove|rm|rename)$/)) ||
         (sub === "apply" && has(/^(--unsafe-paths|--directory(=.*)?)$/)) ||
+        (sub === "am" && has(/^--directory(=.*)?$/)) || // git am --directory 透传给 git apply：补丁里的路径接到这个目录下
         (sub === "grep" && has(/^(-[a-zA-Z]*O|--open-files-in-pager(=|$))/)) ||
         ((sub === "diff" || sub === "log" || sub === "show") && has(/^--ext-diff$/));
       if (danger) why("git " + sub + " (destructive, remote or runs other programs)");
@@ -2171,6 +2185,11 @@ export function classifyCommand(command, ctx = {}) {
       if (hit !== undefined) execHits.push(hit);
     }
   }
+  // [P3] Windows 盘符相对路径（C:x 写到 C 盘的当前目录）与带上标数字的设备名（COM¹ / LPT² 被映射成 COM1 / LPT2）：每次都问
+  for (const { w: tw } of writeTargets) {
+    const t = String(tw.text ?? "");
+    if (/^[A-Za-z]:(?![\\/])/.test(t) || /(^|[\\/])(com|lpt)[\u00b9\u00b2\u00b3](\.|$|[\\/])/i.test(t)) { why("writes to a drive-relative path or device name (" + t + ")"); break; }
+  }
   if (execHits.length > 0) why("writes to a path other tools run as code or config (" + [...new Set(execHits)].slice(0, 3).join(", ") + ")");
   if (outside.length > 0) why("writes outside the workspace (" + outside.slice(0, 3).join(", ") + (outside.length > 3 ? ", …" : "") + ")");
   if (ctx.cwd !== undefined && ctx.workspace !== undefined && isOutsideWorkspace(ctx.cwd, { ...ctx, cwd: ctx.workspace })) why("working directory is outside the workspace");
@@ -2507,7 +2526,7 @@ const SB_IGNORE = [
   /^git /, // git 子命令另有专门判定（下面 SB_GIT_ASK 先挑出改 hook / config 的）
 ];
 // git 原因里仍要问的：会持久改 hook / config / 定时任务、或从外部带进 hook 模板的
-const SB_GIT_ASK = /changes hooks \/ git config|registers \/ changes scheduled maintenance|loads foreign config|^git hook |unknown git-lfs subcommand|without (a )?(target|value)|^git apply /;
+const SB_GIT_ASK = /changes hooks \/ git config|registers \/ changes scheduled maintenance|loads foreign config|^git hook |unknown git-lfs subcommand|without (a )?(target|value)|^git (apply|am) /;
 
 /** 把一条命令按运算符切成简单命令：words（不含重定向目标）、redirTargets、各词在原文里的位置。 */
 function sbSegments(command) {
