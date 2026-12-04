@@ -389,6 +389,7 @@ export function askSummary(reason) {
   if (PUBLISH_REASON.test(r)) return { en: "publishes or changes a package", zh: "发布或改动已发布的包" };
   if ((m = /^git (\S+) \(destructive, remote or runs other programs\)/.exec(r))) return { en: "git " + m[1] + ": remote, destructive or runs programs", zh: "git " + m[1] + "：改远端、有破坏性或会运行程序" };
   if (/^recursive\/forced delete/.test(r)) return { en: "recursive or forced delete", zh: "递归或强制删除" };
+  if (/^git (clone|remote \S+|submodule \S+|submodule add \/ set-url|archive --remote) (contacts|brings in content from|points a remote at) a repository given on the command line/.test(r)) return { en: "fetches from an address on the command line", zh: "从命令行给的地址取外部内容" };
   if (/^writes outside the workspace/.test(r)) return { en: "writes outside the workspace", zh: "写工作区以外的文件" };
   if (/^working directory is outside the workspace|operates on a directory outside the workspace|^(cd|pushd|popd|chdir) to a directory outside the workspace/.test(r)) return { en: "runs in a directory outside the workspace", zh: "在工作区以外的目录运行" };
   if (/^(cd|pushd|popd|chdir) to a directory that cannot be determined/.test(r)) return { en: "can't tell which directory it runs in", zh: "判断不出在哪个目录运行" };
@@ -1902,6 +1903,9 @@ export function classifyCommand(command, ctx = {}) {
       // [audit4 C8] 外连：clone 总要从命令行给的地址取；fetch / pull / ls-remote 第一个位置参数是 URL 或路径时，地址本身就能带出数据
       // → 与 curl / wget 一样每次都问；fetch / ls-remote 按已配置的远程名时单独按子命令记忆（不借用 git status 的批准）
       if (sub === "clone") why("git clone contacts a repository given on the command line (like curl)");
+      // [ebf2798 审计 P2-1] submodule add / set-url 与 clone 一样从命令行给的地址取，还写 .gitmodules：以前按 sub:git submodule 记忆，
+      // 批准过一次 `git submodule update --init` 后就不再问
+      if (sub === "submodule" && /^(add|set-url)$/.test(subArgsW.find((x) => !isFlag(x))?.text ?? "")) why("git submodule add / set-url contacts a repository given on the command line (like git clone) and writes .gitmodules");
       if (sub === "archive" && has(/^--remote(=.*)?$/)) why("git archive --remote contacts a repository given on the command line (like curl)");
       if (sub === "fetch" || sub === "pull" || sub === "ls-remote") {
         const FETCH_VAL = /^(--depth|--deepen|--shallow-since|--shallow-exclude|-j|--jobs|--refmap|-o|--server-option|--negotiation-tip|--recurse-submodules-default|--submodule-prefix|--filter|-s|--strategy|-X|--strategy-option|--sort)$/;
@@ -2341,8 +2345,12 @@ export function classifyCommand(command, ctx = {}) {
     const text = globTargetPrefix(tw);
     if (text === undefined || dirs.some((d) => d === undefined)) opaqueWrites.push(tw.text);
     if (text === undefined || outsideFor(text, dirs)) outside.push(tw.text);
-    else {
-      const hit = execWriteTarget(tw, dirs, ctx, plat);
+    // [ebf2798 审计 P1-1] cd 之后各段的工作目录是「可能的目录集合」（cd 可能失败，原目录也保留）。以前只要有一个候选目录让写目标落在
+    // 工作区外，就整条按「写工作区外」处理、不再查敏感路径；沙箱路线又把「写工作区外」交给沙箱拦，于是
+    // `cd src; echo x > ../package.json`（真正落点 = 工作区根的 package.json）一次都不问。现在对落在工作区内的那些候选目录照查敏感路径。
+    const insideDirs = text === undefined ? [] : dirs.filter((d) => d !== undefined && !outsideFor(text, [d]));
+    if (insideDirs.length > 0) {
+      const hit = execWriteTarget(tw, insideDirs, ctx, plat);
       if (hit !== undefined) execHits.push(hit);
     }
   }
@@ -2912,7 +2920,7 @@ export function sandboxAskReasons(command, where = {}, depth = 0) {
     else if (/changes git config/.test(r)) reasons.push("writes git config (.git/config is read by git outside the sandbox): " + r);
   }
   reasons.push(...remoteRiskReasons(command));
-  reasons.push(...sandboxIndirectWriteReasons(String(command)));
+  reasons.push(...sandboxIndirectWriteReasons(String(command), where));
   if (cls.cacheable === false) reasons.push(...sandboxOpaqueReasons(String(command), cls, where, depth));
   return [...new Set(reasons)];
 }
@@ -2926,12 +2934,35 @@ export function sandboxAskReasons(command, where = {}, depth = 0) {
 //   yarn config set / set version / plugin、npm / pnpm config set --location project（写 .yarnrc.yml / .yarn/ / .npmrc）。
 // 只会多问；日常的 git status / add / commit / push / checkout 分支 / pull（按已配置的远程）不受影响。
 const SB_GIT_GLOBAL_VAL = /^(-c|-C|--git-dir|--work-tree|--namespace|--exec-path|--super-prefix|--config-env|--attr-source|--list-cmds)$/;
-function sandboxIndirectWriteReasons(command) {
+// [ebf2798 审计 P1-3] git 把检出内容写到「工作树」里；工作树 / 新仓库目录本身指向敏感目录时，从已有历史检出就等于写 hook：
+// `echo evil > pre-commit; git add pre-commit; git commit -m x; git --work-tree=.git/hooks checkout HEAD -- pre-commit`
+// 每一步在沙箱里都不问，最后一步把可执行的 .git/hooks/pre-commit 写出来（沙箱外下一次 git commit 就会执行）。
+// 这里只看「工作树 / 目标目录」这一个路径：--work-tree、GIT_WORK_TREE=、-C、worktree add / clone / submodule add 的目标目录。
+function sbGitDirHit(word, dir, where) {
+  const text = String(word.text ?? "");
+  if (word.dollar || /[`$~*?[{]/.test(word.bare ?? text)) return "a git work tree / target directory given by shell expansion";
+  const plat = where.platform ?? process.platform;
+  const P = plat === "win32" ? path.win32 : path.posix;
+  const base = dir ?? where.cwd;
+  const probe = { text: P.join(text, "x"), bare: P.join(text, "x"), dollar: false, quoted: false };
+  const hit = execWriteTarget(probe, [base], { ...where, platform: plat }, plat);
+  return hit === undefined ? undefined : "a git work tree / target directory under " + hit;
+}
+function sandboxIndirectWriteReasons(command, where = {}) {
   const out = [];
   const unknown = (r) => "its write targets cannot be determined from the command line (" + r + "), so it may write a path other tools run as code or config outside the sandbox";
   let segs;
   try { segs = sbSegments(command); } catch (error) { return []; }
+  const plat = where.platform ?? process.platform;
+  const P = plat === "win32" ? path.win32 : path.posix;
   for (const seg of segs) {
+    // GIT_WORK_TREE=… 前缀赋值 / export / env 参数：之后的 git 都把检出写进那里
+    for (const w of seg.words) {
+      const m = /^GIT_WORK_TREE=(.*)$/s.exec(String(w.text ?? ""));
+      if (!m) continue;
+      const h = sbGitDirHit({ ...w, text: m[1], bare: (w.bare ?? String(w.text)).replace(/^GIT_WORK_TREE=/, "") }, undefined, where);
+      if (h) out.push(h.startsWith("a git work tree / target directory given") ? unknown("GIT_WORK_TREE points at " + h) : "writes to a path other tools run as code or config outside the sandbox (GIT_WORK_TREE " + h.replace(/^a git work tree \/ target directory under /, "→ ") + ")");
+    }
     const hw = seg.words[seg.head];
     if (hw === undefined) continue;
     const names = sbNames(hw);
@@ -2939,15 +2970,47 @@ function sandboxIndirectWriteReasons(command) {
     const txt = ws.map((w) => String(w.text ?? ""));
     if (names.includes("git")) {
       let k = 0;
+      let gdir = where.cwd;
+      const gitDirHit = (w, label) => { const h = sbGitDirHit(w, gdir, where); if (h) out.push(h.startsWith("a git work tree / target directory given") ? unknown("git " + label + " " + h) : "writes to a path other tools run as code or config outside the sandbox (git " + label + " " + h.replace(/^a git work tree \/ target directory under /, "→ ") + ")"); };
       for (; k < txt.length; k++) {
         const x = txt[k];
         if (!x.startsWith("-")) break;
+        if (x === "-C" && ws[k + 1]) {
+          const cw = ws[k + 1];
+          gitDirHit(cw, "-C");
+          if (!cw.dollar && gdir !== undefined) gdir = P.resolve(gdir, String(cw.text ?? ""));
+        } else if (x === "--work-tree" && ws[k + 1]) gitDirHit(ws[k + 1], "--work-tree");
+        else if (x.startsWith("--work-tree=")) gitDirHit({ ...ws[k], text: x.slice(12), bare: (ws[k].bare ?? x).replace(/^--work-tree=/, "") }, "--work-tree");
         if (!x.includes("=") && SB_GIT_GLOBAL_VAL.test(x)) k += 1;
       }
       const sub = txt[k];
       if (sub === undefined) continue;
       const rest = txt.slice(k + 1);
       const has = (re) => rest.some((a) => re.test(a));
+      // 新工作树 / 克隆 / 子模块的目标目录（最后一个非选项参数；clone / submodule add 只有一个参数时目标由地址决定，不在命令行上 → 问）
+      const subPos = (from, valOpts = /^$/) => {
+        const pos = [];
+        for (let m = from; m < ws.length; m++) {
+          const x = String(ws[m].text ?? "");
+          if (x === "--") { pos.push(...ws.slice(m + 1)); break; }
+          if (x.startsWith("-")) { if (!x.includes("=") && valOpts.test(x)) m += 1; continue; }
+          pos.push(ws[m]);
+        }
+        return pos;
+      };
+      // [ebf2798 审计 P1-4] #77 让 `git fetch / pull <地址>` 每次问（外部内容进来后 checkout / merge 可写出 package.json、.husky/ 等），
+      // 但先 `git remote add evil <地址>`（或 set-url 改掉 origin）再按远程名 fetch / pull 就绕过了；clone / submodule add 同样直接带进外部仓库
+      // （submodule add 还写 .gitmodules）。这几种在沙箱路线也每次问；按已配置的远程名 fetch / pull 照旧不问。
+      if (sub === "remote" && /^(add|set-url)$/.test(rest.find((a) => !a.startsWith("-")) ?? "")) out.push("git remote " + rest.find((a) => !a.startsWith("-")) + " points a remote at a repository given on the command line (a later fetch / pull brings its content in, and checkout / merge can write package.json, .husky/ …)");
+      else if (sub === "clone") out.push("git clone brings in content from a repository given on the command line (it can contain package.json, .husky/, *.sh …)");
+      else if (sub === "submodule" && /^(add|set-url)$/.test(rest.find((a) => !a.startsWith("-")) ?? "")) out.push("git submodule " + rest.find((a) => !a.startsWith("-")) + " brings in content from a repository given on the command line and writes .gitmodules");
+      if (sub === "worktree" && rest[0] === "add") {
+        const pos = subPos(k + 2, /^(-b|-B|--reason)$/);
+        if (pos[0]) gitDirHit(pos[0], "worktree add");
+      } else if (sub === "clone" || (sub === "submodule" && rest.includes("add"))) {
+        const pos = subPos(sub === "clone" ? k + 1 : k + 1 + rest.indexOf("add") + 1, /^(-b|--branch|-o|--origin|-u|--upload-pack|--depth|--template|-c|--config|--reference|--reference-if-able|--filter|-j|--jobs|--shallow-since|--shallow-exclude|--separate-git-dir|--bundle-uri|--server-option|--name)$/);
+        if (pos.length >= 2) gitDirHit(pos[pos.length - 1], sub === "clone" ? "clone into" : "submodule add into");
+      }
       if (sub === "apply") {
         const infoOnly = has(/^--(check|stat|numstat|summary)$/) && !has(/^--(apply|index|cached|3way)$|^-3$/);
         if (!infoOnly) out.push(unknown("git apply writes whatever paths the patch names"));
@@ -4205,7 +4268,9 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
         }
       }
       if (needsApproval(cfg.approval, standing.mode)) {
-        const reasons = sandboxAskReasons(a.command, { cwd, workspace });
+        // [ebf2798 审计 P1-2] 敏感路径按沙箱真正的可写根（会话策略的 workspaceRoot = 会话创建时的 cwd）判，而不是当前工作目录：
+        // 模型用 working_directory 工具 cd 到子目录后，`echo x > ../package.json` 以前被当成「写工作区外」放给沙箱，沙箱却允许（仍在根内）。
+        const reasons = sandboxAskReasons(a.command, { cwd, workspace: standing.workspaceRoot });
         if (reasons.length > 0) {
           const approval = serviceOf(ctx, exec, "approval");
           if (approval === undefined || typeof approval.request !== "function" || exec.agent === undefined) {
