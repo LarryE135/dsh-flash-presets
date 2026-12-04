@@ -1277,6 +1277,26 @@ if (process.platform === "win32" && fs.existsSync(mod.DEFAULT_BIN)) {
   ok(h4.text === "$ echo \\u202Eexe.txt\\u200B" && h4.full === false, "第一行里的双向文本控制 / 零宽字符转义成可见的 \\uXXXX", h4.text);
   ok(mod.commandHead("echo a\tb").text === "$ echo a b", "制表符显示成空格");
   ok(mod.fitCols("一二三四五六", 7) === "一二三…" && mod.fitCols("abc", 3) === "abc", "fitCols 按显示宽度截断（宽字符 2 列）");
+  // 审计 #76：看着像空格 / 看不见的字符（NBSP、全角空格、变体选择符、标签字符、CGJ、Hangul 空白、ANSI ESC）也转义；RTL 字母后补 LRM
+  for (const [c, want] of [["rm\u00A0-rf x", "$ rm\\u00A0-rf x"], ["rm\u3000-rf x", "$ rm\\u3000-rf x"], ["ls\uFE0F -la", "$ ls\\uFE0F -la"], ["ls\u{E0041}", "$ ls\\u{E0041}"], ["r\u034Fm x", "$ r\\u034Fm x"], ["ls \u3164 x", "$ ls \\u3164 x"], ["echo \u001b[2Kok", "$ echo \\u001B[2Kok"], ["ls\u2028rm -rf ~", "$ ls\\u2028rm -rf ~"]]) {
+    const h = mod.commandHead(c);
+    ok(h.text === want && h.full === false, "首行转义看不见 / 像空格的字符：" + JSON.stringify(c), h.text);
+  }
+  const hr = mod.commandHead("cp \u05D0 1 > 2 \u05D1");
+  ok(hr.text === "$ cp \u05D0\u200E 1 > 2 \u05D1\u200E" && hr.full === false, "RTL 字母后补 LRM，ASCII 按实际顺序显示，且附完整命令", JSON.stringify(hr.text));
+  // 第 2 行里来自命令的路径 / 升级理由也转义
+  const ej = mod.approvalText({ kind: "escalation", command: "ls", detail: "d", requestedMode: "danger-full-access", standingMode: "workspace-write", justification: "ok\u202Eevil" });
+  ok(ej.reason.split("\n")[1].includes("ok\\u202Eevil"), "升级理由里的双向控制字符在第 2 行转义", ej.reason.split("\n")[1]);
+  // 原因短句按固定句式匹配：路径里碰巧有 publish 不算发布；cd 判不出写「目录」；gh release 子命令判不出算 Release
+  const sum = (r) => mod.askSummary(r).zh;
+  ok(sum("writes outside the workspace (../publish.txt)") === "写工作区以外的文件" && sum("writes outside the workspace (/tmp/GitHub release)") === "写工作区以外的文件", "路径里有 publish / GitHub release 不误写成发布");
+  ok(sum("cd to a directory that cannot be determined") === "判断不出在哪个目录运行" && sum("popd to a directory that cannot be determined") === "判断不出在哪个目录运行" && sum("cd to a directory outside the workspace") === "在工作区以外的目录运行", "cd / popd 原因写目录而不是写文件");
+  ok(sum("gh release subcommand cannot be determined (could create / delete a release)") === "发布或改动 GitHub Release" && sum("gh subcommand comes from shell expansion (could create a release)") === "发布或改动 GitHub Release" && sum("twine subcommand comes from shell expansion (could be upload)") === "发布或改动已发布的包", "发布类的「子命令判不出」也写成发布");
+  ok(sum("npm pkg set changes package.json scripts / bin") === "改 package.json 的 scripts / bin" && sum("sed program can run commands or write files (e/w)") === "sed 可能运行命令或写文件" && sum("sort --compress-program runs an arbitrary command") === "会运行无法事先检查的代码" && sum("git -c / --config-env can make git run arbitrary commands") === "会运行无法事先检查的代码" && sum("declare -n creates a nameref (can alias PATH or other sensitive variables)") === "改 PATH 或命令查找方式", "常见原因有中文短句（不再落到兜底）");
+  const rk = mod.approvalText({ kind: "fallback", command: "x", detail: "d", reasons: ["writes outside the workspace (../publish.txt)", "recursive/forced delete (rm -rf)"], remember: false, mode: "workspace-write" });
+  ok(rk.displayReason.zh.split("\n")[1] === "每次都问：写工作区以外的文件 等 2 项", "路径含 publish 不会被排到第一位当成发布", rk.displayReason.zh.split("\n")[1]);
+  const em = mod.approvalText({ kind: "fallback", command: "x", detail: "d", reasons: [], remember: true, scope: { names: [], features: [] }, mode: "workspace-write" });
+  ok(em.displayReason.zh.split("\n")[1] === "批准后本会话不再问同类命令", "可记忆但范围为空时写兜底句，不留空冒号", em.displayReason.zh.split("\n")[1]);
 
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), "flb-card-"));
   fs.mkdirSync(path.join(ws, ".git", "hooks"), { recursive: true });
