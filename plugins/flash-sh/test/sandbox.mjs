@@ -303,6 +303,26 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   await rejects(h2.run("echo x"), /SANDBOX_UNAVAILABLE/, "runner 可执行文件不存在（spawn ENOENT）→ SANDBOX_UNAVAILABLE");
 }
 
+// ── 7b. [P2-5] confine 抛错 → 置 broken：之后直接走分类器，不再每次重试 confine、不再每次重问 ──
+{
+  const sb = fakeSandbox({ throwWith: Object.assign(new Error("backend gone"), { code: "SANDBOX_UNAVAILABLE" }) });
+  const h = harness({ sandbox: sb });
+  resetCalls();
+  await h.run("mkdir out");
+  ok(sb.confineCalls.length === 1 && h.asked.length === 1 && calls().length === 1, "confine 抛错：这次退回分类器（mkdir 问一次）后照常执行");
+  await h.run("mkdir out");
+  await h.run("mkdir out");
+  ok(sb.confineCalls.length === 1, "之后的调用不再重试 confine（broken）", "confineCalls=" + sb.confineCalls.length);
+  ok(h.asked.length === 1, "之后同类命令按分类器会话记忆不再问（不会每次重问）", "asked=" + h.asked.length);
+  ok(h.logs.filter((l) => /confine failed \(SANDBOX_UNAVAILABLE: backend gone\)/.test(l)).length === 2, "日志：失败一条 + 退回原因一条，不随调用次数增加", h.logs.join(" | "));
+  const ac = new AbortController();
+  const sb2 = { confineCalls: 0, async confine() { this.confineCalls += 1; ac.abort(new Error("stop")); throw new Error("aborted"); } };
+  const h2 = harness({ sandbox: sb2 });
+  await rejects(h2.run({ command: "echo x" }, { ...h2.exec, signal: ac.signal }), /aborted|stop/, "confine 期间被取消 → 原样抛出");
+  await h2.run("echo y").catch(() => {});
+  ok(sb2.confineCalls === 2, "被取消不算沙箱坏了（下一次仍 confine）", "confineCalls=" + sb2.confineCalls);
+}
+
 // ── 7c. [P1-2] 回退路线：批准过 npm test / cargo build / gh pr list 之后，发布类仍每次问 ──
 {
   const h = harness({ sandbox: undefined });
@@ -344,7 +364,8 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
     ok(h.asked.every((x) => /outside the DSH sandbox/.test(x.reason)), label + "：审批原因是分类器的（沙箱外）");
     ok(calls().length === 5, label + "：命令照常执行");
     ok(h.logs.some((l) => logRe.test(l)), label + "：日志写明退回原因", h.logs.join(" | "));
-    ok(h.logs.filter((l) => logRe.test(l)).length === 1, label + "：同一原因只记一次日志");
+    // confine 抛错的那一条：失败时记一条 warn，之后 broken 退回再记一条退回原因（P2-5），都不随调用次数增加
+    ok(h.logs.filter((l) => logRe.test(l)).length === (/confine/.test(label) ? 2 : 1), label + "：同一原因只记一次日志");
   }
   ok(mod.resolveConfig({}, { DSH_FL_BASH_SANDBOX: "0" }).sandbox === "off" && mod.resolveConfig({ sandbox: "off" }, { DSH_FL_BASH_SANDBOX: "1" }).sandbox === "auto" && mod.resolveConfig({}, {}).sandbox === "auto", "DSH_FL_BASH_SANDBOX=0/1 覆盖 config.sandbox，默认 auto");
   ok(mod.validateConfig({ sandbox: "bogus" }).issues !== undefined && mod.validateConfig({ sandbox: "off" }).value.sandbox === "off" && mod.validateConfig({}).value.sandbox === "auto", "config.sandbox 校验（auto / off）");
