@@ -302,7 +302,7 @@ for (const [cmd, ctx, label, onlyNot] of cases) {
   if (!pass) bad += 1;
   console.log((pass ? "  ✓ " : "  ✖ ") + label + "  " + JSON.stringify(cmd).slice(0, 70) + "  → " + (r.cacheable ? "可记忆 key=" + r.key : "每次都问：" + r.reasons[0]));
 }
-const benign = [["ls -la", "ls"], ["cat a | head", "cat+head [|]"], ["git status", "git"], ["git --no-pager status", "git"], ["python3 manage.py test", "python3"], ["node --no-warnings app.js", "node"], ["npm test", "npm"], ["echo hi > out.txt", "echo [>]"], ["mkdir -p out && touch out/a", "mkdir+touch [>]"], ["cd sub && ls", "cd+ls"], ["[ -f x ] && echo y", "[+echo"], ["grep -rn foo src", "grep"], ["awk '{print $1}' f", "awk"], ["sed 's/a/b/g' f", "sed"], ["cp a.txt b.txt", "cp [>]"], ["tar -cf out.tar src", "tar [>]"], ["git add -u", "git add"], ["sort f | uniq -c", "sort+uniq [|]"], ["echo $'it\\'s ok'", "echo"], ["export FOO=\"$BAR\" && echo \"$FOO\"", "echo+export"], ["(( 1 > 0 )) && echo ok", "echo"], ["for ((i=0; i<5; i++)); do echo $i; done", "echo"], ["[[ a > b ]] && echo ok", "[[+echo"], ["(( i++ ))", "(("], ["while (( i < 3 )); do (( i++ )); done", "(("], ["awk -F, '{print \"a>b\"}' f.csv", "awk"], ["python3 -m venv .venv", "python3"], ["git checkout main", "git checkout"], ["git stash list", "git"]];
+const benign = [["ls -la", "ls"], ["cat a | head", "cat+head [|]"], ["git status", "git"], ["git --no-pager status", "git"], ["python3 manage.py test", "python3"], ["node --no-warnings app.js", "node"], ["npm test", "npm"], ["echo hi > out.txt", "echo [>]"], ["mkdir -p out && touch out/a", "mkdir+touch [>]"], ["cd sub && ls", "cd+ls"], ["[ -f x ] && echo y", "[+echo"], ["grep -rn foo src", "grep"], ["awk '{print $1}' f", "awk"], ["sed 's/a/b/g' f", "sed"], ["cp a.txt b.txt", "cp [>]"], ["tar -cf out.tar src", "tar [>]"], ["git add -u", "git add"], ["sort f | uniq -c", "sort+uniq [|]"], ["echo $'it\\'s ok'", "echo"], ["export FOO=\"$BAR\" && echo \"$FOO\"", "echo+export"], ["(( 1 > 0 )) && echo ok", "echo"], ["for ((i=0; i<5; i++)); do echo $i; done", "echo"], ["[[ a > b ]] && echo ok", "[[+echo"], ["(( i++ ))", "(("], ["while (( i < 3 )); do (( i++ )); done", "(("], ["awk -F, '{print \"a>b\"}' f.csv", "awk"], ["python3 -m venv .venv", "python3"], ["git checkout main", "git checkout"], ["git stash list", "git"], ["base64 -d f", "base64"], ["fold -w 20 f", "fold"], ["nl f", "nl"], ["tr a b", "tr"]];
 let fp = 0;
 for (const [cmd, key] of benign) {
   const r = mod.classifyCommand(cmd, L);
@@ -345,6 +345,16 @@ const roBypass = [
   ["./ls", "工作区里的同名程序"],
   ["PATH=. ls", "改 PATH"],
   ["sort -o out f", "sort -o 写文件"],
+  // #72 防御性加固：flash-sh 内置 base64 / tr / fold / nl 目前不认 -o，但分类器不再把这些写法当只读
+  ["base64 -o out f", "base64 -o 写文件（#72）"],
+  ["base64 -oout f", "base64 -oX 粘连（#72）"],
+  ["base64 -do out f", "base64 合并短选项 -do（#72）"],
+  ["base64 --output out f", "base64 --output（#72）"],
+  ["base64 --output=out f", "base64 --output=（#72）"],
+  ["base64 --out=out f", "base64 --output 缩写（#72）"],
+  ["tr -o out a b", "tr -o（#72）"],
+  ["fold --output=out f", "fold --output=（#72）"],
+  ["nl -o out f", "nl -o（#72）"],
   ["cat <<EOF\nx\nEOF", "heredoc"],
   // 审计 P0：${!x} 间接展开把变量值当代码执行（批准过 echo / printf 也必须再问）
   ["for x in a}\\$\\(rm\\ -rf\\ src\\)\\${b; do echo ${!x}; done", "for 赋值 + ${!x} 执行转义的命令替换"],
