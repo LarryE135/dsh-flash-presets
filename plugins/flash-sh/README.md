@@ -221,7 +221,7 @@ DSH 的工具管线默认不为任何工具弹审批（审批只用于沙箱升�
 
 ## 内置命令的已知差异
 
-以下按随包的 `flash-sh` 1.0.2 逐项核对（行为与 1.0.0 相同，1.0.2 只修了 `${!x}` 执行漏洞及其后续：nameref 的 `${!ref}`、`set -u`、间接下标只读、坏数组下标报错；1.0.0 基于 `0.1.9` 定稿版升级开源，源码见 [`LarryE135/fl-bash`](https://github.com/LarryE135/fl-bash)；内置 coreutils / sed / awk / grep / diff / find / xargs / jq 全部自写并就地执行，不再链接 uutils / icu / fancy-regex，经 nightly `build-std` 编译后单文件体积由 7.51 MB 降至约 1.65 MB；stable 工具链构建约 2.3 MB、功能相同）逐项核对，并在 Windows x64 上实测过。
+以下按随包的 `flash-sh` 1.0.2 逐项核对（行为与 1.0.0 相同，1.0.2 只修了 `${!x}` 执行漏洞及其后续：nameref 的 `${!ref}`、`set -u`、间接下标只读、坏数组下标报错，以及 fl-bash #6 的 `>(cmd)` 卡住、`/dev/stdout` 不跟重定向、`rm -rf .`、`cp -r`/`mv` 拷进自身、`seq` 死循环等修复；1.0.0 基于 `0.1.9` 定稿版升级开源，源码见 [`LarryE135/fl-bash`](https://github.com/LarryE135/fl-bash)；内置 coreutils / sed / awk / grep / diff / find / xargs / jq 全部自写并就地执行，不再链接 uutils / icu / fancy-regex，经 nightly `build-std` 编译后单文件体积由 7.51 MB 降至约 1.65 MB；stable 工具链构建约 2.3 MB、功能相同）逐项核对，并在 Windows x64 上实测过。
 Windows 程序（`git`、`node`、`python`…）按 PATH 调用，不在此列。
 
 **awk**（POSIX 语言 + 常用 gawk 扩展：`length(arr)`、`tolower`、`-v`、正则 FS / RS、空 `FS=""` 逐字符切分、`printf %c`、`ENVIRON`、`getline` 各种形式、
