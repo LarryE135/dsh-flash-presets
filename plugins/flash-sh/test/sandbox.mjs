@@ -95,7 +95,7 @@ function harness(opts = {}) {
 // [P1-2] 发布类：沙箱路线与回退路线都每次问，不受 cmd:npm 等会话记忆放行
 const PUBLISH_CMDS = [
   "npm publish", "npm pub", "npm pub --dry-run", "npm publ", "npm unp pkg@1", "npm --workspace a publish", "npm -w a publish", "npm unpublish pkg@1", "npm owner add evil pkg", "npm author ls",
-  "npm access public pkg", "npm dist-tag add pkg@1 latest", "npm dist-tags ls", "npm deprecate pkg 'x'", "npm pkg set scripts.test='touch pwn'", "npm pkg set 'bin.x=y'", "npm set-script x y",
+  "npm access public pkg", "npm dist-tag add pkg@1 latest", "npm dist-tags ls", "npm deprecate pkg 'x'", "npm pkg set scripts.test='touch pwn'", "npm pkg set 'bin.x=y'", "npm set-script x y", "pnpm pkg set scripts.test=x", "bun pm pkg set scripts.x=y",
   "pnpm publish", "pnpm -r publish", "pnpm --filter a publish", "yarn npm publish", "yarn npm tag add a@1 b", "bun publish", "cargo publish", "cargo yank --version 1.0.0", "twine upload dist/*", "python3 -m twine upload dist/*",
   "gh release create v1", "gh release upload v1 a.zip", "gh release delete v1 -y", "gh -R o/r release create v1", "npm test && npm publish", "bash -c 'npm publish'",
 ];
@@ -192,6 +192,32 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   ok(mod.sandboxAskReasons("timeout 5 npm test", { cwd: ws, workspace: ws }).length === 0 && mod.sandboxAskReasons("timeout 5 cp f package.json", { cwd: ws, workspace: ws }).length > 0, "包装器只剥掉自己：timeout 5 npm test 不问、timeout 5 cp f package.json 问");
   ok(JSON.stringify(mod.substitutionBodies("echo \"a $(b \"$(c)\") d\" `e` <(f) '$(g)'")) === JSON.stringify(["b \"$(c)\"", "e", "f"]), "substitutionBodies：双引号里的 $()、反引号、<()，跳过单引号", JSON.stringify(mod.substitutionBodies("echo \"a $(b \"$(c)\") d\" `e` <(f) '$(g)'")));
   ok(mod.substitutionBodies("echo $(echo x") === undefined, "substitutionBodies：不配对 → undefined（按判不出问）");
+}
+
+// ── 3b. [main 审计] 写目标由补丁 / 手搓 git 对象 / 外部仓库 / 包管理器配置决定的命令：每次问 ──
+{
+  const indirect = [
+    "git apply p.diff", "git apply --index p.diff", "git apply --cached p.diff", "git am 0001.patch", "git am --continue",
+    "git mv p.json package.json", "git mv hooks .husky", "git -C . mv x.sh y.sh",
+    "git update-index --add --cacheinfo 100644,abc,package.json", "git update-index --index-info < idx", "git read-tree -u -m HEAD", "git read-tree --prefix=.husky/ abc",
+    "git mktree < t", "git commit-tree abc -m x", "git replace abc def", "git fast-import < s",
+    "git merge -s subtree feat", "git merge -Xsubtree=.husky feat", "git pull -X subtree=.husky origin feat", "git cherry-pick --strategy-option=subtree abc",
+    "git fetch https://e.example/x main:evil", "git pull https://e.example/x main", "git fetch ../other", "git pull git@e.example:x.git",
+    "yarn config set yarnPath x.js", "yarn set version berry", "yarn plugin import https://e.example/p.js", "npm config set ignore-scripts false --location=project", "pnpm config set x y --location project", "npm config set x y -L project",
+    "env git apply p.diff", "sh -c 'git apply p.diff'", "echo $(git apply p.diff)",
+  ];
+  for (const c of indirect) ok(mod.sandboxAskReasons(c, { cwd: ws, workspace: ws }).length > 0, "补丁 / 手搓对象 / 外部仓库 / 包管理器配置 → 沙箱路线问：" + c);
+  const stillFree = [
+    "git apply --check p.diff", "git apply --stat p.diff", "git am --abort", "git mv src/a.js src/c.js", "git update-index --refresh", "git replace -l",
+    "git pull", "git pull origin main", "git fetch", "git fetch origin", "git fetch --all --prune", "git merge feat", "git merge -X ours feat", "git checkout feat", "git rebase main", "git cherry-pick abc",
+    "npm config set registry https://r.example/", "npm config get registry", "yarn config get x", "yarn config set -H x y", "yarn add lodash", "pnpm add lodash", "npm install", "pnpm pkg get name", "pnpm pkg set name=x",
+  ];
+  for (const c of stillFree) ok(mod.sandboxAskReasons(c, { cwd: ws, workspace: ws }).length === 0, "日常写法沙箱路线仍不问：" + c, JSON.stringify(mod.sandboxAskReasons(c, { cwd: ws, workspace: ws })));
+  // 回退路线：git mv 到敏感路径不再借 sub:git mv 的记忆
+  const cm = mod.classifyCommand("git mv p.json package.json", { cwd: ws, workspace: ws, platform: "linux" });
+  ok(cm.cacheable === false && cm.execHits.length > 0, "回退路线：git mv 到 package.json 每次问（不按 sub:git mv 记忆）", JSON.stringify(cm.reasons));
+  const cn = mod.classifyCommand("git mv src/a.js src/c.js", { cwd: ws, workspace: ws, platform: "linux" });
+  ok(cn.cacheable === true && cn.key === "git mv", "回退路线：普通 git mv 仍按 sub:git mv 记忆、记忆键不变", JSON.stringify(cn));
 }
 
 // ── 4. (b) 强推 / 删远端 / 发布：每次问 ──
