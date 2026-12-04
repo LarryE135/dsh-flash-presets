@@ -3369,6 +3369,25 @@ function cwdOf(agent) {
   return typeof c === "string" && c.length > 0 ? c : undefined;
 }
 
+/** 两个目录里更窄的那个（一个在另一个里面时取里面的）；互不包含时 undefined（= 没有工作区，一切都算工作区外）。 */
+function narrowerWorkspace(a, b) {
+  if (a === undefined) return b;
+  if (b === undefined) return a;
+  const P = /^[A-Za-z]:[\\/]|^[\\/]{2}/.test(a) ? path.win32 : path;
+  const within = (root, p) => { const rel = P.relative(P.resolve(root), P.resolve(p)); return rel === "" || (!rel.startsWith("..") && !P.isAbsolute(rel)); };
+  if (within(a, b)) return b;
+  if (within(b, a)) return a;
+  return undefined;
+}
+
+/** 会话的根目录：沙箱策略的 workspaceRoot（= 会话创建时的 cwd），拿不到时用会话头里的 cwd；都没有返回 undefined。 */
+function sessionRootOf(ctx, exec) {
+  const p = sandboxPolicyOf(ctx, exec);
+  if (p && typeof p.workspaceRoot === "string" && p.workspaceRoot !== "") return p.workspaceRoot;
+  const h = exec && exec.agent && exec.agent.session && exec.agent.session.header;
+  return h && typeof h.cwd === "string" && h.cwd !== "" ? h.cwd : undefined;
+}
+
 async function resolveCwd(ctx, exec) {
   if (exec && exec.agent !== undefined) {
     const service = serviceOf(ctx, exec, "workingDirectory");
@@ -4246,11 +4265,17 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
       const workspace = await resolveCwd(ctx, exec);
       const base = workspace ?? process.cwd();
       const cwd = resolveWorkdir(a.workdir, base, workspace);
+      // [ebf2798 审计 P1-5] 判「工作区内 / 外」用会话的根（沙箱策略的 workspaceRoot，退而求其次会话创建时的 cwd），不用当前工作目录：
+      // DSH 的 working_directory 工具不经审批就能换到任意已存在目录（"without changing … permissions"），以前退回路线把换过去的目录
+      // 当成工作区：working_directory → ~ 之后 `echo … > .config/…` 按 echo 的会话记忆不再问，「写工作区外每次问」形同虚设。
+      const root = sessionRootOf(ctx, exec) ?? workspace;
+      // 退回路线取两者的交集（只有同时在会话根和当前工作目录里才算工作区内）；沙箱路线两边各判一次取并集。都只会比以前更严。
+      const narrow = narrowerWorkspace(root, workspace);
       const route = sandboxRoute(ctx, cfg, exec, sandboxState);
       if (route.kind === "fallback") {
         // ── 退回：沙箱不可用，按命令分类器审批（与 c222b8a 完全相同；sandbox_permissions 在这里没有意义，忽略）──
         sandboxState.note("info", "fallback:" + route.reason, "sandbox not used, falling back to per-command approval: " + route.reason);
-        await gate(ctx, cfg, exec, a.command, { cwd, workspace }, memory, log);
+        await gate(ctx, cfg, exec, a.command, { cwd, workspace: narrow }, memory, log);
         let isDir = false;
         try { isDir = (await fs.promises.stat(cwd)).isDirectory(); } catch (error) {}
         if (!isDir) throw new Error("fl_bash: workdir is not an existing directory: " + cwd);
@@ -4270,7 +4295,10 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
       if (needsApproval(cfg.approval, standing.mode)) {
         // [ebf2798 审计 P1-2] 敏感路径按沙箱真正的可写根（会话策略的 workspaceRoot = 会话创建时的 cwd）判，而不是当前工作目录：
         // 模型用 working_directory 工具 cd 到子目录后，`echo x > ../package.json` 以前被当成「写工作区外」放给沙箱，沙箱却允许（仍在根内）。
-        const reasons = sandboxAskReasons(a.command, { cwd, workspace: standing.workspaceRoot });
+        const reasons = [...new Set([
+          ...sandboxAskReasons(a.command, { cwd, workspace: standing.workspaceRoot }),
+          ...(workspace !== undefined && workspace !== standing.workspaceRoot ? sandboxAskReasons(a.command, { cwd, workspace }) : []),
+        ])];
         if (reasons.length > 0) {
           const approval = serviceOf(ctx, exec, "approval");
           if (approval === undefined || typeof approval.request !== "function" || exec.agent === undefined) {
@@ -4312,7 +4340,7 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
         const why = (error && error.code ? error.code + ": " : "") + errorText(error);
         sandboxState.broken = "ctx.sandbox.confine failed (" + why + ")";
         sandboxState.note("warn", "confine:" + why, "ctx.sandbox.confine failed (" + why + "); this and later calls fall back to per-command approval");
-        await gate(ctx, cfg, exec, a.command, { cwd, workspace }, memory, log);
+        await gate(ctx, cfg, exec, a.command, { cwd, workspace: narrow }, memory, log);
         return runPlain(a.command, cwd, timeoutMs, exec.signal);
       }
       if (!sandboxState.confinedOnce) {

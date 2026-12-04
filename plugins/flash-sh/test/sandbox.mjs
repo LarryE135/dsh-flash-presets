@@ -541,6 +541,25 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
     try { await def.execute({ command: c }, exec); } catch (error) {}
     ok(asked14.length - b === want, "working_directory 在子目录时 " + (want ? "问" : "不问") + "：" + c, "asked=" + (asked14.length - b));
   }
+  // 退回路线（没有沙箱）：working_directory 换到会话根之外后，写那里仍按「工作区外」每次问，不借用会话里 cp / echo 的记忆
+  const outside14 = fs.mkdtempSync(path.join(os.tmpdir(), "flb-sbx-out14-"));
+  const outside14Home = fs.mkdtempSync(path.join(os.homedir(), "flb-sbx-out14-"));
+  let wd14 = ws;
+  const asked14b = [];
+  const svc2 = {
+    sandboxPolicy: { resolve: ({ mode: m } = {}) => ({ mode: m ?? "workspace-write", workspaceRoot: ws }) },
+    workingDirectory: { ensure: async () => wd14 },
+    approval: { request: async (req) => { asked14b.push(req); return "allowed-once"; } },
+  };
+  const def2 = mod.toolDefinition({ get: (n) => svc2[n] }, mod.resolveConfig({ enabled: true }, {}), bin, {});
+  const exec2 = { agent: { session: { id: "sess-14b", header: { cwd: ws }, cwd: ws } }, callId: "c14b" };
+  const run2 = async (c) => { const b = asked14b.length; try { await def2.execute({ command: c }, exec2); } catch (error) {} return asked14b.length - b; };
+  ok(await run2("cp a.js b.js") === 1 && await run2("cp a.js c.js") === 0, "退回路线：会话根内 cp 批准一次后记住");
+  wd14 = outside14Home;
+  ok(await run2("cp a.js b.js") === 1, "退回路线：working_directory 换到会话根之外后 cp 仍每次问（写工作区外）");
+  ok(/writes outside the workspace/.test(asked14b[asked14b.length - 1]?.reason ?? ""), "原因是写工作区外", asked14b[asked14b.length - 1]?.reason?.split("\n")[1]);
+  fs.rmSync(outside14, { recursive: true, force: true });
+  fs.rmSync(outside14Home, { recursive: true, force: true });
 }
 
 fs.rmSync(ws, { recursive: true, force: true });
