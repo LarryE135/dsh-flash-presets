@@ -2368,11 +2368,260 @@ export function remoteRiskReasons(command) {
 }
 
 const OPAQUE_WRITE_REASON = /extracts an archive|decodes files|written (names|paths) are not visible|member paths/;
+
+// ── [P1-1] 沙箱路线：分类器判「每次都问」(cacheable === false) 的命令 ──────────────────────────────────────────
+// 沙箱只拦工作区外的写；工作区内 .git/hooks、package.json、*.sh 这类「沙箱外会被别的工具当代码 / 配置执行」的路径要靠
+// (a) 规则每次问。(a) 原来只看分类器解析出来的写目标（execHits / opaqueWrites），而分类器对包装器（env / timeout / xargs …）、
+// 另起的 shell（sh -c）、eval、内联解释器（python -c / node -e）、总是确认类（dd / curl / ln …）、find -exec、双引号或反引号里的
+// 命令替换 根本不解析写目标 —— 回退路线靠 cacheable === false 每次问兜住，沙箱路线却一次都不问（0.3.5 审计 P1-1）。
+// 这里对 cacheable === false 的每条原因分三类：
+//   · 与写目标无关、或沙箱已经兜住的（写工作区外、rm -rf、here-document、case、破坏性 git …）：不问，与原生一致；
+//   · 能把里面的命令拿出来再判一次的（包装器、sh -c、eval、xargs、find -exec、命令替换、npx / npm exec …）：展开后递归判定；
+//   · 其余（写目标确实判不出：内联代码、${!x}、命令名来自变量、dd / ln / chmod 以外的总是确认类 …）：每次问。
+// 只会比 #69 多问，不会少问；判不准一律问。
+const SB_DEPTH_MAX = 8;
+const SB_PLACEHOLDER = '"$FL_BASH_ARG"'; // xargs / find -exec 的运行时参数：$ 展开 → 若落在写目标位置即 opaqueWrites → 问
+const SB_POSIX_SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "yash", "flash-sh"]);
+// 只在前面加一层、不改变内层命令写哪里的包装器：选项语法（flags 无值 / val 带值 / eq 写成 --x=v 或 -xV 的带值形式 / pos 固定位置参数个数）
+const SB_PURE_WRAPPERS = {
+  env: { flags: /^(-i|--ignore-environment|-0|--null|-|-v|--debug)$/, val: /^(-u|--unset)$/, eq: /^(--unset=|-u.)/, assign: true },
+  nohup: {},
+  timeout: { flags: /^(--preserve-status|--foreground|-v|--verbose)$/, val: /^(-s|--signal|-k|--kill-after)$/, eq: /^(--signal=|--kill-after=|-[sk].)/, pos: 1 },
+  nice: { val: /^(-n|--adjustment)$/, eq: /^(--adjustment=|-n.|-\d+$)/ },
+  time: { flags: /^(-p|--portability)$/ },
+  stdbuf: { val: /^(-i|-o|-e|--input|--output|--error)$/, eq: /^(--input=|--output=|--error=|-[ioe].)/ },
+  setsid: { flags: /^(-c|--ctty|-f|--fork|-w|--wait)$/ },
+  command: { flags: /^-p$/, lookup: /^-[vV]$/ },
+  builtin: {},
+  exec: { flags: /^(-c|-l|-cl|-lc)$/, val: /^-a$/ },
+  unbuffer: { flags: /^-p$/ },
+  npx: { flags: /^(-y|--yes|--no|-q|--quiet|--no-install|--ignore-existing|--prefer-offline|--prefer-online|--offline)$/, val: /^(-p|--package)$/, eq: /^--package=/ },
+  pnpx: { flags: /^(-y|--yes|-q|--quiet|-s|--silent)$/, val: /^(-p|--package)$/, eq: /^--package=/ },
+  bunx: { flags: /^(--bun|-y|--yes|--no-install|--silent|-s)$/, val: /^(-p|--package)$/, eq: /^--package=/ },
+  uvx: { flags: /^(-q|--quiet|-v|--verbose|--isolated|--offline|--no-cache|-n)$/, val: /^(--from|--with|--python|-p|--with-requirements|--with-editable)$/, eq: /^--(from|with|python|with-requirements|with-editable)=/ },
+};
+// npm exec / npm x / pnpm dlx|exec / yarn dlx|exec / bun x：同 npx（子命令后面是包里的程序）
+const SB_PKG_EXEC = { npm: /^(exec|x)$/, pnpm: /^(dlx|exec)$/, yarn: /^(dlx|exec)$/, bun: /^x$/ };
+const SB_XARGS = { flags: /^(-0|--null|-r|--no-run-if-empty|-t|--verbose|-x|--exit|-p|--interactive|-o|--open-tty)$/, val: /^(-I|-n|-L|-P|-s|-d|-E|-a|--process-slot-var)$/, eq: /^(--max-args=|--max-lines=|--max-procs=|--max-chars=|--delimiter=|--eof=|--arg-file=|--process-slot-var=|--replace(=|$)|-[nLPsdEa].|-i|-e.*|-l\d*$)/ };
+
+// 不影响沙箱路线 (a)(b) 判定的原因（写到工作区外沙箱会拦；删除 / 改写普通文件沙箱允许；execHits / opaque / git config / 发布另有判定）
+const SB_IGNORE = [
+  /^writes outside the workspace/, /^working directory is outside the workspace$/, /^writes to a path other tools run as code or config/,
+  /^here-document$/, /^recursive\/forced delete/, /^(rm|del|erase|rd|rmdir) arguments use shell expansion$/, /^case statement$/, /^no command recognised$/,
+  /\(changes how commands are found or run\)$/, /points outside the workspace$/, / to a directory outside the workspace$/, / global install modifies outside the workspace$/,
+  /^go (run|generate|install|tool) executes code or installs binaries$/,
+  /^(source|\.) executes dynamic code or changes command lookup$/, /^\. \(source\) executes dynamic code/,
+  /^git /, // git 子命令另有专门判定（下面 SB_GIT_ASK 先挑出改 hook / config 的）
+];
+// git 原因里仍要问的：会持久改 hook / config / 定时任务、或从外部带进 hook 模板的
+const SB_GIT_ASK = /changes hooks \/ git config|registers \/ changes scheduled maintenance|loads foreign config|^git hook |unknown git-lfs subcommand|without (a )?(target|value)|^git apply /;
+
+/** 把一条命令按运算符切成简单命令：words（不含重定向目标）、redirTargets、各词在原文里的位置。 */
+function sbSegments(command) {
+  const { tokens } = lex(String(command));
+  const segs = [];
+  let cur = { words: [], redirs: [] };
+  for (let k = 0; k < tokens.length; k++) {
+    const t = tokens[k];
+    if (t.type === "op") { segs.push(cur); cur = { words: [], redirs: [] }; continue; }
+    if (t.type === "redir") { const nx = tokens[k + 1]; if (nx && nx.type === "word") { cur.redirs.push(nx); k += 1; } continue; }
+    if (t.type === "word") cur.words.push(t);
+  }
+  segs.push(cur);
+  return segs.filter((s) => s.words.length > 0).map((s) => {
+    let w = 0;
+    while (w < s.words.length && /^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=/.test(s.words[w].text) && !/^["']/.test(s.words[w].raw ?? "")) w += 1;
+    while (w < s.words.length && KEYWORDS.has(s.words[w].text) && !s.words[w].quoted) w += 1;
+    return { ...s, head: w };
+  });
+}
+const sbEnd = (t) => t.start + String(t.raw ?? "").length;
+const sbNames = (t) => (t ? commandNames(t.text, t.raw) : []);
+const sbQuote = (text) => "'" + String(text).replace(/'/g, "'\\''") + "'";
+/** 内层命令的词：xargs -I / find -exec 的替换串换成运行时参数占位（$ 展开），其余原样。 */
+function sbInnerText(words, repl) {
+  return words.map((t) => {
+    if (repl === undefined || !t.text.includes(repl)) return t.raw;
+    return t.text.split(repl).map((p) => (p === "" ? "" : sbQuote(p))).join(SB_PLACEHOLDER);
+  }).join(" ");
+}
+/** 解析包装器自己的选项，返回内层命令第一个词的下标；看不懂返回 -1；没有内层命令返回 words.length。 */
+function sbSkipOptions(words, i, spec) {
+  let pos = spec.pos ?? 0;
+  while (i < words.length) {
+    const t = words[i];
+    const x = t.text;
+    if (t.dollar) return -1;
+    if (x === "--" && !t.quoted) { i += 1; break; }
+    if (spec.assign && /^[A-Za-z_][A-Za-z0-9_]*=/.test(x)) { i += 1; continue; }
+    if (x.startsWith("-") && x !== "-") {
+      if (spec.lookup && spec.lookup.test(x)) return words.length; // command -v：只查找，不执行
+      if (spec.flags && spec.flags.test(x)) { i += 1; continue; }
+      if (spec.val && spec.val.test(x)) { i += 2; continue; }
+      if (spec.eq && spec.eq.test(x)) { i += 1; continue; }
+      return -1;
+    }
+    if (x === "-" && spec.flags && spec.flags.test(x)) { i += 1; continue; }
+    if (pos > 0) { pos -= 1; i += 1; continue; }
+    break;
+  }
+  return Math.min(i, words.length);
+}
+
+/** 原文里 $(…) / `…` / <(…) / >(…) 的内容（不含单引号里的）。看不懂（不配对、里面有 case）返回 undefined。 */
+export function substitutionBodies(text) {
+  const s = String(text);
+  const out = [];
+  // 从 i（指向开括号后一个字符）找到配对的 )，返回其下标；失败 -1
+  const close = (i) => {
+    let depth = 1;
+    while (i < s.length) {
+      const c = s[i];
+      if (c === "\\") { i += 2; continue; }
+      if (c === "'") { const e = s.indexOf("'", i + 1); if (e < 0) return -1; i = e + 1; continue; }
+      if (c === '"') {
+        i += 1;
+        while (i < s.length && s[i] !== '"') {
+          if (s[i] === "\\") { i += 2; continue; }
+          if (s[i] === "$" && s[i + 1] === "(") { const e = close(i + 2); if (e < 0) return -1; i = e + 1; continue; }
+          if (s[i] === "`") { const e = tick(i + 1); if (e < 0) return -1; i = e + 1; continue; }
+          i += 1;
+        }
+        if (i >= s.length) return -1;
+        i += 1;
+        continue;
+      }
+      if (c === "`") { const e = tick(i + 1); if (e < 0) return -1; i = e + 1; continue; }
+      if (c === "(") depth += 1;
+      else if (c === ")") { depth -= 1; if (depth === 0) return i; }
+      i += 1;
+    }
+    return -1;
+  };
+  const tick = (i) => { while (i < s.length) { if (s[i] === "\\") { i += 2; continue; } if (s[i] === "`") return i; i += 1; } return -1; };
+  let inDouble = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === "\\") { i += 1; continue; }
+    if (c === "'" && !inDouble) { const e = s.indexOf("'", i + 1); if (e < 0) return undefined; i = e; continue; }
+    if (c === '"') { inDouble = !inDouble; continue; }
+    if (c === "`") { const e = tick(i + 1); if (e < 0) return undefined; out.push(s.slice(i + 1, e).replace(/\\([`\\$])/g, "$1")); i = e; continue; }
+    const proc = !inDouble && (c === "<" || c === ">") && s[i + 1] === "(";
+    if ((c === "$" && s[i + 1] === "(" && s[i + 2] !== "(") || proc) {
+      const e = close(i + 2);
+      if (e < 0) return undefined;
+      out.push(s.slice(i + 2, e));
+      i = e;
+    }
+  }
+  if (out.some((b) => /(^|[\s;|&(])case(\s|$)/.test(b))) return undefined; // case 模式里的 ) 会配错
+  return out;
+}
+
+// 只打印字面量 / 版本号的内联代码（node -e "console.log(1)"、python -c 'print(1)'）：不写文件，不问
+const SB_LIT = String.raw`(?:-?\d+(?:\.\d+)?|'[^'\\$\x60]*'|"[^"\\$\x60]*")`;
+// require('./package.json').version：只读一个 .json 文件（require 对 .json 只做 JSON.parse，不执行代码）
+const SB_NODE_EXPR = String.raw`(?:${SB_LIT}|process\.(?:version|versions(?:\.[a-z0-9_]+)?|platform|arch)|require\(\s*(?:'[\w./@-]+\.json'|"[\w./@-]+\.json")\s*\)(?:\.[A-Za-z_$][\w$]*|\[(?:\d+|'[\w@./-]+'|"[\w@./-]+")\])*)`;
+const SB_TRIVIAL_NODE = new RegExp(String.raw`^\s*console\.log\(\s*${SB_NODE_EXPR}\s*\)\s*;?\s*$`);
+const SB_TRIVIAL_NODE_P = new RegExp(String.raw`^\s*${SB_NODE_EXPR}\s*;?\s*$`);
+const SB_TRIVIAL_PY = new RegExp(String.raw`^\s*(?:import sys\s*[;\n]\s*)?print\(\s*(?:${SB_LIT}|sys\.(?:version|version_info|executable|platform))\s*\)\s*;?\s*$`);
+function sbTrivialInline(seg) {
+  const w = seg.words.slice(seg.head);
+  if (w.length !== 3 || w.some((t) => t.dollar)) return false;
+  const n = sbNames(w[0]);
+  if (n.some((x) => /^(node|nodejs)$/.test(x))) return (/^(-e|--eval)$/.test(w[1].text) && SB_TRIVIAL_NODE.test(w[2].text)) || (/^(-p|--print)$/.test(w[1].text) && SB_TRIVIAL_NODE_P.test(w[2].text));
+  if (n.some((x) => /^(python[\d.]*|py)$/.test(x))) return w[1].text === "-c" && SB_TRIVIAL_PY.test(w[2].text);
+  return false;
+}
+
+const SB_CURL_OUT = ["--output", "--remote-name", "--remote-name-all", "--remote-header-name", "--dump-header", "--cookie-jar", "--trace", "--trace-ascii", "--libcurl", "--stderr", "--config", "--output-dir", "--create-dirs", "--etag-save", "--hsts", "--alt-svc", "--next"];
+const SB_WGET_OK = /^(-q|--quiet|-nv|--no-verbose|-S|--server-response|--no-check-certificate|-O-|-qO-|-qO|-O|--output-document=-|--header=.*|--user-agent=.*|--timeout=\d+|--tries=\d+|--method=[A-Za-z]+|--body-data=.*|--post-data=.*|-T|-t|-U|--header)$/;
 /**
- * 沙箱模式下这条命令还要不要问（返回原因；空 = 不问）。只有 (a) 写工作区内敏感路径 与 (b) 推送 / 发布两类；
- * 其余（普通写、rm -rf、git push、网络、读工作区外、内联代码…）都交给沙箱，与原生一致。
+ * 总是确认类命令在沙箱里还要不要问：返回 { ask: 原因 } / { text: 改写成的等价写目标命令 } / {}（不问）。
+ * 只对常见、写目标能从命令行读出来的几个放行；其余每次问。
  */
-export function sandboxAskReasons(command, where = {}) {
+function sbAlwaysConfirmed(lc, seg) {
+  const args = seg.words.slice(seg.head + 1);
+  if (args.some((t) => t.dollar && t.text.startsWith("-"))) return { ask: lc + " options use shell expansion" };
+  const opts = (a) => a.filter((t) => t.text.startsWith("-") && t.text !== "-");
+  const pos = (a) => a.filter((t) => !t.text.startsWith("-") || t.text === "-");
+  const touch = (targets) => ({ text: "{ " + targets.map((t) => ": > " + t).join("; ") + "; }" });
+  if (/^(kill|killall|pkill|taskkill|tskill)$/.test(lc)) return {}; // 不写文件
+  if (lc === "curl") {
+    // -o FILE / --output FILE：写目标看得见，按普通写判定；其余会写文件的选项（-O、-D、-c、--trace、-K …）每次问
+    const outs = [];
+    for (let k = 0; k < args.length; k++) {
+      const t = args[k];
+      if (!t.text.startsWith("-") || t.text === "-") continue;
+      const x = t.text.replace(/=.*$/s, "");
+      if (x === "--output") { if (t.text.includes("=")) outs.push(String(t.raw).replace(/^(["']?)--output=/, "$1")); else if (args[k + 1]) outs.push(args[++k].raw); continue; }
+      if (x.startsWith("--")) { if (x.length >= 4 && SB_CURL_OUT.some((o) => o.startsWith(x))) return { ask: "curl " + x + " writes a file" }; continue; }
+      // 短选项簇：-sSLo file、-ofile、-XPOST（X 之后是它的值，不再是选项）
+      const cl = t.text.slice(1);
+      for (let j = 0; j < cl.length; j++) {
+        const ch = cl[j];
+        if ("OJDcK:".includes(ch)) return { ask: "curl -" + ch + " may write a file" };
+        if (ch === "o") {
+          if (j < cl.length - 1) outs.push(sbQuote(cl.slice(j + 1)));
+          else if (args[k + 1]) outs.push(args[++k].raw);
+          else return { ask: "curl -o without a target" };
+          break;
+        }
+        if ("HdXuUAeEFrTwxyzbCmYtQP".includes(ch)) { if (j === cl.length - 1) k += 1; break; }
+      }
+    }
+    return outs.length ? touch(outs) : {};
+  }
+  if (lc === "wget") {
+    // 只放行输出到标准输出的写法（-O - / -qO-）；默认会按 URL 起名写进当前目录
+    const a = args.map((t) => t.text);
+    let toStdout = false;
+    for (let k = 0; k < a.length; k++) {
+      const x = a[k];
+      if (!x.startsWith("-")) { if (k > 0 && /^(-O|-qO|-T|-t|-U|--header)$/.test(a[k - 1])) { if (/O$/.test(a[k - 1])) { if (x !== "-") return { ask: "wget -O writes a file" }; toStdout = true; } } continue; }
+      if (!SB_WGET_OK.test(x)) return { ask: "wget " + x + " may write a file" };
+      if (/^(-O-|-qO-|--output-document=-)$/.test(x)) toStdout = true;
+    }
+    return toStdout ? {} : { ask: "wget saves the download under a name taken from the URL" };
+  }
+  if (lc === "dd") {
+    const of = args.filter((t) => /^of=/.test(t.text));
+    return of.length ? touch(of.map((t) => String(t.raw).replace(/^(["']?)of=/, "$1"))) : {};
+  }
+  if (lc === "chmod" || lc === "chown" || lc === "chgrp") {
+    if (opts(args).some((t) => /^-[a-zA-Z]*R|^--recursive/.test(t.text))) return { ask: lc + " -R changes files whose names are not visible on the command line" };
+    const ref = opts(args).some((t) => /^--reference=/.test(t.text));
+    // chmod 的模式可以是 -x / -w 这种以 - 开头的写法
+    const rest = args.filter((t) => !/^--?[a-zA-Z]/.test(t.text) || (lc === "chmod" && /^-[rwxXstugo,]+$/.test(t.text)));
+    const okOpts = opts(args).every((t) => /^(-[vcfh]+|--(verbose|changes|silent|quiet|no-preserve-root|preserve-root|dereference|no-dereference|reference=.*|from=.*))$/.test(t.text) || (lc === "chmod" && /^-[rwxXstugo,]+$/.test(t.text)));
+    if (!okOpts) return { ask: lc + " option not understood" };
+    const targets = ref ? rest : rest.slice(1);
+    return targets.length ? touch(targets.map((t) => t.raw)) : {};
+  }
+  if (lc === "ln") {
+    const o = opts(args);
+    if (o.some((t) => /^(-[a-zA-Z]*[tS]|--target-directory|--suffix)/.test(t.text))) return { ask: "ln -t / -S: link names are not visible on the command line" };
+    if (!o.every((t) => /^(-[sfnvbirTLP]+|--(symbolic|force|no-dereference|verbose|interactive|relative|logical|physical|no-target-directory|backup(=.*)?))$/.test(t.text))) return { ask: "ln option not understood" };
+    const p = pos(args);
+    if (p.length === 0) return {};
+    if (p.length === 1) return p[0].dollar ? touch([p[0].raw]) : touch([sbQuote(p[0].text.replace(/[\\/]+$/, "").split(/[\\/]/).pop())]);
+    return touch(p.map((t) => t.raw)); // 源也算上（宁可多问）
+  }
+  if (lc === "pip" || lc === "pip3") {
+    const p = pos(args);
+    const sub = (p[0]?.text ?? "").toLowerCase();
+    if (!/^(install|uninstall|list|show|freeze|check|inspect|index|help)$/.test(sub)) return { ask: "pip " + (sub || "without a subcommand") + " may write files whose names are not visible" };
+    if (opts(args).some((t) => /^(-t|--target|--prefix|--root|--src|--log|--log-file|--report|-d|--dest|-w|--wheel-dir|--cache-dir)(=|$)/.test(t.text))) return { ask: "pip option writes to a directory given on the command line" };
+    return {};
+  }
+  return { ask: lc + " is always confirmed (its write targets are not parsed)" };
+}
+
+/**
+ * 沙箱模式下这条命令还要不要问（返回原因；空 = 不问）。只有 (a) 写工作区内敏感路径（含写目标判不出）与 (b) 推送 / 发布两类；
+ * 其余（普通写、rm -rf、git push、网络、读工作区外…）都交给沙箱，与原生一致。
+ */
+export function sandboxAskReasons(command, where = {}, depth = 0) {
   const reasons = [];
   let cls;
   // [perf] 沙箱路线只看写入目标与发布类原因，不用只读结果：readOnly: false 跳过只读判定里的文件系统检查（通配目录扫描等）
@@ -2384,7 +2633,167 @@ export function sandboxAskReasons(command, where = {}) {
     else if (/changes git config/.test(r)) reasons.push("writes git config (.git/config is read by git outside the sandbox): " + r);
   }
   reasons.push(...remoteRiskReasons(command));
+  if (cls.cacheable === false) reasons.push(...sandboxOpaqueReasons(String(command), cls, where, depth));
   return [...new Set(reasons)];
+}
+
+/** 写目标里有不在盘符位置的冒号（NTFS 备用流 f::$DATA、盘符相对 C:x）：Windows 上可能其实写在工作区里。 */
+function sbColonTarget(command, reason) {
+  const listed = (/\((.*)\)$/s.exec(reason)?.[1] ?? "").split(", ").map((text) => ({ text }));
+  for (const t of [...sbSegments(command).flatMap((seg) => seg.redirs), ...listed]) {
+    const x = t.text;
+    if (!x.includes(":") || /^[a-z][a-z0-9+.-]*:\/\//i.test(x)) continue;
+    if (/^[A-Za-z]:[\\/][^:]*$/.test(x)) continue;
+    return true;
+  }
+  return false;
+}
+/** [P1-1] cacheable === false 的命令：把分类器没解析写目标的部分展开再判；判不出就问。 */
+function sandboxOpaqueReasons(command, cls, where, depth) {
+  const unknown = (r) => "its write targets cannot be determined from the command line (" + r + "), so it may write a path other tools run as code or config outside the sandbox";
+  if (depth >= SB_DEPTH_MAX) return [unknown("nested too deeply")];
+  const hasCd = /(^|[^A-Za-z0-9_.-])(cd|pushd|popd)([^A-Za-z0-9_.-]|$)/.test(command);
+  const out = [];
+  const handle = new Set();
+  for (const r of cls.reasons) {
+    if (OPAQUE_WRITE_REASON.test(r) || /changes git config/.test(r)) continue; // 上面已经问
+    if (/^git /.test(r) && SB_GIT_ASK.test(r)) { out.push(r); continue; }
+    if (/^defines a function$/.test(r)) { if (hasCd) out.push(unknown("a function body runs after a cd")); continue; }
+    // Windows 上 package.json::$DATA、.git::$INDEX_ALLOCATION\\hooks、C:x 这类带冒号的写目标：分类器按「工作区外」处理，
+    // 实际却落在工作区里（沙箱不拦）→ 不能当工作区外放过
+    if (/^writes outside the workspace/.test(r) && sbColonTarget(command, r)) { out.push(unknown("a write target with a drive-relative or NTFS-stream ':' path")); continue; }
+    if (SB_IGNORE.some((re) => re.test(r))) continue;
+    // node --test / node --run <script>：跑工作区里的测试文件 / package.json 脚本，与 npm test 一样交给沙箱（stdin 喂程序的另算）
+    if (/^(node|nodejs) reads its program from stdin or a hidden source$/.test(r) && /(^|[\s;&|(])(node|nodejs)(\.exe)?\s+(--test(=\S*)?|--run\s+[\w:.-]+)(\s+[\w./*:=-]+)*\s*($|[;&|)])/.test(command) && !/[<|]/.test(command)) continue;
+    if (/^command substitution /.test(r)) { handle.add("subst"); continue; }
+    if (/^(runs another shell|wrapper command|eval executes|trap executes|find -delete\/-exec\/-fprint$)/.test(r) || / is always confirmed$/.test(r) || / with inline code \/ preloaded modules$/.test(r) || / downloads and runs a package$/.test(r)) { handle.add("seg"); continue; }
+    out.push(unknown(r));
+  }
+  if (out.length > 0) return out;
+  if (handle.has("subst")) {
+    const bodies = substitutionBodies(command);
+    if (bodies === undefined) return [unknown("command substitution that cannot be parsed")];
+    const inner = hasCd ? { ...where, cwd: undefined } : where;
+    for (const b of bodies) out.push(...sandboxAskReasons(b, inner, depth + 1));
+    if (out.length > 0) return out;
+  }
+  if (!handle.has("seg")) return out;
+  // 逐段找第一个要展开的简单命令，改写原文后整条再判（保留 cd 等上下文）
+  for (const seg of sbSegments(command)) {
+    const hw = seg.words[seg.head];
+    if (hw === undefined) continue;
+    const names = sbNames(hw);
+    const lc = names[names.length - 1] ?? "";
+    const args = seg.words.slice(seg.head + 1);
+    const last = seg.words[seg.words.length - 1];
+    const rewrite = (text, from = hw.start, to = sbEnd(last)) => sandboxAskReasons(command.slice(0, from) + text + command.slice(to), where, depth + 1);
+    if (names.some((n) => SB_PURE_WRAPPERS[n])) {
+      const spec = SB_PURE_WRAPPERS[names.find((n) => SB_PURE_WRAPPERS[n])];
+      const k = sbSkipOptions(args, 0, spec);
+      if (k < 0) return [unknown("wrapper " + lc + " with options that are not understood")];
+      if (k >= args.length) return rewrite(":");
+      return rewrite("", hw.start, args[k].start);
+    }
+    if (names.some((n) => SB_PKG_EXEC[n]) && args.length && SB_PKG_EXEC[names.find((n) => SB_PKG_EXEC[n])].test(args[0].text)) {
+      const k = sbSkipOptions(args, 1, SB_PURE_WRAPPERS.npx);
+      if (k < 0) return [unknown(lc + " " + args[0].text + " with options that are not understood")];
+      if (k >= args.length) return rewrite(":");
+      return rewrite("", hw.start, args[k].start);
+    }
+    if (names.includes("xargs")) {
+      let repl;
+      let k = 0;
+      for (; k < args.length; k++) {
+        const x = args[k].text;
+        if (args[k].dollar) return [unknown("xargs options use shell expansion")];
+        if (x === "--") { k += 1; break; }
+        if (!x.startsWith("-")) break;
+        if (x === "-I") { repl = args[k + 1]?.text; k += 1; continue; }
+        if (/^-I./.test(x)) { repl = x.slice(2); continue; }
+        if (x === "-i" || x === "--replace") { repl = "{}"; continue; }
+        if (/^-i./.test(x)) { repl = x.slice(2); continue; }
+        if (/^--replace=/.test(x)) { repl = x.slice(10); continue; }
+        if (SB_XARGS.flags.test(x) || SB_XARGS.eq.test(x)) continue;
+        if (SB_XARGS.val.test(x)) { k += 1; continue; }
+        return [unknown("xargs option " + x + " not understood")];
+      }
+      if (k >= args.length) return rewrite(":");
+      const inner = args.slice(k);
+      const text = sbInnerText(inner, repl) + (repl === undefined ? " " + SB_PLACEHOLDER : "");
+      return rewrite(text);
+    }
+    if (names.includes("find") && args.some((t) => /^-(exec|execdir|ok|okdir|delete|fprint0?|fprintf|fls)$/.test(t.text))) {
+      if (args.some((t) => /^-(fprint0?|fprintf|fls)$/.test(t.text))) return [unknown("find -fprint / -fls writes a file")];
+      const blocks = [];
+      for (let k = 0; k < args.length; k++) {
+        const m = /^-(exec|execdir|ok|okdir)$/.exec(args[k].text);
+        if (!m) continue;
+        const end = args.findIndex((t, j) => j > k && (t.text === ";" || t.text === "+"));
+        if (end < 0) return [unknown("find -" + m[1] + " without a terminator")];
+        const inner = args.slice(k + 1, end);
+        if (inner.length === 0) return [unknown("find -" + m[1] + " without a command")];
+        const body = sbInnerText(inner, "{}");
+        blocks.push("( " + (/dir$/.test(m[1]) ? "cd " + SB_PLACEHOLDER + " && " : "") + body + " )");
+        k = end;
+      }
+      return rewrite(blocks.length ? "{ " + blocks.join("; ") + "; }" : ":");
+    }
+    if (names.some((n) => SB_POSIX_SHELLS.has(n))) {
+      let k = 0;
+      let cmode = false;
+      let stdin = false;
+      for (; k < args.length; k++) {
+        const t = args[k];
+        const x = t.text;
+        if (t.dollar) return [unknown(lc + " options use shell expansion")];
+        if (x === "--" || x === "-") { k += 1; break; }
+        if (/^--(norc|noprofile|posix|login|noediting|restricted|verbose|debugger|dump-strings|pretty-print)$/.test(x)) continue;
+        if (/^--(rcfile|init-file)$/.test(x)) { k += 1; continue; }
+        if (/^[-+][a-zA-Z]+$/.test(x)) {
+          if (/[^ceuxvfnhabkmptBCEHPTlrsoO]/.test(x.slice(1))) return [unknown(lc + " option " + x + " not understood")];
+          if (x[0] === "-" && x.includes("c")) cmode = true;
+          if (x[0] === "-" && x.includes("s")) stdin = true;
+          if (/[oO]/.test(x)) k += 1;
+          continue;
+        }
+        if (x.startsWith("-")) return [unknown(lc + " option " + x + " not understood")];
+        break;
+      }
+      if (cmode) {
+        const script = args[k];
+        if (script === undefined) return [unknown(lc + " -c without a command string")];
+        return rewrite("( " + script.text + "\n)");
+      }
+      if (stdin || k >= args.length) return [unknown(lc + " reads its commands from stdin")];
+      return rewrite(":"); // bash script.sh：跑工作区里的脚本文件，与 node script.js 一样交给沙箱
+    }
+    if (names.includes("eval")) {
+      if (args.some((t) => t.dollar || t.ansiEscape)) return [unknown("eval arguments use shell expansion")];
+      return rewrite(args.length ? "{ " + args.map((t) => t.text).join(" ") + "\n}" : ":");
+    }
+    if (names.includes("trap")) {
+      const action = args.find((t) => !/^-[lp-]?$/.test(t.text) || t.quoted);
+      if (action === undefined || action.text === "" || action.text === "-") { /* 列出 / 重置 */ }
+      else {
+        if (action.dollar || action.ansiEscape) return [unknown("trap action uses shell expansion")];
+        // trap 的动作在以后（退出 / 收到信号时）才跑，那时的当前目录不一定是现在的：命令里有 cd 时按目录未知判定
+        const r = sandboxAskReasons(action.text, hasCd ? { ...where, cwd: undefined } : where, depth + 1);
+        if (r.length) return r;
+      }
+      return rewrite(":");
+    }
+    if (INTERPRETER_RE.test(lc) && cls.reasons.includes(lc + " with inline code / preloaded modules")) {
+      if (sbTrivialInline(seg)) return rewrite(":");
+      return [unknown(lc + " with inline code")];
+    }
+    if (ALWAYS_DANGEROUS.has(lc) || names.some((n) => ALWAYS_DANGEROUS.has(n))) {
+      const r = sbAlwaysConfirmed(names.find((n) => ALWAYS_DANGEROUS.has(n)) ?? lc, seg);
+      if (r.ask) return [unknown(r.ask)];
+      return rewrite(r.text ?? ":");
+    }
+  }
+  // 原因里点了名、却在各段里找不到对应的命令（写法太绕）：判不出 → 问
+  return [unknown(cls.reasons.find((r) => !SB_IGNORE.some((re) => re.test(r))) ?? "unrecognised construct")];
 }
 
 /** 会话的完整沙箱策略（mode / workspaceRoot / sessionId …）；拿不到时 undefined。 */
