@@ -328,6 +328,29 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   await rejects(h.run({ command: "ls", bogus: 1 }), /unknown argument/, "未知参数仍拒绝");
 }
 
+// ── 12. [perf] 通配的只读判定：沙箱路线不做；confine 失败退回分类器时仍做完整判定 ──
+{
+  const outside = fs.mkdtempSync(path.join(os.homedir(), "flb-sbx-out-")); // 不放临时目录：临时目录本身是允许的根
+  fs.writeFileSync(path.join(outside, "secret.js"), "S");
+  for (const d of ["gl", "okd"]) { fs.mkdirSync(path.join(ws, d), { recursive: true }); for (let i = 0; i < 50; i++) fs.writeFileSync(path.join(ws, d, "m" + i + ".js"), ""); }
+  let linked = true;
+  try { fs.symlinkSync(outside, path.join(ws, "gl", "m99.js"), process.platform === "win32" ? "junction" : "dir"); } catch { linked = false; }
+  if (linked) {
+    let h = harness();
+    await h.run("cat gl/*.js");
+    ok(h.asked.length === 0 && h.sandbox.confineCalls.length === 1, "沙箱路线：通配命中逃逸链接也不问（交给沙箱，与之前一致）");
+    h = harness({ sandbox: fakeSandbox({ throwWith: Object.assign(new Error("no backend"), { code: "SANDBOX_UNAVAILABLE" }) }) });
+    await h.run("cat okd/*.js");
+    const before = h.asked.length;
+    await h.run("cat gl/*.js");
+    ok(before === 0 && h.asked.length === 1 && /outside the DSH sandbox/.test(h.asked[0].reason), "confine 失败退回分类器：普通文件的通配算只读不问；命中逃逸链接的通配照问（完整判定）", "before=" + before + " asked=" + h.asked.length);
+    h = harness({ sandbox: undefined });
+    await h.run("ls gl/m9*");
+    ok(h.asked.length === 1, "没有沙箱的退回路线：ls 通配命中逃逸链接照问");
+  } else console.log("  - 本机不能建链接，跳过 12");
+  fs.rmSync(outside, { recursive: true, force: true });
+}
+
 fs.rmSync(ws, { recursive: true, force: true });
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(failed === 0 ? "沙箱单元测试 " + passed + " 项：全部通过" : "沙箱单元测试：" + failed + " 项失败（共 " + (passed + failed) + "）");

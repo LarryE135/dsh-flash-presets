@@ -1161,6 +1161,77 @@ if (process.platform === "win32" && fs.existsSync(mod.DEFAULT_BIN)) {
   } else console.log("  - 本机没有 git ≥ 2.38（safe.bareRepository），跳过真实 git 验证");
 }
 
+// ── [perf] 只读判定的通配目录扫描：大目录不阻塞、上限触发判非只读、符号链接 / 联接点逃逸仍拦截、沙箱路线不扫 ────────────
+{
+  const win = process.platform === "win32";
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.homedir(), ".flash-sh-globperf-"))); // 不放临时目录：临时目录本身是允许的根
+  const ws = path.join(root, "ws");
+  const outside = path.join(root, "outside");
+  fs.mkdirSync(outside, { recursive: true });
+  fs.writeFileSync(path.join(outside, "secret.js"), "S");
+  const ctx = { cwd: ws, workspace: ws, platform: process.platform, tmpdir: path.join(root, "no-tmp") };
+  const mk = (dir, n, prefix = "m", ext = ".js") => { fs.mkdirSync(path.join(ws, dir), { recursive: true }); for (let i = 0; i < n; i++) fs.writeFileSync(path.join(ws, dir, prefix + i + ext), ""); };
+  const linkKind = win ? "junction" : "dir";
+  const ms = (f) => { const s = process.hrtime.bigint(); const r = f(); return [r, Number(process.hrtime.bigint() - s) / 1e6]; };
+  ok(mod.GLOB_SCAN_MAX_ENTRIES === 2000 && mod.GLOB_SCAN_MAX_LINKS === 64, "通配扫描上限：目录条目 2000、需 realpath 的匹配项 64");
+  // 大目录：超过上限直接判非只读，且不随目录大小线性变慢
+  const big = win ? 5000 : 20000;
+  mk("big", big);
+  const [rBig, tBig] = ms(() => mod.classifyCommand("cat big/*.js", ctx));
+  ok(rBig.readOnly === false && rBig.cacheable === true, "大目录（" + big + " 项）的通配：超过条目上限 → 不算只读（仍可记忆，只是多问）");
+  ok(tBig < 200, "大目录（" + big + " 项）的通配判定 < 200 ms（只读到上限就停）", tBig.toFixed(1) + " ms");
+  const [rSb, tSb] = ms(() => mod.sandboxAskReasons("cat big/*.js | wc -l", ctx));
+  ok(Array.isArray(rSb) && rSb.length === 0 && tSb < 50, "沙箱路线（sandboxAskReasons）不做只读判定：大目录通配 < 50 ms 且不问", tSb.toFixed(1) + " ms " + JSON.stringify(rSb));
+  const lazy = mod.classifyCommand("cat big/*.js", { ...ctx, readOnly: false });
+  ok(lazy.readOnly === false && lazy.key === rBig.key && lazy.cacheable === rBig.cacheable && JSON.stringify(lazy.reasons) === JSON.stringify(rBig.reasons), "ctx.readOnly=false：只读恒为 false，key / cacheable / reasons 与完整判定一致");
+  ok(mod.classifyCommand("cat big/m1.js", ctx).readOnly === true, "大目录里不带通配的具体文件：照旧算只读");
+  // 上限边界：恰好 2000 项仍逐个判定（全是普通文件 → 只读），2001 项 → 不算只读
+  mk("cap", 2000);
+  ok(mod.classifyCommand("ls cap/m1*", ctx).readOnly === true, "2000 项的目录（未超上限、全是普通文件）：ls cap/m1* 算只读");
+  fs.writeFileSync(path.join(ws, "cap", "zz.txt"), "");
+  ok(mod.classifyCommand("ls cap/m1*", ctx).readOnly === false, "2001 项的目录（超上限）：ls cap/m1* 不算只读");
+  // 普通文件只做词法判定，但名字里的 $ 等仍按外部算（与 0.3.5 前一致）
+  mk("plain", 300);
+  ok(mod.classifyCommand("cat plain/*.js", ctx).readOnly === true, "300 个普通文件的通配：算只读（没有变严）");
+  fs.writeFileSync(path.join(ws, "plain", "a$b.js"), "");
+  ok(mod.classifyCommand("cat plain/*.js", ctx).readOnly === false, "通配命中名字带 $ 的文件：不算只读（词法判定照旧）");
+  fs.mkdirSync(path.join(ws, "tl"), { recursive: true });
+  fs.writeFileSync(path.join(ws, "tl", "a.js"), "");
+  ok(mod.classifyCommand("cat *.js", { ...ctx, cwd: path.join(ws, "tl") }).readOnly === true, "当前目录的通配（全是普通名字）：算只读");
+  fs.writeFileSync(path.join(ws, "tl", "~a.js"), "");
+  ok(mod.classifyCommand("cat *.js", { ...ctx, cwd: path.join(ws, "tl") }).readOnly === false, "当前目录的通配命中以 ~ 开头的文件：不算只读（词法判定照旧）");
+  // 符号链接 / 联接点逃逸：混在大量普通文件里也要拦住
+  mk("esc", 1500);
+  let linked = true;
+  try { fs.symlinkSync(outside, path.join(ws, "esc", "m777x.js"), linkKind); } catch (error) { linked = false; }
+  if (linked) {
+    ok(mod.classifyCommand("cat esc/*.js", ctx).readOnly === false, "1500 个普通文件里混一个指向工作区外的" + (win ? "联接点" : "符号链接") + "：cat esc/*.js 不算只读");
+    ok(mod.classifyCommand("grep x esc/m777*", ctx).readOnly === false && mod.classifyCommand("ls esc/m7*", ctx).readOnly === false, "grep / ls 的通配命中逃逸链接：不算只读");
+    ok(mod.classifyCommand("cat esc/m1.js", ctx).readOnly === true, "同目录不带通配的普通文件：算只读");
+    // 指向工作区内的链接不误伤
+    mk("inl", 3);
+    fs.mkdirSync(path.join(ws, "target"), { recursive: true });
+    fs.symlinkSync(path.join(ws, "target"), path.join(ws, "inl", "m9.js"), linkKind);
+    ok(mod.classifyCommand("cat inl/*.js", ctx).readOnly === true, "通配命中指向工作区内的" + (win ? "联接点" : "符号链接") + "：照旧算只读");
+    // 需要 realpath 的匹配项超过上限 → 不算只读
+    fs.mkdirSync(path.join(ws, "many"), { recursive: true });
+    for (let i = 0; i < 65; i++) fs.symlinkSync(path.join(ws, "target"), path.join(ws, "many", "l" + i), linkKind);
+    ok(mod.classifyCommand("ls many/l*", ctx).readOnly === false, "通配命中 65 个链接（超过 64）：不算只读");
+    // 父目录本身是指向外部的链接 → 照旧拦（readsOutside 的目录检查）
+    fs.symlinkSync(outside, path.join(ws, "pl"), linkKind);
+    ok(mod.classifyCommand("cat pl/*.js", ctx).readOnly === false, "通配所在目录本身经链接逃出工作区：不算只读");
+  } else console.log("  - 本机不能建" + (win ? "联接点" : "符号链接") + "，跳过逃逸用例");
+  // 条目类型判定：链接 / 联接点 / 类型不明 / 出错 → 要 realpath；普通文件 / 目录 → 不要
+  const D = (o) => ({ isSymbolicLink: () => !!o.l, isFile: () => !!o.f, isDirectory: () => !!o.d });
+  ok(mod.globEntryNeedsRealpath(D({ l: true })) && mod.globEntryNeedsRealpath(D({ l: true, d: true })) && mod.globEntryNeedsRealpath(D({})) && mod.globEntryNeedsRealpath({ isSymbolicLink() { throw new Error("x"); } }), "globEntryNeedsRealpath：符号链接 / 联接点（含同时报目录的）/ 类型不明 / 出错 → 要按真实路径复核");
+  ok(!mod.globEntryNeedsRealpath(D({ f: true })) && !mod.globEntryNeedsRealpath(D({ d: true })), "globEntryNeedsRealpath：普通文件 / 目录 → 只做词法判定");
+  if (win && linked) {
+    const de = fs.readdirSync(path.join(ws, "esc"), { withFileTypes: true }).find((e) => e.name === "m777x.js");
+    ok(de && de.isSymbolicLink(), "Windows：readdir 把联接点报成符号链接（不会被当成普通目录跳过）", de && JSON.stringify({ l: de.isSymbolicLink(), d: de.isDirectory() }));
+  }
+  fs.rmSync(root, { recursive: true, force: true });
+}
+
 if (failed > 0) {
   console.log("unit 自检：" + failed + " 项失败");
   process.exit(1);

@@ -1036,6 +1036,24 @@ function sedScriptDangerous(prog) {
   return false;
 }
 
+// [perf] 通配目录扫描的上限：超过就判「不算只读」（只会多问）。目录条目数（含不匹配的）与需要 realpath 的匹配项数分别计。
+export const GLOB_SCAN_MAX_ENTRIES = 2000;
+export const GLOB_SCAN_MAX_LINKS = 64;
+/**
+ * 通配命中的目录条目要不要按真实路径复核：符号链接、联接点（Windows 上 libuv 把所有重解析点都报成链接）、
+ * 以及既不是普通文件也不是目录的条目（类型不明、FIFO、套接字、设备…）一律要；普通文件 / 目录只做词法判定。
+ */
+const PLAIN_ENTRY_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.+-]*$/;
+function plainEntryName(name) {
+  return PLAIN_ENTRY_NAME.test(name) && !/[.]$/.test(name) && !WIN_DEVICE.test(name);
+}
+export function globEntryNeedsRealpath(dirent) {
+  try {
+    if (dirent.isSymbolicLink()) return true;
+    return !(dirent.isFile() || dirent.isDirectory());
+  } catch { return true; }
+}
+
 /**
  * 给一条命令归类：
  *   key        会话级记忆的规则键：命令名集合（排序去重，原样）＋特征（| 管道，> 写文件，& 后台）
@@ -1116,9 +1134,14 @@ export function classifyCommand(command, ctx = {}) {
   const outsideFor = (text, dirs) => dirs.some((d) => isOutsideWorkspace(text, { ...ctx, cwd: d }));
   const valueWord = (text) => ({ text, bare: text, dollar: /\$/.test(text), quoted: false });
   // 只读命令的参数（路径）是否落在工作区外 / 无法判定：是 → 不算只读（走普通审批 / 记忆；只看命令行上可见的路径）
+  // [perf] ctx.readOnly === false：调用方用不到只读结果（沙箱路线 sandboxAskReasons、gate 里不会放行只读的配置）
+  // → 不碰文件系统，直接按「不算只读」（只会更严；readOnly 只影响只读免审批，不影响 key / cacheable / reasons / execHits）。
+  const wantReadOnly = ctx.readOnly !== false;
   // [audit] 最后一级是通配的参数：列出所在目录，名字可能匹配的条目（按 * ? [..] 粗略匹配，含点文件）里只要有一个
   // 在工作区外（符号链接 / 联接点），就不算只读。目录不存在 → 没有条目 → 不影响。
-  const globHitsOutside = (cw, dirText) => {
+  // [perf] 惰性：先记下，等整条命令走完、readOnly 仍为真时才去扫目录（> / & / 不可记忆 / 非只读命令头都不扫）。
+  const pendingGlobs = [];
+  const globHitsOutside = (cw, dirText, dirs) => {
     try {
       const last = cw.text.split(/[\\/]/).pop();
       if (/[@!+*?]\(/.test(last)) return true;
@@ -1128,15 +1151,33 @@ export function classifyCommand(command, ctx = {}) {
       const toks = globTokens(last, plat === "win32");
       if (toks === null) return true;
       const match = (name) => globMatch(toks, name, plat === "win32");
-      for (const d of cwds) {
-        let entries = [];
-        try { entries = fs.readdirSync(PP.resolve(d, dirText)); } catch { continue; }
-        for (const e of entries) if (match(e) && outsideFor(PP.join(dirText, e), [d])) return true;
+      for (const d of dirs) {
+        // [perf] 目录本身按真实路径必须在允许的根里（readsOutside 已查过一次，这里自成前提再查一次，只是一次 realpath）
+        if (outsideFor(dirText, [d])) return true;
+        let dir;
+        try { dir = fs.opendirSync(PP.resolve(d, dirText), { bufferSize: 128 }); } catch { continue; }
+        try {
+          let seen = 0;
+          let links = 0;
+          for (let e = dir.readSync(); e !== null; e = dir.readSync()) {
+            // [perf] 条目数上限：目录太大不再逐个看，直接判「不算只读」（只会多问）
+            if (++seen > GLOB_SCAN_MAX_ENTRIES) return true;
+            if (!match(e.name)) continue;
+            const rel = PP.join(dirText, e.name);
+            if (globEntryNeedsRealpath(e)) {
+              if (++links > GLOB_SCAN_MAX_LINKS) return true;
+              if (outsideFor(rel, [d])) return true; // 符号链接 / 联接点 / 其他重解析点 / 类型不明：按真实路径查
+            } else if (!plainEntryName(e.name) && isOutsideWorkspace(rel, { ...ctx, cwd: d, followLinks: false })) return true;
+            // 普通文件 / 目录：真实路径 = 目录的真实路径 + 名字，目录已确认在根里 → 只做词法判定（$ ~ 设备名等仍照旧算外部）；
+            // 名字只含常见字符、不以 . / ~ 开头、不是 Windows 设备名时，词法结果与目录本身相同（已确认在内），连词法判定也省掉
+          }
+        } finally { try { dir.closeSync(); } catch {} }
       }
       return false;
     } catch { return true; } // 失败即关闭：拿不准 → 不算只读
   };
   const readsOutside = (word) => {
+    if (!wantReadOnly) return true;
     if (word === undefined || word.dollar || word.ansiEscape) return true;
     const cands = [];
     if (isFlag(word)) {
@@ -1148,7 +1189,7 @@ export function classifyCommand(command, ctx = {}) {
     for (const cw of cands) {
       const text = globTargetPrefix(cw);
       if (text === undefined || text === "" || outsideFor(text, cwds)) return true;
-      if (text !== cw.text && globHitsOutside(cw, text)) return true; // [audit] cat n* 命中 notes -> ~/.ssh/id_rsa
+      if (text !== cw.text) pendingGlobs.push({ cw, text, dirs: cwds.slice() }); // [audit] cat n* 命中 notes -> ~/.ssh/id_rsa（延后到末尾再扫）
       if (plat === "win32" && hasUncRef(cw.text)) return true;
     }
     return false;
@@ -1186,7 +1227,7 @@ export function classifyCommand(command, ctx = {}) {
         const target = seg[k + 1] && seg[k + 1].type === "word" ? seg[k + 1] : undefined;
         if (target) k += 1;
         // 只读判定：输入重定向 < 的文件也要在工作区内；<> 读写打开 → 不算只读；<<< 是字面文本
-        if (t.op === "<" && readsOutside(target)) readOnly = false;
+        if (t.op === "<" && readOnly && readsOutside(target)) readOnly = false;
         if (t.op === "<>") readOnly = false;
         if (t.op === ">&" || t.op === "<&") {
           if (target && !/^\d+-?$|^-$/.test(target.text)) { if (t.op === ">&") addWrite(); addTarget(target); }
@@ -1244,7 +1285,7 @@ export function classifyCommand(command, ctx = {}) {
       headSeq.push("[[");
       for (const x of words.slice(w + 1)) {
         if (x.type !== "word" || (!x.quoted && /^(\]\]|&&|\|\||\(|\)|!|==?|!=|=~|<|>|-[a-zA-Z]{1,2})$/.test(x.text))) continue;
-        if (readsOutside(x)) { readOnly = false; break; }
+        if (readOnly && readsOutside(x)) { readOnly = false; break; }
       }
       if (STORED_SUBST.test(command) && words.slice(w + 1).some((x) => /^-(eq|ne|lt|le|gt|ge)$/.test(x.text))) why("[[ arithmetic comparison may evaluate a command substitution stored in a variable");
       continue;
@@ -1303,7 +1344,7 @@ export function classifyCommand(command, ctx = {}) {
           if (k === progIdx) { if (a.dollar || a.ansiEscape) readOnly = false; continue; }
           if (head0 === "awk" && k > 0 && /^-[vF]$/.test(argsW[k - 1].text)) { if (a.dollar || a.ansiEscape) readOnly = false; continue; }
           if (!a.quoted && a.text === "--") continue;
-          if (readsOutside(a)) { readOnly = false; break; }
+          if (readOnly && readsOutside(a)) { readOnly = false; break; }
         }
       } else if (argsW.some((a) => a.ansiEscape)) readOnly = false;
     }
@@ -2133,7 +2174,8 @@ export function classifyCommand(command, ctx = {}) {
   if (heads.size === 0 && subHeads.size === 0 && reasons.length === 0) why("no command recognised");
   const key = [...heads, ...subHeads].sort().join("+") + (features.size ? " [" + [...features].sort().join("") + "]" : "");
   const cacheable = reasons.length === 0;
-  readOnly = readOnly && cacheable && heads.size > 0 && subHeads.size === 0 && !features.has(">") && !features.has("&");
+  readOnly = wantReadOnly && readOnly && cacheable && heads.size > 0 && subHeads.size === 0 && !features.has(">") && !features.has("&");
+  if (readOnly) for (const g of pendingGlobs) if (globHitsOutside(g.cw, g.text, g.dirs)) { readOnly = false; break; }
   // 记忆规则里的 > / & 绑定到命令头（>@echo、&@sleep）；| 仍是独立特征
   const headList = [...heads].sort();
   const allHeads = [...new Set([...headSeq, ...heads])].sort(); // 含按子命令记忆的 git 段的命令头（> / & 仍绑定到原样命令名）
@@ -2329,7 +2371,8 @@ const OPAQUE_WRITE_REASON = /extracts an archive|decodes files|written (names|pa
 export function sandboxAskReasons(command, where = {}) {
   const reasons = [];
   let cls;
-  try { cls = classifyCommand(command, where); } catch (error) { return ["could not analyse the command (" + errorText(error) + ")"]; }
+  // [perf] 沙箱路线只看写入目标与发布类原因，不用只读结果：readOnly: false 跳过只读判定里的文件系统检查（通配目录扫描等）
+  try { cls = classifyCommand(command, { ...where, readOnly: false }); } catch (error) { return ["could not analyse the command (" + errorText(error) + ")"]; }
   if (cls.execHits && cls.execHits.length > 0) reasons.push("writes to a path other tools run as code or config outside the sandbox (" + cls.execHits.slice(0, 3).join(", ") + ")");
   if (cls.opaqueWrites && cls.opaqueWrites.length > 0) reasons.push("writes to a path that cannot be determined from the command line (" + cls.opaqueWrites.slice(0, 3).join(", ") + "), which may be a path other tools run as code");
   for (const r of cls.reasons) {
@@ -2539,7 +2582,9 @@ export async function gate(ctx, cfg, exec, command, where, memory, log) {
   const mode = sandboxModeOf(ctx, exec);
   if (!needsApproval(cfg.approval, mode)) return { asked: false, mode };
   const modeText = mode === undefined ? "unknown (could not read the session permission mode)" : mode;
-  const cls = classifyCommand(command, where);
+  // [perf] 只读结果只在「会话模式读得到且按会话记忆」时用得上；否则跳过只读判定（readOnly 恒为 false，只会更严）
+  const wantReadOnly = mode !== undefined && cfg.approvalMemory === "session";
+  const cls = classifyCommand(command, wantReadOnly ? where : { ...where, readOnly: false });
   const session = exec && exec.agent ? exec.agent.session : undefined;
   // 只读免审批：会话模式必须读得到（拿不到 → 照旧审批）；approvalMemory=off（每次都问）时不放行
   if (cls.readOnly && mode !== undefined && cfg.approvalMemory === "session") return { asked: false, mode, readOnly: true };
