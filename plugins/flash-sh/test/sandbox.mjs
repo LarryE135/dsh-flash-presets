@@ -229,7 +229,8 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   h = harness();
   resetCalls();
   const esc = await h.run({ command: "echo x > /etc/outside", sandbox_permissions: "danger-full-access", justification: "needs to write the global config" });
-  ok(h.asked.length === 1 && /^escalate sandbox to danger-full-access: needs to write the global config/.test(h.asked[0].reason), "升级到 danger-full-access：问一次，原因 = escalate sandbox to …: justification", h.asked[0] && h.asked[0].reason);
+  ok(h.asked.length === 1 && h.asked[0].reason.startsWith("$ echo x > /etc/outside\n") && /\n\nescalate sandbox to danger-full-access: needs to write the global config$/.test(h.asked[0].reason), "升级到 danger-full-access：问一次，原因第一行是命令，后面是 escalate sandbox to …: justification", h.asked[0] && h.asked[0].reason);
+  ok(h.asked[0].displayReason && h.asked[0].displayReason.en === h.asked[0].reason && /^\$ echo x > \/etc\/outside\n以 danger-full-access 权限运行：needs to write/.test(h.asked[0].displayReason.zh), "升级审批带 displayReason {en, zh}，中文第 2 行写升级到的模式", h.asked[0].displayReason && h.asked[0].displayReason.zh);
   ok(h.asked[0].toolName === "fl_bash" && h.asked[0].callId === "call-1" && h.asked[0].agent === h.exec.agent, "审批请求带 toolName / callId / agent");
   ok(h.sandbox.confineCalls.length === 0 && esc.sandbox.mode === "danger-full-access" && calls().length === 1, "批准到完全访问 → 不包裹直接跑（与原生一致）");
   await h.run({ command: "echo x > /etc/outside", sandbox_permissions: "danger-full-access", justification: "again" });
@@ -450,6 +451,32 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
     ok(h.asked.length === 1, "没有沙箱的退回路线：ls 通配命中逃逸链接照问");
   } else console.log("  - 本机不能建链接，跳过 12");
   fs.rmSync(outside, { recursive: true, force: true });
+}
+
+// ── 13. 审批卡文案：三处审批请求都带 displayReason {en, zh}，命令在第 1 行、原因在第 2 行 ──
+{
+  let h = harness();
+  await h.run("git push --force origin main");
+  await h.run("npm publish");
+  await h.run("echo x >> package.json");
+  ok(h.asked.length === 3, "沙箱路线三条每次都问的命令各问一次", "asked=" + h.asked.length);
+  const want = [["git push --force origin main", "强推或删除远端分支"], ["npm publish", "发布或改动已发布的包"], ["echo x >> package.json", "写代码/配置文件：package.json"]];
+  want.forEach(([cmd, zh], i) => {
+    const q = h.asked[i];
+    const en = q.reason.split("\n"), z = (q.displayReason?.zh ?? "").split("\n");
+    ok(q.displayReason && q.displayReason.en === q.reason && en[0] === "$ " + cmd && /^Always asked: /.test(en[1]) && en[2] === "Runs inside the DSH sandbox (workspace-write)", "沙箱路线英文前 3 行：" + cmd, en.slice(0, 3).join(" ⏎ "));
+    ok(z[0] === "$ " + cmd && z[1] === "每次都问：" + zh && z[2] === "在 DSH 沙箱内运行（workspace-write）", "沙箱路线中文前 3 行：" + cmd, z.slice(0, 3).join(" ⏎ "));
+    ok(/inside the DSH sandbox \(session mode: workspace-write\), but this command is confirmed every time: /.test(q.reason), "完整英文说明仍在后面：" + cmd);
+  });
+  h = harness({ sandbox: undefined });
+  await h.run("npm test");
+  await h.run("rm -rf build");
+  const [a, b] = h.asked;
+  ok(a.displayReason.zh.split("\n")[0] === "$ npm test" && a.displayReason.zh.split("\n")[1] === "批准后本会话不再问：npm" && /沙箱外/.test(a.displayReason.zh.split("\n")[2]), "退回路线（可记忆）：中文前 3 行", a.displayReason.zh);
+  ok(b.reason.split("\n")[0] === "$ rm -rf build" && b.reason.split("\n")[1] === "Always asked: recursive or forced delete" && /Approving|confirmed every time: recursive\/forced delete/.test(b.reason), "退回路线（每次都问）：英文前 3 行与完整说明", b.reason);
+  h = harness({ sandbox: undefined });
+  await h.run("git push --force origin main");
+  ok(h.asked[0].displayReason.zh.split("\n")[1] === "每次都问：强推或删除远端分支", "退回路线的强推也写成「强推」而不是笼统的 git push", h.asked[0].displayReason.zh);
 }
 
 fs.rmSync(ws, { recursive: true, force: true });

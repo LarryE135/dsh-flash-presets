@@ -168,7 +168,7 @@ const session = { id: sessionId, cwd: ws, header: { cwd: ws } };
 const services = {
   sandbox,
   sandboxPolicy: { resolve: ({ session: s, mode } = {}) => ({ mode: mode ?? state.mode, workspaceRoot: ws, ...(s ? { sessionId: s.id } : {}) }) },
-  approval: { request: async (req) => { state.asked.push(req.reason.split("\n")[0]); return state.answer; } },
+  approval: { request: async (req) => { state.asked.push(req.reason.split("\n\n").slice(1).join("\n\n").split("\n")[0] || req.reason.split("\n")[0]); state.requests = [...(state.requests ?? []), req]; return state.answer; } },
 };
 const pctx = { get: (n) => services[n] };
 const logs = [];
@@ -187,7 +187,7 @@ let x = await t(call("echo x > '" + OUT + "/t.txt'"));
 ok(x.sandbox && x.sandbox.denied === true && mod.renderResult(x).includes("[sandbox: file access denied under workspace-write mode]") && !fs.existsSync(path.join(outside, "t.txt")), "写工作区外：被拒，结果带 [sandbox: …] 标记与升级提示", JSON.stringify(x).slice(0, 600));
 ok(state.asked.length === asked0, "被拒本身不弹审批");
 x = await t(call("echo x > '" + OUT + "/t.txt'", { sandbox_permissions: "danger-full-access", justification: "the user asked to write outside the workspace" }));
-ok(state.asked.length === asked0 + 1 && /^escalate sandbox to danger-full-access/.test(state.asked.at(-1)) && x.exitCode === 0 && fs.existsSync(path.join(outside, "t.txt")), "带 sandbox_permissions 重试：问一次，批准后写成功", JSON.stringify(x).slice(0, 600) + " asked=" + state.asked.join(" | "));
+ok(state.asked.length === asked0 + 1 && /^escalate sandbox to danger-full-access/.test(state.asked.at(-1)) && /^\$ echo x > /.test(state.requests.at(-1).reason) && /^以 danger-full-access 权限运行：/m.test(state.requests.at(-1).displayReason?.zh ?? "") && x.exitCode === 0 && fs.existsSync(path.join(outside, "t.txt")), "带 sandbox_permissions 重试：问一次，批准后写成功", JSON.stringify(x).slice(0, 600) + " asked=" + state.asked.join(" | "));
 x = await t(call("echo y > '" + OUT + "/t2.txt'"));
 ok(x.sandbox && x.sandbox.denied === true && !fs.existsSync(path.join(outside, "t2.txt")), "批准只对那一次有效：下一条写工作区外又被拒");
 state.answer = "rejected";
