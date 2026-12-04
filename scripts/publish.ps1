@@ -121,8 +121,12 @@ try {
             $ciRc = 4; $ciMsg = 'pending:' + ($statuses -join ',')
           } else {
             $sorted = @($runs | Sort-Object @{ Expression = { if ($_.createdAt) { [DateTimeOffset]::Parse([string]$_.createdAt).ToUnixTimeMilliseconds() } else { 0 } }; Descending = $true }, @{ Expression = { [long]$_.databaseId }; Descending = $true })
+            # [P2-3] 任何一个已完成的 run 红了都拦（与 publish.sh 同口径）：不能让后来一次更绿的 run 盖掉它；偶发的红 run 在 Actions 里 Re-run 变绿再发
+            $red = $sorted | Where-Object { @('failure', 'timed_out', 'startup_failure', 'action_required', 'stale') -contains [string]$_.conclusion } | Select-Object -First 1
             $decisive = $sorted | Where-Object { @('skipped', 'neutral') -notcontains [string]$_.conclusion } | Select-Object -First 1
-            if ($null -eq $decisive) {
+            if ($null -ne $red) {
+              $ciRc = 5; $ciMsg = 'bad:' + [string]$red.conclusion + ' (run ' + [string]$red.databaseId + ')'
+            } elseif ($null -eq $decisive) {
               $ciRc = 6; $ciMsg = 'no-success'
             } elseif ([string]$decisive.conclusion -ne 'success') {
               $c = if ($decisive.conclusion) { [string]$decisive.conclusion } else { 'null' }
@@ -137,9 +141,9 @@ try {
         $ciRc = 2; $ciMsg = 'invalid-json'
       }
       if ($ciRc -eq 0) {
-        Write-Host "标签提交的 CI（verify.yml）：$($ciMsg.Trim()) 个 run 已通过（最新已完成 run 为绿）"
+        Write-Host "标签提交的 CI（verify.yml）：$($ciMsg.Trim()) 个 run 已通过（无红 run，最新已完成 run 为绿）"
       } elseif ($ciRc -eq 5) {
-        throw "标签提交的最新 verify.yml CI run 未通过（$ciMsg）：等 CI 全绿再发"
+        throw "标签提交的 verify.yml CI 有未通过的 run（$ciMsg）：等 CI 全绿再发；偶发的红 run 请在 Actions 里 Re-run 变绿"
       } elseif ($AllowUnknownCi) {
         Write-Host "⚠ 标签提交的 verify.yml CI 状态未就绪（$ciMsg），已按 -AllowUnknownCi / ALLOW_UNKNOWN_CI=1 跳过"
       } else {

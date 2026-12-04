@@ -120,9 +120,12 @@ fl_bash 每次执行都先用 `ctx.sandbox.confine([flash-sh, --timeout, 秒, -c
      （`xargs sed -i …` 问，`xargs wc -l`、`find … -exec grep …` 不问）；`dd of=`、`curl -o`、`ln`、`chmod` / `chown` 按命令行上的文件判；
      内联代码（`python3 -c`、`node -e`、`perl -e`，只打印字面量 / 版本号 / `require('./x.json')` 的除外）、从 stdin 读程序的解释器或 shell（`curl … | sh`）、
      `${!x}`、命令名来自变量、`curl -O` / `wget`（按 URL 起名）、`find -fprint` 等写目标判不出的，每次问。
+     写目标由补丁、手搓的 git 对象、外部仓库或包管理器配置决定的也问（main 审计）：`git apply` / `git am`（`--check` / `--stat` 等只看不写的除外）、
+     `git update-index --cacheinfo` / `--index-info`、`read-tree`、`mktree`、`commit-tree`、`replace`、`fast-import`、`subtree` 合并策略、`git fetch` / `git pull` 命令行给地址、
+     `yarn config set` / `set version` / `plugin import`、`npm` / `pnpm config set --location project`；`git mv` 的源与目标按写目标查（`git mv p.json package.json` 问）。
      程序在运行中自己写的文件（`npm install` 改 `package.json`、`node gen.js`、`bash scripts/x.sh`）看不到，也不问。
   2. **不可撤回的推送 / 发布**：`git push --force` / `-f` / `--force-with-lease` / `--force-if-includes` / `--mirror` / `--delete` / `-d` / `--prune`（含唯一前缀缩写）、
-     `+refspec`、`:branch`，以及发布类：`npm` / `pnpm` / `yarn` / `bun` 的 `publish` / `unpublish` / `owner` / `access` / `dist-tag` / `deprecate` / `pkg set scripts.*`
+     `+refspec`、`:branch`，以及发布类：`npm` / `pnpm` / `yarn` / `bun` 的 `publish` / `unpublish` / `owner` / `access` / `dist-tag` / `deprecate` / `pkg set scripts.*`（含 `pnpm pkg` / `bun pm pkg`）
      （npm 子命令按唯一前缀展开，`npm pub` 也算）、`cargo publish` / `yank`、`twine upload`、`gh release create` / `upload` / `delete` 等；嵌在 `bash -c '…'`、`$(…)` 里，
      或参数来自变量（`git push $FLAGS`、`npm $CMD`）也问。**发布类在退回模式下同样每次问**，不借用 `cmd:npm` 等会话记忆。
 - `approval: off` 时这两类也不问（沙箱照样包裹）；`approval: read-only` 时只在只读会话里问。`approvalMemory` 在沙箱模式下不起作用。
