@@ -110,21 +110,28 @@ fl_bash 每次执行都先用 `ctx.sandbox.confine([flash-sh, --timeout, 秒, -c
 - 被沙箱拒绝时结果里带 `[sandbox: file access denied under <mode> mode]` 和升级提示（与原生逐字相同）。模型对**同一条命令**带上
   `sandbox_permissions`（`workspace-write` / `danger-full-access`）和 `justification` 重试，才会弹审批；只认「允许一次」，批准**只对这一次调用有效**，
   下一次还要再问。申请的模式等于当前模式不问；只能往更宽的模式升；等审批期间会话权限变了就不执行。
-- **命令分类器的逐条审批在沙箱模式下全部关闭**（`git status`、`npm test`、`node -e`、heredoc、`rm -rf dist`、普通 `git push`、`curl`、读工作区外都不问），
+- **命令分类器的逐条审批在沙箱模式下全部关闭**（`git status`、`npm test`、`node -e "console.log(1)"`、heredoc、`rm -rf dist`、普通 `git push`、`curl -s URL`、读工作区外都不问），
   只保留两类**每次都问、不记忆**（这两类原生不问，是本插件比原生严的地方）：
   1. **写工作区内会被当代码 / 配置执行的路径**：名单同下文（`.git/` 含 hooks、`package.json`、`.npmrc*`、`.env*`、`.vscode/`、`.github/workflows/`、
      `*.ps1` / `*.sh` / `*.bat` / `*.cmd` 等）——这些文件之后会在**沙箱外**被执行（你自己在终端里 `git commit`、用 VS Code 打开）。
      写目标在命令行上定不下来（`> "$f"`、`~/…`、`cd "$d"` 之后的相对路径）、解包（`tar x` / `unzip` / `7z x` 等，成员路径看不到）、`git config` 写入也按这一类问。
-     只看命令行上看得到的写法：程序在运行中自己写的文件（`npm install` 改 `package.json`、`node gen.js`）看不到，也不问。
+     **写目标看不出来的写法也问**（0.3.5 发版前审计 P1-1）：包装器（`env` / `timeout` / `nice` / `nohup` / `time` / `setsid` / `stdbuf` / `npx` / `npm exec` …）先剥掉再按里面的命令判；
+     `sh -c` / `bash -c` 的脚本、`eval` 的参数、`trap` 的动作、`$(…)` / 反引号 / `<(…)` 的内容展开后再判；`xargs` / `find -exec` 的命令把运行时参数当作写目标未知
+     （`xargs sed -i …` 问，`xargs wc -l`、`find … -exec grep …` 不问）；`dd of=`、`curl -o`、`ln`、`chmod` / `chown` 按命令行上的文件判；
+     内联代码（`python3 -c`、`node -e`、`perl -e`，只打印字面量 / 版本号 / `require('./x.json')` 的除外）、从 stdin 读程序的解释器或 shell（`curl … | sh`）、
+     `${!x}`、命令名来自变量、`curl -O` / `wget`（按 URL 起名）、`find -fprint` 等写目标判不出的，每次问。
+     程序在运行中自己写的文件（`npm install` 改 `package.json`、`node gen.js`、`bash scripts/x.sh`）看不到，也不问。
   2. **不可撤回的推送 / 发布**：`git push --force` / `-f` / `--force-with-lease` / `--force-if-includes` / `--mirror` / `--delete` / `-d` / `--prune`（含唯一前缀缩写）、
-     `+refspec`、`:branch`，以及 `npm` / `yarn` / `pnpm` 的 `publish` / `unpublish`；嵌在 `bash -c '…'`、`$(…)` 里，或参数来自变量（`git push $FLAGS`）也问。
+     `+refspec`、`:branch`，以及发布类：`npm` / `pnpm` / `yarn` / `bun` 的 `publish` / `unpublish` / `owner` / `access` / `dist-tag` / `deprecate` / `pkg set scripts.*`
+     （npm 子命令按唯一前缀展开，`npm pub` 也算）、`cargo publish` / `yank`、`twine upload`、`gh release create` / `upload` / `delete` 等；嵌在 `bash -c '…'`、`$(…)` 里，
+     或参数来自变量（`git push $FLAGS`、`npm $CMD`）也问。**发布类在退回模式下同样每次问**，不借用 `cmd:npm` 等会话记忆。
 - `approval: off` 时这两类也不问（沙箱照样包裹）；`approval: read-only` 时只在只读会话里问。`approvalMemory` 在沙箱模式下不起作用。
 - 沙箱模式下不用待命进程（每次经 runner 新起一个受限进程）。Windows CI 实测：一次调用约 95 ms（runner 是 node 脚本），退回模式的待命进程约 3 ms、直接启动约 12 ms。
 - Windows ACL 沙箱是 `partial` 强制（硬链接、读取不受限），与原生 pwsh 的边界相同。
 
 #### 沙箱不可用时（退回模式）
 
-没有 `ctx.sandbox`、`confine` 抛错或返回无效结果、拿不到会话沙箱策略、沙箱 runner 失败过（那一次不重跑，报 `SANDBOX_UNAVAILABLE`），
+没有 `ctx.sandbox`、`confine` 抛错或返回无效结果（之后的调用都直接退回，不再每次重试）、拿不到会话沙箱策略、沙箱 runner 失败过（那一次不重跑，报 `SANDBOX_UNAVAILABLE`），
 或 `sandbox: off` / `DSH_FL_BASH_SANDBOX=0` 时，fl_bash **自动退回按命令审批**（与 0.3.5 之前完全相同，下面各条），绝不在沙箱外无审批地跑；
 启动日志写明退回原因（同一原因只写一次）。退回模式下 `sandbox_permissions` 没有意义，被忽略。
 

@@ -216,7 +216,7 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
 
 - **零外部依赖**：`lib/fl-bash.js` 与 `vendor/win32-x64/flash-sh.exe`（约 1.7 MB，单文件 Rust 实现，内置 coreutils / `grep` / `sed` / `awk` / `jq` / `diff` / `find` / `xargs`，源码开源于 [`LarryE135/fl-bash`](https://github.com/LarryE135/fl-bash)）随本包发行，不占用 `bash` / `pwsh` / `run_code`。
 - **平台行为**：仅在 Windows x64 上注册 `fl_bash`；macOS / Linux / Windows ARM64 上优雅跳过并仅打印一行 info 日志。与独立安装的 `fl-bash` 包共存时由协调器保证只注册一次（本包优先）。
-- **安全边界（重要）**：有 DSH 沙箱（`ctx.sandbox`）时，`fl_bash` 每次执行都经 `ctx.sandbox.confine` 包进与原生 pwsh / bash 相同的文件沙箱（只读 / 工作区可写 / 完全访问三档语义一致），审批也对齐原生：被沙箱拒绝后模型带 `sandbox_permissions` 重试才问（只允许一次、不记忆）；比原生多两类每次问：写工作区内会被当代码执行的路径（`.git/`、`package.json`、`.npmrc`、`.env*`、`*.ps1`/`*.sh` 等），以及强推 / 删远端分支 / `npm publish`。**沙箱不可用时**自动退回下面的按命令审批（绝不无审批地在沙箱外跑），此时 `fl_bash` 运行于 DSH 文件沙箱之外，以当前用户权限执行命令：
+- **安全边界（重要）**：有 DSH 沙箱（`ctx.sandbox`）时，`fl_bash` 每次执行都经 `ctx.sandbox.confine` 包进与原生 pwsh / bash 相同的文件沙箱（只读 / 工作区可写 / 完全访问三档语义一致），审批也对齐原生：被沙箱拒绝后模型带 `sandbox_permissions` 重试才问（只允许一次、不记忆）；比原生多两类每次问：写工作区内会被当代码执行的路径（`.git/`、`package.json`、`.npmrc`、`.env*`、`*.ps1`/`*.sh` 等；`sh -c`、内联解释器、`env`/`xargs` 包着的写这类写目标看不出来的也算），以及强推 / 删远端分支 / 发布类命令（`npm publish`、`cargo publish`、`gh release create` 等）。关闭沙箱：`sandbox: off` 或 `DSH_FL_BASH_SANDBOX=0`。**沙箱不可用时**自动退回下面的按命令审批（绝不无审批地在沙箱外跑），此时 `fl_bash` 运行于 DSH 文件沙箱之外，以当前用户权限执行命令：
   - 默认 `approval: "sandboxed"`：非「完全访问」会话每次按命令类别请求审批，审批失败即拒绝执行（fail-closed）；
   - 纯只读命令（`ls`/`cat`/`grep`/`find`（无 `-exec`/`-delete`）等，命令行上的文件都在工作区内）免审批（`jq` 默认走 PATH，不在其列）；其余安全命令按命令名记忆，会话内批准过的命令名与特征（`|`；`>`/`&` 绑定到命令名，批准 `echo … > f` 不让 `cat` 借用）不再问（git 只有只读子命令如 `status`/`log`/`diff` 共用一个名字，`commit`/`add`/`checkout` 等按子命令分别记，`git lfs` 按 lfs 子命令分别记（`install`/`uninstall`/`update`/`migrate` 除外），改 hook/config/refs 的与不认识的子命令、别名、`git flow` 每次都问），但危险命令（写 `.git/`、`package.json`、`.npmrc`、`.env*`、`conftest.py`、`*.ps1`/`*.sh` 等会被当代码执行的路径，`tar`/`unzip` 解包，`rm -rf`、跨工作区写/符号链接逃逸、UNC/Windows 设备名、`bash -c`/`eval`/`source`/`. 脚本`/解释器内联执行、`tar`/`git` 危险选项、修改 `PATH`/`NODE_OPTIONS` 等敏感变量、以及分类器无法解析的复杂语法）**每次都必须单独确认**（348 条对抗回归用例 + 52 条只读/记忆绕过用例 + 165 条跨命令借用/敏感写/解包/git 子命令/点号执行用例持续守卫；敏感路径按命令行上看得到的写目标检查，细节见插件 README）；
   - 子进程自动剥离 `*KEY*` / `*PASSWORD*` / `*PASSWD*` / `*SECRET*` / `*TOKEN*` / `*CREDENTIAL*` / `*COOKIE*` / `*JWT*` / `*OAUTH*` / `*_PASS` / `*_PWD` / `*_PAT` / `*_AUTH`（保留 `GIT_AUTHOR_*`）与前缀 `DSH_*` / `AWS_*` / `GITHUB_*` / `GH_*` / `NPM_CONFIG_*` / `YARN_NPM_*` / `AZURE_DEVOPS_*` 以及含凭据的 URL 环境变量；
@@ -272,6 +272,7 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
     enabled: true                        # Windows x64 Bash 工具（env: DSH_FL_BASH=0）
     approval: sandboxed                  # sandboxed | read-only | off
     approvalMemory: session              # session | off（同类安全命令会话内免重复确认；危险命令每次必确认）
+    sandbox: auto                        # auto | off（0.3.5 起默认进 DSH 沙箱；off = 退回按命令审批；env: DSH_FL_BASH_SANDBOX=0/1）
 ```
 
 > 0.3.2 及以前按旧行 ID（`flash-presets-core` / `plan-mode-ui` / `flash-presets-alias` / `delivery-gate` / `flash-sh`）写的覆盖升级后仍会被自动读回换算并打印日志提示；若只需关闭计划模式，请设 `planMode: { enabled: false }`，**不要关闭整行 `flash-presets`**（否则会连带关闭旧会话兼容与并发优化）。
@@ -341,6 +342,8 @@ node scripts/verify-session-compat.mjs     # 10 类合成旧会话兼容守卫�
 ### v0.3.5
 
 - **安全修复（P0）：随包的 `flash-sh.exe` 升到 fl-bash 1.0.2。** npm 上的 0.3.4 随包带的是 **flash-sh 0.1.9**（`flash-sh --version` 显示 0.1.9，exe sha256 `04c44cee…a60cd1`），其中 `${!x}`（间接展开）会把变量的值当代码执行，例如 `x='a}$(touch /tmp/PWNED)${b'; echo "${!x}"` 会真的执行 `touch`。受影响的还有 fl-bash 1.0.0（0.3.4 发布后曾换进 `main`，未随 npm 发布）和 1.0.1；0.1.9 之前的版本没有实测，但很可能同样受影响 —— **看到 0.1.9 不代表安全**。1.0.2 只报 `invalid variable name`，不执行任何东西。用 fl-bash 的请升级到 0.3.5。
+- **行为变化：`fl_bash` 默认在 DSH 沙箱里运行（#69）。** 有 DSH 沙箱（`ctx.sandbox`）且会话不是「完全访问」时，每次执行都经 `ctx.sandbox.confine` 包进与原生 pwsh / bash 相同的文件沙箱，逐条命令审批随之关闭：工作区内的普通读写、`git commit` / `git push`、`npm test` / `npm run build` 等不再弹框。实测一次完整开发会话（搜索 + 改文件 + npm + git，40 条命令）审批 **18 → 0** 次；写工作区外（如 `npm install` 装**新**依赖要写全局缓存、`git config --global`）会被沙箱拒绝，模型带 `sandbox_permissions` 重试时问一次（只允许那一次、不记忆），所以装新依赖的会话通常还会有 1 次升级审批。仍每次都问：写会在沙箱外被执行的路径（`.git/`、`package.json`、`.npmrc`、`.env*`、`*.sh`/`*.ps1` 等，**包括写目标看不出来的写法**：`sh -c '…'`、`python3 -c` / `node -e` 内联代码、`env`/`timeout`/`xargs` 包着的写、`dd`/`curl -O`/`wget` 等）、强推 / 删远端分支，以及发布类命令（`npm publish`（含 `npm pub` 缩写）/ `unpublish` / `owner` / `access` / `dist-tag` / `deprecate`、`pnpm -r publish`、`cargo publish`、`twine upload`、`gh release create/upload/delete` 等 —— 两条路线都每次问，不受会话记忆放行）。
+  - 新配置项 `sandbox: auto | off`（默认 `auto`）与环境变量 `DSH_FL_BASH_SANDBOX`（`0` 关、`1` 开，优先于配置）。**关闭沙箱**：在 `cordis.patch.yml` 的 `- id: fl-bash` 下写 `config: { sandbox: off }`，或设 `DSH_FL_BASH_SANDBOX=0`；关闭后、以及 DSH 没有沙箱 / 沙箱启动失败时，自动退回按命令审批（与 0.3.4 同类的分类器，批准过的同类命令会话内不再问）。
 - **fl-bash 审批（第四轮审计）**：git 的 `--git-dir` / `--work-tree` / `-C` / `--bare` 等换仓库的全局选项、`cd` 之后的 git、`git clone` 与带地址的 `fetch` / `ls-remote` / `pull` 每次都问；`unzip` 只有纯列目录才不算解包；`mv` / `cp` / `install` 的 `-t` / `--target-directory` 按「目录/源名」查敏感路径，`cp -rT` 每次问；通配字符类按 bash 规则判断；`gunzip` / `unzstd` / `xz -d` 等解压出的文件名计入写目标，`jar` / `cpio` / `pax` / `expand` 等解包工具每次问。
 - 合入 0.3.4 之后 `main` 上的第六轮审计整改、fl-bash 只读免审批（#66）等改动，详见 [CHANGELOG](docs/CHANGELOG.md)。
 
