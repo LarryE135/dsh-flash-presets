@@ -1252,6 +1252,103 @@ if (process.platform === "win32" && fs.existsSync(mod.DEFAULT_BIN)) {
   fs.rmSync(root, { recursive: true, force: true });
 }
 
+// ── 审批卡文案（DSH Go 等手机客户端只显示原因前 3 行）：命令在第 1 行、短原因第 2 行、displayReason {en, zh} ──
+{
+  // 按 50 列折行（宽字符算 2 列）估算手机卡片上的行，取前 3 行
+  const cols = (ch) => (/[\u1100-\u115F\u2E80-\u9FFF\uAC00-\uD7A3\uF900-\uFAFF\uFF00-\uFF60\uFFE0-\uFFE6]/u.test(ch) ? 2 : 1);
+  const visual = (text, width = 50) => String(text).split("\n").flatMap((line) => {
+    const out = []; let cur = "", w = 0;
+    for (const ch of Array.from(line)) { if (w + cols(ch) > width) { out.push(cur); cur = ""; w = 0; } cur += ch; w += cols(ch); }
+    out.push(cur); return out;
+  });
+  ok(typeof mod.approvalText === "function" && typeof mod.commandHead === "function" && typeof mod.askSummary === "function" && typeof mod.fitCols === "function", "导出 approvalText / commandHead / askSummary / fitCols");
+  const h1 = mod.commandHead("git push --force origin main");
+  ok(h1.text === "$ git push --force origin main" && h1.full === true, "短命令：第一行原样 $ 命令", JSON.stringify(h1));
+  const long = "node scripts/build.mjs --target=win32-x64 --release --out dist/very/long/output/directory/name && echo done";
+  const h2 = mod.commandHead(long), h2z = mod.commandHead(long, "zh");
+  ok(h2.full === false && /… \(\+\d+ chars\)$/.test(h2.text) && Array.from(h2.text).length <= mod.APPROVAL_HEAD_COLS && long.startsWith(h2.text.slice(2).replace(/… \(\+\d+ chars\)$/, "")), "长命令：截到约 72 列并写明还剩多少字", h2.text);
+  const hidden = Number(/\+(\d+) chars/.exec(h2.text)[1]);
+  ok(hidden > 0 && long.slice(0, long.length - hidden).trimEnd() === h2.text.slice(2).replace(/… \(\+\d+ chars\)$/, ""), "截断标注的余量与原命令长度对得上", h2.text);
+  ok(/…（另有 \d+ 字）$/.test(h2z.text), "中文截断标注", h2z.text);
+  const h3 = mod.commandHead("cat <<'EOF' > a.txt\nhello\nEOF");
+  ok(h3.full === false && h3.text === "$ cat <<'EOF' > a.txt … (+2 more lines)", "多行命令：只显示第一行并写明另有几行", h3.text);
+  ok(mod.commandHead("\n\necho hi").text === "$ echo hi", "开头的空行跳过");
+  const h4 = mod.commandHead("echo \u202Eexe.txt\u200B");
+  ok(h4.text === "$ echo \\u202Eexe.txt\\u200B" && h4.full === false, "第一行里的双向文本控制 / 零宽字符转义成可见的 \\uXXXX", h4.text);
+  ok(mod.commandHead("echo a\tb").text === "$ echo a b", "制表符显示成空格");
+  ok(mod.fitCols("一二三四五六", 7) === "一二三…" && mod.fitCols("abc", 3) === "abc", "fitCols 按显示宽度截断（宽字符 2 列）");
+  // 审计 #76：看着像空格 / 看不见的字符（NBSP、全角空格、变体选择符、标签字符、CGJ、Hangul 空白、ANSI ESC）也转义；RTL 字母后补 LRM
+  for (const [c, want] of [["rm\u00A0-rf x", "$ rm\\u00A0-rf x"], ["rm\u3000-rf x", "$ rm\\u3000-rf x"], ["ls\uFE0F -la", "$ ls\\uFE0F -la"], ["ls\u{E0041}", "$ ls\\u{E0041}"], ["r\u034Fm x", "$ r\\u034Fm x"], ["ls \u3164 x", "$ ls \\u3164 x"], ["echo \u001b[2Kok", "$ echo \\u001B[2Kok"], ["ls\u2028rm -rf ~", "$ ls\\u2028rm -rf ~"]]) {
+    const h = mod.commandHead(c);
+    ok(h.text === want && h.full === false, "首行转义看不见 / 像空格的字符：" + JSON.stringify(c), h.text);
+  }
+  const hr = mod.commandHead("cp \u05D0 1 > 2 \u05D1");
+  ok(hr.text === "$ cp \u05D0\u200E 1 > 2 \u05D1\u200E" && hr.full === false, "RTL 字母后补 LRM，ASCII 按实际顺序显示，且附完整命令", JSON.stringify(hr.text));
+  // 第 2 行里来自命令的路径 / 升级理由也转义
+  const ej = mod.approvalText({ kind: "escalation", command: "ls", detail: "d", requestedMode: "danger-full-access", standingMode: "workspace-write", justification: "ok\u202Eevil" });
+  ok(ej.reason.split("\n")[1].includes("ok\\u202Eevil"), "升级理由里的双向控制字符在第 2 行转义", ej.reason.split("\n")[1]);
+  // 原因短句按固定句式匹配：路径里碰巧有 publish 不算发布；cd 判不出写「目录」；gh release 子命令判不出算 Release
+  const sum = (r) => mod.askSummary(r).zh;
+  ok(sum("writes outside the workspace (../publish.txt)") === "写工作区以外的文件" && sum("writes outside the workspace (/tmp/GitHub release)") === "写工作区以外的文件", "路径里有 publish / GitHub release 不误写成发布");
+  ok(sum("cd to a directory that cannot be determined") === "判断不出在哪个目录运行" && sum("popd to a directory that cannot be determined") === "判断不出在哪个目录运行" && sum("cd to a directory outside the workspace") === "在工作区以外的目录运行", "cd / popd 原因写目录而不是写文件");
+  ok(sum("gh release subcommand cannot be determined (could create / delete a release)") === "发布或改动 GitHub Release" && sum("gh subcommand comes from shell expansion (could create a release)") === "发布或改动 GitHub Release" && sum("twine subcommand comes from shell expansion (could be upload)") === "发布或改动已发布的包", "发布类的「子命令判不出」也写成发布");
+  ok(sum("npm pkg set changes package.json scripts / bin") === "改 package.json 的 scripts / bin" && sum("sed program can run commands or write files (e/w)") === "sed 可能运行命令或写文件" && sum("sort --compress-program runs an arbitrary command") === "会运行无法事先检查的代码" && sum("git -c / --config-env can make git run arbitrary commands") === "会运行无法事先检查的代码" && sum("declare -n creates a nameref (can alias PATH or other sensitive variables)") === "改 PATH 或命令查找方式", "常见原因有中文短句（不再落到兜底）");
+  const rk = mod.approvalText({ kind: "fallback", command: "x", detail: "d", reasons: ["writes outside the workspace (../publish.txt)", "recursive/forced delete (rm -rf)"], remember: false, mode: "workspace-write" });
+  ok(rk.displayReason.zh.split("\n")[1] === "每次都问：写工作区以外的文件 等 2 项", "路径含 publish 不会被排到第一位当成发布", rk.displayReason.zh.split("\n")[1]);
+  const em = mod.approvalText({ kind: "fallback", command: "x", detail: "d", reasons: [], remember: true, scope: { names: [], features: [] }, mode: "workspace-write" });
+  ok(em.displayReason.zh.split("\n")[1] === "批准后本会话不再问同类命令", "可记忆但范围为空时写兜底句，不留空冒号", em.displayReason.zh.split("\n")[1]);
+
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), "flb-card-"));
+  fs.mkdirSync(path.join(ws, ".git", "hooks"), { recursive: true });
+  const W = { cwd: ws, workspace: ws };
+  // 0.3.5 的「每次都问」：强推、发布、敏感路径、写目标判不出 —— 第 2 行要说出具体原因，不能是兜底文案
+  const ALWAYS = [
+    ["git push --force origin main", /强推/, /force-push/], ["git push origin :old", /强推/, /force-push/], ["npm publish", /发布/, /publish/], ["pnpm -r publish", /发布/, /publish/],
+    ["npm dist-tag add pkg@1 latest", /发布/, /publish/], ["gh release create v1", /GitHub Release/, /GitHub release/], ["cargo publish", /发布/, /publish/],
+    ["echo x > .git/hooks/pre-commit", /代码\/配置文件：\.git/, /code\/config: \.git/], ["echo x >> package.json", /package\.json/, /package\.json/], ["chmod +x scripts/build.sh", /build\.sh/, /build\.sh/],
+    ["curl -O https://example.com/a.zip", /判断不出/, /can't tell/], ["python3 -c \"open('x','w')\"", /判断不出/, /can't tell/], ["sh -c 'echo x > .git/hooks/a'", /\.git/, /\.git/],
+    ["rg -l foo | xargs -r sed -i s/a/b/", /判断不出/, /can't tell/], ["git config core.hooksPath x", /git 配置/, /git config/], ["tar xf a.tar", /判断不出/, /can't tell/],
+  ];
+  for (const [cmd, zhRe, enRe] of ALWAYS) {
+    const reasons = mod.sandboxAskReasons(cmd, W);
+    const t = mod.approvalText({ kind: "sandbox", command: cmd, detail: "fl_bash runs inside the DSH sandbox (session mode: workspace-write), but this command is confirmed every time: " + reasons.join("; ") + ".", reasons, mode: "workspace-write", standingMode: "workspace-write" });
+    const en3 = visual(t.displayReason.en).slice(0, 3), zh3 = visual(t.displayReason.zh).slice(0, 3);
+    ok(reasons.length > 0 && t.reason === t.displayReason.en && Object.keys(t.displayReason).join() === "en,zh" && Object.values(t.displayReason).every((v) => typeof v === "string"), "reason 与 displayReason.en 相同，displayReason 只有 en/zh 字符串：" + cmd);
+    ok(en3[0] === "$ " + cmd && enRe.test(en3[1]) && /^Always asked: /.test(en3[1]) && /inside the DSH sandbox/.test(en3[2]), "英文前 3 行：命令 / 每次都问的原因 / 沙箱内：" + cmd, JSON.stringify(en3));
+    ok(zh3[0] === "$ " + cmd && zhRe.test(zh3[1]) && /^每次都问：/.test(zh3[1]) && !/原因见下方/.test(zh3[1]) && /沙箱内/.test(zh3[2]), "中文前 3 行：命令 / 每次都问的原因 / 沙箱内：" + cmd, JSON.stringify(zh3));
+    ok(t.reason.includes("confirmed every time: " + reasons.join("; ")) && t.reason.includes(cmd), "完整英文说明与命令仍在 reason 里（审计日志、网页版）：" + cmd);
+  }
+  // 长命令 / 多行命令：前 3 行里有命令开头和原因；完整命令附在最后
+  for (const cmd of [long + " > .git/hooks/pre-push", "cat > package.json <<'EOF'\n{\"scripts\":{\"test\":\"x\"}}\nEOF"]) {
+    const reasons = mod.sandboxAskReasons(cmd, W);
+    const t = mod.approvalText({ kind: "sandbox", command: cmd, detail: "D", reasons, mode: "workspace-write", standingMode: "workspace-write" });
+    const zh3 = visual(t.displayReason.zh).slice(0, 3), en3 = visual(t.displayReason.en).slice(0, 3);
+    const zh = t.displayReason.zh;
+    ok(reasons.length > 0 && zh3.join("\n").includes(mod.commandHead(cmd, "zh").text.slice(0, 40)) && zh3.some((l) => /^每次都问：/.test(l)) && en3.some((l) => /^Always asked: /.test(l)), "长 / 多行命令：命令开头与原因都在前 3 行：" + JSON.stringify(cmd.slice(0, 30)), JSON.stringify(zh3));
+    ok(zh.endsWith("完整命令：\n" + mod.commandPreview(cmd)) && t.reason.endsWith("Command:\n" + mod.commandPreview(cmd)), "第一行放不全时，最后附完整命令（commandPreview）");
+  }
+  // 回退路线：可记忆时第 2 行写批准后不再问哪些；每次都问时写原因；沙箱外
+  const fb = mod.approvalText({ kind: "fallback", command: "npm test | node-fmt", detail: "fl_bash runs outside the DSH sandbox (session mode: workspace-write). Approving also stops asking …", reasons: [], remember: true, scope: { names: ["npm", "node-fmt"], features: ["|"] }, mode: "workspace-write" });
+  ok(visual(fb.displayReason.zh)[1] === "批准后本会话不再问：npm、node-fmt、管道" && /沙箱外.*workspace-write/.test(visual(fb.displayReason.zh)[2]), "回退路线可记忆：中文第 2 行写明会话内不再问的范围，第 3 行沙箱外", fb.displayReason.zh);
+  ok(/^Also allows this session: npm, node-fmt, pipes$/.test(visual(fb.reason)[1]), "回退路线可记忆：英文第 2 行", visual(fb.reason)[1]);
+  const fb2 = mod.approvalText({ kind: "fallback", command: "rm -rf build", detail: "x", reasons: ["recursive/forced delete (rm -rf)"], remember: false, mode: undefined });
+  ok(visual(fb2.displayReason.zh)[1] === "每次都问：递归或强制删除" && /权限未知/.test(visual(fb2.displayReason.zh)[2]) && /sandbox \(mode unknown\)/.test(visual(fb2.reason)[2]), "回退路线每次都问：写原因；拿不到会话模式写「权限未知」", fb2.displayReason.zh);
+  const fb3 = mod.approvalText({ kind: "fallback", command: "cat > package.json <<'EOF'\n{}\nEOF", detail: "x", reasons: ["here-document", "writes to a path other tools run as code or config (package.json)"], remember: false, mode: "workspace-write" });
+  ok(fb3.displayReason.zh.split("\n")[1] === "每次都问：写代码/配置文件：package.json 等 2 项" && fb3.reason.split("\n")[1].startsWith("Always asked: writes code/config: package.json"), "多个原因时最要紧的放第 2 行（写代码/配置文件先于 here-document）", fb3.displayReason.zh);
+  // 升级审批
+  const es = mod.approvalText({ kind: "escalation", command: "npm install -g pnpm", detail: "escalate sandbox to danger-full-access: needs to write the global npm prefix", requestedMode: "danger-full-access", standingMode: "workspace-write", justification: "needs to write the global npm prefix" });
+  ok(visual(es.displayReason.zh)[0] === "$ npm install -g pnpm" && /^以 danger-full-access 权限运行：needs/.test(visual(es.displayReason.zh)[1]) && /单次沙箱升级/.test(visual(es.displayReason.zh)[2]) && es.reason.includes("escalate sandbox to danger-full-access: needs to write the global npm prefix"), "升级审批：命令 / 升级到的模式与理由 / 单次不记忆", es.displayReason.zh);
+  // 每条第 2 行不超过 50 列（手机一行）；第 1 行不超过 72 列（最多两行）
+  for (const t of [fb, fb2, es]) for (const lang of ["en", "zh"]) {
+    const lines = t.displayReason[lang].split("\n");
+    ok(Array.from(lines[1]).reduce((s, c) => s + cols(c), 0) <= mod.APPROVAL_LINE_COLS && Array.from(lines[0]).reduce((s, c) => s + cols(c), 0) <= mod.APPROVAL_HEAD_COLS + 2, "第 1 行 ≤ 72 列、第 2 行 ≤ 50 列（" + lang + "）", lines.slice(0, 2).join(" ⏎ "));
+  }
+  // 文案出错只退回旧写法，不影响审批
+  const broken = mod.approvalText({ kind: "fallback", command: "echo hi", detail: "D", remember: true, scope: { get names() { throw new Error("boom"); } } });
+  ok(broken.reason === "D\nCommand:\necho hi" && broken.displayReason === undefined, "组文案出错 → 退回「说明 + Command:」旧写法，不带 displayReason", JSON.stringify(broken));
+  fs.rmSync(ws, { recursive: true, force: true });
+}
+
 if (failed > 0) {
   console.log("unit 自检：" + failed + " 项失败");
   process.exit(1);

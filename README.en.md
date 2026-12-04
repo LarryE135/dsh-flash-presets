@@ -320,6 +320,13 @@ node scripts/diag-preset-load.mjs --profile desktop
 - Plan-mode state is visible to other plugins watching `planMode`; if a third-party plugin prompts during plan mode on pure Q&A turns, switch plan mode to `off`.
 - Raise the model output token limit (≥ 120K, ideally 384K) and use one problem per session for long-thinking models.
 
+### Using It from DSH Go (Mobile App)
+
+- **Local mode** (DSH runs on the phone): `fl_bash` registers only on Windows x64, so it is not registered on the phone and the shell is DSH's native `bash`; presets, the `run_code` speed-ups, plan mode, and the delivery gate work as usual.
+- **Remote mode** (the phone connects to DSH on a computer, e.g. DSH Remote or SSH "connect only"): `fl_bash` approvals appear on the app's native approval card. The card shows only the first 3 lines of the reason, so since 0.3.5 the reason reads "command / why it asks / inside or outside the sandbox", with the command on the first line (long commands are cut, with the number of hidden characters shown) and a Chinese version for Chinese UIs; the full explanation is visible in DSH Web on the computer.
+- **Use "Allow all in this chat" with care**: once tapped, the app answers "allow once" to **every** later approval in that chat, including the commands `fl_bash` deliberately asks about every time (force pushes, publish commands such as `npm publish`, writes to `.git/hooks` / `package.json`, and so on). The plugin receives the same answer as a manual "Allow" and cannot tell the difference.
+- **Change remote-host settings on the computer**: remote hosts have no DSH Go bridge, so `fl-bash` settings (`sandbox`, `approval`, …) cannot be changed in the app; use the plugin page in DSH Web on the computer, or edit `cordis.patch.yml`.
+
 ---
 
 ## Development & Verification
