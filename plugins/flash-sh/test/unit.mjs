@@ -1173,23 +1173,43 @@ if (process.platform === "win32" && fs.existsSync(mod.DEFAULT_BIN)) {
   const mk = (dir, n, prefix = "m", ext = ".js") => { fs.mkdirSync(path.join(ws, dir), { recursive: true }); for (let i = 0; i < n; i++) fs.writeFileSync(path.join(ws, dir, prefix + i + ext), ""); };
   const linkKind = win ? "junction" : "dir";
   const ms = (f) => { const s = process.hrtime.bigint(); const r = f(); return [r, Number(process.hrtime.bigint() - s) / 1e6]; };
-  ok(mod.GLOB_SCAN_MAX_ENTRIES === 2000 && mod.GLOB_SCAN_MAX_LINKS === 64, "通配扫描上限：目录条目 2000、需 realpath 的匹配项 64");
-  // 大目录：超过上限直接判非只读，且不随目录大小线性变慢
-  const big = win ? 5000 : 20000;
-  mk("big", big);
-  const [rBig, tBig] = ms(() => mod.classifyCommand("cat big/*.js", ctx));
-  ok(rBig.readOnly === false && rBig.cacheable === true, "大目录（" + big + " 项）的通配：超过条目上限 → 不算只读（仍可记忆，只是多问）");
-  ok(tBig < 200, "大目录（" + big + " 项）的通配判定 < 200 ms（只读到上限就停）", tBig.toFixed(1) + " ms");
-  const [rSb, tSb] = ms(() => mod.sandboxAskReasons("cat big/*.js | wc -l", ctx));
-  ok(Array.isArray(rSb) && rSb.length === 0 && tSb < 50, "沙箱路线（sandboxAskReasons）不做只读判定：大目录通配 < 50 ms 且不问", tSb.toFixed(1) + " ms " + JSON.stringify(rSb));
-  const lazy = mod.classifyCommand("cat big/*.js", { ...ctx, readOnly: false });
-  ok(lazy.readOnly === false && lazy.key === rBig.key && lazy.cacheable === rBig.cacheable && JSON.stringify(lazy.reasons) === JSON.stringify(rBig.reasons), "ctx.readOnly=false：只读恒为 false，key / cacheable / reasons 与完整判定一致");
-  ok(mod.classifyCommand("cat big/m1.js", ctx).readOnly === true, "大目录里不带通配的具体文件：照旧算只读");
-  // 上限边界：恰好 2000 项仍逐个判定（全是普通文件 → 只读），2001 项 → 不算只读
-  mk("cap", 2000);
-  ok(mod.classifyCommand("ls cap/m1*", ctx).readOnly === true, "2000 项的目录（未超上限、全是普通文件）：ls cap/m1* 算只读");
+  ok(mod.GLOB_SCAN_MAX_ENTRIES === 10000 && mod.GLOB_SCAN_MAX_LINKS === 64, "通配扫描上限：目录条目 10000、需 realpath 的匹配项 64");
+  // 上限边界：恰好 10000 项仍逐个判定（全是普通文件 → 只读），10001 项 → 不算只读；两种情况都不能阻塞太久
+  // 耗时上限：Linux 实测 10000 项完整扫描约 7 ms；Windows runner 的 opendir / 文件系统慢得多，放宽到 1500 ms
+  const capMs = win ? 1500 : 200;
+  mk("cap", 10000);
+  const [rCap, tCap] = ms(() => mod.classifyCommand("cat cap/*.js", ctx));
+  ok(rCap.readOnly === true, "10000 项的目录（恰好到上限、全是普通文件）：cat cap/*.js 算只读");
+  ok(tCap < capMs, "10000 项的目录完整扫描 < " + capMs + " ms", tCap.toFixed(1) + " ms");
+  ok(mod.classifyCommand("ls cap/m1*", ctx).readOnly === true, "10000 项的目录：ls cap/m1* 算只读");
   fs.writeFileSync(path.join(ws, "cap", "zz.txt"), "");
-  ok(mod.classifyCommand("ls cap/m1*", ctx).readOnly === false, "2001 项的目录（超上限）：ls cap/m1* 不算只读");
+  const [rOver, tOver] = ms(() => mod.classifyCommand("cat cap/*.js", ctx));
+  ok(rOver.readOnly === false && rOver.cacheable === true, "10001 项的目录（超上限）：cat cap/*.js 不算只读（仍可记忆，只是多问）");
+  ok(tOver < capMs, "10001 项的目录：读到上限就停 < " + capMs + " ms", tOver.toFixed(1) + " ms");
+  ok(mod.classifyCommand("ls cap/m1*", ctx).readOnly === false, "10001 项的目录（超上限）：ls cap/m1* 不算只读");
+  ok(mod.classifyCommand("cat cap/m1.js", ctx).readOnly === true, "大目录里不带通配的具体文件：照旧算只读");
+  // 沙箱路线与 readOnly:false 不扫目录
+  const [rSb, tSb] = ms(() => mod.sandboxAskReasons("cat cap/*.js | wc -l", ctx));
+  ok(Array.isArray(rSb) && rSb.length === 0 && tSb < 50, "沙箱路线（sandboxAskReasons）不做只读判定：大目录通配 < 50 ms 且不问", tSb.toFixed(1) + " ms " + JSON.stringify(rSb));
+  const lazy = mod.classifyCommand("cat cap/*.js", { ...ctx, readOnly: false });
+  ok(lazy.readOnly === false && lazy.key === rOver.key && lazy.cacheable === rOver.cacheable && JSON.stringify(lazy.reasons) === JSON.stringify(rOver.reasons), "ctx.readOnly=false：只读恒为 false，key / cacheable / reasons 与完整判定一致");
+  // 远超上限（仅 Linux / macOS 建 2 万项；Windows 建文件太慢，上面的 10001 项已覆盖）：不随目录大小线性变慢
+  if (!win) {
+    mk("big", 20000);
+    const [rBig, tBig] = ms(() => mod.classifyCommand("cat big/*.js", ctx));
+    ok(rBig.readOnly === false && rBig.cacheable === true, "大目录（20000 项）的通配：超过条目上限 → 不算只读");
+    ok(tBig < 200, "大目录（20000 项）的通配判定 < 200 ms（只读到上限就停）", tBig.toFixed(1) + " ms");
+  }
+  // 目录打不开：不存在 → 通配没有命中，照旧算只读；权限不足 → 拿不准，不算只读
+  ok(mod.classifyCommand("cat nodir/*.js", ctx).readOnly === true, "通配所在目录不存在：照旧算只读（没有命中）");
+  if (!win && typeof process.getuid === "function" && process.getuid() !== 0) {
+    mk("noperm", 3);
+    fs.chmodSync(path.join(ws, "noperm"), 0o311); // 能进不能列
+    try {
+      ok(mod.classifyCommand("cat noperm/*.js", ctx).readOnly === false, "通配所在目录无列目录权限（opendir EACCES）：不算只读");
+      ok(mod.classifyCommand("cat noperm/m1.js", ctx).readOnly === true, "无列目录权限的目录里不带通配的具体文件：照旧算只读");
+    } finally { fs.chmodSync(path.join(ws, "noperm"), 0o755); }
+  } else console.log("  - Windows / root 下不能做「无列目录权限」用例，跳过");
   // 普通文件只做词法判定，但名字里的 $ 等仍按外部算（与 0.3.5 前一致）
   mk("plain", 300);
   ok(mod.classifyCommand("cat plain/*.js", ctx).readOnly === true, "300 个普通文件的通配：算只读（没有变严）");
