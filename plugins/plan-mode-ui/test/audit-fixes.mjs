@@ -55,6 +55,28 @@ async function boot(opts) {
 
 const userMsg = (turn) => ({ type: "user/message", data: { turn, content: [{ type: "text", text: "继续" }], source: { kind: "user" } } });
 const tick = () => new Promise((r) => setTimeout(r, 20));
+// 稳定等待：插件把 /plan、/plan off 等会写会话的动作挪到宏任务里执行（defer = setTimeout 0），
+// 切档位、主动退出这类路径还要连续 defer 两层。慢机器（CI 的 Windows runner、CPU 被占满）上
+// 固定只等一个 20ms tick 可能赶在第二层 defer 之前检查，造成偶发失败（PR #79 run #535 的 A6）。
+// 这里改成轮询：每 POLL_MS 查一次，条件成立立即继续；超过 WAIT_MS 仍不成立才判失败。
+// 只用于"最终必须发生"的正向断言；"不得发生"的反向断言仍按原样在 tick 之后检查。
+const WAIT_MS = 2000;
+const POLL_MS = 15;
+async function waitFor(cond, failMessage) {
+  const start = Date.now();
+  let polls = 0;
+  for (;;) {
+    polls += 1;
+    if (await cond()) return;
+    const waited = Date.now() - start;
+    if (waited >= WAIT_MS) {
+      const msg = typeof failMessage === "function" ? await failMessage() : failMessage;
+      throw new Error(msg + "（已等待 " + waited + "ms / 轮询 " + polls + " 次仍不成立，上限 " + WAIT_MS + "ms）");
+    }
+    await new Promise((r) => setTimeout(r, POLL_MS));
+  }
+}
+const seenMsg = (c, text) => () => text + "，seen=" + JSON.stringify(c.seen);
 
 // A1（D1）：用户手动 /plan 开的原生，切到「关闭」不得被误关
 {
@@ -73,12 +95,11 @@ const tick = () => new Promise((r) => setTimeout(r, 20));
   const c = await boot({ tier: "light" });
   c.fire("session/event", c.session, { type: "turn/start", data: { turn: 1 } });
   c.fire("session/event", c.session, userMsg(1));
-  await tick();
-  if (!c.seen.includes("/plan")) throw new Error("A2 前置：没桥接上，seen=" + JSON.stringify(c.seen));
+  await waitFor(() => c.seen.includes("/plan"), seenMsg(c, "A2 前置：没桥接上"));
   await c.post({ tier: "off" });
-  await tick();
-  if (!c.seen.includes("/plan off")) throw new Error("A2 切关闭后没发 /plan off，seen=" + JSON.stringify(c.seen));
-  if ((await c.state()).debug.bridge.sessions !== 0) throw new Error("A2 桥接簿记没清");
+  await waitFor(() => c.seen.includes("/plan off"), seenMsg(c, "A2 切关闭后没发 /plan off"));
+  let sessions;
+  await waitFor(async () => (sessions = (await c.state()).debug.bridge.sessions) === 0, () => "A2 桥接簿记没清，debug.bridge.sessions=" + sessions);
   console.log("PASS A2 桥接中的会话切「关闭」→ 立即 /plan off 且簿记清零");
 }
 
@@ -109,15 +130,16 @@ const tick = () => new Promise((r) => setTimeout(r, 20));
   const c = await boot({ tier: "light" });
   c.fire("session/event", c.session, { type: "turn/start", data: { turn: 1 } });
   c.fire("session/event", c.session, userMsg(1));
-  await tick();
-  const first = c.seen.filter((x) => x === "/plan").length;
+  const plans = () => c.seen.filter((x) => x === "/plan").length;
+  await waitFor(() => plans() >= 1, seenMsg(c, "A5 前置：第一轮应桥接 1 次，实际 0 次"));
+  const first = plans();
   if (first !== 1) throw new Error("A5 前置：第一轮应桥接 1 次，实际 " + first);
   c.dispose();
   c.register();
   c.fire("session/event", c.session, { type: "turn/start", data: { turn: 1 } });
   c.fire("session/event", c.session, userMsg(1));
-  await tick();
-  const second = c.seen.filter((x) => x === "/plan").length;
+  await waitFor(() => plans() >= 2, () => "A5 disposed 后 decidedTurn 没回收，同一回合号被旧决策挡住（实际 " + plans() + "）");
+  const second = plans();
   if (second !== 2) throw new Error("A5 disposed 后 decidedTurn 没回收，同一回合号被旧决策挡住（实际 " + second + "）");
   console.log("PASS A5 会话销毁后决策簿记回收，重建后同一回合号可重新决策");
 }
@@ -127,9 +149,9 @@ const tick = () => new Promise((r) => setTimeout(r, 20));
   const c = await boot({ tier: "off" });
   if ((await c.state()).native !== false) throw new Error("A6 前置：off 档不该有原生");
   await c.post({ tier: "light" });
-  await tick();
-  if (!c.seen.includes("/plan")) throw new Error("A6 切到轻量后没有立刻进入计划模式，seen=" + JSON.stringify(c.seen));
-  if ((await c.state()).native !== true) throw new Error("A6 切到轻量后 native 仍为 false");
+  await waitFor(() => c.seen.includes("/plan"), seenMsg(c, "A6 切到轻量后没有立刻进入计划模式"));
+  let native;
+  await waitFor(async () => (native = (await c.state()).native) === true, () => "A6 切到轻量后 native 仍为 " + native);
   console.log("PASS A6 切到「轻量」→ 立刻 /plan，native=true（不等下一句话）");
 }
 
@@ -138,10 +160,10 @@ const tick = () => new Promise((r) => setTimeout(r, 20));
   const c = await boot({ tier: "full" });
   c.fire("session/event", c.session, { type: "turn/start", data: { turn: 1 } });
   c.fire("session/event", c.session, userMsg(1));
-  await tick();
-  if (!c.seen.includes("/plan")) throw new Error("A7 前置：full 档没桥接上，seen=" + JSON.stringify(c.seen));
+  await waitFor(() => c.seen.includes("/plan"), seenMsg(c, "A7 前置：full 档没桥接上"));
   await c.post({ action: "plan-off" });
-  await tick();
+  // 真实宿主里 plan/mode active=false 事件是 /plan off 执行后才来的：等插件真的发出 /plan off 再模拟该事件
+  await waitFor(() => c.seen.includes("/plan off"), seenMsg(c, "A7 主动退出后没有发出 /plan off"));
   c.fire("session/event", c.session, { type: "plan/mode", data: { active: false } });
   const d = await c.state();
   if (d.indicator === "planned" || d.indicator === "executing") {
@@ -176,8 +198,7 @@ const tick = () => new Promise((r) => setTimeout(r, 20));
   if ((await c.state()).native !== false) throw new Error("A9 前置：陈旧簿记仍在冒充 native=true");
   c.fire("session/event", c.session, { type: "turn/start", data: { turn: 1 } });
   c.fire("session/event", c.session, userMsg(1));
-  await tick();
-  if (!c.seen.includes("/plan")) throw new Error("A9 投影说已关，却没有重新进入计划模式，seen=" + JSON.stringify(c.seen));
+  await waitFor(() => c.seen.includes("/plan"), seenMsg(c, "A9 投影说已关，却没有重新进入计划模式"));
   const d = await c.state();
   if (d.debug.plan && d.debug.plan.available !== true) throw new Error("A9 状态里没有暴露投影真相");
   console.log("PASS A9 簿记陈旧时按会话投影自愈并重新进入计划模式");
@@ -222,7 +243,6 @@ const tick = () => new Promise((r) => setTimeout(r, 20));
   if ((await c.state()).native !== true) throw new Error("A11 前置：簿记没建起来");
   c.fire("session/event", c.session, { type: "turn/start", data: { turn: 1 } });
   c.fire("session/event", c.session, userMsg(1));
-  await tick();
-  if (!c.seen.includes("/plan")) throw new Error("A11 读不到投影时被陈旧簿记挡住了，没有重发 /plan（线上故障复现）");
+  await waitFor(() => c.seen.includes("/plan"), seenMsg(c, "A11 读不到投影时被陈旧簿记挡住了，没有重发 /plan（线上故障复现）"));
   console.log("PASS A11 读不到投影时不抑制，每轮重发 /plan（计划模式重新断言）");
 }
