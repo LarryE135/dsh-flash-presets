@@ -40,7 +40,7 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Continue'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 
-$ExpectedSha256 = 'b83bfb30480fb6aac1efba47a8d90b77bfe2e51d49ca303d0bec87d07ea1ef01'
+$ExpectedSha256 = 'a5ed7a033d6edb327ebaaf63b6979a3c1314c46171d080712ffc576905b0a0b3'
 $RowId = 'fl-bash-standalone'
 $PackageName = 'fl-bash'
 
