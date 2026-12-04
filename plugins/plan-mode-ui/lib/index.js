@@ -1500,44 +1500,105 @@ function readBody(req) {
   });
 }
 
-// 回环绑定时浏览器发来的 Host 只会是这些；别的 Host 一律视为 DNS rebinding。
-// 确实要绑局域网并跨机访问时，显式设 DSH_FLASH_PRESETS_TRUST_HOST=1 关掉这层。
-const LOOPBACK_HOST = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i;
+/**
+ * 宿主身份鉴权（fail-closed）：
+ * - DSH 0.2.3+：webServer 依据路由上的 `auth: "required"` 先过 Host/Origin 围栏与认证提供者，
+ *   再将已认证的 `peer` 作为第 3 参数传入 handler；这里校验 `peer.principal.kind === "owner"`
+ *   （对齐 @deepseek-ai/dsh-host-open-in-app，防止非 owner 共享/访客 peer 读写执行策略）。
+ * - DSH 0.2.1-rc.5 ~ 0.2.2-rc.5：webServer 不传 `peer`，向 `ctx.connection` 问准入：
+ *   优先调 `admit(req)`（同一次调用完成 Host/Origin 403、宿主会话凭据 401 与 owner 校验），
+ *   仅有 `requestRejection(req)` 时退用它。
+ * - 缺少 `connection`、方法不可用、返回值异常或抛错时一律 fail-closed 拒绝，绝不退回仅靠
+ *   Host / Origin / 固定请求头放行。
+ */
+function admitHostRequest(ctx, req, peer) {
+  if (peer !== undefined) {
+    if (peer !== null && typeof peer === "object" && peer.principal && peer.principal.kind === "owner") {
+      return { ok: true, peer };
+    }
+    return { ok: false, status: 403, message: "owner access required" };
+  }
+  let conn;
+  try {
+    conn = (ctx !== null && ctx !== undefined && typeof ctx.get === "function" ? ctx.get("connection") : undefined)
+      ?? (ctx !== null && ctx !== undefined ? ctx.connection : undefined);
+  } catch (error) {
+    return { ok: false, status: 503, message: "host authentication unavailable" };
+  }
+  if (conn === null || conn === undefined || typeof conn !== "object") {
+    return { ok: false, status: 503, message: "host authentication unavailable" };
+  }
+  if (typeof conn.admit === "function") {
+    let admission;
+    try {
+      admission = conn.admit(req);
+    } catch (error) {
+      return { ok: false, status: 401, message: "host authentication failed" };
+    }
+    if (admission === null || admission === undefined || typeof admission !== "object") {
+      return { ok: false, status: 401, message: "authentication required" };
+    }
+    if ("rejection" in admission && admission.rejection !== undefined) {
+      const st = Number.isInteger(admission.rejection) && admission.rejection >= 400 && admission.rejection <= 599
+        ? admission.rejection : 403;
+      return { ok: false, status: st, message: st === 401 ? "authentication required" : "forbidden" };
+    }
+    if (admission.peer !== null && typeof admission.peer === "object" && admission.peer.principal && admission.peer.principal.kind === "owner") {
+      return { ok: true, peer: admission.peer };
+    }
+    return { ok: false, status: 403, message: "owner access required" };
+  }
+  if (typeof conn.requestRejection === "function") {
+    let rejection;
+    try {
+      rejection = conn.requestRejection(req);
+    } catch (error) {
+      return { ok: false, status: 401, message: "host authentication failed" };
+    }
+    if (rejection !== undefined) {
+      const st = Number.isInteger(rejection) && rejection >= 400 && rejection <= 599 ? rejection : 403;
+      return { ok: false, status: st, message: st === 401 ? "authentication required" : "forbidden" };
+    }
+    return { ok: true, peer: undefined };
+  }
+  return { ok: false, status: 503, message: "host authentication unavailable" };
+}
+
 function normalizeHost(rawHost, protocol) {
   const lower = String(rawHost ?? "").trim().toLowerCase();
   if (protocol === "http:" && lower.endsWith(":80")) return lower.slice(0, -3);
   if (protocol === "https:" && lower.endsWith(":443")) return lower.slice(0, -4);
   return lower;
 }
+// 浏览器来源与写操作 CSRF 补充检查（在 admitHostRequest 验证宿主身份之后执行；
+// Host 信任列表由 DSH 宿主 connection 的 loopback / bindAddress / trustedHosts 统一把关）。
 function sameOrigin(req, method) {
-  if (process.env.DSH_FLASH_PRESETS_TRUST_HOST !== "1") {
-    const h = req.headers.host;
-    if (typeof h !== "string" || !LOOPBACK_HOST.test(h)) return false;
-  }
+  const host = req && req.headers ? req.headers.host : undefined;
+  if (typeof host !== "string" || host.trim().length === 0) return false;
   const site = req.headers["sec-fetch-site"];
   if (site !== undefined && site !== "same-origin" && site !== "none") return false;
   const origin = req.headers.origin;
   if (origin !== undefined) {
     try {
-      const host = req.headers.host;
-      if (host === undefined) return false;
       const parsed = new URL(origin);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
       if (normalizeHost(parsed.host, parsed.protocol) !== normalizeHost(host, parsed.protocol)) return false;
     } catch (error) { return false; }
   }
-  // 写操作强制自定义头（调用方 = 本插件的面板）。跨站页面发不出来：那会先触发预检，
-  // 而本端点不返回任何 CORS 头，预检必失败 → 挡掉 CSRF 与顺手 curl。
-  // 注意：能直连本端口的本机进程不是安全边界（它们本来就能直接改 state.json）。
+  // 写操作保留自定义头作补充（身份认证已由 admitHostRequest 先行把关）：
+  // 跨站页面发不出该头（会先触发预检，而本端点不返回任何 CORS 头）。
   if (method === "POST" && req.headers["x-plan-mode-client"] !== "1") return false;
   return true;
 }
 
-async function handleState(req, res, ctx) {
+async function handleState(req, res, ctx, peer) {
   try {
+    const auth = admitHostRequest(ctx, req, peer);
+    if (!auth.ok) return sendJson(res, auth.status, { ok: false, message: auth.message });
     if (req.method !== "GET" && req.method !== "POST") {
       return sendJson(res, 405, { ok: false, message: "method not allowed" });
     }
-    // 跨站提交防护：只接受同源 + JSON（简单表单的 text/plain 提交会被挡下）
+    // 跨站提交补充防护（宿主身份验证之后）：只接受同源 + JSON + 写操作客户端头
     if (!sameOrigin(req, req.method)) return sendJson(res, 403, { ok: false, message: "cross-origin rejected" });
     // ?session=<id>：GET 只返回该会话的阶段；POST 把设置写到该会话（缺省写全局默认）
     let requested = null;
@@ -1711,15 +1772,16 @@ async function handleState(req, res, ctx) {
 // ── 进度监测端点 ────────────────────────────────────────────────
 // GET  /api/plan-mode/progress?session=<id>  -> 健康度 + 计数（面板轮询）
 // POST /api/plan-mode/progress {session?, action:"nudge"|"reset"}
-async function handleProgress(req, res, ctx) {
+async function handleProgress(req, res, ctx, peer) {
   try {
+    const auth = admitHostRequest(ctx, req, peer);
+    if (!auth.ok) { sendJson(res, auth.status, { ok: false, message: auth.message }); return; }
     const url = new URL(String(req.url ?? "/"), "http://localhost");
     const method = String(req.method ?? "GET").toUpperCase();
     if (method !== "GET" && method !== "POST") {
       return sendJson(res, 405, { ok: false, message: "method not allowed" });
     }
-    // 跨站防护与 /state 一致（第二轮审计 P2-3）：/progress 能读 todo 文本、能写 nudge/dismiss，
-    // 同样必须过 Host 白名单，否则 DNS rebinding 仍可越过 /state 上那道闸。
+    // 跨站补充防护与 /state 一致（宿主身份验证之后）
     if (!sameOrigin(req, method)) { sendJson(res, 403, { ok: false, message: "cross-origin rejected" }); return; }
     const qs = url.searchParams.get("session");
     if (typeof qs === "string" && qs.length > 0 && !isSafeSessionId(qs)) {
@@ -1787,7 +1849,7 @@ async function handleProgress(req, res, ctx) {
 }
 
 export default {
-  inject: ["webServer", "systemPrompt", "tools"],
+  inject: ["webServer", "connection", "systemPrompt", "tools"],
   apply(ctx, config) {
     const cfg = config !== null && typeof config === "object" ? config : {};
     todoSyncMode = todoModeOf(cfg.todoSync ?? process.env.DSH_PLAN_TODO_SYNC);
@@ -1813,13 +1875,13 @@ export default {
     // 会话投影缓存所以基本无效、锁文件还不释放（第五轮审计 T2-3）。别名层已经覆盖同一件事，
     // 而且纯内存、不写文件。
     ctx.effect(() => {
-      const dispose = ctx.webServer.register({ kind: "exact", path: API + "/state", handler: (req, res) => handleState(req, res, ctx) });
+      const dispose = ctx.webServer.register({ kind: "exact", auth: "required", path: API + "/state", handler: (req, res, peer) => handleState(req, res, ctx, peer) });
       return () => { if (typeof dispose === "function") dispose(); };
     }, "plan-mode-ui: state route");
 
     // 进度监测：面板轮询它；POST {action:"nudge"} 手动触发一次同步提醒
     ctx.effect(() => {
-      const dispose = ctx.webServer.register({ kind: "exact", path: API + "/progress", handler: (req, res) => handleProgress(req, res, ctx) });
+      const dispose = ctx.webServer.register({ kind: "exact", auth: "required", path: API + "/progress", handler: (req, res, peer) => handleProgress(req, res, ctx, peer) });
       return () => { if (typeof dispose === "function") dispose(); };
     }, "plan-mode-ui: progress route");
 

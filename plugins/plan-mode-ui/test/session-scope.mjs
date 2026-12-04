@@ -16,8 +16,9 @@ async function boot(globalTier) {
   const handlers = new Map();
   let route = null;
   const { default: plugin } = await import("../lib/index.js?scope" + (++seq) + "-" + Date.now());
+  const connection = { admit: () => ({ peer: { principal: { kind: "owner" } } }), requestRejection: () => undefined };
   const ctx = {
-    get: () => undefined,
+    get: (n) => (n === "connection" ? connection : undefined),
     on: (n, fn) => handlers.set(n, fn),
     inject: () => {}, effect: (fn) => { try { fn(); } catch (e) {} },
     webServer: { register: (spec) => { if (String(spec.path).endsWith("/state")) route = spec.handler; return () => {}; } },

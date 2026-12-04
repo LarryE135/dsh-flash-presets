@@ -18,8 +18,9 @@ async function boot(tier, opts = {}) {
   const seen = [];
   const commands = { execute: (agent, line, attachments, signal) => { seen.push(line); return Promise.resolve({ commandId: "c", result: { kind: "success" } }); } };
   const { default: plugin } = await import("../lib/index.js?ind" + (++seq) + "-" + Date.now());
+  const connection = { admit: () => ({ peer: { principal: { kind: "owner" } } }), requestRejection: () => undefined };
   const ctx = {
-    get: (n) => (n === "commands" ? commands : (n === "sessionProjections" ? opts.projections : undefined)),
+    get: (n) => (n === "commands" ? commands : (n === "sessionProjections" ? opts.projections : (n === "connection" ? connection : undefined))),
     on: (n, fn) => handlers.set(n, fn),
     inject: () => {}, effect: (fn) => { try { fn(); } catch (e) {} },
     webServer: { register: (spec) => { if (String(spec.path).endsWith("/state")) route = spec.handler; return () => {}; } },

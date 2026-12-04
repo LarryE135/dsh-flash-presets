@@ -16,9 +16,10 @@ export async function boot(tier, opts) {
   const routes = new Map();
   let sectionSpec = null;
   const { default: plugin } = await import("../../lib/index.js?prog" + (++seq) + "-" + Date.now());
+  const defaultConn = { admit: () => ({ peer: { principal: { kind: "owner" } } }), requestRejection: () => undefined };
   const ctx = {
-    // 支持注入服务（如 planMode）：段落判据会先问服务，再退回投影
-    get: (name) => (o.services && o.services[name]) ?? undefined,
+    // 支持注入服务（如 planMode / connection）：段落判据会先问服务，再退回投影
+    get: (name) => (o.services && Object.prototype.hasOwnProperty.call(o.services, name) ? o.services[name] : (name === "connection" ? defaultConn : undefined)),
     on: (n, fn) => handlers.set(n, fn),
     effect: (fn) => { try { fn(); } catch (e) {} },
     webServer: { register: (spec) => { routes.set(spec.path, spec.handler); return () => {}; } },

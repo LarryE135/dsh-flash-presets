@@ -38,8 +38,9 @@ async function bootHost(opts = {}) {
     loggedActive() { return planActive; },
   };
   const proj = opts.noProj ? undefined : { stateOf: (_s, k) => (k === "plan" ? { active: planActive } : undefined) };
+  const connection = opts.connection !== undefined ? opts.connection : { admit: () => ({ peer: { principal: { kind: "owner" } } }), requestRejection: () => undefined };
   const ctx = {
-    get: (n) => (n === "planMode" ? svc : n === "sessionProjections" ? proj : undefined),
+    get: (n) => (n === "planMode" ? svc : n === "sessionProjections" ? proj : n === "connection" ? connection : undefined),
     on: (n, fn) => handlers.set(n, fn),
     effect: (fn) => { try { return fn(); } catch { return undefined; } },
     webServer: { register: (spec) => { routes.set(spec.path, spec.handler); return () => {}; } },

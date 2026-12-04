@@ -25,8 +25,9 @@ async function boot(tier, withCommands) {
     }
   } : null;
   const { default: plugin } = await import("../lib/index.js?takeover" + (++seq) + "-" + Date.now());
+  const connection = { admit: () => ({ peer: { principal: { kind: "owner" } } }), requestRejection: () => undefined };
   const ctx = {
-    get: (n) => (n === "commands" ? commands : undefined),
+    get: (n) => (n === "commands" ? commands : n === "connection" ? connection : undefined),
     on: (n, fn) => handlers.set(n, fn),
     inject: () => {},
     effect: (fn) => { try { fn(); } catch (e) {} },

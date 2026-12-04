@@ -23,8 +23,9 @@ async function boot() {
   const handlers = new Map();
   let route = null;
   const { default: plugin } = await import("../lib/index.js?fire" + (++seq) + "-" + Date.now());
+  const connection = { admit: () => ({ peer: { principal: { kind: "owner" } } }), requestRejection: () => undefined };
   const ctx = {
-    get: () => undefined,
+    get: (n) => (n === "connection" ? connection : undefined),
     on: (n, fn) => { handlers.set(n, fn); return () => {}; },
     inject: () => {}, effect: (fn) => { try { fn(); } catch (e) {} },
     webServer: { register: (spec) => { if (String(spec.path).endsWith("/state")) route = spec.handler; return () => {}; } },
