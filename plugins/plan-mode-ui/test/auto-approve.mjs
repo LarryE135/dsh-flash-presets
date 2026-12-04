@@ -21,8 +21,9 @@ async function boot(tier, opts = {}) {
   let route = null;
   const commands = { execute: () => Promise.resolve({ commandId: "c", result: { kind: "success" } }) };
   const { default: plugin } = await import("../lib/index.js?auto" + (++seq) + "-" + Date.now());
+  const connection = { admit: () => ({ peer: { principal: { kind: "owner" } } }), requestRejection: () => undefined };
   const ctx = {
-    get: (n) => (n === "commands" ? commands : undefined),
+    get: (n) => (n === "commands" ? commands : n === "connection" ? connection : undefined),
     on: (n, fn, options) => { handlers.set(n, fn); handlerOpts.set(n, options); return () => {}; },
     inject: () => {}, effect: (fn) => { try { fn(); } catch (e) {} },
     webServer: { register: (spec) => { if (String(spec.path).endsWith("/state")) route = spec.handler; return () => {}; } },

@@ -3,8 +3,37 @@
 // 结果写到 $DSH_HOST_PROBE_OUT 后退出进程。只读宿主状态；建的那个会话落在 CI 的临时 DSH_HOME 里。
 // 断言不写在这里（探针只采集），见 tools/probe/host-boot-check.mjs。
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+
+function reqHttp(base, method, reqPath, headers, body) {
+  return new Promise((resolve, reject) => {
+    const payload = body === undefined ? null : (typeof body === "string" ? body : JSON.stringify(body));
+    const h = { ...headers };
+    if (payload !== null && h["content-length"] === undefined) h["content-length"] = Buffer.byteLength(payload);
+    const req = http.request({
+      hostname: base.hostname,
+      port: Number(base.port),
+      method,
+      path: reqPath,
+      headers: h,
+    }, (res) => {
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => {
+        const text = Buffer.concat(chunks).toString("utf8");
+        let json = null;
+        try { json = JSON.parse(text); } catch {}
+        resolve({ status: res.statusCode, headers: res.headers, text, json });
+      });
+    });
+    req.on("error", reject);
+    req.setTimeout(5000, () => { req.destroy(new Error("http probe timeout")); });
+    if (payload !== null) req.write(payload);
+    req.end();
+  });
+}
 
 export const name = "dsh-host-boot-probe";
 export const inject = ["tools"];
@@ -85,6 +114,57 @@ export function apply(ctx) {
       o.events = seen;
       try { if (typeof off === "function") off(); } catch (error) {}
       return o;
+    });
+    // HTTP 路由宿主身份鉴权实测（Issue #945）：对真实监听端口发起无 Cookie / 伪造 Host / 真实签名 Cookie 请求
+    await step("httpAuth", async () => {
+      const ws = ctx.get("webServer");
+      const conn = ctx.get("connection");
+      if (!ws || typeof ws.getOrigin !== "function") return { skipped: "no-webServer" };
+      const origin = ws.getOrigin();
+      const base = new URL(origin);
+      const baseHdrs = { host: base.host, origin, "sec-fetch-site": "same-origin", "x-plan-mode-client": "1", "content-type": "application/json" };
+      const sid = "host-boot-auth";
+      const out = {
+        unauthGetState: (await reqHttp(base, "GET", "/api/plan-mode/state?session=" + sid, baseHdrs)).status,
+        unauthPostState: (await reqHttp(base, "POST", "/api/plan-mode/state?session=" + sid, baseHdrs, { tier: "off" })).status,
+        unauthPostProgress: (await reqHttp(base, "POST", "/api/plan-mode/progress", baseHdrs, { session: sid, action: "reset" })).status,
+        unauthGetCore: (await reqHttp(base, "GET", "/api/flash-presets/core", baseHdrs)).status,
+        badHostPostState: (await reqHttp(base, "POST", "/api/plan-mode/state?session=" + sid, {
+          ...baseHdrs, host: "evil.example", origin: "http://evil.example",
+        }, { tier: "off" })).status,
+        authCookieAvailable: false,
+      };
+      if (conn && typeof conn.authenticatedUrl === "function") {
+        out.hasAuthenticatedUrl = true;
+        const authUrl = new URL(conn.authenticatedUrl(origin));
+        const login = await reqHttp(base, "GET", authUrl.pathname + authUrl.search, { host: base.host });
+        const rawSetCookie = login.headers["set-cookie"];
+        const cookieList = Array.isArray(rawSetCookie) ? rawSetCookie : (typeof rawSetCookie === "string" ? [rawSetCookie] : []);
+        const authCookie = cookieList.find((c) => /^dsh-auth-/i.test(String(c))) || cookieList[0] || "";
+        const cookiePair = typeof authCookie === "string" ? authCookie.split(";")[0] : "";
+        if (cookiePair.length > 0) {
+          out.authCookieAvailable = true;
+          const authHdrs = { ...baseHdrs, cookie: cookiePair };
+          const gState = await reqHttp(base, "GET", "/api/plan-mode/state?session=" + sid, authHdrs);
+          const pState = await reqHttp(base, "POST", "/api/plan-mode/state?session=" + sid, authHdrs, { tier: "light" });
+          await reqHttp(base, "POST", "/api/plan-mode/state?session=" + sid, authHdrs, { reset: true });
+          const badOrigin = await reqHttp(base, "POST", "/api/plan-mode/state?session=" + sid, { ...authHdrs, origin: "http://evil.example" }, { tier: "off" });
+          const noClientHdrs = { host: base.host, origin, "sec-fetch-site": "same-origin", "content-type": "application/json", cookie: cookiePair };
+          const noClient = await reqHttp(base, "POST", "/api/plan-mode/state?session=" + sid, noClientHdrs, { tier: "off" });
+          const pProg = await reqHttp(base, "POST", "/api/plan-mode/progress", authHdrs, { session: sid, action: "reset" });
+          const gCore = await reqHttp(base, "GET", "/api/flash-presets/core", authHdrs);
+          out.authGetState = gState.status;
+          out.authGetStateOk = gState.json?.ok === true;
+          out.authPostState = pState.status;
+          out.authPostStateTier = pState.json?.tier;
+          out.authCrossOriginPost = badOrigin.status;
+          out.authNoClientHdrPost = noClient.status;
+          out.authPostProgress = pProg.status;
+          out.authGetCore = gCore.status;
+          out.authGetCoreOk = gCore.json?.ok === true;
+        }
+      }
+      return out;
     });
     if (r.flBashRegistered === true) {
       await step("flBashExec", async () => {

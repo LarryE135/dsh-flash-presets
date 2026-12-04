@@ -38,10 +38,17 @@ plainly:
   the interpreter follows the file extension, symlinks escaping the workspace are refused, and a
   missing interpreter skips the gate instead of failing it). The script runs with your user
   privileges, outside DSH's sandbox and approval flow.
-- `lib/client.js` (the plan-mode panel) and the local HTTP routes (`/api/plan-mode/*`,
-  `/api/flash-presets/core`) talk only to the local DSH web server on loopback (`127.0.0.1` /
-  `localhost` / `[::1]`) with Host / same-origin checks and CSRF headers on writes. They make no
-  third-party network requests.
+- `lib/client.js` (the plan-mode panel) and the local HTTP routes (`/api/plan-mode/state`,
+  `/api/plan-mode/progress`, `/api/flash-presets/core`) talk only to the DSH web server and
+  make no third-party network requests. Every GET and POST route authenticates the caller against
+  the DSH host identity first (fail-closed): on DSH `0.2.1-rc.5`–`0.2.2-rc.5` via
+  `ctx.connection.admit(req)` (falling back to `requestRejection(req)`), verifying the DSH
+  Host/Origin fence, signed browser/API session credential (`401` if unauthenticated, `403` if
+  untrusted), and owner principal (`peer.principal.kind === "owner"`, `403` otherwise); on DSH
+  `0.2.3+` via route-level `auth: "required"` and owner `peer` verification. Missing, malformed, or
+  failing host authentication fails closed (`503` / `401`) and never falls back to header-only
+  checks. Supplemental browser origin (`Sec-Fetch-Site`, `Origin === Host`) and write CSRF header
+  (`x-plan-mode-client: 1`) checks remain enforced after host authentication.
 
 Uninstalling restores the profile's previous dependency, bundle and patch layers.
 

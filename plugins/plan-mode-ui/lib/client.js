@@ -384,14 +384,17 @@ window.__ModuleLoader__.load({
         headers: { "content-type": "application/json", "x-plan-mode-client": "1" },
         body: JSON.stringify(body)
       }).then(function (res) {
-        // 校验状态码：400/403 时乐观值必须回滚，并把原因摆在界面上
+        // 校验状态码：400/401/403/503 时乐观值必须回滚，并把原因摆在界面上
         // （用独立的 commitError：pull 成功会清 S.error，这里不能被顺手清掉）
-          if (!res || res.ok !== true) {
-            var st = res && res.status ? res.status : "?";
-            // 403 基本只有一种原因：Host 不在白名单（局域网 / 自定义域名访问）
-            S.commitError = st === 403
-              ? "设置未生效（403：Host 不在白名单。用局域网 IP 或自定义主机名访问时，设 DSH_FLASH_PRESETS_TRUST_HOST=1 后重启）"
-              : "设置未生效（HTTP " + st + "）";
+        if (!res || res.ok !== true) {
+          var st = res && res.status ? res.status : "?";
+          S.commitError = st === 401
+            ? "401：宿主登录态失效或未认证，请从 dsh web 打印的带 token 链接重新打开页面"
+            : st === 403
+              ? "403：请求被宿主来源或权限策略拒绝（自定义主机名访问请在 DSH client-connection 的 trustedHosts 中配置）"
+              : st === 503
+                ? "503：宿主认证服务不可用，已拒绝写入"
+                : "HTTP " + st;
         } else {
           S.commitError = "";
         }

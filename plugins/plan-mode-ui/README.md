@@ -157,10 +157,9 @@ checks:
 - `POST /api/plan-mode/state?session=<id>` body `{tier?, scope?, max?, autoApprove?}` → 同上（带 `?session` 写会话覆盖，不带写全局默认；`{reset:true}` 删掉该会话行回到跟随全局）
 - `POST /api/plan-mode/state?session=<id>` body `{action:"plan-off"}` → 主动退出计划模式（等同取消，不记「已计划」）
 
-只接受同源 + `application/json`；非法值 400，非 JSON 415，超大 413（按字节计上限 8192），跨站 403。
+所有 GET/POST 路由均先验证 DSH 宿主 `owner` 身份（DSH `0.2.1-rc.5`–`0.2.2-rc.5` 走 `ctx.connection.admit` / `requestRejection`，DSH `0.2.3+` 走路由 `auth: "required"` + `owner` peer；未登录 401、非 owner 或不可信来源 403、缺少认证服务 503 fail-closed，绝不退回仅靠 Host/Origin/固定头放行）。
 
-写操作（POST）还必须带自定义头 `x-plan-mode-client: 1`——浏览器跨站页面发不出这个头（会先触发预检，
-而本端点不返回任何 CORS 头），所以 `curl -X POST` 之类没带头的请求会拿到 403。GET 只读，无此要求。
+通过宿主身份验证后再执行浏览器同源与 `application/json` 补充检查：非法值 400，非 JSON 415，超大 413（按字节计上限 8192），跨站 403。写操作（POST）继续保留自定义头 `x-plan-mode-client: 1` 作补充防 CSRF（浏览器跨站页面会触发预检而被拒）。
 写文件走临时锁（`state.json.lock`）+ 写前以磁盘为准重载，多个实例（桌面端 + CLI）同时改不会互相覆盖。
 
 ## 无头 / CI 场景（`DSH_PLAN_MODE_UI_HEADLESS=off`）

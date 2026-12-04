@@ -54,6 +54,22 @@ check(p.cmdPlanOff === "success" && p.activeAfterOff === false, "\"/plan off\" �
 const ev = p.events || [];
 check(ev.includes("plan/mode:true") && ev.includes("plan/mode:false"), "session/event 上收到 plan/mode true / false", ev.join(","));
 
+// HTTP 路由宿主身份鉴权实测（Issue #945）
+const ha = r.httpAuth || {};
+check(ha.skipped === undefined, "真实宿主已暴露 webServer，完成 HTTP 鉴权探测", ha.skipped);
+check(ha.unauthGetState === 401 && ha.unauthPostState === 401, "无 Cookie 访问 /api/plan-mode/state GET/POST 均返回 401", JSON.stringify({ g: ha.unauthGetState, p: ha.unauthPostState }));
+check(ha.unauthPostProgress === 401 && ha.unauthGetCore === 401, "无 Cookie 访问 /progress 与 /core 均返回 401", JSON.stringify({ prog: ha.unauthPostProgress, core: ha.unauthGetCore }));
+check(ha.badHostPostState === 403, "伪造 Host 访问 POST /state 返回 403", ha.badHostPostState);
+if (ha.hasAuthenticatedUrl === true) {
+  check(ha.authCookieAvailable === true, "通过 connection.authenticatedUrl 成功换取宿主签名 Cookie");
+}
+if (ha.authCookieAvailable === true) {
+  check(ha.authGetState === 200 && ha.authGetStateOk === true, "携带真实 DSH 签名 Cookie 读取 /state → 200", JSON.stringify({ st: ha.authGetState, ok: ha.authGetStateOk }));
+  check(ha.authPostState === 200 && ha.authPostStateTier === "light", "携带真实 DSH 签名 Cookie 写入 /state → 200 且生效", JSON.stringify({ st: ha.authPostState, tier: ha.authPostStateTier }));
+  check(ha.authCrossOriginPost === 403 && ha.authNoClientHdrPost === 403, "带 Cookie 但跨源 Origin 或缺客户端头仍拒 403", JSON.stringify({ origin: ha.authCrossOriginPost, noHdr: ha.authNoClientHdrPost }));
+  check(ha.authPostProgress === 200 && ha.authGetCore === 200 && ha.authGetCoreOk === true, "带 Cookie 访问 /progress 与 /core → 200", JSON.stringify({ prog: ha.authPostProgress, core: ha.authGetCore, ok: ha.authGetCoreOk }));
+}
+
 // fl-bash：关掉 / 非 Windows 上打开 → 不注册；Windows x64 上打开后 → 注册且经真实管线执行成功；
 // 默认（原样安装，默认开）：Windows x64 上注册一次（默认审批模式下不在这里执行命令），其他平台不注册
 if (flBash === "default") {

@@ -247,7 +247,7 @@ Composer icon and upward panel to the left of the input box, independent of your
   - **Auto-approve (`autoApprove`)**: optionally approves `exit_plan_mode` automatically (v1.1 animated glyph) without touching normal `ask_user_question` prompts.
   - **PTC 10-minute review timeout guard (#29)**: blocks `run_code` calls invoking `exit_plan_mode` / `ask_user_question` without `timeoutMs >= 600000` (`DSH_FLASH_PRESETS_REVIEW_GUARD=0` disables).
   - **Headless / CI**: `DSH_PLAN_MODE_UI_HEADLESS=off` disables plan mode completely; `prompt` injects text without bridging review cards.
-  - **Loopback guard**: `/api/plan-mode/*` and `/api/flash-presets/core` accept only loopback `Host` headers (`127.0.0.1` / `localhost` / `[::1]`) against DNS rebinding; set `DSH_FLASH_PRESETS_TRUST_HOST=1` for LAN or reverse-proxy access.
+  - **Host-identity authentication**: every GET/POST route under `/api/plan-mode/*` and `/api/flash-presets/core` authenticates the DSH host `owner` identity first (fail-closed: `ctx.connection.admit` / `requestRejection` on DSH `0.2.1-rc.5`–`0.2.2-rc.5`, and route `auth: "required"` + `owner` peer on DSH `0.2.3+`; `401` unauthenticated, `403` untrusted/non-owner, `503` if host auth is unavailable), followed by supplemental `Sec-Fetch-Site`, `Origin`, and `x-plan-mode-client: 1` write checks. For LAN or reverse-proxy access, configure `trustedHosts` on DSH's `client-connection`.
 
 ### 5. Legacy Preset-ID Alias Layer & Delivery Gate
 

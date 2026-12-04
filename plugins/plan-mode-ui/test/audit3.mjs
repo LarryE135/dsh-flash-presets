@@ -27,8 +27,9 @@ async function boot(settings) {
   let route = null;
   const svc = { set(a, v) { calls.push(["set", v]); return "committed"; }, loggedActive() { return false; } };
   const { default: plugin } = await import("../lib/index.js?a3-" + (++seq));
+  const connection = { admit: () => ({ peer: { principal: { kind: "owner" } } }), requestRejection: () => undefined };
   const ctx = {
-    get: (n) => (n === "planMode" ? svc : undefined),
+    get: (n) => (n === "planMode" ? svc : n === "connection" ? connection : undefined),
     on: (n, fn) => { handlers.set(n, fn); },
     inject: () => {},
     effect: (fn) => { try { fn(); } catch (e) {} },

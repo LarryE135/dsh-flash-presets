@@ -16,12 +16,13 @@ process.env.DSH_HOME = tmp;
 const mod = await import(new URL("../lib/index.js", import.meta.url).href);
 const handlers = new Map();
 let stateHandler = null, sectionSpec = null;
+const connection = { admit: () => ({ peer: { principal: { kind: "owner" } } }), requestRejection: () => undefined };
 mod.default.apply({
   effect(fn) { return fn(); },
   on(ev, cb) { handlers.set(ev, cb); },
   webServer: { register(spec) { if (String(spec.path).endsWith("/state")) stateHandler = spec.handler; return () => {}; } },
   systemPrompt: { section(s) { sectionSpec = s; return {}; }, getSectionOrder() { return 500; } },
-  get() { return null; }
+  get(n) { return n === "connection" ? connection : null; }
 });
 const rows = [];
 const check = (n, c, e) => rows.push({ n, pass: !!c, e: e === undefined ? "" : String(e).slice(0, 80) });
