@@ -41,7 +41,7 @@ if [ "$(git rev-parse HEAD)" != "$(git rev-parse "$TAG^{commit}")" ]; then
 fi
 
 # ③b 标签那次 CI 必须是绿的（0.2.9 的 tag run 是红的，npm 仍在 1 分钟后发出去了）。
-# 本轮修正：按最新已完成的 verify.yml run 判定（忽略被覆盖取消的旧 run），且解析自定义 GH_PROXY 主机/端口。
+# 判定：任何一个已完成的 verify.yml run 红了就拦（P2-3：不让更晚的绿 run 盖掉红 run），被并发取消的旧 run 忽略，最新已完成 run 须为绿；且解析自定义 GH_PROXY 主机/端口。
 GH_PROXY="${GH_PROXY:-http://127.0.0.1:10808}"
 gh_() {
   local _hp="${GH_PROXY#*://}"
@@ -73,6 +73,10 @@ const sorted = runs.slice().sort((a, b) => {
   if (tb !== ta) return tb - ta;
   return (Number(b.databaseId) || 0) - (Number(a.databaseId) || 0);
 });
+// [P2-3] 任何一个已完成的 run 红了（失败 / 超时 / 起不来）都拦：不能让后来一次更绿（覆盖面可能更小）的 run 盖掉它。
+// 红 run 是偶发的，就在 Actions 里对那个 run 点 Re-run（重跑会更新同一个 run 的结论），绿了再发。被并发取消的 run 照旧忽略。
+const red = sorted.find((r) => ["failure", "timed_out", "startup_failure", "action_required", "stale"].includes(r.conclusion));
+if (red) { console.error("bad:" + red.conclusion + " (run " + red.databaseId + ", " + (red.event || "?") + ")"); process.exit(5); }
 const decisive = sorted.find((r) => !["skipped", "neutral"].includes(r.conclusion));
 if (!decisive) { console.error("no-success"); process.exit(6); }
 if (decisive.conclusion !== "success") { console.error("bad:" + (decisive.conclusion || "null")); process.exit(5); }
@@ -82,7 +86,7 @@ console.log(ok.length);
     rm -f "$RUNS_JSON"
     case "$CI_RC" in
       0) echo "标签提交的 CI（verify.yml）：${CI_MSG} 个 run 已通过，无失败/取消" ;;
-      5) fail "标签提交的 verify.yml CI 有失败/取消/超时的 run（${CI_MSG}）" "等 main 的 CI 绿了再打标签；红灯下发版正是 0.2.9 犯过的错" ;;
+      5) fail "标签提交的 verify.yml CI 有失败/取消/超时的 run（${CI_MSG}）" "等 main 的 CI 绿了再打标签；偶发的红 run 在 Actions 里 Re-run 变绿（后来别的 run 绿了也不算数）。红灯下发版正是 0.2.9 犯过的错" ;;
       3|6)
         if [ "${ALLOW_UNKNOWN_CI:-0}" = "1" ]; then
           echo "⚠ 标签提交上找不到已通过的 verify.yml run（${CI_MSG}），已按 ALLOW_UNKNOWN_CI=1 跳过"

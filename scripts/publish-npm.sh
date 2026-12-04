@@ -72,7 +72,7 @@ console.log("  registry 最大已发布版本：" + (max === undefined ? "（无
 ' "$PUBLISHED" "$VER" || fail "版本序检查未通过" "新版本号必须严格大于 registry 上的最大版本，且不能重复发布"
 fi
 
-# CI 守卫（与 publish.sh 同口径：支持 GH_PROXY 代理探测，按最新已完成的 verify.yml run 判定）
+# CI 守卫（与 publish.sh 同口径：支持 GH_PROXY 代理探测，任何已完成的 verify.yml run 红了就拦、最新已完成 run 须为绿）
 GH_PROXY="${GH_PROXY:-http://127.0.0.1:10808}"
 gh_() {
   local _hp="${GH_PROXY#*://}"
@@ -103,6 +103,10 @@ const sorted = runs.slice().sort((a, b) => {
   if (tb !== ta) return tb - ta;
   return (Number(b.databaseId) || 0) - (Number(a.databaseId) || 0);
 });
+// [P2-3] 任何一个已完成的 run 红了（失败 / 超时 / 起不来）都拦：不能让后来一次更绿（覆盖面可能更小）的 run 盖掉它。
+// 红 run 是偶发的，就在 Actions 里对那个 run 点 Re-run（重跑会更新同一个 run 的结论），绿了再发。被并发取消的 run 照旧忽略。
+const red = sorted.find((r) => ["failure", "timed_out", "startup_failure", "action_required", "stale"].includes(r.conclusion));
+if (red) { console.error("bad:" + red.conclusion + " (run " + red.databaseId + ", " + (red.event || "?") + ")"); process.exit(5); }
 const decisive = sorted.find((r) => !["skipped", "neutral"].includes(r.conclusion));
 if (!decisive) { console.error("no-success"); process.exit(6); }
 if (decisive.conclusion !== "success") { console.error("bad:" + (decisive.conclusion || "null")); process.exit(5); }
@@ -123,7 +127,7 @@ console.log(ok.length);
         else
           fail "本次提交在 verify.yml 上还有未结束的 run（${CI_MSG}）" "等 Actions 里全部跑完（含 windows-cli）再发"
         fi ;;
-      5) fail "本次提交的 verify.yml CI 有失败/取消的 run（${CI_MSG}）" "等 CI 全绿再发" ;;
+      5) fail "本次提交的 verify.yml CI 有失败/取消的 run（${CI_MSG}）" "等 CI 全绿再发；偶发的红 run 在 Actions 里 Re-run 变绿（后来别的 run 绿了也不算数）" ;;
       *)
         if [ "${ALLOW_UNKNOWN_CI:-0}" = "1" ]; then
           echo "⚠ 无法解析 verify.yml run 列表（${CI_MSG}），已按 ALLOW_UNKNOWN_CI=1 跳过"
