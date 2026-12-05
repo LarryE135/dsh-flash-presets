@@ -1349,6 +1349,84 @@ if (process.platform === "win32" && fs.existsSync(mod.DEFAULT_BIN)) {
   fs.rmSync(ws, { recursive: true, force: true });
 }
 
+// ── W-1 ~ W-6 宿主反馈修复回归测试 ────────────────────────────────────────────────────────────────
+{
+  // W-1：子进程在超时标记后又输出 >512 B stderr，或超时标记跨分块拆分，Capture 仍准确识别
+  const c1 = new mod.Capture(200, "stderr");
+  c1.push(Buffer.from("prefix\nflash-sh: timed out "));
+  c1.push(Buffer.from("after 1.5s, process tree killed\n"));
+  c1.push(Buffer.alloc(2048, 0x78)); // >512 B trailing noise
+  c1.finish();
+  ok(c1.endsWithTimeoutMark() === true, "W-1：跨分块超时标记且后跟 >512 B 噪声仍能识别");
+
+  // W-2：仅 stderr 截断时使用 stderrSpillPath，不混入 spillPath
+  if (process.platform === "win32" && fs.existsSync(mod.DEFAULT_BIN)) {
+    const rErr = await mod.runFlashSh(mod.DEFAULT_BIN, {
+      command: "seq 1 500 >&2",
+      cwd: os.tmpdir(),
+      timeoutMs: 5000,
+      maxOutputBytes: 120,
+    });
+    ok(rErr.truncated === true && rErr.spillPath === undefined && typeof rErr.stderrSpillPath === "string" && rErr.stderrSpillPath.endsWith(".stderr.log"), "W-2：仅 stderr 截断时只设 stderrSpillPath，不放进 spillPath", JSON.stringify({ spillPath: rErr.spillPath, stderrSpillPath: rErr.stderrSpillPath }));
+    if (rErr.stderrSpillPath) fs.rmSync(rErr.stderrSpillPath, { force: true });
+  }
+
+  // W-3：历史已结束调用的 spill 文件在逼近 64 MB 上限时被 FIFO 淘汰，长会话不会永久拒写
+  const evictRoot = fs.mkdtempSync(path.join(os.tmpdir(), "flash-sh-evict-"));
+  try {
+    mod._resetSpill({ dir: evictRoot, used: mod.SPILL_TOTAL_CAP - 300 });
+    const oldCap = new mod.Capture(10, "stdout");
+    oldCap.push(Buffer.alloc(200, 0x61));
+    // 未 finish 前（模拟同一次调用尚未返回，即使 capSpill 关了 fd），不会被同一调用的另一个流提前淘汰
+    const midCap = new mod.Capture(10, "stderr");
+    midCap.push(Buffer.alloc(150, 0x63));
+    ok(fs.existsSync(oldCap.file) && midCap.spillCapped === true, "W-3：当前调用未 finish 前的 spill 文件不会被同一次调用的其他流淘汰");
+    midCap.finish();
+    oldCap.finish(); // 记入 spillState.files，此时 used = CAP
+    const oldFile = oldCap.file;
+    ok(typeof oldFile === "string" && fs.existsSync(oldFile), "W-3：旧 spill 文件成功落盘");
+    const newCap = new mod.Capture(10, "stdout");
+    newCap.push(Buffer.alloc(250, 0x62)); // 需要 250 B > 剩余空间，应淘汰已 finish 的旧文件后成功写入
+    newCap.finish();
+    ok(!fs.existsSync(oldFile) && typeof newCap.file === "string" && fs.existsSync(newCap.file) && newCap.spillCapped === false && fs.statSync(newCap.file).size === 250, "W-3：逼近 64 MB 上限时自动淘汰历史已结束 spill 文件并继续落盘", JSON.stringify({ oldExists: fs.existsSync(oldFile), newFile: newCap.file, capped: newCap.spillCapped, used: mod.spillUsage().used }));
+  } finally {
+    mod._resetSpill({ dir: undefined, used: 0 });
+    fs.rmSync(evictRoot, { recursive: true, force: true });
+  }
+
+  // W-4：DSH_FL_BASH_KEEP_SPILL=1 可选保留退出后的 spill 目录
+  {
+    const { spawnSync } = await import("node:child_process");
+    const keepRoot = fs.mkdtempSync(path.join(os.tmpdir(), "flash-sh-keep-"));
+    try {
+      const script = `const m = await import(${JSON.stringify(pathToFileURL(path.join(pluginDir, "lib", "index.js")).href)});
+const c = new m.Capture(10, "stdout"); c.push(Buffer.alloc(100, 0x61)); c.finish();
+console.log(m.spillUsage().dir);`;
+      const rk = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+        env: { ...process.env, TMPDIR: keepRoot, TMP: keepRoot, TEMP: keepRoot, DSH_FL_BASH_KEEP_SPILL: "1" },
+        encoding: "utf8",
+      });
+      const keptDir = (rk.stdout || "").trim();
+      ok(rk.status === 0 && keptDir.startsWith(keepRoot) && fs.existsSync(keptDir), "W-4：设置 DSH_FL_BASH_KEEP_SPILL=1 时退出后保留 spill 目录", JSON.stringify({ status: rk.status, keptDir }));
+    } finally {
+      fs.rmSync(keepRoot, { recursive: true, force: true });
+    }
+  }
+
+  // W-5：resolveWorkdir 展开 ~ 并在 Windows 拒绝歧义单斜杠 /foo
+  const Rw = (wd, base, ws) => {
+    try { return mod.resolveWorkdir(wd, base, ws, "win32", "C:\\Temp", "C:\\Users\\Alice"); }
+    catch (error) { return "ERR:" + error.message; }
+  };
+  ok(Rw("~", "D:\\w", "D:\\w") === "C:\\Users\\Alice", "W-5：Windows resolveWorkdir('~') 展开到 homedir", Rw("~", "D:\\w", "D:\\w"));
+  ok(Rw("~/proj", "D:\\w", "D:\\w") === "C:\\Users\\Alice\\proj", "W-5：Windows resolveWorkdir('~/proj') 展开到 homedir\\proj", Rw("~/proj", "D:\\w", "D:\\w"));
+  ok(/^ERR:.*ambiguous POSIX-style workdir/.test(Rw("/usr/local", "D:\\w", "D:\\w")), "W-5：Windows 拒绝歧义单斜杠 /usr/local", Rw("/usr/local", "D:\\w", "D:\\w"));
+  ok(mod.resolveWorkdir("~/proj", "/w", "/w", "linux", "/tmp", "/home/alice") === "/home/alice/proj", "W-5：POSIX resolveWorkdir('~/proj') 展开到 homedir/proj");
+
+  // W-6：DESCRIPTION 明确说明内置子集、bash/sh 自转发与 UTF-8 输出，且 < 1600 字符
+  ok(mod.DESCRIPTION.length < 1600 && /subsets/.test(mod.DESCRIPTION) && /bash\/sh self-forward/.test(mod.DESCRIPTION) && /UTF-8/.test(mod.DESCRIPTION), "W-6：DESCRIPTION 补充子集/自转发/UTF-8 说明且 < 1600 字符（" + mod.DESCRIPTION.length + "）");
+}
+
 if (failed > 0) {
   console.log("unit 自检：" + failed + " 项失败");
   process.exit(1);
