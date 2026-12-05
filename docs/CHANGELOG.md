@@ -6,6 +6,10 @@
 >
 > **日期口径**：本文件的日期是本机时区（UTC+8）的日期；npm registry 的 `time` 是 UTC，因此 0.2.1 / 0.2.3 / 0.2.4 三个版本在两边会差一天，属正常，不是笔误。
 
+## 0.3.6（开发中）：随包 flash-sh.exe 升到 fl-bash 1.0.3
+
+- **随包 `flash-sh.exe` 升到 fl-bash 1.0.3**（`vendor/win32-x64/`、`plugins/flash-sh/vendor/win32-x64/` 两份，1,814,016 B，sha256 `95984c3066da3270ffecd53b1cadfb6e661f2a9be411292477bec970cfba4916`，与 fl-bash v1.0.3 Release 附件为同一文件）；`plugins/flash-sh` 版本 1.0.2 → 1.0.3，`check-flash-sh.ps1` 期望值同步。1.0.3：子 shell（`( … )`、`$( … )`、管道、`&`）里的 `umask` 对新建文件和外部命令生效（Windows 上无影响）；`cp` 新文件权限去掉 umask、已存在目标保留原权限；未实现的 applet 选项改为报错；`grep` 字面量快约 30%。
+
 ## 0.3.5（2026-12-05，正式版）：安全修复 · 随包 flash-sh.exe 升到 fl-bash 1.0.2 · fl_bash 默认进 DSH 沙箱
 
 > **请升级**：npm 上 0.3.4 随包的 `flash-sh.exe` 是 **flash-sh 0.1.9**（`--version` 显示 0.1.9，1,725,952 B，sha256 `04c44cee9ad5ebbf8726fc11269f70c9b7f6bcf5d5f55ecb6ba09cac13a60cd1`，从 npm 下载 `dsh-flash-presets-0.3.4.tgz` 解包实算），不是之前写的 fl-bash 1.0.0。`${!x}` 间接展开会把变量 `x` 的值当成代码解析执行（例：`x='a}$(touch /tmp/PWNED)${b'; echo "${!x}"` 会执行 `touch`）。受影响范围：flash-sh 0.1.9（已实测）、fl-bash 1.0.0（0.3.4 发布后由 #62/#63 换进 `main`，未随 npm 发布）、1.0.1；0.1.9 之前的版本源码不在 fl-bash 仓库里、没有实测，但很可能同样受影响 —— 看到 0.1.9 不代表安全。fl-bash 1.0.2 改为先校验目标是否为合法变量名，非法时报 `invalid variable name`（退出码 1），什么都不执行。
