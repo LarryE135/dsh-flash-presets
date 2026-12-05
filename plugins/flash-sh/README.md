@@ -28,14 +28,14 @@ coreutils / grep / sed / awk / diff / find / xargs 都编在 exe 里，与 GNU �
 
 ### 桌面端（推荐：插件页）
 
-1. 把 `fl-bash-1.0.2.tgz` 放到一个**不会被删的固定位置**，例如 `C:\Users\<你>\dsh-plugins\fl-bash-1.0.2.tgz`。
+1. 把 `fl-bash-1.0.3.tgz` 放到一个**不会被删的固定位置**，例如 `C:\Users\<你>\dsh-plugins\fl-bash-1.0.3.tgz`。
 2. 打开 DSH 桌面端 → 侧边栏 **插件** → **添加插件**，填 tgz 的**绝对路径**（插件管理器只接受绝对路径；
-   `C:\...\fl-bash-1.0.2.tgz` 或 `file:C:\...\fl-bash-1.0.2.tgz` 都行）。
+   `C:\...\fl-bash-1.0.3.tgz` 或 `file:C:\...\fl-bash-1.0.3.tgz` 都行）。
 3. 装好后**完全退出并重启**桌面端（桌面 profile 只在启动时应用补丁层）。
 
 > 命令行 `dsh plugin --profile desktop …` 在 npm 装的 `dsh` 上会被拒绝（"profile "desktop" is managed exclusively by the
 > Electron application"），桌面 profile 只能由桌面端自带的管理器改。web / 自定义 profile 可以用
-> `dsh plugin --profile web add C:\...\fl-bash-1.0.2.tgz`。
+> `dsh plugin --profile web add C:\...\fl-bash-1.0.3.tgz`。
 
 ### 手动安装（插件页不可用时）
 
@@ -221,7 +221,7 @@ DSH 的工具管线默认不为任何工具弹审批（审批只用于沙箱升�
 
 ## 内置命令的已知差异
 
-以下按随包的 `flash-sh` 1.0.2 逐项核对（行为与 1.0.0 相同，1.0.2 只修了 `${!x}` 执行漏洞及其后续：nameref 的 `${!ref}`、`set -u`、间接下标只读、坏数组下标报错，以及 fl-bash #6 的 `>(cmd)` 卡住、`/dev/stdout` 不跟重定向、`rm -rf .`、`cp -r`/`mv` 拷进自身、`seq` 死循环等修复；1.0.0 基于 `0.1.9` 定稿版升级开源，源码见 [`LarryE135/fl-bash`](https://github.com/LarryE135/fl-bash)；内置 coreutils / sed / awk / grep / diff / find / xargs / jq 全部自写并就地执行，不再链接 uutils / icu / fancy-regex，经 nightly `build-std` 编译后单文件体积由 7.51 MB 降至约 1.65 MB；stable 工具链构建约 2.3 MB、功能相同）逐项核对，并在 Windows x64 上实测过。
+以下按随包的 `flash-sh` 1.0.3 逐项核对（1.0.3 在 1.0.2 基础上让子 shell 的 `umask` 生效、`cp` 权限与 GNU 一致、未实现的 applet 选项改为报错，下表各项不变；1.0.2 只修了 `${!x}` 执行漏洞及其后续：nameref 的 `${!ref}`、`set -u`、间接下标只读、坏数组下标报错，以及 fl-bash #6 的 `>(cmd)` 卡住、`/dev/stdout` 不跟重定向、`rm -rf .`、`cp -r`/`mv` 拷进自身、`seq` 死循环等修复；1.0.0 基于 `0.1.9` 定稿版升级开源，源码见 [`LarryE135/fl-bash`](https://github.com/LarryE135/fl-bash)；内置 coreutils / sed / awk / grep / diff / find / xargs / jq 全部自写并就地执行，不再链接 uutils / icu / fancy-regex，经 nightly `build-std` 编译后单文件体积由 7.51 MB 降至约 1.65 MB；stable 工具链构建约 2.3 MB、功能相同）逐项核对，并在 Windows x64 上实测过。
 Windows 程序（`git`、`node`、`python`…）按 PATH 调用，不在此列。
 
 **awk**（POSIX 语言 + 常用 gawk 扩展：`length(arr)`、`tolower`、`-v`、正则 FS / RS、空 `FS=""` 逐字符切分、`printf %c`、`ENVIRON`、`getline` 各种形式、
@@ -302,9 +302,9 @@ PATH 上没有 jq 时用内置版本；设 `FLASH_SH_JQ=builtin` 可以强制使
 
 ### 与 bash / Git Bash 的其他已知差异
 
-0.1.2 实机测试（Windows 11 + DSH 0.2.2-rc.5，对照 Git Bash 5.2.37，108 个用例 15 处差异）列出的差异，现已对齐到随包发行的 1.0.2（与 1.0.0 相同；1.0.2 只修了 `${!x}` 执行漏洞及其后续，这些行为不变；0.1.4+ 补齐了 `sh`/`bash`/`cmp`/`nproc`/`/dev/urandom`/`time`/`type -a`/`timeout` 等能力，0.1.9/1.0.0 改用自写精简实现并新增 `--standby` 待命池）：
+0.1.2 实机测试（Windows 11 + DSH 0.2.2-rc.5，对照 Git Bash 5.2.37，108 个用例 15 处差异）列出的差异，现已对齐到随包发行的 1.0.3（与 1.0.0 相同；1.0.2 只修了 `${!x}` 执行漏洞及其后续，这些行为不变；0.1.4+ 补齐了 `sh`/`bash`/`cmp`/`nproc`/`/dev/urandom`/`time`/`type -a`/`timeout` 等能力，0.1.9/1.0.0 改用自写精简实现并新增 `--standby` 待命池）：
 
-| 项 | flash-sh 1.0.2（0.1.4+） | bash / Git Bash | 说明 |
+| 项 | flash-sh 1.0.3（0.1.4+） | bash / Git Bash | 说明 |
 | --- | --- | --- | --- |
 | `sh`、`bash` | **0.1.4 起可用**：`sh -c …`、`sh 脚本`、`bash -c …`、`bash 脚本` 都用 flash-sh 自己执行（Windows 上一律如此，不会调到 PATH 里的 Git Bash 或 System32 的 WSL `bash.exe`） | `/usr/bin/sh` | 行为等同 `bash`（不是 dash / POSIX 模式）。审批上 `sh -c` 与 `bash -c` 同等对待：每次都问 |
 | `cmp`、`nproc` | **0.1.4 起内置**（`cmp -s / -l / -b`；`nproc --all / --ignore`，认 `OMP_NUM_THREADS`） | 有 | |
