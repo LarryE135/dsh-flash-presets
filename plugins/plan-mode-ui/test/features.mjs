@@ -59,7 +59,7 @@ function clearPlan() { rmSync(join(tmpCwd, ".plan-mode"), { recursive: true, for
 {
   const s1 = "api-1";
   const st = await state(s1);
-  check("A1 GET 返回 tier/scope/max 且无 gate 字段", st && st.tier === "full" && !("gate" in st), JSON.stringify(st && { tier: st.tier, scope: st.scope }));
+  check("A1 GET 返回 tier/scope/max 且无 gate 字段（历史 full 自动迁至 assess）", st && st.tier === "assess" && !("gate" in st), JSON.stringify(st && { tier: st.tier, scope: st.scope }));
   const p1 = await api("POST", "/api/plan-mode/state?session=" + s1, JSON.stringify({ tier: "light", max: true }));
   check("A2 POST 生效（tier=light + max）", p1 && p1.tier === "light" && p1.max === true);
   const bad = await api("POST", "/api/plan-mode/state?session=" + s1, JSON.stringify({ tier: "nope" }));
@@ -68,7 +68,7 @@ function clearPlan() { rmSync(join(tmpCwd, ".plan-mode"), { recursive: true, for
   check("A4 缺 x-plan-mode-client 的 POST 被拒 403", noHdr && noHdr.ok === false && /cross-origin/.test(String(noHdr.message)), noHdr && noHdr.message);
   const wrongMethod = await api("PUT", "/api/plan-mode/state", "{}");
   check("A5 错误方法 405", wrongMethod && wrongMethod.ok === false, wrongMethod && wrongMethod.message);
-  await api("POST", "/api/plan-mode/state?session=" + s1, JSON.stringify({ tier: "full", max: false }));
+  await api("POST", "/api/plan-mode/state?session=" + s1, JSON.stringify({ tier: "assess", max: false }));
 }
 
 /* ---------- B. 两阶段：规划 → 同一回合内推进到执行 ---------- */

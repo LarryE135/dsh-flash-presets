@@ -42,7 +42,7 @@ check("2 响应里不再有 gate/gateActive", st && st.gate === undefined && st.
 check("3 default 里不再持久化 gate", st && st.settings && st.settings.default && st.settings.default.gate === undefined, JSON.stringify(st && st.settings && st.settings.default));
 // 4) 写设置：tier/scope/max 仍可改，gate 被忽略
 const post = await call("POST", "/api/plan-mode/state?session=sid-x", JSON.stringify({ tier: "full", gate: "plan" }));
-check("4 POST tier 生效", post && post.tier === "full", post && post.tier);
+check("4 POST 历史 tier=full 自动迁移为 assess", post && post.tier === "assess", post && post.tier);
 check("5 POST 的 gate 被忽略且不报错", post && post.ok === true && post.gate === undefined);
 // 6) 不再注册审批相关钩子
 check("6 未注册 tools/pre-execute", handlers.has("tools/pre-execute") === false);
@@ -54,7 +54,7 @@ handlers.get("session/event")(session, { type: "turn/start", turn: 1 });
 const text = sectionSpec.text({ agent: { session } });
 check("8 提示词无 GATE 段", typeof text === "string" && text.indexOf("GATE (gate=plan)") === -1);
 check("9 提示词仍含 phase=planning", typeof text === "string" && text.indexOf("phase=planning") !== -1, (text || "").slice(0, 40));
-check("10 提示词含研判提问协议", typeof text === "string" && text.indexOf("ASSESSMENT & INQUIRY") !== -1 && text.indexOf("ask_user_question") !== -1);
+check("10 提示词含研判提问协议", typeof text === "string" && text.indexOf("ASSESSMENT MODE") !== -1 && text.indexOf("ask_user_question") !== -1);
 // 11) 新回合会重置阶段记录（turn/start 仍工作）
 const st2 = await call("GET", "/api/plan-mode/state?session=sid-x");
 check("11 阶段 API 仍可用", st2 && st2.ok === true && typeof st2.phase === "string", st2 && st2.phase);

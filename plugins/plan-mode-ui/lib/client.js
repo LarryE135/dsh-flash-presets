@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
     var CORE_API = "/api/flash-presets/core";
     var BLUE = "#4074e4";
     var BLUE_DARK = "#4074e4";
-    var BUILD = "v48";
+    var BUILD = "v49";
     var STYLE_ID = "pmo-style-" + BUILD;
 
     // 动画状态：原生计划模式进行中 → 书写态；否则用本插件自己的阶段。
@@ -27,8 +27,11 @@ window.__ModuleLoader__.load({
     // 四态对应的无障碍文案（图标本身只有形状与运动差异）
     // 有状态时的短标签：官方「计划」胶囊被我们隐藏后，这层信息得由我们补回来，
     // 否则"计划模式开着"在界面上完全不可见（只剩一枚 15px 图标）。
+    function normTier(t) {
+      return t === "full" ? "assess" : t;
+    }
     function phaseText(p, tier) {
-      var assess = tier === "full";
+      var assess = tier === "assess" || tier === "full";
       if (p === "planning") return assess ? "研判中" : "计划中";
       if (p === "executing") return "执行中";
       if (p === "planned") return "已计划";
@@ -36,7 +39,7 @@ window.__ModuleLoader__.load({
       return "";
     }
     function phaseLabel(p, s) {
-      var assess = s && s.tier === "full";
+      var assess = s && (s.tier === "assess" || s.tier === "full");
       if (p === "planning") return assess ? "（研判与提问澄清中）" : (s && s.native === true ? "（原生计划模式进行中）" : "（规划中）");
       if (p === "executing") return "（执行中）";
       if (p === "planned") return "（计划已批准）";
@@ -46,8 +49,8 @@ window.__ModuleLoader__.load({
 
     var TIERS = [
       { id: "off", label: "关闭", short: "直接开工，不进入计划模式", line: "直接开工，不进入计划模式" },
-      { id: "light", label: "轻量", short: "探索后直接出计划并弹评审卡", line: "桥接原生计划模式（含计划评审卡），本插件不注入；官方「计划」胶囊由本插件接管显示" },
-      { id: "full", label: "研判", short: "先研判可行性与难度，提问确认后再出计划", line: "同样走原生只读计划模式，先研判可行性与难度并通过提问卡澄清关键选择，确认方向后再出执行计划" }
+      { id: "light", label: "轻量", short: "探索后直接出计划并弹评审卡", line: "桥接原生计划模式：只读探索后直接出计划并弹出评审卡" },
+      { id: "assess", label: "研判", short: "先研判可行性与难度，提问确认后再出计划", line: "在原生只读计划模式下先评估可行性与实现难度，通过提问卡澄清关键选择，确认方向后再出执行计划" }
     ];
 
     var S = { open: false, closing: false, openSeq: 0, commitError: "", fire: "", fires: 0, firesReady: false, tier: "light", scope: "auto", max: false, autoApprove: false, phase: "idle", native: false, indicator: null, sid: null, panelSid: "", source: "default", rect: null, listeners: new Set(), loaded: false, closeToken: 0, focusPanel: false,
@@ -344,12 +347,12 @@ window.__ModuleLoader__.load({
         || (isPrimary && S.pendingUntil && now < S.pendingUntil)
         || (sid && S.pendingBy[sid] && now < S.pendingBy[sid]);
       var prev = sid && S.by[sid] ? S.by[sid] : S;
-      var tier = pending ? prev.tier : d.tier;
+      var tier = pending ? prev.tier : normTier(d.tier);
       var scope = pending ? prev.scope : d.scope;
       var max = pending ? prev.max : (d.max === true);
       var autoOn = pending ? prev.autoApprove : (d.autoApprove === true);
       var gDef = (d.settings !== undefined && d.settings !== null && d.settings.default !== undefined && d.settings.default !== null) ? d.settings.default : null;
-      var gTier = pending ? S.gTier : (gDef !== null && gDef.tier !== undefined ? gDef.tier : tier);
+      var gTier = pending ? S.gTier : (gDef !== null && gDef.tier !== undefined ? normTier(gDef.tier) : tier);
       var gScope = pending ? S.gScope : (gDef !== null && gDef.scope !== undefined ? gDef.scope : scope);
       var gMax = pending ? S.gMax : (gDef !== null && gDef.max !== undefined ? gDef.max === true : max);
       var gAuto = pending ? S.gAutoApprove : (gDef !== null && gDef.autoApprove !== undefined ? gDef.autoApprove === true : autoOn);
@@ -1013,13 +1016,13 @@ window.__ModuleLoader__.load({
           onClick: function (e) {
             var r = e.currentTarget.getBoundingClientRect();
             var t = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
-            commit({ tier: t < 0.25 ? "off" : t < 0.75 ? "light" : "full" }, "session");
+            commit({ tier: t < 0.25 ? "off" : t < 0.75 ? "light" : "assess" }, "session");
           },
           onKeyDown: function (e) {
             if (e.key === "ArrowRight" || e.key === "ArrowUp") { e.preventDefault(); commit({ tier: TIERS[Math.min(2, idx + 1)].id }, "session"); }
             else if (e.key === "ArrowLeft" || e.key === "ArrowDown") { e.preventDefault(); commit({ tier: TIERS[Math.max(0, idx - 1)].id }, "session"); }
             else if (e.key === "Home") { e.preventDefault(); commit({ tier: "off" }, "session"); }
-            else if (e.key === "End") { e.preventDefault(); commit({ tier: "full" }, "session"); }
+            else if (e.key === "End") { e.preventDefault(); commit({ tier: "assess" }, "session"); }
           }
         },
           React.createElement("div", {
@@ -1199,7 +1202,7 @@ window.__ModuleLoader__.load({
             "这里的改动写入全局默认，对所有尚未单独设置的对话生效；单个对话请点输入框旁的图标。"
               + " · 当前阶段：" + phaseText)
         ),
-        setRow("强度", "关闭=直接开工；轻量=桥接到 DSH 自带计划模式（探索后直接出计划与评审卡）；研判=同样在原生只读计划模式下运行，优先研判可行性与实现难度并通过提问卡向用户澄清关键选择，确认方向后再出执行计划（兼容旧配置 tier=full）。",
+        setRow("强度", "关闭=直接开工；轻量=桥接到 DSH 原生计划模式（探索后直接出计划与评审卡）；研判=同样在原生只读计划模式下运行，先给出可行性/难度/方案权衡研判并通过提问卡澄清关键选择，确认方向后再出执行计划。",
           segControl(TIERS.map(function (t) { return { id: t.id, label: t.label, title: t.line }; }), s.gTier,
             function (id) { commit({ tier: id }, "global"); })),
         setRow("生效范围", "每次=每个回合都先规划；自动=首轮+任务明显变化时；仅首轮=只规划第 1 回合。",

@@ -121,11 +121,11 @@ const boot = (id, startedAtEvents) => {
   check("3 跨回合的补投被丢弃", steers.length === 0, steers.join(" | "));
 }
 
-/* 4. 投递失败要回滚记账：同回合还能再投一次 */
+/* 4. 原生 plan/mode 批准（含重复开关）交由宿主直接执行，不再投递合成 PHASE 2 */
 {
   clearPlan();
-  const session = mkSession("rollback");
-  const agent = mkAgent(session, { throwOnSteer: true });
+  const session = mkSession("native-no-steer");
+  const agent = mkAgent(session);
   handlers.get("agent/created")({ agent });
   emit({ type: "user/message", source: { kind: "user" }, content: [{ type: "text", text: "实现导出" }], turn: 1 }, session);
   emit({ type: "turn/start", turn: 1 }, session);
@@ -137,8 +137,8 @@ const boot = (id, startedAtEvents) => {
   emit({ type: "plan/mode", data: { active: true }, turn: 1 }, session);
   emit({ type: "plan/mode", data: { active: false }, turn: 1 }, session);
   await tick();
-  check("4a 第一次投递确实尝试过", first === 1, first);
-  check("4b 失败后记账回滚，同回合还能再投", steers.length === 2, steers.length);
+  check("4a 原生批准不再注入冗余合成 PHASE 2", first === 0, first);
+  check("4b 重复开关 plan/mode 同样不注入冗余合成 PHASE 2", steers.length === 0, steers.length);
 }
 
 const pass = rows.filter((r) => r.pass).length;
