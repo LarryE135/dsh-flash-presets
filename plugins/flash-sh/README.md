@@ -90,7 +90,7 @@ profile 补丁会**整体替换**这一行的 `config`（DSH 的 patch 语义）
 
 `binPath` 写成空字符串等于没写（用内置 exe）。用环境变量 `DSH_FL_BASH_BIN` 换了 exe 时启动日志会写一行说明；
 `binPath` 指向**非内置** exe 时启动日志打一条 warn 并附上它的 sha256，便于核对来源。
-默认启用单预热待命进程（`flash-sh --standby`，仅对内置 exe 或版本 ≥ 0.1.9 的自定义 exe 生效，并在收到 `FSHR` 就绪握手后才启用，异常时自动回退普通启动）：每次调用结束后异步预热 1 个位于系统临时目录的待命进程（60 秒无调用自动退出、不锁工作区目录，每条命令仍在独立进程与独立 Job Object 中执行完即退出；与普通工具调用一致，命令的 stdin 始终为 EOF），连续调用端到端延迟由 ~35 ms 降至 ~4 ms；设 `DSH_FL_BASH_NO_STANDBY=1` 可关闭。
+默认启用单预热待命进程（`flash-sh --standby`，仅对内置 exe 或版本 ≥ 0.1.9 的自定义 exe 生效，并在收到 `FSHR` 就绪握手后才启用，异常时自动回退普通启动）：每次调用结束后异步预热 1 个位于系统临时目录的待命进程（60 秒无调用自动退出、不锁工作区目录，每条命令仍在独立进程与独立 Job Object 中执行完即退出；与普通工具调用一致，命令的 stdin 始终为 EOF）；退回模式下连续调用端到端延迟由 ~35 ms 降至 ~4 ms，沙箱模式下也会在 `ctx.sandbox.confine` 内部预热受限一次性待命进程（`SandboxedStandbyPool`，见下文）。设 `DSH_FL_BASH_NO_STANDBY=1` 可关闭全部待命池；仅关闭沙箱待命池可设 `DSH_FL_BASH_SANDBOX_STANDBY=0`。
 
 随 dsh-flash-presets 用时，这些字段写在 presets 的 `- id: fl-bash` 那一行的 `config` 下（插件页上也能直接改）（例如 `config: { enabled: true, approval: sandboxed }`），含义相同。
 
@@ -131,7 +131,7 @@ fl_bash 每次执行都先用 `ctx.sandbox.confine([flash-sh, --timeout, 秒, -c
      （npm 子命令按唯一前缀展开，`npm pub` 也算）、`cargo publish` / `yank`、`twine upload`、`gh release create` / `upload` / `delete` 等；嵌在 `bash -c '…'`、`$(…)` 里，
      或参数来自变量（`git push $FLAGS`、`npm $CMD`）也问。**发布类在退回模式下同样每次问**，不借用 `cmd:npm` 等会话记忆。
 - `approval: off` 时这两类也不问（沙箱照样包裹）；`approval: read-only` 时只在只读会话里问。`approvalMemory` 在沙箱模式下不起作用。
-- 沙箱模式下不用待命进程（每次经 runner 新起一个受限进程）。Windows CI 实测：一次调用约 95 ms（runner 是 node 脚本），退回模式的待命进程约 3 ms、直接启动约 12 ms。
+- 沙箱模式下默认启用受限待命池（`SandboxedStandbyPool`）：每次在 `ctx.sandbox.confine([flash-sh, --standby], 会话策略)` 的**同一 OS 受限令牌 / 命名空间**里预热一次性待命进程（按完整 `confinement.argv` + `enforcement` 精确分桶，单次升级不取槽也不预热，Windows ACL seam-managed 自动保持私有 `TEMP`/`TMP`，agentless 自动回退直启，预热进程写入前失效时 fail-closed 重新 `confine` 直启，空闲 60s / `agent/disposed` / LRU 超限自动回收）。Windows CI 实测（`windows-latest`，`dsh-sandbox-local 0.2.2-rc.5`，15 次中位数）：沙箱整次调用由 **141 ms → 13 ms**（p90 147 → 14 ms，15/15 命中，退回模式待命约 4 ms；本机 Windows 实测 192 → 13 ms）；设 `DSH_FL_BASH_SANDBOX_STANDBY=0` 或 `DSH_FL_BASH_NO_STANDBY=1` 可关闭。
 - Windows ACL 沙箱是 `partial` 强制（硬链接、读取不受限），与原生 pwsh 的边界相同。
 
 #### 沙箱不可用时（退回模式）

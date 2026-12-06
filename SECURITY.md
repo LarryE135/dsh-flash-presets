@@ -22,7 +22,10 @@ plainly:
 - `lib/fl-bash-row.js` / `lib/fl-bash.js` (**on by default on Windows x64 since 0.3.4**; skipped on
   macOS, Linux, and Windows ARM64) registers the `fl_bash` shell tool backed by the bundled
   `vendor/win32-x64/flash-sh.exe` binary. When DSH provides a sandbox (`ctx.sandbox`), every run is
-  wrapped with `ctx.sandbox.confine` into the same file sandbox as DSH's own pwsh / bash tools, and only
+  wrapped with `ctx.sandbox.confine` into the same file sandbox as DSH's own pwsh / bash tools
+  (including confined one-shot `flash-sh --standby` workers in `SandboxedStandbyPool`, strictly keyed
+  by the fresh `confinement.argv` + `enforcement`, never reused across modes/sessions or on one-shot
+  escalations, and fail-closed retrying through `ctx.sandbox.confine` if a pre-warmed pipe breaks), and only
   sandbox escalations (allowed once, never remembered), writes to code/config paths inside the
   workspace, and force-push / publish commands prompt. Without a sandbox it falls back to the
   per-command classifier: commands then execute **outside DSH's file sandbox** with your

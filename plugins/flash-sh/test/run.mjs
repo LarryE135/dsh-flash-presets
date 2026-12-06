@@ -17,6 +17,7 @@ const run = (cmd, args) => spawnSync(cmd, args, { stdio: "inherit", cwd: path.re
 let ok = run(process.execPath, [path.join(dir, "unit.mjs")]);
 ok = run(process.execPath, [path.join(dir, "adversarial.mjs")]) && ok;
 ok = run(process.execPath, [path.join(dir, "sandbox.mjs")]) && ok;
+ok = run(process.execPath, [path.join(dir, "sandbox-standby.mjs")]) && ok;
 ok = run(process.execPath, [path.join(dir, "host.mjs")]) && ok;
 if (process.env.FLASH_SH_TEST_BIN) {
   ok = run(process.execPath, [path.join(dir, "read-regress.mjs"), process.env.FLASH_SH_TEST_BIN]) && ok;

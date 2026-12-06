@@ -53,13 +53,17 @@ jobs:
         timeout-minutes: 12
         run: npm run verify
 
-      # 第六轮审计 P1-C1：fl-bash 0.3.4 起默认开启且运行于 DSH 沙箱之外，安全分类器与单元测试必须进入 CI 阻断检查。
-      - name: fl-bash 单元测试与安全对抗回归（unit + adversarial）
+      # 第六轮审计 P1-C1：fl-bash 0.3.4 起默认开启，安全分类器、沙箱待命池与单元测试必须进入 CI 阻断检查。
+      - name: fl-bash 单元测试与安全对抗回归（unit + adversarial + sandbox）
         shell: bash
         timeout-minutes: 5
         run: |
           node plugins/flash-sh/test/unit.mjs
           node plugins/flash-sh/test/adversarial.mjs
+          node plugins/flash-sh/test/sandbox-standby.mjs
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            node plugins/flash-sh/test/sandbox.mjs
+          fi
 
       # dsh-flash-sh 0.1.0 的 P1 回归只在真 Windows 上出现（管道 / here-string / heredoc 里 read 只读到第一行）：
       # 直接跑 vendor 里随包发出的 flash-sh.exe，断言每条用例的输出完整（脚本文件与 -c 两种方式各跑一遍）。
