@@ -537,7 +537,7 @@ function decidePlanning(ctx, session, key, evTurn, prompt) {
   flushPendingPhase2(key, bridgeAgent, evTurn);
 }
 
-const gateStats = { turnStart: 0, noKey: 0, subagent: 0, builtin: 0, notUser: 0, scope: 0, seen: 0, off: 0, bridgeOk: 0, noAgent: 0, lastTurn: null, lastType: null };
+const gateStats = { turnStart: 0, noKey: 0, subagent: 0, builtin: 0, notUser: 0, scope: 0, seen: 0, off: 0, bridgeOk: 0, noAgent: 0, phase2Sent: 0, phase2Failed: 0, phase2Dropped: 0, lastTurn: null, lastType: null };
 // 自动批准（设置页开关）：命中「计划评审」时直接回批准，短路后续答题器。
 // 计数只用于状态自检（debug.auto），不影响行为。
 const autoStats = { approved: 0, skipped: 0, failed: 0 };
@@ -1123,7 +1123,7 @@ async function handleState(req, res, ctx, peer) {
         plan: (function () {
           const ag = requested === null ? undefined : agents.get("id:" + requested);
           if (ag === undefined || ag === null) return { available: false, active: null };
-          return planProjection(ctx, ag.session);
+          return planProjection(ctx, ag.session, ag);
         })(), bridge: { ...bridgeStats, sessions: bridgeTier.size }, gate: { ...gateStats }, records: phaseRecords.size, planned: plannedSessions.size,
         planCheck: requested === null ? lastPlanCheck : (planChecks.get("id:" + requested) ?? null),
         ttl: { planning: PLANNING_TTL_MS, active: ACTIVE_TURN_MAX_MS } } });

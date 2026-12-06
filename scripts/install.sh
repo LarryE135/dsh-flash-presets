@@ -20,7 +20,14 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DSH_DIR="${DSH_HOME:-$HOME/.dsh}"
+# P3-10：set -u 下 HOME 与 DSH_HOME 均未设时不能报 unbound variable
+if [ -n "${DSH_HOME:-}" ]; then
+  DSH_DIR="$DSH_HOME"
+elif [ -n "${HOME:-}" ]; then
+  DSH_DIR="$HOME/.dsh"
+else
+  DSH_DIR=""
+fi
 PROFILE="web"
 MODE="auto"
 ACTION="install"
@@ -55,6 +62,11 @@ case "$PROFILE" in
     exit 2 ;;
 esac
 
+if [ -z "$DSH_DIR" ]; then
+  echo "✖ 无法确定 DSH 主目录（DSH_HOME 与 HOME 均未设置），请用 DSH_HOME=<路径> 指定。" >&2
+  exit 2
+fi
+
 PATCH="$DSH_DIR/profiles/$PROFILE/cordis.patch.yml"
 LEGACY_DIR="$DSH_DIR/.agent-presets"
 
@@ -73,13 +85,20 @@ if [ "$MODE" = "auto" ]; then
 fi
 
 # ── 补丁改写（交给跨平台助手，Windows 安装器共用同一实现）──────────────────
-merge_patch()  { node "$HERE/scripts/merge-presets.mjs" --patch "$PATCH" --only "$(IFS=,; echo "${PRESETS[*]}")"; }
-strip_patch()  { node "$HERE/scripts/merge-presets.mjs" --patch "$PATCH" --remove >/dev/null; }
+require_node() {
+  if ! command -v node >/dev/null 2>&1; then
+    echo "✖ 需要 Node（DSH 本身就依赖它）来改写补丁文件。" >&2
+    exit 1
+  fi
+}
+merge_patch()  { require_node; node "$HERE/scripts/merge-presets.mjs" --patch "$PATCH" --only "$(IFS=,; echo "${PRESETS[*]}")"; }
+strip_patch()  { require_node; node "$HERE/scripts/merge-presets.mjs" --patch "$PATCH" --remove >/dev/null; }
 
 # 这个 profile 是不是已经用插件卡（dsh plugin add）装了本包？装了的话脚本再写托管块 = 同一个预设注册两次。
 bundle_installed() {
   _pkg="$DSH_DIR/profiles/$PROFILE/package.json"
   [ -f "$_pkg" ] || return 1
+  command -v node >/dev/null 2>&1 || return 1
   node -e 'const fs=require("fs");try{const p=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));const b=(p.dsh&&p.dsh.profile&&p.dsh.profile.bundles)||[];process.exit(b.indexOf("dsh-flash-presets")>=0?0:1)}catch(e){process.exit(1)}' "$_pkg"
 }
 

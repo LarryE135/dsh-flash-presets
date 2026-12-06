@@ -78,9 +78,9 @@ $verifyYaml = Join-Path $here 'scripts\verify-yaml.mjs'
 # ── 选机制 ────────────────────────────────────────────────────────────────────
 if ($Legacy) {
   $mode = 'legacy'
-} elseif (Test-Path $patch) {
+} elseif (Test-Path -LiteralPath $patch) {
   $mode = 'modern'
-} elseif (Test-Path $legacyDir) {
+} elseif (Test-Path -LiteralPath $legacyDir) {
   $mode = 'legacy'
   Write-Host "未发现 ${patch}，但存在 $legacyDir → 按旧版（DSH < 0.1.7）目录式安装。"
 } else {
@@ -102,18 +102,18 @@ function Invoke-Merge([string[]]$ExtraArgs) {
 function Install-Legacy {
   foreach ($p in @('flash-lean-ptc-v1')) {
     $src = Join-Path $here "presets\legacy-0.1.5\$p"
-    if (-not (Test-Path $src)) {
+    if (-not (Test-Path -LiteralPath $src)) {
       [Console]::Error.WriteLine('0.2.6 起不再提供旧式目录（presets/legacy-0.1.5 已移除）。旧版机制请装 0.2.5；新版机制用：scripts/install.ps1 -Profile <p>')
       Restore-DshHome; exit 3
     }
     $dst = Join-Path $legacyDir $p
-    if (Test-Path $dst) {
+    if (Test-Path -LiteralPath $dst) {
       Write-Host "已存在 $dst → 备份为 .bak-$stamp"
-      Move-Item $dst "$dst.bak-$stamp"
+      Move-Item -LiteralPath $dst -Destination "$dst.bak-$stamp"
     }
     New-Item -ItemType Directory -Force -Path $dst | Out-Null
-    Copy-Item (Join-Path $src 'preset.yml') $dst
-    Copy-Item (Join-Path $src 'agent.cordis.yml') $dst
+    Copy-Item -LiteralPath (Join-Path $src 'preset.yml') -Destination $dst
+    Copy-Item -LiteralPath (Join-Path $src 'agent.cordis.yml') -Destination $dst
     Write-Host "已安装 ${dst}（旧版目录式）"
   }
   Write-Host ''
@@ -123,8 +123,8 @@ function Install-Legacy {
 function Uninstall-Legacy {
   foreach ($p in @('flash-lean-ptc-v1')) {
     $dst = Join-Path $legacyDir $p
-    if (Test-Path $dst) {
-      Move-Item $dst "$dst.removed-$stamp"
+    if (Test-Path -LiteralPath $dst) {
+      Move-Item -LiteralPath $dst -Destination "$dst.removed-$stamp"
       Write-Host "已移走 $dst → .removed-$stamp"
     }
   }
@@ -134,7 +134,7 @@ function Uninstall-Legacy {
 # 该 profile 是否已用插件卡（dsh plugin add）装了本包？装了再写托管块 = 同一个预设注册两次。
 function Test-BundleInstalled {
   $pkg = Join-Path (Join-Path (Join-Path $DshHome 'profiles') $Profile) 'package.json'
-  if (-not (Test-Path $pkg)) { return $false }
+  if (-not (Test-Path -LiteralPath $pkg)) { return $false }
   try {
     $json = Get-Content -LiteralPath $pkg -Raw -Encoding UTF8 | ConvertFrom-Json
     $bundles = @($json.dsh.profile.bundles)
@@ -143,7 +143,7 @@ function Test-BundleInstalled {
 }
 
 function Install-Modern {
-  if (-not (Test-Path $patch)) { throw "缺少 $patch" }
+  if (-not (Test-Path -LiteralPath $patch)) { throw "缺少 $patch" }
   # 第五轮审计 T3-6：默认拒绝与插件卡叠加（预设会重复注册），-Force 才继续。
   if (-not $Force -and (Test-BundleInstalled)) {
     Write-Host "✖ 这个 profile 已经用插件卡装了本包（profiles/$Profile/package.json 的 dsh.profile.bundles）。" -ForegroundColor Red
@@ -153,7 +153,7 @@ function Install-Modern {
     Write-Host "  确实要叠加（不推荐）：install.ps1 -Profile $Profile -Force"
     Restore-DshHome; exit 4
   }
-  Copy-Item $patch "$patch.bak-$stamp"
+  Copy-Item -LiteralPath $patch -Destination "$patch.bak-$stamp"
   Write-Host "已备份 $patch → cordis.patch.yml.bak-$stamp"
   Invoke-Merge @()
   Write-Host "已写入托管块：$patch"
@@ -164,7 +164,7 @@ function Install-Modern {
     Write-Host "⚠ YAML 校验已跳过（未安装 js-yaml）。安装后可用：node `"$verifyYaml`" `"$patch`""
   } else {
     Write-Warning "YAML 校验未通过：回滚到安装前备份后退出（$patch.bak-${stamp}）"
-    if (Test-Path "$patch.bak-$stamp") { Copy-Item "$patch.bak-$stamp" $patch -Force }
+    if (Test-Path -LiteralPath "$patch.bak-$stamp") { Copy-Item -LiteralPath "$patch.bak-$stamp" -Destination $patch -Force }
     throw "YAML 校验未通过，未完成安装。复查：node `"$verifyYaml`" `"$patch`""
   }
   # 旧会话的 preset id 由插件卡的「别名层」（lib/preset-alias.js，只 inject agentPresets）在解析时兜底；
@@ -194,12 +194,12 @@ function Install-Runtime {
     return
   }
   $tune = Join-Path $here 'scripts\tune-runtime.mjs'
-  if (-not (Test-Path $tune)) { Write-Host "  未找到 tune-runtime.mjs，已跳过（不影响两个预设）。"; return }
+  if (-not (Test-Path -LiteralPath $tune)) { Write-Host "  未找到 tune-runtime.mjs，已跳过（不影响两个预设）。"; return }
   # --no-backup：Install-Modern 开头已经整份备份过，不必再留一份 .bak-tune-*
   # 必须看退出码：tune-runtime 做完 dump-config 校验才返回 0（与 install.sh 对齐）
   node $tune --apply --profile $Profile --no-backup | Out-Null
   $tuneRc = $LASTEXITCODE
-  if ($tuneRc -eq 0 -and (Test-Path $patch) -and (Select-String -Path $patch -Pattern 'executionMode: persistent-in-memory' -Quiet)) {
+  if ($tuneRc -eq 0 -and (Test-Path -LiteralPath $patch) -and (Select-String -LiteralPath $patch -Pattern 'executionMode: persistent-in-memory' -Quiet)) {
     Write-Host "  已写入 ptc-runtime: persistent-in-memory（profile 级覆盖，对该 profile 的所有预设生效）"
     Write-Host "  改过配置需重启 dsh 才生效；卸载时会被一并撤掉。"
   } else {
@@ -209,12 +209,12 @@ function Install-Runtime {
 
 # -Uninstall：先撤 tune-runtime 块，再删托管块（顺序同 bash 版，否则 `[]` 会丢，见 R1-2）。
 function Revert-Runtime {
-  if (-not (Select-String -Path $patch -Pattern '# >>> tune-runtime' -Quiet -ErrorAction SilentlyContinue)) { return }
+  if (-not (Select-String -LiteralPath $patch -Pattern '# >>> tune-runtime' -Quiet -ErrorAction SilentlyContinue)) { return }
   $tune = Join-Path $here 'scripts\tune-runtime.mjs'
-  if ((Get-Command node -ErrorAction SilentlyContinue) -and (Test-Path $tune)) {
+  if ((Get-Command node -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath $tune)) {
     node $tune --revert --profile $Profile --no-backup | Out-Null
   }
-  if (Select-String -Path $patch -Pattern '# >>> tune-runtime' -Quiet -ErrorAction SilentlyContinue) {
+  if (Select-String -LiteralPath $patch -Pattern '# >>> tune-runtime' -Quiet -ErrorAction SilentlyContinue) {
     Write-Host "  ⚠ 仍残留 tune-runtime 块，请手动检查 $patch"
   } else {
     Write-Host '  已一并撤掉 ptc-runtime 常驻运行时覆盖'
@@ -225,18 +225,18 @@ function Revert-Runtime {
 # 且只动这两类命名 —— 用户自己的备份不碰（与 bash 版的 prune_backups 同一口径）。
 function Prune-Backups {
   $dir = Split-Path -Parent $patch
-  $mine = @(Get-ChildItem -Path $dir -File -ErrorAction SilentlyContinue |
+  $mine = @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue |
     Where-Object { $_.Name -match '^cordis\.patch\.yml\.bak-(tune-)?\d+(-\d+)?$' } |
     Sort-Object LastWriteTime -Descending)
   if ($mine.Count -le 10) { return }
   $mine | Select-Object -Skip 10 | ForEach-Object {
-    Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
   }
 }
 
 function Uninstall-Modern {
-  if (-not (Test-Path $patch)) { Write-Host "缺少 ${patch}（无需卸载）"; return }
-  Copy-Item $patch "$patch.bak-$stamp"
+  if (-not (Test-Path -LiteralPath $patch)) { Write-Host "缺少 ${patch}（无需卸载）"; return }
+  Copy-Item -LiteralPath $patch -Destination "$patch.bak-$stamp"
   Revert-Runtime
   Invoke-Merge @('--remove')
   Prune-Backups

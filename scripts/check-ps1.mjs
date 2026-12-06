@@ -36,8 +36,13 @@ check((ps1 || '').includes('id: preset-' + defaultPreset), 'install.ps1 自检 i
 
 // 旧版目录式：0.2.6 移除 presets/legacy-0.1.5 后，缺目录必须明确报错（exit 3），不能静默跳过
 // 注意：不能写成 [^}]*，因为提示文案里的变量占位符自带一个右花括号
-check(/-not \(Test-Path \$src\)\)[\s\S]{0,300}?exit 3/.test(ps1 || ''),
+check(/-not \(Test-Path -LiteralPath \$src\)\)[\s\S]{0,300}?exit 3/.test(ps1 || ''),
       'install.ps1 的 legacy 分支：缺目录时 exit 3（明确拒绝）');
+// P3-8：路径含 [ ] 通配符（如用户名含方括号）时必须用 -LiteralPath
+check(!/\bTest-Path\s+(?!-LiteralPath\b)/.test(ps1 || '')
+      && !/\bSelect-String\s+-Path\b/.test(ps1 || '')
+      && !/\bGet-ChildItem\s+-Path\b/.test(ps1 || ''),
+      'install.ps1 文件操作全部使用 -LiteralPath（防路径含 [ ] 被当成通配符）');
 
 // 卸载 / 重复安装路径仍在
 check(/Uninstall-Legacy/.test(ps1 || ''), 'install.ps1 保留 legacy 卸载分支');

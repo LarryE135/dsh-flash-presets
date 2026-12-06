@@ -330,3 +330,18 @@ README 是**发布那一刻的快照**：仓库改完不重新发布，npm 页�
 - **patch**（0.2.1 → 0.2.2）：修 bug、改文档、发 npm。
 - **minor**（0.2 → 0.3）：新增预设或改变预设的默认取值。
 - **major**：不兼容的安装形态变更（如再次回到目录式）。
+
+## 9. GitHub Actions OIDC + `npm publish --provenance` 自动化发布（推荐）
+
+由于本包随包分发 Windows 可执行文件 `vendor/win32-x64/flash-sh.exe`，仓库已提供手动触发的 `.github/workflows/release.yml` 与上游校验脚本 `scripts/verify-fl-bash-release.mjs`：
+
+1. **本地或 CI 校验随包 `flash-sh.exe` 与上游 `LarryE135/fl-bash` Release 一致性**：
+   ```bash
+   node scripts/verify-fl-bash-release.mjs --download-verify
+   ```
+   会自动核对包根与 `plugins/flash-sh` 两份 `flash-sh.exe`、两份 `.sha256`、`check-flash-sh.ps1`，并下载 `LarryE135/fl-bash` 对应 tag 的 Release 附件逐字节重算 SHA-256。
+2. **首次启用 Trusted Publishing（OIDC，免长期密钥）**：
+   - 在 npmjs.com 的 `dsh-flash-presets` → Settings → Trusted Publisher 绑定：Organization/User=`LarryE135`、Repository=`dsh-flash-presets`、Workflow=`release.yml`（或暂配置仓库 Secret `NPM_TOKEN` 作为回退）。
+3. **发版操作**：
+   - 先把带新版本号的提交经 PR 合并进 `main`、等 `verify.yml` 全绿，并推送 annotated tag `vX.Y.Z`；
+   - 在 GitHub Actions 运行 **release** 工作流：先以 `dry_run=true` 演练全部门禁与上游 exe 下载核对；确认无误后再以 `dry_run=false` 签发带 SLSA provenance 证明的 npm 包并自动复核 `gitHead` 与 `dist.attestations`。

@@ -360,7 +360,8 @@ try {
 
 if (!looksLikeYamlArray(out)) {
   console.error('✖ 生成的结果不是块状数组 YAML，已中止（未写入任何内容）。');
-  console.error('  请备份该文件后贴到 issue 里 —— 这类损坏我们宁可拒绝，也不写半个文件。');
+  console.error('  如果原文件使用了流式 YAML（如 [{...}]），请先手工改成块状数组（每条以 `- ` 开头）后再试；');
+  console.error('  否则请备份该文件后贴到 issue 里 —— 这类损坏我们宁可拒绝，也不写半个文件。');
   process.exit(3);
 }
 
