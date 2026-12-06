@@ -16,6 +16,11 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const src = path.join(root, 'plugins', 'flash-sh');
 export const PAIRS = [
   ['lib/index.js', 'lib/fl-bash.js'],
+  ['lib/fl-bash/env.js', 'lib/fl-bash/env.js'],
+  ['lib/fl-bash/approval-ui.js', 'lib/fl-bash/approval-ui.js'],
+  ['lib/fl-bash/spill.js', 'lib/fl-bash/spill.js'],
+  ['lib/fl-bash/standby.js', 'lib/fl-bash/standby.js'],
+  ['lib/fl-bash/coordinator.js', 'lib/fl-bash/coordinator.js'],
   ['vendor/win32-x64/flash-sh.exe', 'vendor/win32-x64/flash-sh.exe'],
   ['vendor/win32-x64/flash-sh.exe.sha256', 'vendor/win32-x64/flash-sh.exe.sha256'],
   // exe 静态链接了第三方 crate（MIT / Apache-2.0 / Unicode-3.0 等）：随 exe 再分发时必须带上许可清单与全文

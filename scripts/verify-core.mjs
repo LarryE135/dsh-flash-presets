@@ -171,8 +171,21 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
   check(/sync-fl-bash\.mjs/.test(pkgJ.scripts.prepack) && /sync-fl-bash\.mjs --check/.test(pkgJ.scripts.verify), "prepack 同步、verify 校验 fl-bash 随包副本");
   {
     const crypto = await import("node:crypto");
+    const syncPairs = [
+      ["lib/index.js", "lib/fl-bash.js"],
+      ["lib/fl-bash/env.js", "lib/fl-bash/env.js"],
+      ["lib/fl-bash/approval-ui.js", "lib/fl-bash/approval-ui.js"],
+      ["lib/fl-bash/spill.js", "lib/fl-bash/spill.js"],
+      ["lib/fl-bash/standby.js", "lib/fl-bash/standby.js"],
+      ["lib/fl-bash/coordinator.js", "lib/fl-bash/coordinator.js"],
+      ["vendor/win32-x64/flash-sh.exe", "vendor/win32-x64/flash-sh.exe"],
+      ["vendor/win32-x64/flash-sh.exe.sha256", "vendor/win32-x64/flash-sh.exe.sha256"],
+      ["NOTICE", "vendor/win32-x64/NOTICE"],
+      ["THIRD_PARTY_LICENSES.md", "vendor/win32-x64/THIRD_PARTY_LICENSES.md"],
+      ["THIRD_PARTY_LICENSE_TEXTS.txt", "vendor/win32-x64/THIRD_PARTY_LICENSE_TEXTS.txt"],
+    ];
     let same = true;
-    for (const [from, to] of [["lib/index.js", "lib/fl-bash.js"], ["vendor/win32-x64/flash-sh.exe", "vendor/win32-x64/flash-sh.exe"], ["vendor/win32-x64/flash-sh.exe.sha256", "vendor/win32-x64/flash-sh.exe.sha256"], ["NOTICE", "vendor/win32-x64/NOTICE"], ["THIRD_PARTY_LICENSES.md", "vendor/win32-x64/THIRD_PARTY_LICENSES.md"], ["THIRD_PARTY_LICENSE_TEXTS.txt", "vendor/win32-x64/THIRD_PARTY_LICENSE_TEXTS.txt"]]) {
+    for (const [from, to] of syncPairs) {
       const a = path.join(root, "plugins", "flash-sh", from), b = path.join(root, to);
       if (!fs.existsSync(b) || Buffer.compare(fs.readFileSync(a), fs.readFileSync(b)) !== 0) { same = false; check(false, to + " 与 plugins/flash-sh/" + from + " 一致"); }
     }
