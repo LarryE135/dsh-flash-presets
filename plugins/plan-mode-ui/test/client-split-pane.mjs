@@ -16,7 +16,7 @@ const fetched = [];
 let activeSid = "sess-B";
 const sessionPayloads = {
   "sess-A": {
-    ok: true, tier: "full", scope: "always", max: true, autoApprove: true,
+    ok: true, tier: "assess", scope: "always", max: true, autoApprove: true,
     phase: "planning", native: true, indicator: "planning", autoFires: 1,
     settings: { source: "session", default: { tier: "light", scope: "auto", max: false, autoApprove: false } },
   },
@@ -81,7 +81,7 @@ await exp.__pull("sess-B");
 await exp.__pull("sess-A");
 const vA = exp.__viewForSession("sess-A");
 const vB = exp.__viewForSession("sess-B");
-ok("分屏视图 A 独立保留 planning / full / native", vA.tier === "full" && vA.phase === "planning" && vA.indicator === "planning" && vA.native === true, vA);
+ok("分屏视图 A 独立保留 planning / assess / native", vA.tier === "assess" && vA.phase === "planning" && vA.indicator === "planning" && vA.native === true, vA);
 ok("分屏视图 B 独立保留 idle / off / non-native", vB.tier === "off" && vB.phase === "idle" && vB.indicator === "idle" && vB.native === false, vB);
 ok("首帧拉取不播放 fire 动画", vA.firesReady === true && vA.fires === 1 && vA.fire === "", vA);
 
@@ -105,9 +105,9 @@ ok("sess-A 写入不覆写 sess-B 缓存", exp.__viewForSession("sess-A").tier =
 S.open = false;
 S.panelSid = "";
 fetched.length = 0;
-exp.__commit({ tier: "full" }, "global");
+exp.__commit({ tier: "assess" }, "global");
 await new Promise((r) => setTimeout(r, 20));
-ok("写全局默认只更新跟随全局的会话缓存，不动已覆盖会话", S.gTier === "full" && exp.__viewForSession("sess-B").tier === "full" && exp.__viewForSession("sess-A").tier === "light", { gTier: S.gTier, a: exp.__viewForSession("sess-A"), b: exp.__viewForSession("sess-B") });
+ok("写全局默认只更新跟随全局的会话缓存，不动已覆盖会话", S.gTier === "assess" && exp.__viewForSession("sess-B").tier === "assess" && exp.__viewForSession("sess-A").tier === "light", { gTier: S.gTier, a: exp.__viewForSession("sess-A"), b: exp.__viewForSession("sess-B") });
 
 // 4. S.by LRU 有界上限（≤ 32）
 for (let i = 0; i < 40; i++) {

@@ -43,30 +43,30 @@ async function boot(globalTier) {
   const c = await boot("light");
   const before = await c.get("A");
   if (before.tier !== "light" || before.settings.source !== "default") throw new Error("P1 前置失败：" + JSON.stringify(before.settings));
-  await c.post("A", { tier: "full" });
+  await c.post("A", { tier: "assess" });
   const a = await c.get("A");
   const b = await c.get("B");
-  if (a.tier !== "full" || a.settings.source !== "session") throw new Error("P1 会话 A 未生效：" + a.tier + "/" + a.settings.source);
+  if (a.tier !== "assess" || a.settings.source !== "session") throw new Error("P1 会话 A 未生效：" + a.tier + "/" + a.settings.source);
   if (b.tier !== "light" || b.settings.source !== "default") throw new Error("P1 会话 B 被牵连：" + b.tier + "/" + b.settings.source);
-  console.log("PASS P1 面板写会话：A=full/session，B 仍 light/default");
+  console.log("PASS P1 面板写会话：A=assess/session，B 仍 light/default");
 }
 
 // P2：设置页写全局 → 已个性化的会话不受影响，其余跟随
 {
   const c = await boot("light");
-  await c.post("A", { tier: "full" });
+  await c.post("A", { tier: "assess" });
   await c.post(null, { tier: "off" });
   const a = await c.get("A");
   const b = await c.get("B");
-  if (a.tier !== "full") throw new Error("P2 个性化会话被全局覆盖：" + a.tier);
+  if (a.tier !== "assess") throw new Error("P2 个性化会话被全局覆盖：" + a.tier);
   if (b.tier !== "off") throw new Error("P2 未个性化的会话没跟随全局：" + b.tier);
-  console.log("PASS P2 设置页写全局：A 保持 full，B 跟随变 off");
+  console.log("PASS P2 设置页写全局：A 保持 assess，B 跟随变 off");
 }
 
 // P3：恢复全局默认 → 删掉会话行、回到跟随
 {
   const c = await boot("light");
-  await c.post("A", { tier: "full" });
+  await c.post("A", { tier: "assess" });
   const r = await c.post("A", { reset: true });
   if (r.ok !== true) throw new Error("P3 reset 响应异常：" + JSON.stringify(r));
   const a = await c.get("A");
@@ -79,8 +79,8 @@ async function boot(globalTier) {
 // P4：pin 字段已退役但被忽略（旧缓存客户端不报错）
 {
   const c = await boot("light");
-  await c.post("A", { tier: "full", pin: true });          // 旧客户端写法
-  if ((await c.get("A")).tier !== "full") throw new Error("P4 带 pin 的会话写入失败");
+  await c.post("A", { tier: "full", pin: true });          // 旧客户端写法（同时验证 full→assess 静默迁移）
+  if ((await c.get("A")).tier !== "assess") throw new Error("P4 带 pin 的旧客户端写入迁移失败");
   const r = await c.post("A", { pin: false });             // 旧的"取消勾选"
   if (r.ok !== true) throw new Error("P4 pin:false 应当被忽略并返回 ok，实际 " + JSON.stringify(r));
   if ((await c.get("A")).settings.source !== "session") throw new Error("P4 pin:false 不该再删除会话行");
@@ -90,11 +90,11 @@ async function boot(globalTier) {
 // P5：会话行按 LRU 淘汰（超出 SETTINGS_MAX 丢最久未写的）
 {
   const c = await boot("light");
-  for (let i = 0; i < 55; i++) await c.post("s" + i, { tier: "full" });
+  for (let i = 0; i < 55; i++) await c.post("s" + i, { tier: "assess" });
   const first = await c.get("s0");
   const recent = await c.get("s54");
   const meta = await c.get("s54");
-  if (recent.tier !== "full") throw new Error("P5 最近写入的行丢了");
+  if (recent.tier !== "assess") throw new Error("P5 最近写入的行丢了");
   if (first.settings.source === "session") throw new Error("P5 最久没写的行没被淘汰");
   if (meta.settings.overrides > 50) throw new Error("P5 会话行超过上限：" + meta.settings.overrides);
   console.log("PASS P5 LRU 淘汰（" + meta.settings.overrides + " 行，最旧的被丢）");

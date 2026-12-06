@@ -119,14 +119,14 @@ async function bootHost(opts = {}) {
   } finally { rmSync(h.root, { recursive: true, force: true }); }
 }
 
-// ── P1-R1: 面板提前切到 full + turn/end 后批准仍投递 PHASE 2；空关清 plannedAt ──
+// ── P1-R1: 面板提前切到 assess + turn/end 后批准切入 executing 且无冗余 PHASE 2；空关清 plannedAt ──
 {
   const h = await bootHost({ tier: "off", scope: "always" });
   try {
-    // 1) 发消息前通过面板切到 full（触发 nativeEnter）
-    await h.call("POST", "/api/plan-mode/state?session=" + h.session.id, { tier: "full" });
+    // 1) 发消息前通过面板切到 assess（触发 nativeEnter）
+    await h.call("POST", "/api/plan-mode/state?session=" + h.session.id, { tier: "assess" });
     await flush();
-    ok("P1-R1 前置: 切 full 触发 nativeEnter", h.setCalls.includes(true));
+    ok("P1-R1 前置: 切 assess 触发 nativeEnter", h.setCalls.includes(true));
     // 2) 发消息 → turn/start 因 builtinPlanActive 提前返回（无 phaseRecords）→ 助手写出计划 → turn/end → 用户点击批准
     h.fire("session/event", h.session, { type: "turn/start", turn: 1 });
     h.fire("session/event", h.session, { type: "user/message", source: { kind: "user" }, content: [{ type: "text", text: "实现功能" }], turn: 1 });
@@ -135,11 +135,14 @@ async function bootHost(opts = {}) {
     h.setPlanActive(false);
     h.fire("session/event", h.session, { type: "plan/mode", data: { active: false }, turn: 1 });
     await flush();
-    ok("P1-R1: 面板切 full 且 turn/end 后批准仍投递 PHASE 2", h.steers.some((s) => s.includes("PHASE 2")), JSON.stringify(h.steers));
+    const stAfter = await h.call("GET", "/api/plan-mode/state?session=" + h.session.id);
+    ok("P1-R1: 面板切 assess 且 turn/end 后批准进入 executing，不塞冗余合成 PHASE 2",
+      stAfter.body.phase === "executing" && stAfter.body.indicator === "executing" && h.steers.length === 0,
+      JSON.stringify({ phase: stAfter.body.phase, ind: stAfter.body.indicator, steers: h.steers }));
   } finally { rmSync(h.root, { recursive: true, force: true }); }
 
   // 空跑关闭（无 assistant/message）时必须清掉 plannedAt，不假显示 planned
-  const h2 = await bootHost({ tier: "full", scope: "always" });
+  const h2 = await bootHost({ tier: "assess", scope: "always" });
   try {
     h2.fire("session/event", h2.session, { type: "turn/start", turn: 1 });
     h2.setPlanActive(false);
@@ -181,7 +184,7 @@ async function bootHost(opts = {}) {
   }
 }
 
-// ── P1-R3 & P1-R4: 面板改 max/autoApprove 不强开原生计划；light→full 切档批准仍投递 PHASE 2；cancelIntent 重入清除 ──
+// ── P1-R3 & P1-R4: 面板改 max/autoApprove 不强开原生计划；light→assess 切档同步 bridgeTier；cancelIntent 重入清除 ──
 {
   const h = await bootHost({ tier: "light", scope: "always" });
   try {
@@ -189,17 +192,19 @@ async function bootHost(opts = {}) {
     await h.call("POST", "/api/plan-mode/state?session=" + h.session.id, { max: true, autoApprove: true });
     await flush();
     ok("P1-R4: 改 max/autoApprove 不强开原生计划模式", h.setCalls.length === 0, JSON.stringify(h.setCalls));
-    // 显式切到 light → 进原生，再切到 full → 同步 bridgeTier，批准时应投递 PHASE 2
+    // 显式切到 light → 进原生，再切到 assess → 同步 bridgeTier，批准时应切入 executing 且无冗余 PHASE 2
     await h.call("POST", "/api/plan-mode/state?session=" + h.session.id, { tier: "light" });
     await flush();
-    await h.call("POST", "/api/plan-mode/state?session=" + h.session.id, { tier: "full" });
+    await h.call("POST", "/api/plan-mode/state?session=" + h.session.id, { tier: "assess" });
     await flush();
     h.fire("session/event", h.session, { type: "turn/start", turn: 1 });
-    h.fire("session/event", h.session, { type: "assistant/message", turn: 1, message: { content: [{ type: "text", text: "full plan" }] } });
+    h.fire("session/event", h.session, { type: "assistant/message", turn: 1, message: { content: [{ type: "text", text: "assess plan" }] } });
     h.setPlanActive(false);
     h.fire("session/event", h.session, { type: "plan/mode", data: { active: false }, turn: 1 });
     await flush();
-    ok("P1-R4: light→full 切换同步 bridgeTier，批准后投递 PHASE 2", h.steers.some((s) => s.includes("PHASE 2")), JSON.stringify(h.steers));
+    const st1 = await h.call("GET", "/api/plan-mode/state?session=" + h.session.id);
+    ok("P1-R4: light→assess 切换同步 bridgeTier，批准后切入 executing 且无冗余 PHASE 2",
+      st1.body.phase === "executing" && h.steers.length === 0, JSON.stringify({ phase: st1.body.phase, steers: h.steers }));
     // P1-R3: 主动 cancel 后重新进入 plan/mode(active:true) 必须清掉残留 cancelIntent
     h.steers.length = 0;
     await h.call("POST", "/api/plan-mode/state?session=" + h.session.id, { action: "plan-off" });
@@ -210,7 +215,9 @@ async function bootHost(opts = {}) {
     h.setPlanActive(false);
     h.fire("session/event", h.session, { type: "plan/mode", data: { active: false }, turn: 2 });
     await flush();
-    ok("P1-R3: 重新进入 plan/mode 清除残留 cancelIntent，后续批准正常投递 PHASE 2", h.steers.some((s) => s.includes("PHASE 2")), JSON.stringify(h.steers));
+    const st2 = await h.call("GET", "/api/plan-mode/state?session=" + h.session.id);
+    ok("P1-R3: 重新进入 plan/mode 清除残留 cancelIntent，后续批准正常进入 executing",
+      st2.body.phase === "executing" && st2.body.indicator === "executing", JSON.stringify({ phase: st2.body.phase, ind: st2.body.indicator }));
   } finally { rmSync(h.root, { recursive: true, force: true }); }
 }
 
@@ -363,9 +370,9 @@ async function bootHost(opts = {}) {
   ok("R7-P3 client.js: commit 收尾仅在 !disposed 时 pull()", clientSrc.includes("if (!disposed) pull();"));
 }
 
-// ── R7-P2-1: 跨回合 full 档批准（Turn 1 产出计划、Turn 2 批准退出）不丢 PHASE 2 ──
+// ── R7-P2-1: 跨回合 assess 档批准（Turn 1 产出计划、Turn 2 批准退出）正常进入 executing 且无冗余 PHASE 2 ──
 {
-  const h = await bootHost({ tier: "full", scope: "always" });
+  const h = await bootHost({ tier: "assess", scope: "always" });
   try {
     h.fire("session/event", h.session, { type: "turn/start", turn: 1 });
     await flush();
@@ -374,7 +381,10 @@ async function bootHost(opts = {}) {
     h.setPlanActive(false);
     h.fire("session/event", h.session, { type: "plan/mode", data: { active: false }, turn: 2 });
     await flush();
-    ok("R7-P2-1: Turn 1 产出计划、Turn 2 批准退出仍投递 PHASE 2", h.steers.some((s) => s.includes("PHASE 2")), JSON.stringify(h.steers));
+    const st = await h.call("GET", "/api/plan-mode/state?session=" + h.session.id);
+    ok("R7-P2-1: Turn 1 产出计划、Turn 2 批准退出正常切入 executing 且无冗余 PHASE 2",
+      st.body.phase === "executing" && st.body.indicator === "executing" && h.steers.length === 0,
+      JSON.stringify({ phase: st.body.phase, ind: st.body.indicator, steers: h.steers }));
   } finally { rmSync(h.root, { recursive: true, force: true }); }
 }
 

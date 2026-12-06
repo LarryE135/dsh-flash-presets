@@ -46,16 +46,16 @@ async function boot(tier, scope) {
   console.log("PASS F1 light+scope=first 第二回合不再重进计划模式");
 }
 
-// F2：full 驳回后批准（阶段记录已被 turn/end 清理）仍要投递 PHASE 2
+// F2：assess 驳回后批准（阶段记录已被 turn/end 清理）由原生直接交接执行，不注入冗余合成 PHASE 2
 {
-  const c = await boot("full", "always");
+  const c = await boot("assess", "always");
   c.fire("session/event", c.session, { type: "turn/start" });
   c.fire("session/event", c.session, { type: "turn/end" });          // 记录被清
   c.fire("session/event", c.session, { type: "plan/mode", data: { active: false } }); // 之后才批准
-  await new Promise((r) => setTimeout(r, 0)); // PHASE 2 是宏任务投递，等一拍再断言
+  await new Promise((r) => setTimeout(r, 0));
   const hit = c.steers.filter((s) => s.includes("PHASE 2")).length;
-  if (hit === 0) throw new Error("F2 批准后没有投递 PHASE 2");
-  console.log("PASS F2 驳回后批准仍能投递 PHASE 2（" + hit + " 次）");
+  if (hit !== 0) throw new Error("F2 原生批准不再需要冗余合成 PHASE 2，实际投递了 " + hit + " 次");
+  console.log("PASS F2 原生驳回后批准交由宿主执行，无冗余合成 PHASE 2");
 }
 
 // F3（#56）：full + scope=always 批准后再开新回合，仍桥接原生计划模式（走评审卡、不静默跳审批直奔执行）

@@ -76,9 +76,9 @@ const userMsg = (text) => ({ type: "user/message", data: { source: { kind: "user
 {
   const b = await boot({ default: { tier: "light", scope: "auto", max: false, autoApprove: false }, sessions: {} });
   await b.post("S1", { autoApprove: true });
-  await b.post("S1", { tier: "full" });
+  await b.post("S1", { tier: "assess" });
   const s = await b.get("S1");
-  ok(s.tier === "full", "改档位后 tier=full");
+  ok(s.tier === "assess", "改档位后 tier=assess");
   ok(s.autoApprove === true, "改档位后 autoApprove 仍是 true（不再静默回落）");
 }
 

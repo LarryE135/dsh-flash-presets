@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
     var CORE_API = "/api/flash-presets/core";
     var BLUE = "#4074e4";
     var BLUE_DARK = "#4074e4";
-    var BUILD = "v47";
+    var BUILD = "v49";
     var STYLE_ID = "pmo-style-" + BUILD;
 
     // 动画状态：原生计划模式进行中 → 书写态；否则用本插件自己的阶段。
@@ -27,25 +27,30 @@ window.__ModuleLoader__.load({
     // 四态对应的无障碍文案（图标本身只有形状与运动差异）
     // 有状态时的短标签：官方「计划」胶囊被我们隐藏后，这层信息得由我们补回来，
     // 否则"计划模式开着"在界面上完全不可见（只剩一枚 15px 图标）。
-    function phaseText(p) {
-      if (p === "planning") return "计划中";
+    function normTier(t) {
+      return t === "full" ? "assess" : t;
+    }
+    function phaseText(p, tier) {
+      var assess = tier === "assess" || tier === "full";
+      if (p === "planning") return assess ? "研判中" : "计划中";
       if (p === "executing") return "执行中";
       if (p === "planned") return "已计划";
-      if (p === "armed") return "计划";
+      if (p === "armed") return assess ? "研判" : "计划";
       return "";
     }
     function phaseLabel(p, s) {
-      if (p === "planning") return s && s.native === true ? "（原生计划模式进行中）" : "（规划中）";
+      var assess = s && (s.tier === "assess" || s.tier === "full");
+      if (p === "planning") return assess ? "（研判与提问澄清中）" : (s && s.native === true ? "（原生计划模式进行中）" : "（规划中）");
       if (p === "executing") return "（执行中）";
       if (p === "planned") return "（计划已批准）";
-      if (p === "armed") return "（已开启，等待任务）";
+      if (p === "armed") return assess ? "（研判模式已开启，先探讨再规划）" : "（已开启，等待任务）";
       return "";
     }
 
     var TIERS = [
-      { id: "off", label: "关闭", line: "直接开工，不产出验收" },
-      { id: "light", label: "轻量", line: "桥接原生计划模式（含计划评审卡），本插件不注入；官方「计划」胶囊由本插件接管显示" },
-      { id: "full", label: "全量", line: "同样走原生评审，批准后接管 PHASE 2 与 P0 验收" }
+      { id: "off", label: "关闭", short: "直接开工，不进入计划模式", line: "直接开工，不进入计划模式" },
+      { id: "light", label: "轻量", short: "探索后直接出计划并弹评审卡", line: "桥接原生计划模式：只读探索后直接出计划并弹出评审卡" },
+      { id: "assess", label: "研判", short: "先研判可行性与难度，提问确认后再出计划", line: "在原生只读计划模式下先评估可行性与实现难度，通过提问卡澄清关键选择，确认方向后再出执行计划" }
     ];
 
     var S = { open: false, closing: false, openSeq: 0, commitError: "", fire: "", fires: 0, firesReady: false, tier: "light", scope: "auto", max: false, autoApprove: false, phase: "idle", native: false, indicator: null, sid: null, panelSid: "", source: "default", rect: null, listeners: new Set(), loaded: false, closeToken: 0, focusPanel: false,
@@ -215,7 +220,8 @@ window.__ModuleLoader__.load({
       ".pmo-kicker{font-size:11px;line-height:1;letter-spacing:.04em;color:#8a8f98;text-align:center;margin-bottom:9px}",
       ".pmo-titlewrap{overflow:hidden}",
       ".pmo-title{font-size:19px;line-height:1.25;font-weight:600;text-align:center;letter-spacing:-.01em;animation:pmo-title 220ms cubic-bezier(.22,1,.36,1) both;color:#111827}",
-      "@media (prefers-color-scheme:dark){.pmo-title{color:#f2f4f8}}",
+      ".pmo-sub{font-size:11px;line-height:1.35;color:#8a8f98;text-align:center;margin:4px 2px 0;min-height:15px}",
+      "@media (prefers-color-scheme:dark){.pmo-title{color:#f2f4f8}.pmo-sub{color:#8b94a1}}",
       "@keyframes pmo-title{from{opacity:0;transform:translateY(7px)}to{opacity:1;transform:translateY(0)}}",
       ".pmo-track{--pct:0;--h:32px;--track-off:#eef0f4;position:relative;height:var(--h);margin:16px 2px 8px;border-radius:16px;overflow:hidden;cursor:pointer;background-color:var(--track-off);outline:none}",
       ".pmo-track:focus-visible{box-shadow:0 0 0 2px rgba(64,116,228,.35)}",
@@ -341,12 +347,12 @@ window.__ModuleLoader__.load({
         || (isPrimary && S.pendingUntil && now < S.pendingUntil)
         || (sid && S.pendingBy[sid] && now < S.pendingBy[sid]);
       var prev = sid && S.by[sid] ? S.by[sid] : S;
-      var tier = pending ? prev.tier : d.tier;
+      var tier = pending ? prev.tier : normTier(d.tier);
       var scope = pending ? prev.scope : d.scope;
       var max = pending ? prev.max : (d.max === true);
       var autoOn = pending ? prev.autoApprove : (d.autoApprove === true);
       var gDef = (d.settings !== undefined && d.settings !== null && d.settings.default !== undefined && d.settings.default !== null) ? d.settings.default : null;
-      var gTier = pending ? S.gTier : (gDef !== null && gDef.tier !== undefined ? gDef.tier : tier);
+      var gTier = pending ? S.gTier : (gDef !== null && gDef.tier !== undefined ? normTier(gDef.tier) : tier);
       var gScope = pending ? S.gScope : (gDef !== null && gDef.scope !== undefined ? gDef.scope : scope);
       var gMax = pending ? S.gMax : (gDef !== null && gDef.max !== undefined ? gDef.max === true : max);
       var gAuto = pending ? S.gAutoApprove : (gDef !== null && gDef.autoApprove !== undefined ? gDef.autoApprove === true : autoOn);
@@ -780,7 +786,7 @@ window.__ModuleLoader__.load({
           }, type: "button", className: "pmo-btn",
           "data-open": isOpenHere ? "true" : "false",
           "data-phase": glyphPhase(s),
-          "data-labelled": phaseText(gp) === "" ? "false" : "true",
+          "data-labelled": phaseText(gp, s.tier) === "" ? "false" : "true",
           title: "计划模式" + phaseLabel(gp, s),
           "aria-label": "计划模式" + phaseLabel(gp, s),
           "aria-expanded": isOpenHere ? "true" : "false",
@@ -818,7 +824,7 @@ window.__ModuleLoader__.load({
           }
         },
           React.createElement(PlanGlyph, { size: 15, phase: gp }),
-          phaseText(gp) === "" ? null : React.createElement("span", { className: "pmo-lbl", key: "l" }, phaseText(gp))
+          phaseText(gp, s.tier) === "" ? null : React.createElement("span", { className: "pmo-lbl", key: "l" }, phaseText(gp, s.tier))
         )
       );
     }
@@ -996,7 +1002,8 @@ window.__ModuleLoader__.load({
         React.createElement("div", { className: "pmo-kicker" },
           "计划模式 · 本对话" + (s.max ? " · MAX" : "")),
         React.createElement("div", { className: "pmo-titlewrap" },
-          React.createElement("div", { className: "pmo-title", key: current.id }, current.label)
+          React.createElement("div", { className: "pmo-title", key: current.id }, current.label),
+          current.short ? React.createElement("div", { className: "pmo-sub", key: current.id + "-sub" }, current.short) : null
         ),
         React.createElement("div", {
           className: "pmo-track",
@@ -1009,13 +1016,13 @@ window.__ModuleLoader__.load({
           onClick: function (e) {
             var r = e.currentTarget.getBoundingClientRect();
             var t = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
-            commit({ tier: t < 0.25 ? "off" : t < 0.75 ? "light" : "full" }, "session");
+            commit({ tier: t < 0.25 ? "off" : t < 0.75 ? "light" : "assess" }, "session");
           },
           onKeyDown: function (e) {
             if (e.key === "ArrowRight" || e.key === "ArrowUp") { e.preventDefault(); commit({ tier: TIERS[Math.min(2, idx + 1)].id }, "session"); }
             else if (e.key === "ArrowLeft" || e.key === "ArrowDown") { e.preventDefault(); commit({ tier: TIERS[Math.max(0, idx - 1)].id }, "session"); }
             else if (e.key === "Home") { e.preventDefault(); commit({ tier: "off" }, "session"); }
-            else if (e.key === "End") { e.preventDefault(); commit({ tier: "full" }, "session"); }
+            else if (e.key === "End") { e.preventDefault(); commit({ tier: "assess" }, "session"); }
           }
         },
           React.createElement("div", {
@@ -1195,7 +1202,7 @@ window.__ModuleLoader__.load({
             "这里的改动写入全局默认，对所有尚未单独设置的对话生效；单个对话请点输入框旁的图标。"
               + " · 当前阶段：" + phaseText)
         ),
-        setRow("强度", "关闭=直接开工；轻量=桥接到 DSH 自带计划模式（计划与评审卡都由原生负责，本插件不注入）；全量=同样走原生评审，批准后由本插件接管 PHASE 2 与 P0 验收。",
+        setRow("强度", "关闭=直接开工；轻量=桥接到 DSH 原生计划模式（探索后直接出计划与评审卡）；研判=同样在原生只读计划模式下运行，先给出可行性/难度/方案权衡研判并通过提问卡澄清关键选择，确认方向后再出执行计划。",
           segControl(TIERS.map(function (t) { return { id: t.id, label: t.label, title: t.line }; }), s.gTier,
             function (id) { commit({ tier: id }, "global"); })),
         setRow("生效范围", "每次=每个回合都先规划；自动=首轮+任务明显变化时；仅首轮=只规划第 1 回合。",
@@ -1206,7 +1213,7 @@ window.__ModuleLoader__.load({
           ], s.gScope, function (id) { commit({ scope: id }, "global"); })),
         setRow("Max 模式", "注入「不用担心预算」的提示，抑制模型在预算受限时提前收手。",
           switchControl("Max 模式", s.gMax === true, function (next) { commit({ max: next }, "global"); })),
-        setRow("自动批准", "开启后计划评审自动通过、直接进入执行，不再等你点「批准」；只影响计划评审卡，不影响其它提问。"
+        setRow("自动批准", "开启后计划评审自动通过、直接进入执行，不再等你点「批准」；只影响计划评审卡，不影响研判模式的提问卡（ask_user_question）及其它提问。"
           + (s.gTier === "off" ? " 当前档位为「关闭」，自动批准不会触发。" : ""),
           switchControl("自动批准", s.gAutoApprove === true, function (next) { commit({ autoApprove: next }, "global"); }, s.gTier === "off")),
         health ? setRow("运行状态", health.hint,
