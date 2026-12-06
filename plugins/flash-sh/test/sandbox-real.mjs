@@ -218,13 +218,51 @@ await new Promise((res) => setTimeout(res, 4000));
 ok(x.error === "cancelled" && cancelMs < 8000 && !fs.existsSync(path.join(ws, "late.txt")), "沙箱内取消：立即返回（" + cancelMs + " ms），整棵树结束（4 s 后 late.txt 仍不存在）", JSON.stringify(x).slice(0, 400));
 ok(logs.some((l) => /running inside the DSH sandbox/.test(l)) && !logs.some((l) => /falling back/.test(l)), "插件日志：走沙箱，没有退回", logs.join(" | "));
 
+// ── 7b. 沙箱待命池（SandboxedStandbyPool）：隔离等价性与私有 TEMP 保持 ──
+console.log("— 7b. 沙箱待命池（SandboxedStandbyPool）");
+const sbPool = new mod.SandboxedStandbyPool(bin, { enabled: true });
+const sbLogs = [];
+const defSb = mod.toolDefinition(pctx, mod.resolveConfig({ enabled: true }, {}), bin, {
+  log: (l, m) => sbLogs.push(l + ": " + m),
+  sandboxStandbyPool: sbPool,
+});
+const callSb = (command, extra = {}) => defSb.execute({ command, ...extra }, exec);
+const waitSbReady = async (minCount = 1, ms = 4000) => {
+  const end = Date.now() + ms;
+  while (sbPool.readyCount < minCount && Date.now() < end) await new Promise((res) => setTimeout(res, 20));
+  return sbPool.readyCount >= minCount;
+};
+state.mode = "workspace-write";
+x = await t(callSb("true"));
+ok(x.exitCode === 0 && x.sandbox && x.sandbox.denied === false, "沙箱待命首次冷启动正常返回", JSON.stringify(x).slice(0, 400));
+ok(await waitSbReady(1), "首次调用后后台沙箱待命进程在 4s 内完成 FSHR 就绪", "warms=" + sbPool.warms + " unsupported=" + sbPool.unsupported + " failStreak=" + sbPool.failStreak);
+const hits0 = sbPool.hits;
+x = await t(callSb("f=$(mktemp) && echo sb-tmp-ok > \"$f\" && cat \"$f\" && echo \"TEMP=$TEMP\""));
+ok(x.exitCode === 0 && x.stdout.includes("sb-tmp-ok") && sbPool.hits === hits0 + 1, "沙箱待命命中：mktemp 写私有临时目录成功（TEMP 未被父环境覆盖）", JSON.stringify(x).slice(0, 400) + " hits=" + sbPool.hits);
+ok(await waitSbReady(1), "命令完成后自动后台续热下一个沙箱待命进程");
+x = await t(callSb("echo sb-in-ok > sb-in.txt && cat sb-in.txt"));
+ok(x.exitCode === 0 && x.stdout.includes("sb-in-ok") && sbPool.hits === hits0 + 2, "沙箱待命命中：工作区内写成功", JSON.stringify(x).slice(0, 400) + " hits=" + sbPool.hits);
+ok(await waitSbReady(1), "再次后台续热就绪");
+x = await t(callSb("echo x > '" + OUT + "/sb-out.txt'"));
+ok(x.sandbox && x.sandbox.denied === true && !fs.existsSync(path.join(outside, "sb-out.txt")) && sbPool.hits === hits0 + 3, "沙箱待命命中：工作区外写仍被 OS 沙箱拒绝并带拒绝标记", JSON.stringify(x).slice(0, 400) + " hits=" + sbPool.hits);
+ok(await waitSbReady(1), "拒绝命令后仍正常续热");
+state.mode = "read-only";
+const hitsBeforeRo = sbPool.hits;
+x = await t(callSb("echo x > sb-ro.txt"));
+ok(x.sandbox && x.sandbox.mode === "read-only" && x.sandbox.denied === true && !fs.existsSync(path.join(ws, "sb-ro.txt")) && sbPool.hits === hitsBeforeRo, "切换 read-only 后不串用 workspace-write 待命进程，写工作区被拒", JSON.stringify(x).slice(0, 400) + " hits=" + sbPool.hits);
+ok(await waitSbReady(2), "read-only 模式后台预热就绪（与原 workspace-write 槽位隔离共存）", "readyCount=" + sbPool.readyCount);
+x = await t(callSb("echo x > sb-ro2.txt"));
+ok(x.sandbox && x.sandbox.mode === "read-only" && x.sandbox.denied === true && !fs.existsSync(path.join(ws, "sb-ro2.txt")) && sbPool.hits === hitsBeforeRo + 1, "read-only 沙箱待命命中：工作区内写仍被拒", JSON.stringify(x).slice(0, 400) + " hits=" + sbPool.hits);
+state.mode = "workspace-write";
+sbPool.evict();
+
 // ── 8. 启动延迟 ──
-console.log("— 8. 启动延迟（每种 15 次，取中位数 / p90）");
+console.log("— 8. 启动延迟（每种 " + Number(process.env.SANDBOX_LAT_N ?? 15) + " 次，取中位数 / p90）");
 const N = Number(process.env.SANDBOX_LAT_N ?? 15);
 const stats = (a) => { const s = [...a].sort((p, q) => p - q); return { median: Math.round(s[Math.floor(s.length / 2)]), p90: Math.round(s[Math.floor(s.length * 0.9)]), min: Math.round(s[0]), n: s.length }; };
 const time = async (fn) => { const a = performance.now(); await fn(); return performance.now() - a; };
 const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
-const lat = { direct: [], standby: [], confined: [], confinedPlugin: [] };
+const lat = { direct: [], standby: [], confined: [], confinedPlugin: [], confinedStandby: [] };
 for (let i = 0; i < N; i++) {
   lat.direct.push(await time(() => mod.runFlashSh(bin, { command: "true", cwd: ws, timeoutMs: 30000, maxOutputBytes: 4096, env: mod.childEnv(process.env) })));
   lat.confined.push(await time(async () => {
@@ -240,12 +278,23 @@ for (let i = 0; i < N; i++) {
   lat.standby.push(await time(() => mod.runFlashSh(bin, { command: "true", cwd: ws, timeoutMs: 30000, maxOutputBytes: 4096, env: mod.childEnv(process.env), standbyPool: pool })));
 }
 try { pool.dispose(true); } catch {}
+const sbHitsBeforeLat = sbPool.hits;
+await callSb("true");
+for (let i = 0; i < N; i++) {
+  await waitSbReady(1, 4000);
+  lat.confinedStandby.push(await time(() => callSb("true")));
+}
+const sbLatHits = sbPool.hits - sbHitsBeforeLat;
+ok(sbLatHits === N, "沙箱待命延迟采样全部命中（" + sbLatHits + "/" + N + "）");
+try { sbPool.dispose(true); } catch {}
 for (const [k, v] of Object.entries(lat)) report.latency[k] = stats(v);
-console.log("  直接启动（不进沙箱，无待命）：" + JSON.stringify(report.latency.direct));
-console.log("  待命进程（退回模式默认）：    " + JSON.stringify(report.latency.standby) + "  命中 " + pool.hits + " / 未命中 " + pool.misses);
-console.log("  confine + 启动（runner）：    " + JSON.stringify(report.latency.confined));
-console.log("  fl_bash 工具整次调用（沙箱）：" + JSON.stringify(report.latency.confinedPlugin));
+console.log("  直接启动（不进沙箱，无待命）：  " + JSON.stringify(report.latency.direct));
+console.log("  待命进程（退回模式默认）：      " + JSON.stringify(report.latency.standby) + "  命中 " + pool.hits + " / 未命中 " + pool.misses);
+console.log("  confine + 启动（runner 直启）： " + JSON.stringify(report.latency.confined));
+console.log("  fl_bash 工具整次调用（无待命）：" + JSON.stringify(report.latency.confinedPlugin));
+console.log("  fl_bash 工具整次调用（沙箱待命）：" + JSON.stringify(report.latency.confinedStandby) + "  命中 " + sbLatHits + " / " + N);
 report.latency.standbyHits = pool.hits;
+report.latency.confinedStandbyHits = sbLatHits;
 
 try { fs.rmSync(ws, { recursive: true, force: true }); } catch {}
 try { fs.rmSync(outside, { recursive: true, force: true }); } catch {}

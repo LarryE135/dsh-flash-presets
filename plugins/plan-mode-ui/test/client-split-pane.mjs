@@ -1,0 +1,144 @@
+// P1-B 回归测试：client.js 分屏多对话隔离（每会话独立 phase/indicator/fire 与 panelSid 锚定）
+// + 设置页只读运行状态摘要（/api/flash-presets/core）。
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+let failed = 0;
+function ok(name, cond, extra) {
+  if (!cond) { console.error("✗ " + name + (extra === undefined ? "" : "  -> " + JSON.stringify(extra))); failed += 1; }
+  else console.log("✓ " + name);
+}
+
+// 构造最小 DOM / fetch 桩，驱动 client.js 的 __pull / __commit / __viewForSession / __formatCoreHealth
+const fetched = [];
+let activeSid = "sess-B";
+const sessionPayloads = {
+  "sess-A": {
+    ok: true, tier: "full", scope: "always", max: true, autoApprove: true,
+    phase: "planning", native: true, indicator: "planning", autoFires: 1,
+    settings: { source: "session", default: { tier: "light", scope: "auto", max: false, autoApprove: false } },
+  },
+  "sess-B": {
+    ok: true, tier: "off", scope: "auto", max: false, autoApprove: false,
+    phase: "idle", native: false, indicator: "idle", autoFires: 0,
+    settings: { source: "default", default: { tier: "light", scope: "auto", max: false, autoApprove: false } },
+  },
+};
+
+function makeElForSession(sid) {
+  return {
+    isConnected: true,
+    closest: (sel) => (sel === "[data-conversation-session]" ? { getAttribute: (k) => (k === "data-conversation-session" ? sid : null) } : null),
+  };
+}
+
+let loadedMod = null;
+globalThis.window = {
+  __ModuleLoader__: { load: (m) => { loadedMod = m; } },
+  setTimeout: () => 0,
+  clearTimeout: () => {},
+  setInterval: () => 0,
+  clearInterval: () => {},
+};
+globalThis.document = {
+  hidden: false,
+  get activeElement() { return makeElForSession(activeSid); },
+  querySelectorAll: () => [],
+  getElementById: () => null,
+};
+globalThis.fetch = async (url, init = {}) => {
+  fetched.push({ url, method: init.method || "GET", credentials: init.credentials, body: init.body });
+  const u = new URL(url, "http://127.0.0.1:4096");
+  if (u.pathname === "/api/plan-mode/state") {
+    const sid = u.searchParams.get("session") || activeSid;
+    if ((init.method || "GET") === "POST") {
+      const body = JSON.parse(init.body || "{}");
+      if (u.searchParams.has("session")) {
+        sessionPayloads[sid] = { ...(sessionPayloads[sid] || sessionPayloads["sess-B"]), ...body, settings: { source: "session", default: sessionPayloads["sess-B"].settings.default } };
+      } else {
+        const nextDef = { ...sessionPayloads["sess-B"].settings.default, ...body };
+        for (const k of Object.keys(sessionPayloads)) {
+          sessionPayloads[k].settings = { ...sessionPayloads[k].settings, default: nextDef };
+          if (sessionPayloads[k].settings.source === "default") Object.assign(sessionPayloads[k], body);
+        }
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }
+    const payload = sessionPayloads[sid] || sessionPayloads["sess-B"];
+    return { ok: true, status: 200, json: async () => payload };
+  }
+  return { ok: false, status: 404, json: async () => ({ ok: false }) };
+};
+
+await import("../lib/client.js?split" + Date.now());
+const exp = loadedMod.factory(() => ({}));
+const S = exp.__debug;
+
+// 1. 分屏独立会话视图：同时拉取 sess-A（planning/full）与 sess-B（idle/off），互不串态
+await exp.__pull("sess-B");
+await exp.__pull("sess-A");
+const vA = exp.__viewForSession("sess-A");
+const vB = exp.__viewForSession("sess-B");
+ok("分屏视图 A 独立保留 planning / full / native", vA.tier === "full" && vA.phase === "planning" && vA.indicator === "planning" && vA.native === true, vA);
+ok("分屏视图 B 独立保留 idle / off / non-native", vB.tier === "off" && vB.phase === "idle" && vB.indicator === "idle" && vB.native === false, vB);
+ok("首帧拉取不播放 fire 动画", vA.firesReady === true && vA.fires === 1 && vA.fire === "", vA);
+
+// 1b. sess-A 自动批准命中递增只触发 sess-A 的 fire，不波及 sess-B
+sessionPayloads["sess-A"].autoFires = 2;
+await exp.__pull("sess-A");
+ok("sess-A autoFires 递增只触发 sess-A 的 fire", exp.__viewForSession("sess-A").fire === "b" && exp.__viewForSession("sess-B").fire === "", { a: exp.__viewForSession("sess-A"), b: exp.__viewForSession("sess-B") });
+
+// 2. 面板锚定在 sess-A 时（即使键盘焦点停在 sess-B），commit(patch, "session") 仍精确写入 sess-A
+activeSid = "sess-B";
+S.open = true;
+S.panelSid = "sess-A";
+fetched.length = 0;
+exp.__commit({ tier: "light" }, "session");
+await new Promise((r) => setTimeout(r, 20));
+const postA = fetched.find((f) => f.method === "POST");
+ok("面板打开在 sess-A 时 POST 精确发往 ?session=sess-A 且带 same-origin", postA && postA.url === "/api/plan-mode/state?session=sess-A" && postA.credentials === "same-origin", postA);
+ok("sess-A 写入不覆写 sess-B 缓存", exp.__viewForSession("sess-A").tier === "light" && exp.__viewForSession("sess-B").tier === "off", { a: exp.__viewForSession("sess-A"), b: exp.__viewForSession("sess-B") });
+
+// 3. 写全局默认：同步跟随全局的 sess-B（source=default），绝不覆写已单独配置的 sess-A（source=session）
+S.open = false;
+S.panelSid = "";
+fetched.length = 0;
+exp.__commit({ tier: "full" }, "global");
+await new Promise((r) => setTimeout(r, 20));
+ok("写全局默认只更新跟随全局的会话缓存，不动已覆盖会话", S.gTier === "full" && exp.__viewForSession("sess-B").tier === "full" && exp.__viewForSession("sess-A").tier === "light", { gTier: S.gTier, a: exp.__viewForSession("sess-A"), b: exp.__viewForSession("sess-B") });
+
+// 4. S.by LRU 有界上限（≤ 32）
+for (let i = 0; i < 40; i++) {
+  const sid = "lru-" + i;
+  sessionPayloads[sid] = {
+    ok: true, tier: "light", scope: "auto", max: false, autoApprove: false,
+    phase: "idle", native: false, indicator: "idle", autoFires: 0,
+    settings: { source: "default", default: { tier: "light", scope: "auto", max: false, autoApprove: false } },
+  };
+  await exp.__pull(sid);
+}
+ok("S.by 缓存受 LRU 有界限制（≤ 32）", Object.keys(S.by).length <= 32, Object.keys(S.by).length);
+
+// 5. 设置页只读运行状态摘要（__formatCoreHealth）
+const hActive = exp.__formatCoreHealth({ version: "0.3.5", installed: true, active: true, targets: ["glob", "grep"], witness: "native" });
+ok("运行状态摘要：active=true 格式化为并发优化已启用", hActive && hActive.ok === true && hActive.badge === "并发优化已启用" && hActive.hint.includes("0.3.5") && hActive.hint.includes("glob, grep") && hActive.hint.includes("native"), hActive);
+const hPending = exp.__formatCoreHealth({ version: "0.3.5", installed: true, active: false, reason: "no-tools", targets: [], witness: "n/a" });
+ok("运行状态摘要：active=false 显示待激活与原因", hPending && hPending.ok === false && hPending.badge === "已挂载（待激活）" && hPending.hint.includes("no-tools"), hPending);
+ok("运行状态摘要：缺失 core（如独立安装 404）返回 null 静默隐藏", exp.__formatCoreHealth(null) === null && exp.__formatCoreHealth(undefined) === null);
+
+// 6. 静态契约：读取 /api/flash-presets/core 且携带 credentials: 'same-origin'
+const src = readFileSync(join(HERE, "..", "lib", "client.js"), "utf8");
+ok("client.js 通过 CORE_API 只读读取 /api/flash-presets/core", src.includes('"/api/flash-presets/core"') && src.includes("fetch(CORE_API, { credentials: \"same-origin\""));
+
+// 7. dispose 清理 panelSid
+S.panelSid = "sess-A";
+exp.dispose();
+ok("dispose 清空 panelSid", S.panelSid === "", S.panelSid);
+
+if (failed > 0) {
+  console.error("client-split-pane: " + failed + " failed");
+  process.exit(1);
+}
+console.log("client-split-pane: all passed");

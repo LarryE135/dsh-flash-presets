@@ -31,4 +31,35 @@ ok("投影优先：progress.plan.native=false", p2.plan.native === false, JSON.s
 ok("投影优先：段落用纪律版", text2.includes("TODO SYNC (do not batch)"), text2.slice(0, 60));
 ok("投影优先：探针来源=projection", (((s2.debug.section || {}).sources) || {}).via === "projection", JSON.stringify((s2.debug.section || {}).sources));
 
+// ③ 非弃用 snapshot() 优先：提供 snapshot() 时绝不触碰已弃用的 stateOf()（plan 与 todos 均适用）
+let stateOfCalls = 0;
+const snapProj = {
+  snapshot: (_s, keys) => ({
+    asOfSeq: 1,
+    values: {
+      ...(keys.includes("plan") ? { plan: { active: true } } : {}),
+      ...(keys.includes("todos") ? { todos: [{ content: "step 1", status: "in_progress" }] } : {}),
+    },
+  }),
+  stateOf: () => { stateOfCalls += 1; throw new Error("deprecated stateOf should not be called when snapshot exists"); },
+};
+const h3 = await boot("light", { projections: snapProj });
+const s3 = (await h3.call("GET", "/api/plan-mode/state", null, h3.session.id)).body;
+const p3 = (await h3.call("GET", "/api/plan-mode/progress", null, h3.session.id)).body;
+ok("snapshot 优先：state.native=true 且未调用 stateOf", s3.native === true && stateOfCalls === 0, JSON.stringify({ native: s3.native, stateOfCalls }));
+ok("snapshot 优先：progress 读取 todos 成功且未调用 stateOf", p3.available === true && p3.counts.total === 1 && p3.source === "projection" && stateOfCalls === 0, JSON.stringify(p3));
+
+// ④ isolate 预设下的 agentPresets.serviceFor(agent, "planMode") 能被动态解析且不缓存失效实例
+let scopedActive = true;
+const scopedSvc = { loggedActive: () => scopedActive, set: (_a, v) => { scopedActive = v; return "committed"; } };
+const h4 = await boot("light", {
+  services: {
+    agentPresets: { serviceFor: (_agent, name) => (name === "planMode" ? scopedSvc : undefined) },
+  },
+});
+const s4a = (await h4.call("GET", "/api/plan-mode/state", null, h4.session.id)).body;
+scopedActive = false;
+const s4b = (await h4.call("GET", "/api/plan-mode/state", null, h4.session.id)).body;
+ok("agentPresets.serviceFor 解析 isolate planMode（true → false 实时反映）", s4a.native === true && s4b.native === false, JSON.stringify({ a: s4a.native, b: s4b.native }));
+
 report(failed, "native-consistency");

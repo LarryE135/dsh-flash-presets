@@ -6,9 +6,12 @@
 >
 > **日期口径**：本文件的日期是本机时区（UTC+8）的日期；npm registry 的 `time` 是 UTC，因此 0.2.1 / 0.2.3 / 0.2.4 三个版本在两边会差一天，属正常，不是笔误。
 
-## 0.3.6（开发中）：随包 flash-sh.exe 升到 fl-bash 1.0.3
+## 0.3.6（开发中）：随包 flash-sh.exe 升到 fl-bash 1.0.3 · 沙箱待命池 · 投影迁移与分屏隔离
 
 - **随包 `flash-sh.exe` 升到 fl-bash 1.0.3**（`vendor/win32-x64/`、`plugins/flash-sh/vendor/win32-x64/` 两份，1,814,016 B，sha256 `95984c3066da3270ffecd53b1cadfb6e661f2a9be411292477bec970cfba4916`，与 fl-bash v1.0.3 Release 附件为同一文件）；`plugins/flash-sh` 版本 1.0.2 → 1.0.3，`check-flash-sh.ps1` 期望值同步。1.0.3：子 shell（`( … )`、`$( … )`、管道、`&`）里的 `umask` 对新建文件和外部命令生效（Windows 上无影响）；`cp` 新文件权限去掉 umask、已存在目标保留原权限；未实现的 applet 选项改为报错；`grep` 字面量快约 30%。
+- **计划模式投影 API 迁移与权威顺序统一（P0）**：`plugins/plan-mode-ui/lib/index.js`（同步 `lib/index.js`）3 处已弃用的 `sessionProjections.stateOf()` 全部改为非弃用 `sessionProjections.snapshot(session, [key])`（仅在旧测试桩无 `snapshot` 时回退 `stateOf`）；移除模块级缓存 `planModeService`，改为动态 `planModeHandle(ctx, agent)`（优先通过 `agentPresets.serviceFor(agent, "planMode")` 解析独立预设的隔离计划模式服务，再退回 `ctx.get("planMode")`），热重载与隔离预设不再拿到过期句柄；统一 `planProjection` / `builtinPlanActive` / `nativeState` / `decidePlanning` / `releaseIfOff` 的权威读取顺序（`snapshot` 投影优先 → `planMode` 服务 → 本地簿记）。`test/native-consistency.mjs` 新增 `snapshot()` 零弃用与 `agentPresets.serviceFor` 回归断言。
+- **`fl_bash` 沙箱内受限待命池（`SandboxedStandbyPool`，P1-A）**：在不放松任何 OS 沙箱边界的前提下，在 `ctx.sandbox.confine([flash-sh, --standby], 会话策略)` 内部异步预热一次性待命进程（执行完单条命令即退出；每次取槽前重新调用 `confine` 并按完整 `argv + enforcement` 精确分桶，绝不跨模式 / 跨工作区 / 跨会话串用，单次升级不取槽也不预热；Windows ACL seam-managed 自动在 `FSH1` 帧里同步私有 `TEMP`/`TMP`，agentless 自动跳过待命；预热管道写入前失效时 fail-closed 重新 `confine` 直启，绝不降级无沙箱；后台预热异常不污染前台 `sandboxState.broken`；支持 `DSH_FL_BASH_SANDBOX_STANDBY=0` 单独关闭及 `agent/disposed` 立即回收）。本机 Windows ACL 实测（`dsh-sandbox-local 0.2.2-rc.5`，10 次中位数）：沙箱整次调用由 **192 ms → 13 ms**（约 **14.8×** 加速），`mktemp` 私有临时目录与工作区外写拒绝 100% 等价。新增 `plugins/flash-sh/test/sandbox-standby.mjs`（29 项跨平台单测）并扩展 `test/sandbox-real.mjs`（52 项真机沙箱验证）。
+- **计划模式前端分屏多对话隔离与只读运行状态摘要（P1-B）**：`plugins/plan-mode-ui/lib/client.js`（同步 `lib/client.js`，`BUILD=v46`）将 `S.by[sid]` 升级为完整每会话实时视图（含 `phase` / `native` / `indicator` / `fire` / `fires`，有界 LRU ≤ 32）；每个 `Entry` 独立持有 DOM `ref` 并渲染各自 `data-conversation-session` 的图标状态，轮询同步刷新其余可见分屏，点击打开面板时将 `S.panelSid` 与定位锚点精确绑定到被点击对话，提交会话级改动绝不串写到焦点所在的其他对话；`PlanSettings` 打开时以 `credentials: "same-origin"` 只读请求 `GET /api/flash-presets/core`，在底部呈现简洁的只读运行状态徽标（独立安装 404 时静默隐藏）。新增 `plugins/plan-mode-ui/test/client-split-pane.mjs`（13 项回归断言）。
 
 ## 0.3.5（2026-12-05，正式版）：安全修复 · 随包 flash-sh.exe 升到 fl-bash 1.0.2 · fl_bash 默认进 DSH 沙箱
 
