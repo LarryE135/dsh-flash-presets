@@ -399,5 +399,76 @@ async function bootCore(opts = {}) {
     && !clientSrc.includes("DSH_FLASH_PRESETS_TRUST_HOST"));
 }
 
+// 9. lib/core.js 与 lib/index.js 共享 host-auth.js，且支持 ctx.webServer / ctx.connection 直挂属性形态
+{
+  const coreSrc = readFileSync(join(repoRoot, "lib", "core.js"), "utf8");
+  const idxSrc = readFileSync(join(here, "..", "lib", "index.js"), "utf8");
+  ok("lib/core.js 与 plan-mode-ui 共享 ./host-auth.js（无重复 admitHostRequest 实现）",
+    coreSrc.includes('from "./host-auth.js"') && idxSrc.includes('from "./host-auth.js"')
+    && !coreSrc.includes("function admitHostRequest"));
+
+  const coreMod = await import(pathToFileURL(join(repoRoot, "lib", "core.js")).href + "?prop=" + Date.now());
+  const propRoutes = new Map();
+  coreMod.default.apply({
+    webServer: { register: (spec) => { propRoutes.set(spec.path, spec); return () => {}; } },
+    connection: { admit: () => ({ peer: OWNER_PEER }) },
+    effect: (fn) => fn(),
+    get: () => undefined,
+  }, { toolConcurrency: { enabled: false } });
+  const spec = propRoutes.get("/api/flash-presets/core");
+  ok("lib/core.js 在宿主仅直挂 ctx.webServer / ctx.connection 属性时也能挂载状态路由", Boolean(spec));
+  if (spec) {
+    let status = 0;
+    let body = "";
+    spec.handler(
+      { method: "GET", headers: { host: "127.0.0.1:3081" } },
+      { writeHead: (s) => { status = s; }, end: (t) => { body = t; } },
+      undefined,
+    );
+    ok("直挂属性形态下 /api/flash-presets/core 经共享 host-auth 返回 200", status === 200 && JSON.parse(body).ok === true, status);
+  }
+
+  // 真实 Cordis Proxy 回归：未声明 inject 时直接读 ctx.webServer / ctx.connection 会抛错，
+  // lib/core.js 不得因此中断，必须继续注册 ctx.inject(["webServer", "connection"], ...) 延迟补挂。
+  const cordisRoutes = new Map();
+  let delayedCb = null;
+  const strictCordisCtx = new Proxy({
+    get: () => undefined,
+    effect: (fn) => fn(),
+    inject: (names, cb) => {
+      if (Array.isArray(names) && names.includes("webServer") && names.includes("connection")) delayedCb = cb;
+    },
+  }, {
+    get(target, prop, receiver) {
+      if (prop === "webServer" || prop === "connection") {
+        throw new Error(`cannot get property "${String(prop)}" without inject`);
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+  coreMod.default.apply(strictCordisCtx, { toolConcurrency: { enabled: false } });
+  ok("真实 Cordis Proxy 读未 inject 属性抛错时，lib/core.js 仍成功挂出延迟 inject 回调", typeof delayedCb === "function");
+  if (typeof delayedCb === "function") {
+    const delayedWs = { register: (s) => { cordisRoutes.set(s.path, s); return () => {}; } };
+    const delayedConn = { admit: () => ({ peer: OWNER_PEER }) };
+    delayedCb({
+      get: (n) => (n === "webServer" ? delayedWs : n === "connection" ? delayedConn : undefined),
+      effect: (fn) => fn(),
+    });
+    const delayedSpec = cordisRoutes.get("/api/flash-presets/core");
+    ok("延迟 inject 触发后 /api/flash-presets/core 正常挂载", Boolean(delayedSpec));
+    if (delayedSpec) {
+      let st = 0;
+      let raw = "";
+      delayedSpec.handler(
+        { method: "GET", headers: { host: "127.0.0.1:3081" } },
+        { writeHead: (s) => { st = s; }, end: (t) => { raw = t; } },
+        undefined,
+      );
+      ok("延迟挂载的 /api/flash-presets/core 携带 owner 鉴权返回 200", st === 200 && JSON.parse(raw).ok === true, st);
+    }
+  }
+}
+
 console.log(`host-auth：${passed} 项通过，${failed} 项失败`);
 if (failed > 0) process.exit(1);

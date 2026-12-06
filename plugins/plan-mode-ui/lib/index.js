@@ -7,14 +7,18 @@
 // keeps the value on disk so it survives reloads and reaches the model through
 // ctx.systemPrompt.
 
-import { readFileSync, writeFileSync, writeSync, mkdirSync, renameSync, existsSync, statSync, readdirSync, openSync, readSync, closeSync, unlinkSync, realpathSync } from "node:fs";
-import { zstdDecompressSync } from "node:zlib";
+import { readFileSync, writeFileSync, mkdirSync, renameSync } from "node:fs";
 import { createUserMessage } from "@deepseek-ai/dsh-llm";
-import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 
 import { deriveProgress, syncLine } from "./progress.js";
 import { scheduleCompositionCheck } from "./composition-check.js";
+import { dshHome, headlessForced, headlessPromptOnly, withLock, mergeSessionMap } from "./fs-lock.js";
+import { sendJson, readBody, admitHostRequest, sameOrigin } from "./host-auth.js";
+import { REVIEW_MIN_TIMEOUT_MS, reviewTimeoutReason, planReviewOf } from "./review-guard.js";
+import { WRITE_TOOL_RE, capSet, createSessionInspector } from "./plan-paths.js";
+
+const { sessionHeader, isSubagent, resolveCwd, hasPlanFile, isPlanArtifactWrite } = createSessionInspector();
 
 const API = "/api/plan-mode";
 const TIERS = new Set(["off", "light", "full"]);
@@ -74,32 +78,7 @@ const COPY = {
   ].join("\n")
 };
 
-function dshHome() {
-  const v = process.env.DSH_HOME;
-  return v !== undefined && v !== "" ? v : join(homedir(), ".dsh");
-}
 const storePath = () => join(dshHome(), "plan-mode-ui", "state.json");
-
-// ── 无头降级开关 ────────────────────────────────────────────────────
-// 无头会话（dsh headless / CI）没有"计划审批"的 UI 通道，exit_plan_mode 会报
-//   no user-questions answerer accepted the request
-// 于是 light/full 会卡在规划阶段、永远拿不到执行结果。设 DSH_PLAN_MODE_UI_HEADLESS=off
-// 即让插件在这些进程里表现得像 off（不桥接、不注入），工作照常完成。
-// 未设置 = 保持原行为（Web 端不受影响）。
-const HEADLESS_ENV = "DSH_PLAN_MODE_UI_HEADLESS";
-function headlessForced() {
-  const v = String(process.env[HEADLESS_ENV] ?? "").trim().toLowerCase();
-  return v === "off" || v === "0" || v === "false" || v === "no";
-}
-// 第三种无头语义（0.7.0）：=prompt —— 照常注入计划正文，但绝不桥接原生计划模式。
-// 为什么需要它：light 与 full 的正文（P0-EXEC/CONVENTIONS vs EVIDENCE/P1-TARGETS）在默认无头里
-// 因为"让位给原生计划"而一律不注入，两档表现完全一样，实验测不出差异；
-// 而真的桥接又会在无头里卡死（没有评审通道）。这个模式只用于对照实验。
-const HEADLESS_PROMPT_VALUES = new Set(["prompt", "prompt-only", "sections"]);
-function headlessPromptOnly() {
-  const v = String(process.env[HEADLESS_ENV] ?? "").trim().toLowerCase();
-  return HEADLESS_PROMPT_VALUES.has(v);
-}
 
 const SETTINGS_MAX = 50;                  // 每会话覆盖条数上限
 const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -223,27 +202,6 @@ function unmarkOwned(key) {
   if (bridgeOwned.delete(key)) savePlanned({ ownedDel: key });
 }
 
-function mergeSessionMap(diskMap, memMap, setPair, delKey, now) {
-  const merged = new Map();
-  for (const [k, ts] of diskMap) {
-    if (typeof ts === "number" && now - ts < PLANNED_TTL_MS) merged.set(k, ts);
-  }
-  for (const [k, ts] of memMap) {
-    if (typeof ts === "number" && now - ts < PLANNED_TTL_MS) {
-      const prev = merged.get(k);
-      if (prev === undefined || ts > prev) merged.set(k, ts);
-    }
-  }
-  if (setPair !== undefined) merged.set(setPair[0], setPair[1]);
-  if (delKey !== undefined) merged.delete(delKey);
-  while (merged.size > PLANNED_MAX) merged.delete(merged.keys().next().value);
-  memMap.clear();
-  for (const [k, ts] of merged) memMap.set(k, ts);
-  const obj = {};
-  for (const [k, ts] of merged) obj[k] = ts;
-  return obj;
-}
-
 function savePlanned(mutation = {}) {
   try {
     mkdirSync(join(dshHome(), "plan-mode-ui"), { recursive: true });
@@ -253,8 +211,8 @@ function savePlanned(mutation = {}) {
       const now = Date.now();
       const diskPlanned = loadPlanned();
       const diskOwned = loadOwned();
-      const planned = mergeSessionMap(diskPlanned, plannedSessions, mutation.plannedSet, mutation.plannedDel, now);
-      const bridged = mergeSessionMap(diskOwned, bridgeOwned, mutation.ownedSet, mutation.ownedDel, now);
+      const planned = mergeSessionMap(diskPlanned, plannedSessions, mutation.plannedSet, mutation.plannedDel, now, PLANNED_TTL_MS, PLANNED_MAX);
+      const bridged = mergeSessionMap(diskOwned, bridgeOwned, mutation.ownedSet, mutation.ownedDel, now, PLANNED_TTL_MS, PLANNED_MAX);
       const tmp = SESSIONS_PATH() + "." + process.pid + ".tmp";
       writeFileSync(tmp, JSON.stringify({ version: 1, planned, bridged }, null, 2));
       renameSync(tmp, SESSIONS_PATH());
@@ -311,7 +269,7 @@ const sectionStats = { evals: 0, hits: 0 }; // 自检：提示词装配是否看
 const sectionProbe = new Map();
 let lastPlanCheck = { at: null, cwd: null, result: null }; // 自检：拦门在真实会话里能否拿到 cwd（全局兜底）
 const planChecks = new Map();             // sessionKey → 该会话最近一次拦门结果（诊断用）
-const WRITE_TOOL_RE = /^(write|edit|multi_?edit|apply_?patch|create_?file|delete_?file|move_?file|rename_?file)/i;
+// WRITE_TOOL_RE 由 ./plan-paths.js 提供
 function recordFor(session) {
   const key = sessionKey(session);
   return key === undefined ? undefined : phaseRecords.get(key);
@@ -377,86 +335,7 @@ function pruneStale() {
     if (now - at > ACTIVE_TURN_MAX_MS) activeTurns.delete(key);
   }
 }
-// 计划文件是否落地：只读检查，读不到就当作没有
-// 认可的计划落点：模型未必用我们指定的路径，所以几个常见落点都算数
-// 会话工作目录：先看运行对象上的字段；都没有就从磁盘会话头里取（生产环境实测 session.cwd 为 undefined）
-// 会话头（磁盘首帧）里带 cwd 与 delegationDepth：运行对象上没有这些字段时用它兜底
-const headerCache = new Map();
-const headerMiss = new Map();  // 未命中的重试节流
-const CACHE_MAX = 500;         // header/cwd 缓存按会话增长，必须有界
-function capSet(map, k, v) {
-  // 命中时先删再插：刷新插入顺序，热点会话不会被新会话挤掉（LRU 近似）
-  if (map.has(k)) map.delete(k);
-  else if (map.size >= CACHE_MAX) map.delete(map.keys().next().value);
-  map.set(k, v);
-}
-// 只读文件开头的一小段并解出首帧：会话日志是多帧 zstd 且会一直变长，
-// 整文件 read + 整文件解压既慢又必然失败（实测多帧报 Unknown frame descriptor）。
-const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
-const HEAD_CHUNK = 256 * 1024;
-function firstFrameText(file) {
-  let fd;
-  try {
-    fd = openSync(file, "r");
-    const chunk = Buffer.alloc(HEAD_CHUNK);
-    const n = readSync(fd, chunk, 0, HEAD_CHUNK, 0);
-    if (n <= 0) return null;
-    const buf = chunk.subarray(0, n);
-    // 压缩载荷内部偶发碰撞 ZSTD_MAGIC 4 字节序列：循环尝试后续边界，最后兜底整段（单帧）
-    let offset = 4;
-    while (offset < n) {
-      const end = buf.indexOf(ZSTD_MAGIC, offset);
-      if (end <= 4) break;
-      try { return zstdDecompressSync(buf.subarray(0, end)).toString("utf8"); } catch (error) {}
-      offset = end + 1;
-    }
-    try { return zstdDecompressSync(buf).toString("utf8"); } catch (error) {}
-    return null;
-  } catch (error) {
-    return null;
-  } finally {
-    if (fd !== undefined) { try { closeSync(fd); } catch (error) {} }
-  }
-}
-function sessionHeader(session) {
-  const id = session !== undefined && session !== null
-    ? (session.id !== undefined ? session.id : session.sessionId) : undefined;
-  if (id === undefined || id === null) return null;
-  const k = dshHome() + "|" + String(id); // 带上 home，避免不同 DSH_HOME 之间串味
-  if (headerCache.has(k)) return headerCache.get(k);
-  // 失败节流要在读盘之前判：否则每次装配都会重新读一遍文件
-  const missedAt = headerMiss.get(k);
-  if (missedAt !== undefined && Date.now() - missedAt < 30000) return null;
-  let head = null;
-  try {
-    const root = join(dshHome(), "sessions");
-    // 目录名就是会话 id（"session-<uuid>"）。DSH 的 ids 自带 "session-" 前缀，
-    // 直接把前缀再拼一次会得到 "session-session-…" 而永远落空；老布局里也有裸
-    // uuid 的写法，所以两种都试（与 composition-check 的取样口径一致）。
-    const raw = String(id);
-    const names = raw.startsWith("session-") ? [raw] : ["session-" + raw, raw];
-    outer: for (const dir of readdirSync(root)) {
-      for (const name of names) {
-        const file = join(root, dir, name, "session.v4.jsonl.zstd");
-        if (!existsSync(file)) continue;
-        const text = firstFrameText(file);
-        if (text === null) continue;
-        const first = text.split("\n")[0];
-        const meta = JSON.parse(first);
-        head = {
-          cwd: typeof meta.cwd === "string" && meta.cwd.length > 0 ? meta.cwd : null,
-          delegationDepth: typeof meta.delegationDepth === "number" ? meta.delegationDepth : 0
-        };
-        break outer;
-      }
-    }
-  } catch (error) { head = null; }
-  // 命中才长缓存；没找到时 30 秒内不再重试（会话头可能稍后才落盘）
-  if (head !== null) { capSet(headerCache, k, head); headerMiss.delete(k); }
-  else capSet(headerMiss, k, Date.now());
-  return head;
-}
-// 仅供回归测试：会话头解析（会话 id 自带 "session-" 前缀，目录名就是它）
+// 仅供回归测试：会话头解析与评审守卫（实现已拆至 ./plan-paths.js 与 ./review-guard.js）
 export { sessionHeader as __sessionHeaderForTest };
 export { reviewTimeoutReason as __reviewTimeoutReasonForTest, reviewGuardStats as __reviewGuardStatsForTest };
 // ── todo 同步监测 ────────────────────────────────────────────────
@@ -658,173 +537,14 @@ function decidePlanning(ctx, session, key, evTurn, prompt) {
   flushPendingPhase2(key, bridgeAgent, evTurn);
 }
 
-const gateStats = { turnStart: 0, noKey: 0, subagent: 0, builtin: 0, notUser: 0, scope: 0, seen: 0, off: 0, bridgeOk: 0, noAgent: 0, lastTurn: null, lastType: null };
+const gateStats = { turnStart: 0, noKey: 0, subagent: 0, builtin: 0, notUser: 0, scope: 0, seen: 0, off: 0, bridgeOk: 0, noAgent: 0, phase2Sent: 0, phase2Failed: 0, phase2Dropped: 0, lastTurn: null, lastType: null };
 // 自动批准（设置页开关）：命中「计划评审」时直接回批准，短路后续答题器。
 // 计数只用于状态自检（debug.auto），不影响行为。
 const autoStats = { approved: 0, skipped: 0, failed: 0 };
 // 每个会话「真正命中自动批准」的次数：客户端靠它给图标打一次 fire 冲击帧（a/b 交替以重置动画）。
 const autoFires = new Map();
-// #29：run_code 里等人答复（计划评审 / 提问）需要的最短截止时间。
-// 600000 = ptc-runtime-node 的 maxTimeoutMs 默认值；超过上限的值会被宿主截到上限，所以要求"≥ 它"即可。
-const REVIEW_MIN_TIMEOUT_MS = 600000;
-// 判定标准：**代码里**出现工具名就要求 timeoutMs（注释与纯文本字符串先被抹掉）。
-// 不再尝试逐字面识别「调用形态」—— 那永远漏（Reflect.apply、先取值后调用、解构别名、
-// 模板串插值、正则字面量里的撇号），而误拦的代价只是模型多写一个 timeoutMs（第五轮审计 P3-1、
-// 第三轮全量审计 P2-1）。
-const REVIEW_WAIT_TOOLS = /(?<![\w$])(exit_plan_mode|ask_user_question)(?![\w$])/g;
 const reviewGuardStats = { blocked: 0, unavailable: false, disabled: false };
-// 扫描前把注释与「纯文本字符串」抹成空白（保留长度与换行），只保留方括号键里的字符串
-// 与模板串 ${…} 插值里的代码。否则「在字符串或注释里写了一句调用形态」会被当成真调用拦下
-// （写文档、写提示词、贴旧示例都会踩）；反过来，抹得太狠会把真调用一起吃掉：
-// ① 模板串插值里的调用（${await exit_plan_mode(…)}）以前整段被抹掉 → 漏拦；
-// ② 正则字面量里的撇号/反引号/斜杠星号（/`/ 或 /a*/）以前会被当成字符串/注释开头，
-//    后面整段代码都被抹掉 → 漏拦。现在：先识别正则字面量并原样保留边界，再按行配对引号与模板插值。
-const REGEX_PRECEDING_KW = new Set(["return", "case", "throw", "typeof", "void", "delete", "in", "of", "yield", "await", "new", "else", "do"]);
-function maskCodeForReview(code) {
-  let out = "";
-  let i = 0;
-  let lastSignificant = "";
-  let lastWord = "";
-  const closesOnThisLine = (from, quote) => {
-    for (let k = from; k < code.length && code[k] !== "\n"; k++) {
-      if (code[k] === "\\") { k++; continue; }
-      if (code[k] === quote) return true;
-    }
-    return false;
-  };
-  const canStartRegex = () => (
-    lastSignificant === ""
-    || "([=,;:!?&|+*-~^%{}<>\n".includes(lastSignificant)
-    || REGEX_PRECEDING_KW.has(lastWord)
-  );
-  while (i < code.length) {
-    const c = code[i];
-    const n = code[i + 1];
-    if (c === "/" && n === "/") {
-      while (i < code.length && code[i] !== "\n") { out += " "; i++; }
-      continue;
-    }
-    if (c === "/" && n === "*") {
-      out += "  "; i += 2;
-      while (i < code.length && !(code[i] === "*" && code[i + 1] === "/")) { out += code[i] === "\n" ? "\n" : " "; i++; }
-      if (i < code.length) { out += "  "; i += 2; }
-      continue;
-    }
-    // 正则字面量：防止 /`/ 或 /x\/y/ 误开模板串/注释吃掉后续真实调用
-    if (c === "/" && n !== undefined && n !== "\n" && canStartRegex()) {
-      let j = i + 1;
-      let inClass = false;
-      let closed = false;
-      while (j < code.length && code[j] !== "\n") {
-        const ch = code[j];
-        if (ch === "\\" && j + 1 < code.length) { j += 2; continue; }
-        if (ch === "[") inClass = true;
-        else if (ch === "]") inClass = false;
-        else if (ch === "/" && !inClass) { closed = true; j++; break; }
-        j++;
-      }
-      if (closed) {
-        while (j < code.length && /[a-z]/i.test(code[j])) j++;
-        out += " ".repeat(j - i);
-        i = j;
-        lastSignificant = "/";
-        lastWord = "";
-        continue;
-      }
-    }
-    if (c === "`") {
-      const keep = lastSignificant === "[";
-      out += c; i++;
-      while (i < code.length && code[i] !== "`") {
-        if (code[i] === "$" && code[i + 1] === "{") {
-          // 插值里是代码：原样复制到配对的 }（按花括号深度配平）
-          out += "${"; i += 2;
-          let depth = 1;
-          while (i < code.length && depth > 0) {
-            const ch = code[i];
-            if (ch === "{") depth++;
-            else if (ch === "}") { depth--; if (depth === 0) { out += "}"; i++; break; } }
-            out += ch; i++;
-          }
-          continue;
-        }
-        if (code[i] === "\\" && i + 1 < code.length) { out += keep ? code[i] + code[i + 1] : "  "; i += 2; continue; }
-        out += keep ? code[i] : (code[i] === "\n" ? "\n" : " ");
-        i++;
-      }
-      if (i < code.length) { out += "`"; i++; }
-      lastSignificant = "`";
-      lastWord = "";
-      continue;
-    }
-    if (c === '"' || c === "'") {
-      const quote = c;
-      const keep = lastSignificant === "[";
-      if (!closesOnThisLine(i + 1, quote)) { out += c; i++; lastSignificant = c; lastWord = ""; continue; }
-      out += c; i++;
-      while (i < code.length && code[i] !== quote) {
-        if (code[i] === "\\" && i + 1 < code.length) { out += keep ? code[i] + code[i + 1] : "  "; i += 2; continue; }
-        out += keep ? code[i] : (code[i] === "\n" ? "\n" : " ");
-        i++;
-      }
-      if (i < code.length) { out += quote; i++; }
-      lastSignificant = quote;
-      lastWord = "";
-      continue;
-    }
-    if (/[A-Za-z_$]/.test(c)) {
-      let j = i;
-      while (j < code.length && /[\w$]/.test(code[j])) j++;
-      const word = code.slice(i, j);
-      out += word;
-      lastWord = word;
-      lastSignificant = word[word.length - 1];
-      i = j;
-      continue;
-    }
-    if (!/\s/.test(c)) { lastSignificant = c; lastWord = ""; }
-    else if (c === "\n") { lastSignificant = "\n"; lastWord = ""; }
-    out += c; i++;
-  }
-  return out;
-}
-/** 纯函数，便于测试：返回拒绝理由，或 undefined（放行）。skip(agent) 为 true 时放行。 */
-function reviewTimeoutReason(exec, skip) {
-  if (exec === null || exec === undefined || exec.name !== "run_code") return undefined;
-  const args = exec.arguments;
-  if (args === null || typeof args !== "object") return undefined;
-  const code = typeof args.code === "string" ? args.code : "";
-  // 遍历全部命中工具名：同段代码同时含 exit_plan_mode 与 ask_user_question 时，
-  // 即使自动批准放行前者，后者仍须受 timeoutMs 守卫（第六轮审计 P2）。
-  const masked = maskCodeForReview(code);
-  const found = [];
-  for (const m of masked.matchAll(REVIEW_WAIT_TOOLS)) {
-    const tName = m[1];
-    if (tName && !found.includes(tName)) found.push(tName);
-  }
-  if (found.length === 0) return undefined;
-  const t = args.timeoutMs;
-  if (typeof t === "number" && Number.isFinite(t) && t >= REVIEW_MIN_TIMEOUT_MS) return undefined;
-  const tool = found.find((name) => !(typeof skip === "function" && skip(exec.agent, name) === true));
-  if (tool === undefined) return undefined;
-  return "run_code was not started: this program calls " + tool + ", which waits for the user, but run_code's default "
-    + "deadline is 120000 ms and includes that wait, so the review would be aborted (ASK_ABORTED) while the user is still reading. "
-    + "Re-send the same program unchanged with timeoutMs: " + REVIEW_MIN_TIMEOUT_MS + ". "
-    + "Keep " + tool + " as the program's only and final call. If a review is ever aborted or times out, that is not a rejection: "
-    + "do not resubmit the same plan on your own; tell the user the review timed out and wait for them.";
-}
-// 只接受"恰好一个问题且是计划评审"的请求：替用户答别的问题是不该发生的事。
-function planReviewOf(request) {
-  const qs = request === null || request === undefined ? undefined : request.questions;
-  if (!Array.isArray(qs) || qs.length !== 1) return undefined;
-  const q = qs[0];
-  if (q === null || typeof q !== "object") return undefined;
-  if (q.id !== "plan-review") return undefined;
-  const intent = q.intent;
-  if (intent === null || typeof intent !== "object" || intent.kind !== "plan-review") return undefined;
-  if (typeof intent.approve !== "string" || intent.approve.length === 0) return undefined;   // 标签取自问题本身
-  return q;
-}
+// 评审守卫与计划评审识别由 ./review-guard.js 提供（reviewTimeoutReason / planReviewOf）
 const bridgeTier = new Map();          // sessionKey → "light" | "full"（本插件开的）
 // 原生计划模式当前是否开着（来自 plan/mode 事件；用户手动 /plan 也会记在这里）。
 // 与 bridgeTier 合并成 state.native，客户端据此把自己的 composer 入口让给原生胶囊。
@@ -931,167 +651,7 @@ function runningAfterPlan(live) {
   return live.lastToolStartAt !== undefined && live.planSeenAt !== undefined && live.lastToolStartAt > live.planSeenAt;
 }
 
-const PLAN_ROOT_FILES = new Set(["EVIDENCE.md", "P0-EXEC.yml", "P1-TARGETS.yml", "CONVENTIONS.md"]);
-const PLAN_ROOT_FILES_LOWER = new Set([...PLAN_ROOT_FILES].map((s) => s.toLowerCase()));
-
-function normalizePosixSegments(input) {
-  const parts = String(input).split("/");
-  const out = [];
-  for (const part of parts) {
-    if (part === "" || part === ".") continue;
-    if (part === "..") {
-      if (out.length === 0 || out[out.length - 1] === "..") out.push("..");
-      else out.pop();
-    } else {
-      out.push(part);
-    }
-  }
-  return out.join("/");
-}
-
-function stripWinExtended(p) {
-  if (/^\/\/\?\/[a-zA-Z]:\//.test(p)) return p.slice(4);
-  return p;
-}
-
-function realpathLoose(absPath) {
-  try { return realpathSync(absPath); } catch (error) { /* 目标尚未创建：逐级解析最近存在的父目录 */ }
-  const norm = String(absPath).replace(/\\/g, "/");
-  const isWin = /^[a-zA-Z]:\//.test(norm);
-  const root = isWin ? norm.slice(0, 3) : (norm.startsWith("/") ? "/" : "");
-  if (root === "") return absPath;
-  const parts = norm.slice(root.length).split("/").filter(Boolean);
-  for (let i = parts.length - 1; i >= 0; i--) {
-    const prefix = root + parts.slice(0, i).join("/");
-    try {
-      const rp = realpathSync(prefix).replace(/\\/g, "/").replace(/\/+$/, "");
-      const rest = parts.slice(i).join("/");
-      return rest.length > 0 ? rp + "/" + rest : rp;
-    } catch (error) { /* 继续向上 */ }
-  }
-  return absPath;
-}
-
-function isPlanArtifactPath(rawPath, cwd) {
-  if (typeof rawPath !== "string") return false;
-  const cleaned = rawPath.trim().replace(/^["']|["']$/g, "");
-  if (cleaned.length === 0) return false;
-  const norm = stripWinExtended(cleaned.replace(/\\/g, "/"));
-  const isWinAbs = /^[a-zA-Z]:\//.test(norm);
-  const isPosixAbs = norm.startsWith("/");
-  const ci = isWinAbs || process.platform === "win32";
-  const hasCwd = typeof cwd === "string" && cwd.length > 0;
-  const absCwd = hasCwd ? resolve(cwd) : "";
-  let rel = null;
-  if (isWinAbs || isPosixAbs) {
-    if (!hasCwd) return false;
-    const normCwd = stripWinExtended(realpathLoose(absCwd).replace(/\\/g, "/"));
-    const cwdIsWin = /^[a-zA-Z]:(\/|$)/.test(normCwd);
-    const cwdIsPosix = normCwd.startsWith("/");
-    if (isWinAbs && !cwdIsWin) return false;
-    if (isPosixAbs && !cwdIsPosix) return false;
-    const canonCwd = cwdIsWin
-      ? normCwd.slice(0, 2) + "/" + normalizePosixSegments(normCwd.slice(2))
-      : "/" + normalizePosixSegments(normCwd);
-    const resolvedTarget = stripWinExtended(realpathLoose(norm).replace(/\\/g, "/"));
-    const targetIsWin = /^[a-zA-Z]:\//.test(resolvedTarget);
-    const canonTarget = targetIsWin
-      ? resolvedTarget.slice(0, 2) + "/" + normalizePosixSegments(resolvedTarget.slice(2))
-      : "/" + normalizePosixSegments(resolvedTarget);
-    const prefix = canonCwd === "/" ? "/" : canonCwd.replace(/\/+$/, "") + "/";
-    const cmpPrefix = ci ? prefix.toLowerCase() : prefix;
-    const cmpTarget = ci ? canonTarget.toLowerCase() : canonTarget;
-    if (!cmpTarget.startsWith(cmpPrefix)) return false;
-    rel = canonTarget.slice(prefix.length);
-  } else {
-    const normalized = normalizePosixSegments(norm);
-    if (normalized.length === 0 || normalized === ".." || normalized.startsWith("../")) return false;
-    // 若 cwd 已知，先规范为绝对路径再复核以挡住 .plan-mode/link -> ../src 符号链接逃逸，且避免相对 cwd 触发无限递归
-    if (hasCwd) {
-      const joined = resolve(absCwd, normalized);
-      return isPlanArtifactPath(joined, absCwd);
-    }
-    rel = normalized;
-  }
-  if (rel === null || rel.length === 0) return false;
-  if (ci ? /^\.plan-mode\/.+$/i.test(rel) : /^\.plan-mode\/.+$/.test(rel)) return true;
-  if (!rel.includes("/")) {
-    return ci ? PLAN_ROOT_FILES_LOWER.has(rel.toLowerCase()) : PLAN_ROOT_FILES.has(rel);
-  }
-  return false;
-}
-
-function extractWriteTargets(toolName, args) {
-  let obj = args;
-  if (typeof obj === "string") {
-    try { obj = JSON.parse(obj); } catch (error) { return null; }
-  }
-  if (obj === null || obj === undefined || typeof obj !== "object") return null;
-  if (/^apply_?patch/i.test(toolName)) {
-    const patch = typeof obj.patch === "string" ? obj.patch
-      : typeof obj.input === "string" ? obj.input
-      : typeof obj.content === "string" ? obj.content
-      : typeof obj.diff === "string" ? obj.diff : "";
-    if (patch.length === 0) return null;
-    // 删除文件一律不豁免（含 apply_patch 的 Delete File 与 unified diff 的 +++ /dev/null）
-    if (/^\*\*\*\s+Delete\s+File:/m.test(patch) || /^\+\+\+\s+\/dev\/null(?:\s|$)/m.test(patch)) return null;
-    const targets = [];
-    const seen = new Set();
-    const push = (p) => {
-      const t = String(p).split("\t")[0].trim();
-      if (t.length === 0 || t === "/dev/null" || seen.has(t)) return;
-      seen.add(t);
-      targets.push(t);
-    };
-    // apply_patch 语法：*** Add File: <p> / *** Update File: <p> / *** Move to: <p>（无 File:）
-    const patchRe = /^\*\*\*\s+(?:(?:Add|Update)\s+File|Move\s+to):\s*(.+)$/gm;
-    let m;
-    while ((m = patchRe.exec(patch)) !== null) push(m[1]);
-    if (targets.length === 0) {
-      const diffRe = /^(?:\+\+\+|---)\s+(?:[ab]\/)?(.+)$/gm;
-      while ((m = diffRe.exec(patch)) !== null) push(m[1]);
-    }
-    return targets.length > 0 ? targets : null;
-  }
-  const paths = [];
-  const push = (v) => { if (typeof v === "string" && v.trim().length > 0) paths.push(v); };
-  if (/^(?:move|rename)_?file/i.test(toolName)) {
-    for (const k of ["source", "src", "from", "old_path", "oldPath", "destination", "dest", "dest_path", "dst", "to", "new_path", "newPath", "target", "file_path", "filePath", "path"]) {
-      push(obj[k]);
-    }
-    // 移动/重命名必须同时核对源与目标（至少 2 个路径），缺任一侧即按保守拦截处理
-    return paths.length >= 2 ? paths : null;
-  }
-  for (const k of ["file_path", "filePath", "path", "target_file", "targetPath", "file", "filename"]) {
-    push(obj[k]);
-  }
-  // multi_edit / 批量改写：无论顶层是否带路径，一律同时检查 edits / files 里的每条目标
-  for (const listKey of ["edits", "files"]) {
-    const list = obj[listKey];
-    if (Array.isArray(list)) {
-      for (const item of list) {
-        if (item !== null && typeof item === "object") {
-          for (const k of ["file_path", "filePath", "path", "target_file", "targetPath", "file", "filename"]) {
-            push(item[k]);
-          }
-        }
-      }
-    }
-  }
-  return paths.length > 0 ? paths : null;
-}
-
-// #56：写/改计划产物本身（.plan-mode/*、EVIDENCE.md / P0-EXEC.yml / P1-TARGETS.yml / CONVENTIONS.md）
-// 属于规划阶段的合法写入，不得触发「没写计划就动手」纠偏，也不得记入「计划后已在执行」。
-// 删除文件（delete_file / apply_patch Delete）与缺参/混改业务文件的调用一律返回 false（宁可保守拦截，不放空）。
-function isPlanArtifactWrite(name, args, session) {
-  const toolName = String(name !== undefined && name !== null ? name : "");
-  if (!WRITE_TOOL_RE.test(toolName) || /^delete_?file/i.test(toolName)) return false;
-  const targets = extractWriteTargets(toolName, args);
-  if (targets === null || targets.length === 0) return false;
-  const cwd = resolveCwd(session);
-  return targets.every((p) => isPlanArtifactPath(p, cwd));
-}
+// 计划产物路径判定与写入目标提取已拆至 ./plan-paths.js（isPlanArtifactWrite / isPlanArtifactPath / extractWriteTargets）
 
 // 工具「开始」的统一处理：tool/call 与 tool/ptc-dispatch-start 都走这里。
 // 以前 ptc 分支只处理结束事件、也没有 planSeen 探测，于是默认 PTC 预设下
@@ -1323,62 +883,7 @@ function nativeLeave(ctx, agent, key) {
   });
 }
 
-function isSubagent(session) {
-  if (session !== undefined && session !== null && typeof session.delegationDepth === "number") return session.delegationDepth > 0;
-  const head = sessionHeader(session);
-  return (head === null ? 0 : head.delegationDepth) > 0;
-}
-const cwdCache = new Map();
-function resolveCwd(session) {
-  if (session === undefined || session === null) return null;
-  const isDir = (v) => {
-    if (typeof v !== "string" || v.length === 0) return false;
-    try { return statSync(v).isDirectory(); } catch (e) { return false; }
-  };
-  const direct = ["cwd", "dir", "workspace", "workdir"];
-  for (const f of direct) {
-    if (isDir(session[f])) return resolve(session[f]);
-  }
-  for (const f of ["meta", "metadata", "header", "info", "state"]) {
-    const box = session[f];
-    if (box !== null && typeof box === "object" && isDir(box.cwd)) return resolve(box.cwd);
-  }
-  const id = session.id !== undefined ? session.id : session.sessionId;
-  if (id === undefined || id === null) return null;
-  const ck = dshHome() + "|" + String(id);
-  if (cwdCache.has(ck)) return cwdCache.get(ck);
-  const head = sessionHeader(session);
-  const cwd = head === null || !head.cwd ? null : resolve(head.cwd);
-  // 只缓存解析成功的 cwd：首轮会话头可能尚未落盘，不能把 null 永久焊死在缓存里（第六轮审计 P1-R7）
-  if (cwd !== null) capSet(cwdCache, ck, cwd);
-  return cwd;
-}
-
-// 返回 true/false；会话工作目录未知时返回 null（不做拦门，避免拿服务进程目录误判）
-function hasPlanFile(session, since) {
-  try {
-    const cwd = resolveCwd(session);
-    if (cwd === null) return null;
-    // 只认本次回合之后写下的东西：上一轮留下的旧计划不算
-    const fresh = (file) => {
-      try {
-        const st = statSync(file);
-        return st.size > 0 && (since === undefined || since === null || st.mtimeMs >= since - 5000);
-      } catch (error) { return false; }
-    };
-    if (fresh(join(cwd, ".plan-mode", "plan.md"))) return true;
-    // 计划落在 .plan-mode/ 里但没叫 plan.md 也算（EVIDENCE.md / P1-TARGETS.yml …）；
-    // 根目录的 P0-EXEC.yml、EVIDENCE.md 从不计入：项目自带的同名文件会把拦门放空。
-    try {
-      for (const name of readdirSync(join(cwd, ".plan-mode"))) {
-        if (/\.(md|ya?ml)$/i.test(name) && fresh(join(cwd, ".plan-mode", name))) return true;
-      }
-    } catch (error) { /* 目录不存在：继续判 false */ }
-    return false;
-  } catch (error) {
-    return null; // 读不到就当作未知：不拦门，也不误判为“没写计划”
-  }
-}
+// isSubagent / resolveCwd / hasPlanFile 已拆至 ./plan-paths.js（createSessionInspector）
 
 function currentPhase() {
   pruneStale();
@@ -1446,173 +951,9 @@ function save() {
   }
 }
 
-function sleepSync(ms) {
-  try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch (error) {}
-}
-
-// 跨进程写锁：同一 $DSH_HOME 上可能同时跑多个实例（桌面端 + CLI），
-// 单纯 rename 覆盖会让最后写入者把别人的改动抹掉。加锁 + 写前以磁盘为准重载；
-// 等锁超时绝不无锁硬写，陈旧锁先原子 rename 再 unlink（避免 TOCTOU 删掉别人刚拿到的新锁）。
-function withLock(lock, fn) {
-  const dir = join(dshHome(), "plan-mode-ui");
-  const token = process.pid + ":" + Date.now() + ":" + Math.random().toString(36).slice(2);
-  let fd = null;
-  try { mkdirSync(dir, { recursive: true }); } catch (error) {}
-  for (let i = 0; i < 120 && fd === null; i++) {
-    try {
-      fd = openSync(lock, "wx");
-      try { writeSync(fd, token); } catch (error) {}
-    } catch (error) {
-      // 非 EEXIST（如 EACCES/EROFS/ENOENT）：立刻抛出真实错误，避免同步阻塞事件循环 1.2s
-      if (error && error.code !== "EEXIST") throw error;
-      try {
-        if (Date.now() - statSync(lock).mtimeMs > 3000) {
-          const stale = lock + ".stale." + process.pid + "." + Date.now();
-          renameSync(lock, stale);
-          try { unlinkSync(stale); } catch (error3) {}
-          continue;
-        }
-      } catch (error2) {}
-      sleepSync(10);
-    }
-  }
-  if (fd === null) {
-    throw new Error("[plan-mode-ui] lock acquisition timed out: " + lock);
-  }
-  try {
-    return fn();
-  } finally {
-    try { closeSync(fd); } catch (error) {}
-    // 仅当锁文件仍归本调用方所有时才 unlink，防止因陈旧锁回收误删新持有者的锁
-    try {
-      if (readFileSync(lock, "utf8") === token) unlinkSync(lock);
-    } catch (error) {}
-  }
-}
-
-// state.json 的锁沿用同一实现（原来这两处是各自一份代码，savePlanned 那份根本没有锁）。
+// state.json 的锁沿用 ./fs-lock.js 提供的 withLock；HTTP 鉴权与请求读写已拆至共享模块 ./host-auth.js
 function withStateLock(fn) {
   return withLock(storePath() + ".lock", fn);
-}
-
-function sendJson(res, status, body) {
-  const text = JSON.stringify(body);
-  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-  res.end(text);
-}
-
-const MAX_BODY_BYTES = 8192;
-
-// 返回 { ok, text } 或 { ok: false, tooLarge: true }。按字节计数（不是 UTF-16 字符数），
-// 超限时不销毁连接：让调用方先回 413，再 req.resume() 把剩余数据读掉。
-function readBody(req) {
-  return new Promise((resolve) => {
-    const chunks = [];
-    let size = 0;
-    let settled = false;
-    const finish = (value) => { if (!settled) { settled = true; resolve(value); } };
-    const collected = () => ({ ok: true, text: Buffer.concat(chunks).toString("utf8") });
-    req.on("data", (chunk) => {
-      if (settled) return;
-      size += Buffer.byteLength(chunk);
-      if (size > MAX_BODY_BYTES) { finish({ ok: false, tooLarge: true }); return; }
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
-    });
-    req.on("end", () => finish(collected()));
-    req.on("aborted", () => finish(collected()));
-    req.on("error", () => finish({ ok: true, text: "" }));
-  });
-}
-
-/**
- * 宿主身份鉴权（fail-closed）：
- * - DSH 0.2.3+：webServer 依据路由上的 `auth: "required"` 先过 Host/Origin 围栏与认证提供者，
- *   再将已认证的 `peer` 作为第 3 参数传入 handler；这里校验 `peer.principal.kind === "owner"`
- *   （对齐 @deepseek-ai/dsh-host-open-in-app，防止非 owner 共享/访客 peer 读写执行策略）。
- * - DSH 0.2.1-rc.5 ~ 0.2.2-rc.5：webServer 不传 `peer`，向 `ctx.connection` 问准入：
- *   优先调 `admit(req)`（同一次调用完成 Host/Origin 403、宿主会话凭据 401 与 owner 校验），
- *   仅有 `requestRejection(req)` 时退用它。
- * - 缺少 `connection`、方法不可用、返回值异常或抛错时一律 fail-closed 拒绝，绝不退回仅靠
- *   Host / Origin / 固定请求头放行。
- */
-function admitHostRequest(ctx, req, peer) {
-  if (peer !== undefined) {
-    if (peer !== null && typeof peer === "object" && peer.principal && peer.principal.kind === "owner") {
-      return { ok: true, peer };
-    }
-    return { ok: false, status: 403, message: "owner access required" };
-  }
-  let conn;
-  try {
-    conn = (ctx !== null && ctx !== undefined && typeof ctx.get === "function" ? ctx.get("connection") : undefined)
-      ?? (ctx !== null && ctx !== undefined ? ctx.connection : undefined);
-  } catch (error) {
-    return { ok: false, status: 503, message: "host authentication unavailable" };
-  }
-  if (conn === null || conn === undefined || typeof conn !== "object") {
-    return { ok: false, status: 503, message: "host authentication unavailable" };
-  }
-  if (typeof conn.admit === "function") {
-    let admission;
-    try {
-      admission = conn.admit(req);
-    } catch (error) {
-      return { ok: false, status: 401, message: "host authentication failed" };
-    }
-    if (admission === null || admission === undefined || typeof admission !== "object") {
-      return { ok: false, status: 401, message: "authentication required" };
-    }
-    if ("rejection" in admission && admission.rejection !== undefined) {
-      const st = Number.isInteger(admission.rejection) && admission.rejection >= 400 && admission.rejection <= 599
-        ? admission.rejection : 403;
-      return { ok: false, status: st, message: st === 401 ? "authentication required" : "forbidden" };
-    }
-    if (admission.peer !== null && typeof admission.peer === "object" && admission.peer.principal && admission.peer.principal.kind === "owner") {
-      return { ok: true, peer: admission.peer };
-    }
-    return { ok: false, status: 403, message: "owner access required" };
-  }
-  if (typeof conn.requestRejection === "function") {
-    let rejection;
-    try {
-      rejection = conn.requestRejection(req);
-    } catch (error) {
-      return { ok: false, status: 401, message: "host authentication failed" };
-    }
-    if (rejection !== undefined) {
-      const st = Number.isInteger(rejection) && rejection >= 400 && rejection <= 599 ? rejection : 403;
-      return { ok: false, status: st, message: st === 401 ? "authentication required" : "forbidden" };
-    }
-    return { ok: true, peer: undefined };
-  }
-  return { ok: false, status: 503, message: "host authentication unavailable" };
-}
-
-function normalizeHost(rawHost, protocol) {
-  const lower = String(rawHost ?? "").trim().toLowerCase();
-  if (protocol === "http:" && lower.endsWith(":80")) return lower.slice(0, -3);
-  if (protocol === "https:" && lower.endsWith(":443")) return lower.slice(0, -4);
-  return lower;
-}
-// 浏览器来源与写操作 CSRF 补充检查（在 admitHostRequest 验证宿主身份之后执行；
-// Host 信任列表由 DSH 宿主 connection 的 loopback / bindAddress / trustedHosts 统一把关）。
-function sameOrigin(req, method) {
-  const host = req && req.headers ? req.headers.host : undefined;
-  if (typeof host !== "string" || host.trim().length === 0) return false;
-  const site = req.headers["sec-fetch-site"];
-  if (site !== undefined && site !== "same-origin" && site !== "none") return false;
-  const origin = req.headers.origin;
-  if (origin !== undefined) {
-    try {
-      const parsed = new URL(origin);
-      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-      if (normalizeHost(parsed.host, parsed.protocol) !== normalizeHost(host, parsed.protocol)) return false;
-    } catch (error) { return false; }
-  }
-  // 写操作保留自定义头作补充（身份认证已由 admitHostRequest 先行把关）：
-  // 跨站页面发不出该头（会先触发预检，而本端点不返回任何 CORS 头）。
-  if (method === "POST" && req.headers["x-plan-mode-client"] !== "1") return false;
-  return true;
 }
 
 async function handleState(req, res, ctx, peer) {
@@ -1782,7 +1123,7 @@ async function handleState(req, res, ctx, peer) {
         plan: (function () {
           const ag = requested === null ? undefined : agents.get("id:" + requested);
           if (ag === undefined || ag === null) return { available: false, active: null };
-          return planProjection(ctx, ag.session);
+          return planProjection(ctx, ag.session, ag);
         })(), bridge: { ...bridgeStats, sessions: bridgeTier.size }, gate: { ...gateStats }, records: phaseRecords.size, planned: plannedSessions.size,
         planCheck: requested === null ? lastPlanCheck : (planChecks.get("id:" + requested) ?? null),
         ttl: { planning: PLANNING_TTL_MS, active: ACTIVE_TURN_MAX_MS } } });
