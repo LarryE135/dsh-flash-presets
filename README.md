@@ -246,7 +246,7 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
   - **自动批准（`autoApprove`）**：可选跳过人工点击批准，命中时图标播放触发动效（v1.1 字形），且不会误放行普通 `ask_user_question` 提问。
   - **PTC 10 分钟评审守卫（#29）**：自动拦截 PTC 下调用 `exit_plan_mode` / `ask_user_question` 却未给 `timeoutMs >= 600000` 的 `run_code`（`DSH_FLASH_PRESETS_REVIEW_GUARD=0` 可关）。
   - **无头 / 自动化**：设 `DSH_PLAN_MODE_UI_HEADLESS=off` 完全静默禁用计划模式；设 `prompt` 仅注入文本不桥接评审卡。
-  - **宿主身份鉴权**：`/api/plan-mode/*` 与 `/api/flash-presets/core` 的读写均先经 DSH 宿主 `connection` 验证已授权 `owner` 身份（DSH `0.2.1-rc.5`–`0.2.2-rc.5` 走 `connection.admit` / `requestRejection`，`0.2.3+` 走路由 `auth: "required"` + `owner` peer；未认证 401、非 owner 或跨源 403、缺少认证服务 503 fail-closed），再辅以 `Sec-Fetch-Site` / `Origin` 与写操作 `x-plan-mode-client: 1` 检查；局域网或自定义主机名访问请按 DSH 原生方式在 `client-connection` 的 `trustedHosts` 中配置。
+  - **宿主身份鉴权**：`/api/plan-mode/*` 与 `/api/flash-presets/core` 的读写均先经 DSH 宿主 `connection` 验证已授权 `owner` 身份（DSH `0.2.1-rc.5`–`0.2.2-rc.5` 走 `connection.admit` / `requestRejection`，并为未来 DSH `0.2.3+` 预留路由 `auth: "required"` + `owner` peer 校验；当前 `engines.dsh` 仅跟进 rc/正式版 `<0.2.3-0`，暂不含 `0.2.3-alpha.*` 预览版；未认证 401、非 owner 或跨源 403、缺少认证服务 503 fail-closed），再辅以 `Sec-Fetch-Site` / `Origin` 与写操作 `x-plan-mode-client: 1` 检查；局域网或自定义主机名访问请按 DSH 原生方式在 `client-connection` 的 `trustedHosts` 中配置。
 
 ### 5. 旧预设 ID 兼容层与交付门
 

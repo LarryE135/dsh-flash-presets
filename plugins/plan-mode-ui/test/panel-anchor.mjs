@@ -1,0 +1,239 @@
+// Issue #89 回归测试：浮层面板绝不因脱树/隐藏/全零 DOMRect、窗口最小化 0×0、
+// Entry 卸载（React 18 先 ref(null) 后 cleanup）或 120ms 内快点开关而漂移到软件左上角。
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+let failed = 0;
+function ok(name, cond, extra) {
+  if (!cond) { console.error("✗ " + name + (extra === undefined ? "" : "  -> " + JSON.stringify(extra))); failed += 1; }
+  else console.log("✓ " + name);
+}
+
+function makeButton(sid, rect, connected = true) {
+  return {
+    isConnected: connected,
+    getBoundingClientRect: () => ({ ...rect }),
+    focus() {},
+    closest: (sel) => (sel === "[data-conversation-session]"
+      ? { getAttribute: (k) => (k === "data-conversation-session" ? sid : null) }
+      : null),
+  };
+}
+
+let domButtons = [];
+let loadedMod = null;
+const timeouts = [];
+const headChildren = [];
+
+globalThis.window = {
+  innerWidth: 1280,
+  innerHeight: 800,
+  __ModuleLoader__: { load: (m) => { loadedMod = m; } },
+  setTimeout: (fn, ms) => { const id = timeouts.length + 1; timeouts.push({ id, fn, ms, cleared: false }); return id; },
+  clearTimeout: (id) => { const t = timeouts.find((x) => x.id === id); if (t) t.cleared = true; },
+  setInterval: () => 0,
+  clearInterval: () => {},
+  addEventListener: () => {},
+  removeEventListener: () => {},
+};
+globalThis.document = {
+  hidden: false,
+  activeElement: null,
+  documentElement: {},
+  head: { appendChild: (el) => headChildren.push(el) },
+  createElement: (tag) => ({ tag, id: "", textContent: "", parentNode: { removeChild() {} } }),
+  getElementById: (id) => headChildren.find((el) => el.id === id) || null,
+  querySelectorAll: (sel) => (sel === ".pmo-btn" ? domButtons : []),
+  addEventListener: () => {},
+  removeEventListener: () => {},
+};
+globalThis.fetch = async () => ({
+  ok: true,
+  status: 200,
+  json: async () => ({
+    ok: true, tier: "light", scope: "auto", max: false, autoApprove: false,
+    phase: "idle", native: false, indicator: "idle", autoFires: 0,
+    settings: { source: "default", default: { tier: "light", scope: "auto", max: false, autoApprove: false } },
+  }),
+});
+
+// 最小 React 桩：支持单组件 render + ref(el)/ref(null) + useEffect cleanup 顺序演练
+function makeReactMock() {
+  const states = [];
+  const refs = [];
+  const effects = [];
+  const layoutEffects = [];
+  let si = 0, ri = 0, ei = 0, li = 0;
+  return {
+    resetRender() { si = 0; ri = 0; ei = 0; li = 0; },
+    createElement(type, props, ...children) { return { type, props: props || {}, children }; },
+    useState(init) {
+      const idx = si++;
+      if (!(idx in states)) states[idx] = typeof init === "function" ? init() : init;
+      return [states[idx], (v) => { states[idx] = typeof v === "function" ? v(states[idx]) : v; }];
+    },
+    useRef(init) {
+      const idx = ri++;
+      if (!(idx in refs)) refs[idx] = { current: init };
+      return refs[idx];
+    },
+    useEffect(fn) { effects[ei++] = fn; },
+    useLayoutEffect(fn) { layoutEffects[li++] = fn; },
+    runEffects() { return effects.map((fn) => (typeof fn === "function" ? fn() : null)); },
+    runLayoutEffects() { return layoutEffects.map((fn) => (typeof fn === "function" ? fn() : null)); },
+  };
+}
+
+await import("../lib/client.js?anchor=" + Date.now());
+const react = makeReactMock();
+const exp = loadedMod.factory(() => react);
+const S = exp.__debug;
+
+// 1. isUsableRect 过滤全 0、NaN、null 等非法矩形
+ok("isUsableRect 拒绝脱树/隐藏元素的全 0 DOMRect", !exp.__isUsableRect({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }));
+ok("isUsableRect 拒绝 null / 非有限数", !exp.__isUsableRect(null) && !exp.__isUsableRect({ left: NaN, top: 0, bottom: 26, right: 26, width: 26, height: 26 }));
+ok("isUsableRect 接受真实可见按钮矩形", exp.__isUsableRect({ left: 420, top: 720, right: 446, bottom: 746, width: 26, height: 26 }));
+
+// 2. computePanelPosition：正常上方锚定、顶部翻转下方、最小化 0x0 拒绝重算、零面板尺寸拒绝重算
+const above = exp.__computePanelPosition({ left: 420, top: 720, right: 446, bottom: 746, width: 26, height: 26 }, 308, 220, 1280, 800);
+ok("正常底部输入框按钮 → 面板锚定在按钮正上方而非左上角", above && above.below === false && above.left === 408 && above.top === 490, above);
+
+const flipped = exp.__computePanelPosition({ left: 420, top: 40, right: 446, bottom: 66, width: 26, height: 26 }, 308, 220, 1280, 800);
+ok("按钮贴近顶栏时向下翻转且 top >= 8", flipped && flipped.below === true && flipped.top === 76, flipped);
+
+const minimized = exp.__computePanelPosition({ left: 420, top: 720, right: 446, bottom: 746, width: 26, height: 26 }, 308, 220, 0, 0);
+ok("Windows 窗口最小化（0×0 视口）跳过重算，不钳死到 (8, 8)", minimized === null, minimized);
+
+const unmeasured = exp.__computePanelPosition({ left: 420, top: 720, right: 446, bottom: 746, width: 26, height: 26 }, 308, 0, 1280, 800);
+ok("面板尚未排版（offsetHeight=0）时不提前提交坐标", unmeasured === null, unmeasured);
+
+const zeroAnchor = exp.__computePanelPosition({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }, 308, 220, 1280, 800);
+ok("全零锚点矩形绝不算出左上角 (8, 10)", zeroAnchor === null, zeroAnchor);
+
+// 3. resolveAnchorRect：脱树/隐藏 S.el、重找活按钮、分屏会话不匹配、彻底失锚返回 null
+const deadBtn = makeButton("sess-1", { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }, false);
+const liveBtn1 = makeButton("sess-1", { left: 500, top: 700, right: 526, bottom: 726, width: 26, height: 26 }, true);
+const liveBtn2 = makeButton("sess-2", { left: 920, top: 700, right: 946, bottom: 726, width: 26, height: 26 }, true);
+domButtons = [liveBtn1, liveBtn2];
+
+S.el = deadBtn;
+S.rect = null;
+S.panelSid = "sess-1";
+const recovered = exp.__resolveAnchorRect("sess-1");
+ok("S.el 脱树且返回全 0 矩形时，自动重绑定 sess-1 的活按钮", recovered && recovered.live === true && recovered.rect.left === 500 && S.el === liveBtn1, recovered);
+
+// 分屏：S.el 还指着 sess-1，但 panelSid 已切到 sess-2 → 自动切到 sess-2 的按钮
+const switched = exp.__resolveAnchorRect("sess-2");
+ok("分屏下 panelSid 与 S.el 会话不一致时，切到目标会话活按钮", switched && switched.live === true && switched.rect.left === 920 && S.el === liveBtn2, switched);
+
+// S.el 还在文档树但 display:none（全 0），且 DOM 中无可见活按钮、也无有效 S.rect → 返回 null（不退回左上角 24,24）
+const hiddenBtn = makeButton("sess-1", { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }, true);
+domButtons = [hiddenBtn];
+S.el = hiddenBtn;
+S.rect = null;
+const lost = exp.__resolveAnchorRect("sess-1");
+ok("按钮 display:none 且无有效缓存坐标时返回 null（不再退回左上角 {24,24}）", lost === null, lost);
+
+// S.el 隐藏但保留着上一次非零点击坐标 → 标记 live:false（由 Panel 缓冲 1 帧后仍失锚再收起）
+S.rect = { left: 500, top: 700, right: 526, bottom: 726, width: 26, height: 26 };
+const cachedOnly = exp.__resolveAnchorRect("sess-1");
+ok("按钮瞬时隐藏但有有效 S.rect 时返回 live:false 而非全零", cachedOnly && cachedOnly.live === false && cachedOnly.rect.left === 500, cachedOnly);
+
+function captureComponents(mod) {
+  let Entry = null;
+  let Panel = null;
+  const slots = {
+    inject(name, fn) { fn(); },
+    register(spec, Comp) {
+      if (spec.id === "plan-mode-ui") Entry = Comp;
+      if (spec.id === "plan-mode-ui-panel") Panel = Comp;
+      return () => {};
+    },
+  };
+  mod.apply({ slots });
+  return { Entry, Panel };
+}
+
+// 4. 组件交互演练：通过 slots.register 拿到真实 Entry 与 Panel
+const { Entry: EntryComp, Panel: PanelComp } = captureComponents(exp);
+ok("成功捕获 Entry 与 Panel 组件", typeof EntryComp === "function" && typeof PanelComp === "function");
+
+// 4a. React 18 卸载顺序（先 ref(null) 再 useEffect cleanup）：卸载锚定 Entry 必须清空 S.el 并自动关闭面板
+const entryReact = makeReactMock();
+const exp2 = loadedMod.factory(() => entryReact);
+const S2 = exp2.__debug;
+const { Entry: Entry2 } = captureComponents(exp2);
+
+const rootDom = makeButton("sess-X", { left: 400, top: 700, right: 430, bottom: 726, width: 30, height: 26 }, true);
+const btnDom = makeButton("sess-X", { left: 400, top: 700, right: 426, bottom: 726, width: 26, height: 26 }, true);
+entryReact.resetRender();
+const entryTree = Entry2();
+const btnNode = entryTree.children[0];
+entryTree.props.ref(rootDom);
+btnNode.props.ref(btnDom);
+const cleanups = entryReact.runEffects();
+
+// 点击打开面板
+btnNode.props.onClick({ stopPropagation() {}, detail: 1, currentTarget: btnDom });
+ok("点击按钮后 S.open=true、S.closing=false、S.openSeq 递增且 S.rect 非零",
+  S2.open === true && S2.closing === false && S2.openSeq === 1 && S2.rect && S2.rect.left === 400, { open: S2.open, closing: S2.closing, openSeq: S2.openSeq, rect: S2.rect });
+
+// 模拟 120ms 关闭动画中途再次快点按钮：不得残留 closing=true，且应保持打开并递增 openSeq
+S2.closing = true;
+btnNode.props.onClick({ stopPropagation() {}, detail: 1, currentTarget: btnDom });
+ok("120ms 关闭动画中途再次点击 → 立即复位 closing=false、保持 open=true 且 openSeq=2",
+  S2.open === true && S2.closing === false && S2.openSeq === 2, { open: S2.open, closing: S2.closing, openSeq: S2.openSeq });
+
+// 模拟 React 18 卸载：先调用 ref(null)，再跑 useEffect cleanup
+btnNode.props.ref(null);
+entryTree.props.ref(null);
+for (const c of cleanups) { if (typeof c === "function") c(); }
+ok("React 18 卸载锚定 Entry（先 ref(null) 后 cleanup）→ 清空 S.el 且自动收起浮层",
+  S2.el === null && S2.open === false && S2.panelSid === "" && S2.rect === null,
+  { el: S2.el, open: S2.open, panelSid: S2.panelSid, rect: S2.rect });
+
+// 4b. Panel 渲染内联 position:fixed 与 zIndex，免疫样式丢失导致退回 static (0,0)
+const panelReact = makeReactMock();
+const exp3 = loadedMod.factory(() => panelReact);
+const S3 = exp3.__debug;
+const { Panel: Panel3 } = captureComponents(exp3);
+S3.open = true;
+S3.closing = false;
+panelReact.resetRender();
+const panelTree = Panel3();
+ok("Panel 内联声明 position:'fixed' 与 zIndex，且 data-closing 同步自 S.closing",
+  panelTree && panelTree.props.style.position === "fixed" && panelTree.props.style.zIndex === 2147483000 && panelTree.props["data-closing"] === "false",
+  panelTree && panelTree.props);
+
+// 4c. Panel layoutEffect 在锚点彻底失锚（全零 + 无活按钮）经 1 帧重试后自动收起，绝不留在左上角
+panelTree.props.ref.current = { offsetWidth: 308, offsetHeight: 220, contains: () => false };
+S3.el = makeButton("sess-gone", { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }, false);
+S3.rect = null;
+S3.panelSid = "sess-gone";
+domButtons = [];
+const beforeTimers = timeouts.length;
+const layoutCleanups = panelReact.runLayoutEffects();
+// 触发 1 帧重试回调（headless 下走 setTimeout(..., 16)）
+for (let i = beforeTimers; i < timeouts.length; i++) {
+  if (!timeouts[i].cleared) timeouts[i].fn();
+}
+ok("Panel 失锚后经 1 帧重试仍找不到活按钮 → 自动收起（S.open=false），绝不漂到左上角",
+  S3.open === false && S3.panelSid === "", { open: S3.open, panelSid: S3.panelSid });
+for (const c of layoutCleanups) { if (typeof c === "function") c(); }
+
+// 5. 静态契约检查：已删除左上角硬编码兜底，且 useLayoutEffect 监听 panelSid / openSeq
+const src = readFileSync(join(HERE, "..", "lib", "client.js"), "utf8");
+ok("client.js 已移除硬编码左上角兜底 { left: 24, top: 24, bottom: 60 }", !src.includes("left: 24, top: 24, bottom: 60"));
+ok("Panel useLayoutEffect 依赖包含 s.panelSid 与 s.openSeq", src.includes("[s.open, s.panelSid, s.openSeq, s.tier, s.scope, s.phase]"));
+
+exp.dispose();
+exp2.dispose();
+exp3.dispose();
+
+if (failed > 0) {
+  console.error("panel-anchor: " + failed + " failed");
+  process.exit(1);
+}
+console.log("panel-anchor: all passed");
