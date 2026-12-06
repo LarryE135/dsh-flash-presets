@@ -146,6 +146,48 @@ function witnessOf(tools, targets, scope) {
     .join(" ");
 }
 
+/** 汇总根作用域与全部已挂载会话作用域的判据（DSH 0.2.2-rc.5 起 glob/grep 挂在每会话预设作用域且自带原生声明）。 */
+function witnessAcross(tools, targets, agentList) {
+  const scopes = [undefined, ...(Array.isArray(agentList) ? agentList : [])];
+  let anyTrue = false;
+  let anyFound = false;
+  let activeAgents = 0;
+  for (const agent of Array.isArray(agentList) ? agentList : []) {
+    let agentTrue = false;
+    for (const name of targets) {
+      try {
+        const def = getDef(tools, name, agent);
+        if (def !== undefined && def !== null && typeof def.isConcurrencySafe === "function" && def.isConcurrencySafe(PROBE) === true) {
+          agentTrue = true;
+          break;
+        }
+      } catch (error) {}
+    }
+    if (agentTrue) activeAgents += 1;
+  }
+  const parts = targets.map((name) => {
+    let verdict = "n/a";
+    for (const sc of scopes) {
+      let def;
+      try { def = getDef(tools, name, sc); } catch (error) { def = undefined; }
+      if (def === undefined || def === null) continue;
+      anyFound = true;
+      try {
+        if (typeof def.isConcurrencySafe === "function" && def.isConcurrencySafe(PROBE) === true) {
+          verdict = "true";
+          anyTrue = true;
+          break;
+        }
+        if (verdict === "n/a") verdict = "false";
+      } catch (error) {
+        if (verdict === "n/a") verdict = "?";
+      }
+    }
+    return name + "=" + verdict;
+  });
+  return { witness: parts.join(" "), anyTrue, anyFound, activeAgents };
+}
+
 /**
  * 等 tools/agents 就绪后标记：先全局，再按已挂载 agent；之后定时补新 agent。
  * @param ctx - 插件上下文
@@ -159,7 +201,7 @@ export function installToolConcurrency(ctx, options) {
   if (opts.enabled === false || process.env.DSH_FLASH_PRESETS_CONCURRENCY === "0") {
     const why = process.env.DSH_FLASH_PRESETS_CONCURRENCY === "0" ? "env:DSH_FLASH_PRESETS_CONCURRENCY=0" : "config:toolConcurrency.enabled=false";
     say("info", TAG + " v" + VERSION + " 未启用｜原因=" + why + "｜（默认开启；去掉这条配置或环境变量即可恢复）");
-    report({ active: false, reason: why, witness: "n/a", scopes: 0 });
+    report({ active: false, mode: "disabled", reason: why, witness: "n/a", scopes: 0 });
     return { installed: false, reason: why };
   }
   const targets = parseTargets(opts.tools);
@@ -169,12 +211,6 @@ export function installToolConcurrency(ctx, options) {
   const LAZY_MAX = 512;
   const state = { tools: null, marked: new Map(), loggedScopes: 0, loggedWitness: false, timers: new Set(), hook: null, lazy: new Set(), disposed: false };
 
-  /** 唯一一行自检日志：版本 / 目标 / 扫描间隔 / 调度器判据 / 作用域数。 */
-  const lineOf = () => {
-    const scopes = state.marked.size - (state.marked.has("__global__") ? 1 : 0);
-    return TAG + " v" + VERSION + " 生效｜targets=" + targets.join(",") + "｜sweep=" + sweepMs + "ms｜witness="
-      + witnessOf(state.tools, targets, undefined) + "｜scopes=" + scopes;
-  };
   const scopesOf = () => state.marked.size - (state.marked.has("__global__") ? 1 : 0);
 
   const remember = (key, names, scope) => {
@@ -209,19 +245,24 @@ export function installToolConcurrency(ctx, options) {
       added += result.marked.length;
     }
     if (!quiet) {
-      const witness = witnessOf(tools, targets, undefined);
-      const active = witness.includes("=true");
-      const scopes = scopesOf();
-      report({ active, reason: active ? null : "not-marked", witness, scopes });
+      const agg = witnessAcross(tools, targets, list);
+      const witness = agg.witness;
+      const active = agg.anyTrue;
+      const markedScopes = scopesOf();
+      const totalScopes = Math.max(markedScopes, agg.activeAgents);
+      const patchedAny = state.marked.size > 0 || state.lazy.size > 0;
+      const mode = active ? (patchedAny ? "patched" : "native") : (agg.anyFound ? "inactive" : "standby");
+      const reason = active ? null : (agg.anyFound ? "not-marked" : "awaiting-session");
+      report({ active, mode, reason, witness, scopes: totalScopes });
       if (active && !state.loggedWitness) {
         state.loggedWitness = true;
-        state.loggedScopes = scopes;
-        say("info", lineOf());
-      } else if (scopes > state.loggedScopes) {
-        state.loggedScopes = scopes;
+        state.loggedScopes = markedScopes;
+        say("info", TAG + " v" + VERSION + " 生效｜targets=" + targets.join(",") + "｜sweep=" + sweepMs + "ms｜witness=" + witness + "｜scopes=" + markedScopes);
+      } else if (markedScopes > state.loggedScopes) {
+        state.loggedScopes = markedScopes;
         let total = 0;
         for (const entry of state.marked.values()) total += entry.names.length;
-        say("info", TAG + " 作用域 +" + scopes + "（共标 " + total + " 处）｜witness=" + witness);
+        say("info", TAG + " 作用域 +" + markedScopes + "（共标 " + total + " 处）｜witness=" + witness);
       }
     }
     return added;
@@ -248,7 +289,13 @@ export function installToolConcurrency(ctx, options) {
             say("info", TAG + " v" + VERSION + " 根作用域暂未生效（启动阶段的正常状态）｜原因="
               + (def === undefined ? "工具尚未注册（" + first + " 不在本宿主的工具表里）" : "判据还不是 true")
               + "｜会话挂载后会自动补标；宿主已自带并发声明时（DSH 0.2.2-rc.5 起的 glob/grep）保留上游声明，无需补标");
-            report({ active: false, reason: def === undefined ? "tool-missing" : "not-marked", witness: witnessOf(tools, targets, undefined), scopes: scopesOf() });
+            report({
+              active: false,
+              mode: def === undefined ? "standby" : "inactive",
+              reason: def === undefined ? "awaiting-session" : "not-marked",
+              witness: witnessOf(tools, targets, undefined),
+              scopes: scopesOf()
+            });
           }
         } catch (error) {}
       }, WARMUP_MS);
@@ -325,4 +372,4 @@ export function installToolConcurrency(ctx, options) {
   return { installed: true, targets, sweepMs };
 }
 
-export const __internals = { markConcurrencySafe, unmarkConcurrencySafe, parseTargets, witnessOf, TAG, PROBE, DEFAULT_TARGETS, DEFAULT_SWEEP_MS };
+export const __internals = { markConcurrencySafe, unmarkConcurrencySafe, parseTargets, witnessOf, witnessAcross, TAG, PROBE, DEFAULT_TARGETS, DEFAULT_SWEEP_MS };

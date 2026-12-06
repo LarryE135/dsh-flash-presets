@@ -122,10 +122,25 @@ for (let i = 0; i < 40; i++) {
 ok("S.by 缓存受 LRU 有界限制（≤ 32）", Object.keys(S.by).length <= 32, Object.keys(S.by).length);
 
 // 5. 设置页只读运行状态摘要（__formatCoreHealth）
-const hActive = exp.__formatCoreHealth({ version: "0.3.5", installed: true, active: true, targets: ["glob", "grep"], witness: "native" });
-ok("运行状态摘要：active=true 格式化为并发优化已启用", hActive && hActive.ok === true && hActive.badge === "并发优化已启用" && hActive.hint.includes("0.3.5") && hActive.hint.includes("glob, grep") && hActive.hint.includes("native"), hActive);
-const hPending = exp.__formatCoreHealth({ version: "0.3.5", installed: true, active: false, reason: "no-tools", targets: [], witness: "n/a" });
-ok("运行状态摘要：active=false 显示待激活与原因", hPending && hPending.ok === false && hPending.badge === "已挂载（待激活）" && hPending.hint.includes("no-tools"), hPending);
+const hPatched = exp.__formatCoreHealth({ version: "0.3.5", installed: true, active: true, mode: "patched", targets: ["glob", "grep"], scopes: 2, witness: "glob=true grep=true" });
+ok("运行状态摘要：补标生效格式化为并发优化已启用且不含内部调试串",
+  hPatched && hPatched.ok === true && hPatched.tone === "active" && hPatched.badge === "并发优化已启用"
+  && hPatched.hint.includes("0.3.5") && hPatched.hint.includes("2 个活跃对话") && !hPatched.hint.includes("n/a"), hPatched);
+
+const hNative = exp.__formatCoreHealth({ version: "0.3.5", installed: true, active: true, mode: "native", targets: ["glob", "grep"], scopes: 1, witness: "glob=true grep=true" });
+ok("运行状态摘要：DSH 原生支持显示「已生效（宿主原生）」",
+  hNative && hNative.ok === true && hNative.tone === "active" && hNative.badge === "已生效（宿主原生）"
+  && hNative.hint.includes("原生支持") && hNative.hint.includes("1 个活跃对话"), hNative);
+
+const hStandby = exp.__formatCoreHealth({ version: "0.3.5", installed: true, active: false, mode: "standby", reason: "awaiting-session", targets: ["glob", "grep"], witness: "glob=n/a grep=n/a" });
+ok("运行状态摘要：启动无会话时显示「就绪（随对话激活）」且不泄露 not-marked / n/a",
+  hStandby && hStandby.ok === false && hStandby.tone === "ready" && hStandby.badge === "就绪（随对话激活）"
+  && hStandby.hint.includes("打开对话后自动生效") && !hStandby.hint.includes("n/a") && !hStandby.hint.includes("not-marked"), hStandby);
+
+const hDisabled = exp.__formatCoreHealth({ version: "0.3.5", installed: false, active: false, mode: "disabled", reason: "env:DSH_FLASH_PRESETS_CONCURRENCY=0", targets: [] });
+ok("运行状态摘要：手动关闭显示「已手动关闭」",
+  hDisabled && hDisabled.ok === false && hDisabled.tone === "off" && hDisabled.badge === "已手动关闭" && hDisabled.hint.includes("环境变量"), hDisabled);
+
 ok("运行状态摘要：缺失 core（如独立安装 404）返回 null 静默隐藏", exp.__formatCoreHealth(null) === null && exp.__formatCoreHealth(undefined) === null);
 
 // 6. 静态契约：读取 /api/flash-presets/core 且携带 credentials: 'same-origin'
