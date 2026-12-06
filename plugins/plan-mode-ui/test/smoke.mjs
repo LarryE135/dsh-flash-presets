@@ -54,7 +54,7 @@ handlers.get("session/event")(session, { type: "turn/start", turn: 1 });
 const text = sectionSpec.text({ agent: { session } });
 check("8 提示词无 GATE 段", typeof text === "string" && text.indexOf("GATE (gate=plan)") === -1);
 check("9 提示词仍含 phase=planning", typeof text === "string" && text.indexOf("phase=planning") !== -1, (text || "").slice(0, 40));
-check("10 提示词仍含 P0 协议", typeof text === "string" && text.indexOf("P0-EXEC.yml") !== -1);
+check("10 提示词含研判提问协议", typeof text === "string" && text.indexOf("ASSESSMENT & INQUIRY") !== -1 && text.indexOf("ask_user_question") !== -1);
 // 11) 新回合会重置阶段记录（turn/start 仍工作）
 const st2 = await call("GET", "/api/plan-mode/state?session=sid-x");
 check("11 阶段 API 仍可用", st2 && st2.ok === true && typeof st2.phase === "string", st2 && st2.phase);

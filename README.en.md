@@ -241,7 +241,7 @@ Composer icon and upward panel to the left of the input box, independent of your
 
 - **`off`**: inactive; switching to `off` immediately exits native plan mode opened by this plugin (user-initiated `/plan` sessions stay untouched; run `/plan off` to exit manually).
 - **`light` (recommended default)**: bridges DSH's native plan review card; after approval, execution follows the model's normal flow.
-- **`full`**: bridges the native plan review card, then automatically steers `PHASE 2` execution in the **same turn** upon approval, requiring `P0-EXEC.yml` with measured acceptance results.
+- **`full` (Assessment & Inquiry mode)**: bridges DSH's read-only native plan mode and layers an assessment-first inquiry protocol on top — answers feasibility, difficulty, blockers, and trade-offs directly first, and clarifies user-owned choices via `ask_user_question` before drafting a plan; evaluation-only turns stay in plan mode without rushing into `exit_plan_mode`, and once a direction is confirmed and approved, steers `PHASE 2` execution in the **same turn** to implement and verify with real commands (retains wire/config value `tier: "full"` for backward compatibility; unattended `DSH_PLAN_MODE_UI_HEADLESS=prompt` keeps the offline acceptance rubric).
 - **Key capabilities**:
   - **Scope (`scope`)**: `auto` (default: plans on turn 1 and re-plans when task scope shifts), `always`, or `first`; every turn gated for planning enters the native plan review card rather than silently skipping review on later turns.
   - **Auto-approve (`autoApprove`)**: optionally approves `exit_plan_mode` automatically (v1.1 animated glyph) without touching normal `ask_user_question` prompts.
