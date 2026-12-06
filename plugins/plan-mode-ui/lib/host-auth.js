@@ -62,6 +62,25 @@ export function normalizeHost(rawHost, protocol) {
   return lower;
 }
 
+/**
+ * 安全读取宿主服务：优先 `ctx.get(name)`（Cordis 无 inject 要求的安全读取）；
+ * 仅当未提供 `ctx.get` 或其返回 `undefined` 时，在独立 try/catch 内退回直挂属性 `ctx[name]`，
+ * 避免真实 Cordis Proxy 在未声明 `inject` 时读 `ctx.webServer` / `ctx.connection` 抛错中断后续逻辑。
+ * 若 `ctx.get(name)` 自身抛错则向上抛出（便于鉴权路径 fail-closed）。
+ */
+export function readService(ctx, name) {
+  if (ctx === null || ctx === undefined) return undefined;
+  if (typeof ctx.get === "function") {
+    const value = ctx.get(name);
+    if (value !== undefined) return value;
+  }
+  try {
+    return ctx[name];
+  } catch (error) {
+    return undefined;
+  }
+}
+
 export function admitHostRequest(ctx, req, peer) {
   if (peer !== undefined) {
     if (peer !== null && typeof peer === "object" && peer.principal && peer.principal.kind === "owner") {
@@ -71,8 +90,7 @@ export function admitHostRequest(ctx, req, peer) {
   }
   let conn;
   try {
-    conn = (ctx !== null && ctx !== undefined && typeof ctx.get === "function" ? ctx.get("connection") : undefined)
-      ?? (ctx !== null && ctx !== undefined ? ctx.connection : undefined);
+    conn = readService(ctx, "connection");
   } catch (error) {
     return { ok: false, status: 503, message: "host authentication unavailable" };
   }
