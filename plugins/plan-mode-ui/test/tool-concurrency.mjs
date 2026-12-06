@@ -175,5 +175,44 @@ await check("日志随作用域增长：每个新会话各一条，不刷屏", a
   });
 });
 
+await check("DSH 0.2.2-rc.5 场景：根作用域无工具、会话自带原生并发声明 → active=true, mode=native", async () => {
+  const agent = { id: "rc5-s1" };
+  const scoped = {
+    "rc5-s1": {
+      glob: { name: "glob", isConcurrencySafe: () => true },
+      grep: { name: "grep", isConcurrencySafe: () => true },
+    },
+  };
+  const statuses = [];
+  await quiet(async () => {
+    let disposer = null;
+    const ctx = {
+      inject(names, fn) { fn({ tools: makeTools({}, scoped), agents: { list: () => [agent] } }); },
+      effect(factory) { disposer = factory(); }
+    };
+    installToolConcurrency(ctx, { onStatus: (st) => statuses.push(st) });
+    if (disposer) disposer();
+  });
+  const last = statuses[statuses.length - 1];
+  assert.ok(last && last.active === true && last.mode === "native" && last.scopes === 1 && last.witness === "glob=true grep=true",
+    "应识别为宿主原生并发：" + JSON.stringify(last));
+});
+
+await check("启动无会话（根作用域无 glob/grep）→ active=false, mode=standby, reason=awaiting-session", async () => {
+  const statuses = [];
+  await quiet(async () => {
+    let disposer = null;
+    const ctx = {
+      inject(names, fn) { fn({ tools: makeTools({}), agents: { list: () => [] } }); },
+      effect(factory) { disposer = factory(); }
+    };
+    installToolConcurrency(ctx, { onStatus: (st) => statuses.push(st) });
+    if (disposer) disposer();
+  });
+  const last = statuses[statuses.length - 1];
+  assert.ok(last && last.active === false && last.mode === "standby" && last.reason === "awaiting-session",
+    "启动阶段应报告 standby / awaiting-session：" + JSON.stringify(last));
+});
+
 console.log("\ntool-concurrency: passed " + passed + ", failed " + failed);
 process.exit(failed === 0 ? 0 : 1);
