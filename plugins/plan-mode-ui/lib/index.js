@@ -15,7 +15,7 @@ import { deriveProgress, syncLine } from "./progress.js";
 import { scheduleCompositionCheck } from "./composition-check.js";
 import { dshHome, headlessForced, headlessPromptOnly, withLock, mergeSessionMap } from "./fs-lock.js";
 import { sendJson, readBody, admitHostRequest, sameOrigin } from "./host-auth.js";
-import { REVIEW_MIN_TIMEOUT_MS, reviewTimeoutReason, planReviewOf } from "./review-guard.js";
+import { REVIEW_MIN_TIMEOUT_MS, reviewTimeoutReason, planReviewOf, isInquiryRequest, hasSubstantiveAnswer, isSubstantiveQuestionReply } from "./review-guard.js";
 import { WRITE_TOOL_RE, capSet, createSessionInspector } from "./plan-paths.js";
 
 const { sessionHeader, isSubagent, resolveCwd, hasPlanFile, isPlanArtifactWrite } = createSessionInspector();
@@ -556,6 +556,7 @@ function decidePlanning(ctx, session, key, evTurn, prompt) {
     if (st.scope === "first") rememberPlanned(key);
     return;
   }
+  if (!bridged && !nativeOpen.has(key)) assessEngaged.delete(key);
   phaseRecords.set(key, {
     phase: "planning", steeredTurn: null, planningAt: Date.now(), startedAt: Date.now(), turn: evTurn,
     promptChars: prompt === undefined ? null : prompt.chars,
@@ -565,8 +566,18 @@ function decidePlanning(ctx, session, key, evTurn, prompt) {
 
 const gateStats = { turnStart: 0, noKey: 0, subagent: 0, builtin: 0, notUser: 0, scope: 0, seen: 0, off: 0, bridgeOk: 0, noAgent: 0, lastTurn: null, lastType: null };
 // 自动批准（设置页开关）：命中「计划评审」时直接回批准，短路后续答题器。
+// 研判模式（tier=assess）下采用条件自动批准：必须在本轮研判周期内发生过真实用户交互
+// （实质回答过 ask_user_question，或在助手研判输出后收到用户跟进/确认消息）才放行；
+// 模型首轮跳过提问直接交计划时退回人工评审卡，且 #29 超时守卫同步不豁免。
 // 计数只用于状态自检（debug.auto），不影响行为。
-const autoStats = { approved: 0, skipped: 0, failed: 0 };
+const autoStats = { approved: 0, skipped: 0, gatedAssess: 0, failed: 0 };
+// 每个会话本轮研判周期内是否已发生过真实用户交互（有界 Map，周期进/出或销毁时清除）
+const assessEngaged = new Map();
+function canAutoApprovePlan(key, st) {
+  if (st === undefined || st === null || st.autoApprove !== true || st.tier === "off") return false;
+  if (st.tier === "assess" && (key === undefined || !assessEngaged.has(key))) return false;
+  return true;
+}
 // 每个会话「真正命中自动批准」的次数：客户端靠它给图标打一次 fire 冲击帧（a/b 交替以重置动画）。
 const autoFires = new Map();
 const reviewGuardStats = { blocked: 0, unavailable: false, disabled: false };
@@ -796,11 +807,13 @@ function runPlanCommand(ctx, agent, line) {
 function nativeEnter(ctx, agent, key, tier) {
   if (headlessForced() || headlessPromptOnly()) return false;   // 无头没有审批通道：进去就出不来
   if (agent === undefined || key === undefined) return false;
+  const alreadyNative = nativeOpen.has(key) || bridgeTier.has(key);
   cancelIntent.delete(key);   // 重新进入计划模式：清掉此前遗留的取消意图，避免吞掉下次批准（第六轮审计 P1-R3）
   const svc = planModeHandle(ctx, agent);
   if (svc !== null && typeof svc.set === "function") {
     try {
       const r = svc.set(agent, true);
+      if (!alreadyNative && r !== "noop") assessEngaged.delete(key);
       bridgeTier.set(key, tier);
       // 只有真的由本插件打开（committed / queued，或旧宿主不返回结果）才记归属：noop = 早已开着，
       // 多半是用户自己 /plan 开的，记下来会让「关闭」档把用户的计划模式也关掉（0.3.4 审计 P2-1）。
@@ -814,6 +827,7 @@ function nativeEnter(ctx, agent, key, tier) {
   if (commandHandle(ctx) === null) { bridgeStats.unavailable += 1; return false; }
   // 先乐观置位，让本回合立刻按"已进入计划模式"处理；命令稍后执行、结果回来再纠正，
   // 否则 pre-step 可能早于结算，本回合就白过了。
+  if (!alreadyNative) assessEngaged.delete(key);
   bridgeTier.set(key, tier);
   markOwned(key);
   bridgeStats.command += 1;
@@ -836,6 +850,7 @@ function nativeEnter(ctx, agent, key, tier) {
 // 在每个回合开头调用 —— 包括目标模式自动发起的回合（它们不是用户输入，decidePlanning 不会被调用）。
 function releaseIfOff(ctx, key) {
   if (key === undefined || settingsFor(key).tier !== "off") return false;
+  assessEngaged.delete(key);
   if (!bridgeTier.has(key) && !bridgeOwned.has(key)) return false;
   const agent = agents.get(key);
   if (agent === undefined) { bridgeTier.delete(key); return false; }
@@ -997,6 +1012,7 @@ async function handleState(req, res, ctx, peer) {
         // 复用 nativeLeave（含 svc.set 快路径、失败纠正、命令计数），并挪出 HTTP 派发栈：
         // 它会写会话状态，同步调用有重入风险。nativeOpen 在这里清是符合用户显式意图的。
         nativeOpen.delete(key);
+        assessEngaged.delete(key);
         cancelIntent.add(key);                  // 明确"这是取消，不是批准"
         defer(() => nativeLeave(ctx, agent, key));
         return sendJson(res, 200, { ok: true, native: false, session: requested });
@@ -1005,6 +1021,7 @@ async function handleState(req, res, ctx, peer) {
       if (patch.reset === true && keys.length > 0) return sendJson(res, 400, { ok: false, message: "reset cannot be combined with tier/scope/max/autoApprove" });
       if (keys.length > 0 || patch.reset === true) withStateLock(() => {
         state = load();   // 以磁盘现状为底，避免覆盖别的实例刚写进去的会话行
+        const prevTier = requested === null ? state.default.tier : settingsFor("id:" + requested).tier;
         if (requested === null) {
           // 无 ?session= = 写全局默认（设置页专用）。已个性化的会话行一律保留：
           // 它们是用户对该对话的显式选择，不该被后续的全局改动冲掉。
@@ -1048,6 +1065,9 @@ async function handleState(req, res, ctx, peer) {
           const onKey = "id:" + requested;
           const effAfter = settingsFor(onKey);
           const onTier = effAfter.tier;
+          if (onTier === "off" || (onTier === "assess" && prevTier !== "assess")) {
+            assessEngaged.delete(onKey);
+          }
           if ((onTier === "light" || onTier === "assess") && !headlessForced() && !headlessPromptOnly()) {
             const onAgent = agents.get(onKey);
             if (bridgeTier.has(onKey)) {
@@ -1058,8 +1078,14 @@ async function handleState(req, res, ctx, peer) {
             }
           }
         }
+        if (requested === null && patch.tier === "assess" && prevTier !== "assess") {
+          for (const k of [...assessEngaged.keys()]) {
+            if (settingsFor(k).source === "default") assessEngaged.delete(k);
+          }
+        }
         if (requested !== null && settingsFor("id:" + requested).tier === "off") {
           const offKey = "id:" + requested;
+          assessEngaged.delete(offKey);
           if (bridgeTier.has(offKey) || bridgeOwned.has(offKey)) {
             const offAgent = agents.get(offKey);
             bridgeTier.delete(offKey);              // 同步清簿记，避免下一回合重复发起
@@ -1071,6 +1097,9 @@ async function handleState(req, res, ctx, peer) {
         }
         // #45：改全局默认（设置页，无 ?session=）切到关闭时，跟随全局的会话同样立刻退出本插件开的计划模式
         if (requested === null && state.default.tier === "off") {
+          for (const k of [...assessEngaged.keys()]) {
+            if (settingsFor(k).tier === "off") assessEngaged.delete(k);
+          }
           for (const offKey of new Set([...bridgeTier.keys(), ...bridgeOwned.keys()])) {
             if (settingsFor(offKey).tier !== "off") continue;
             const offAgent = agents.get(offKey);
@@ -1106,7 +1135,7 @@ async function handleState(req, res, ctx, peer) {
       planning: phase === "planning",
       headless: headlessForced(),
       debug: { ...sectionStats, section: requested === null ? null : (sectionProbe.get("id:" + requested) ?? null),
-        headless: headlessForced(), auto: { ...autoStats }, reviewGuard: { ...reviewGuardStats },
+        headless: headlessForced(), auto: { ...autoStats, assessEngaged: requested === null ? null : assessEngaged.has("id:" + requested) }, reviewGuard: { ...reviewGuardStats },
         plan: (function () {
           const ag = requested === null ? undefined : agents.get("id:" + requested);
           if (ag === undefined || ag === null) return { available: false, active: null };
@@ -1286,9 +1315,25 @@ export default {
           // 后台作业回执（src=tool-jobs）等系统回合一律不规划。
           const src = pd?.source?.kind !== undefined ? pd.source.kind : event?.source?.kind;
           const parts = pd?.content !== undefined ? pd.content : event?.content;
+          // 延时回答（timed ask_user_question 前台超时转为 continued 后用户再作答）：计为研判周期内已交互
+          if (src === "user-question-reply" && key !== undefined && !isSubagent(session)) {
+            const outcome = pd?.source?.outcome !== undefined ? pd.source.outcome : event?.source?.outcome;
+            const replyText = Array.isArray(parts)
+              ? parts.filter((p) => p?.type === "text").map((p) => String(p.text ?? "")).join("")
+              : "";
+            if (isSubstantiveQuestionReply(replyText, outcome)) {
+              capSet(assessEngaged, key, Date.now());
+            }
+          }
           if (src === "user" && Array.isArray(parts) && key !== undefined) {
             const text = parts.filter((p) => p?.type === "text").map((p) => String(p.text ?? "")).join("");
             if (text.length > 0 && !STEER_PREFIX_RE.test(text)) {
+              // 研判模式条件自动批准：仅当当前已处于规划/研判周期且助手已给出过至少一轮产出时，
+              // 后续用户回复（回合 2+ 或回合中确认）才计为已交互；首轮开场输入（planningProduced 为空）绝不计入。
+              if (!isSubagent(session) && planningProduced.has(key)
+                  && (nativeState(ctx, session, key).active || (live !== undefined && live.phase === "planning"))) {
+                capSet(assessEngaged, key, Date.now());
+              }
               if (userPrompts.size > 200) userPrompts.delete(userPrompts.keys().next().value); // 有界
               // 回合进行中的插话（steering）属于当前回合，不授权下一个回合
               const activeAt = activeTurns.get(key);
@@ -1372,13 +1417,16 @@ export default {
           const bridgedTier = key === undefined ? undefined : bridgeTier.get(key);
           if (key !== undefined) {
             if (active) {
+              const wasNative = nativeOpen.has(key);
               nativeOpen.add(key);
+              if (!wasNative) assessEngaged.delete(key);
               cancelIntent.delete(key);
               if (live !== undefined && live.phase === "executing" && evTurn !== undefined && live.turn !== undefined && evTurn !== live.turn) {
                 phaseRecords.delete(key);
               }
             } else {
               nativeOpen.delete(key);
+              assessEngaged.delete(key);
             }
           }
           if (!active && key !== undefined) { bridgeTier.delete(key); unmarkOwned(key); }   // 原生已退出：不再算"桥接中"（#45：也不再归本插件管）
@@ -1426,8 +1474,11 @@ export default {
             // 原生 exit_plan_mode 批准后 DSH 宿主自身会交接执行，不再额外投递合成 PHASE 2 用户消息。
           }
         } else if (type === "turn/end") {
-          // 原生计划模式仍开启时保留 planningProduced，避免规划回合 turn/end 后用户再点击批准时误判未产出（第六轮审计 P1-R1）
-          if (key !== undefined && !nativeState(ctx, session, key).active) planningProduced.delete(key);
+          // 原生计划模式仍开启时保留 planningProduced 与 assessEngaged，避免跨回合继续研判/审批时丢失上下文（第六轮审计 P1-R1）
+          if (key !== undefined && !nativeState(ctx, session, key).active) {
+            planningProduced.delete(key);
+            assessEngaged.delete(key);
+          }
           const rec = live;
           // 规划没跑完就结束（取消/异常）：不记入 plannedSessions，下次仍可规划
           if (rec !== undefined && rec.phase === "planning") {
@@ -1482,6 +1533,7 @@ export default {
           pendingSince.delete(key);
           turnOpening.delete(key);
           cancelIntent.delete(key);
+          assessEngaged.delete(key);
         }
       });
     }
@@ -1562,16 +1614,49 @@ export default {
     // 一旦接到请求就会转发到浏览器并挂起等人点确认 —— 排在它后面等于永远轮不到我们，
     // 自动批准会 100% 静默失效。prepend 让我们与加载顺序无关地排在第一位。
     ctx.effect(() => ctx.on("user-questions/request", (request, next) => {
+      let q;
       try {
-        const q = planReviewOf(request);
-        if (q === undefined) return next();
+        q = planReviewOf(request);
+      } catch (error) {
+        autoStats.failed += 1;
+        return next();
+      }
+      if (q === undefined) {
+        // 普通提问卡（ask_user_question，不含权限审批）：透传给人工答题器，并在收到实质作答后
+        // 标记本轮研判周期已交互；取消、超时（reject/pending）或全跳（selected 为空且无 custom）不计入。
+        const out = next();
+        try {
+          if (isInquiryRequest(request)) {
+            const sess = request.agent === undefined || request.agent === null ? undefined : request.agent.session;
+            const key = sess !== undefined && sess !== null && !isSubagent(sess) ? sessionKey(sess) : undefined;
+            if (key !== undefined) {
+              if (out !== undefined && out !== null && typeof out.then === "function") {
+                out.then((resolved) => {
+                  try {
+                    if (request.signal?.aborted === true) return;
+                    if (hasSubstantiveAnswer(resolved)) capSet(assessEngaged, key, Date.now());
+                  } catch (e) {}
+                }, () => {});
+              } else if (request.signal?.aborted !== true && hasSubstantiveAnswer(out)) {
+                capSet(assessEngaged, key, Date.now());
+              }
+            }
+          }
+        } catch (error) { /* 观察失败不影响人工提问正常返回 */ }
+        return out;
+      }
+      try {
         if (request.signal !== undefined && request.signal !== null && request.signal.aborted === true) return next();
         const sess = request.agent === undefined || request.agent === null ? undefined : request.agent.session;
         if (sess === undefined || sess === null || isSubagent(sess)) return next();
         const key = sessionKey(sess);
         if (key === undefined) return next();
         const st = settingsFor(key);
-        if (st.autoApprove !== true || st.tier === "off") { autoStats.skipped += 1; return next(); }
+        if (!canAutoApprovePlan(key, st)) {
+          autoStats.skipped += 1;
+          if (st.autoApprove === true && st.tier === "assess") autoStats.gatedAssess += 1;
+          return next();
+        }
         autoStats.approved += 1;
         capSet(autoFires, key, (autoFires.get(key) ?? 0) + 1);   // 只有真的批了才计数（走 next() 的人工路径不算）
         return { answers: [{ id: q.id, selected: [q.intent.approve] }] };
@@ -1615,10 +1700,12 @@ export default {
             if (sess === undefined || sess === null || isSubagent(sess)) return true;   // 子代理：放行
             // 自动批准只处理「计划评审」这一种问题；ask_user_question 是普通提问，仍然要等人回答，
             // 自动批准开着也不能放行（否则 #29 在提问路径上原样复发）。
+            // 研判模式（assess）下必须与条件自动批准使用完全一致的判定（canAutoApprovePlan）：
+            // 本轮尚未发生用户交互时 exit_plan_mode 会退回人工评审卡，此时也不得豁免 timeoutMs>=600000。
             if (toolName !== "exit_plan_mode") return false;
             const key = sessionKey(sess);
             const st = key === undefined ? undefined : settingsFor(key);
-            return st !== undefined && st.autoApprove === true && st.tier !== "off";
+            return canAutoApprovePlan(key, st);
           });
           if (reason !== undefined) reviewGuardStats.blocked += 1;
           return reason;

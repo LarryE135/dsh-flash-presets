@@ -11,12 +11,12 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 let seq = 0;
 const NEXT = Symbol("next");
 
-async function boot() {
+async function boot(tier = "light") {
   const home = mkdtempSync(join(tmpdir(), "pmui-fire-"));
   mkdirSync(join(home, "plan-mode-ui"), { recursive: true });
   writeFileSync(join(home, "plan-mode-ui", "state.json"), JSON.stringify({
     version: 1,
-    default: { tier: "full", scope: "always", max: false, autoApprove: true },
+    default: { tier, scope: "always", max: false, autoApprove: true },
     sessions: {}
   }));
   process.env.DSH_HOME = home;
@@ -47,9 +47,9 @@ async function boot() {
     agent: { session },
     questions: [{ id: "plan-review", question: "批准这份计划吗？", intent: { kind: "plan-review", approve: "approve" } }]
   });
-  const ask = (request) => {
+  const ask = (request, nextFn = () => NEXT) => {
     const l = handlers.get("user-questions/request");
-    return l(request, () => NEXT);
+    return l(request, nextFn);
   };
   return { state, ask, planReview, session };
 }
@@ -75,6 +75,19 @@ test("不走批准路径（非计划评审）→ 计数不动", async () => {
   const out = await ask({ agent: { session }, questions: [{ id: "other", question: "x" }] });
   assert.equal(out, NEXT);
   assert.equal((await state()).autoFires, 0);
+});
+
+test("研判模式（assess）：未回答提问前退回人工（autoFires=0），回答后批准才递增", async () => {
+  const { state, ask, planReview, session } = await boot("assess");
+  assert.equal(await ask(planReview()), NEXT, "未交互前应退回人工");
+  assert.equal((await state()).autoFires, 0);
+  await ask(
+    { agent: { session }, questions: [{ id: "q1", question: "选哪个方案？", options: [{ label: "A" }] }] },
+    () => Promise.resolve({ answers: [{ id: "q1", selected: ["A"] }] })
+  );
+  const out = await ask(planReview());
+  assert.notEqual(out, NEXT, "用户回答提问后计划评审应自动批准");
+  assert.equal((await state()).autoFires, 1);
 });
 
 test("客户端把计数映射成 data-fire 的 a/b 交替，且首帧不播放", () => {
