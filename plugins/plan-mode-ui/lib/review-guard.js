@@ -166,3 +166,52 @@ export function planReviewOf(request) {
   if (typeof intent.approve !== "string" || intent.approve.length === 0) return undefined;
   return q;
 }
+
+/**
+ * 判断请求是否为普通人工提问卡（ask_user_question），排除计划评审（plan-review）与权限审批（approval）。
+ * 研判模式下的条件自动批准只把真实提问卡当作用户交互信号，权限弹窗不计入。
+ */
+export function isInquiryRequest(request) {
+  if (request === null || request === undefined || typeof request !== "object") return false;
+  if (request.signal !== undefined && request.signal !== null && request.signal.aborted === true) return false;
+  const qs = request.questions;
+  if (!Array.isArray(qs) || qs.length === 0) return false;
+  for (const item of qs) {
+    if (item === null || typeof item !== "object") return false;
+    const kind = item.intent?.kind;
+    if (kind === "plan-review" || kind === "approval") return false;
+  }
+  return true;
+}
+
+/**
+ * 判断 ask_user_question 的返回批次是否包含至少一项实质作答（选项或自定义文本）。
+ * 全跳（selected 为空且无 custom）或 pending 超时占位均返回 false，不当作确认/放行。
+ */
+export function hasSubstantiveAnswer(batch) {
+  if (batch === null || batch === undefined || typeof batch !== "object") return false;
+  if (batch.pending === true) return false;
+  if (!Array.isArray(batch.answers) || batch.answers.length === 0) return false;
+  return batch.answers.some((item) => {
+    if (item === null || item === undefined || typeof item !== "object") return false;
+    if (Array.isArray(item.selected) && item.selected.some((s) => typeof s === "string" && s.trim().length > 0)) return true;
+    if (typeof item.custom === "string" && item.custom.trim().length > 0) return true;
+    return false;
+  });
+}
+
+/**
+ * 判断延时回答消息（user/message，source.kind === "user-question-reply"）是否携带实质作答。
+ * DSH 宿主会在 text 中写入 JSON `{ kind: "answer_to_pending_question", answers: [...] }`。
+ */
+export function isSubstantiveQuestionReply(text, outcome) {
+  if (outcome !== undefined && outcome !== "answered") return false;
+  if (typeof text !== "string" || text.trim().length === 0) return false;
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed !== null && typeof parsed === "object" && Array.isArray(parsed.answers)) {
+      return hasSubstantiveAnswer(parsed);
+    }
+  } catch (error) { /* 非 JSON 文本格式：仅在显式 outcome === "answered" 时按有内容兜底 */ }
+  return outcome === "answered";
+}

@@ -6,8 +6,12 @@
 // 4. 原生批准（plan/mode active=false）后直接进入 executing 且无冗余合成 PHASE 2 催办；executing 提示段简洁执行（无 EVIDENCE.md / P0-EXEC.yml）
 // 5. idle 回合仍注入 ACCEPTANCE + ASSESS_IDLE + TODO SYNC
 // 6. 旧配置 state.json 里的 tier="full" 与 POST { tier: "full" } 均静默单向迁移为 "assess"
-// 7. autoApprove=true 时：ask_user_question 绝不自动批准，且 PTC #29 守卫仍拦未带 timeoutMs>=600000 的 ask_user_question；exit_plan_mode 仍可自动批准
-// 8. client.js UI：规范 id="assess" / 标签「研判」、phaseText 兼容与区分、无旧「全量」文案
+// 7. autoApprove=true + 研判模式条件自动批准：
+//    - 首轮跳过提问直接交计划（未回答 ask_user_question 也无助手产出后的用户跟进确认）→ 退回人工评审卡，且 #29 守卫不放行 exit_plan_mode
+//    - 权限审批弹窗 / 被取消或超时或全跳的 ask_user_question / 首轮开场输入均不得误解锁
+//    - 实质回答 ask_user_question（同步/异步/延时 user-question-reply）或在助手研判后用户跟进确认 → 解锁自动批准且 #29 同步放行 exit_plan_mode（ask_user_question 仍受 #29 保护）
+//    - 退出计划模式 / 切档进 assess 后状态干净复位；light 档不受影响
+// 8. client.js UI：规范 id="assess" / 标签「研判」、phaseText 兼容与区分、无旧「全量」文案、自动批准文案同步说明研判模式条件生效
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -22,7 +26,7 @@ function ok(name, cond, extra) {
 }
 
 let seq = 0;
-async function boot({ tier = "assess", scope = "auto", autoApprove = false, planActive = false } = {}) {
+async function boot({ tier = "assess", scope = "auto", autoApprove = false, planActive = false, withProjection = true } = {}) {
   const home = mkdtempSync(join(tmpdir(), "pmui-assess-"));
   mkdirSync(join(home, "plan-mode-ui"), { recursive: true });
   writeFileSync(join(home, "plan-mode-ui", "state.json"), JSON.stringify({
@@ -55,7 +59,7 @@ async function boot({ tier = "assess", scope = "auto", autoApprove = false, plan
   const ctx = {
     get(n) {
       if (n === "planMode") return svc;
-      if (n === "sessionProjections") return projections;
+      if (n === "sessionProjections") return withProjection ? projections : undefined;
       if (n === "connection") return connection;
       if (n === "tools") return { guard(fn) { guardFn = fn; return () => {}; } };
       return undefined;
@@ -201,31 +205,177 @@ async function boot({ tier = "assess", scope = "auto", autoApprove = false, plan
   } finally { h.cleanup(); }
 }
 
-// 7. autoApprove=true + 研判模式：ask_user_question 绝不自动批准，且 #29 守卫仍强制 timeoutMs>=600000；exit_plan_mode 仍自动批准
+// 7a. autoApprove=true + 研判模式：未发生真实用户交互前，exit_plan_mode 绝不自动批准，#29 守卫也不放行
 {
   const h = await boot({ tier: "assess", autoApprove: true, planActive: true });
   try {
-    let nextCalled = 0;
-    const askReq = {
-      agent: h.agent,
-      questions: [{ id: "q1", question: "先评估还是直接出方案？", options: [{ label: "先评估" }, { label: "直接出方案" }] }],
-    };
-    const askRes = h.fire("user-questions/request", askReq, () => { nextCalled += 1; return "NEXT"; });
-    ok("autoApprove=true 下研判模式的 ask_user_question 绝不自动批准（交给用户）",
-      askRes === "NEXT" && nextCalled === 1, askRes);
-
     const reviewReq = {
       agent: h.agent,
       questions: [{ id: "plan-review", question: "Review", intent: { kind: "plan-review", approve: "Approve" } }],
     };
-    const reviewRes = h.fire("user-questions/request", reviewReq, () => "NEXT");
-    ok("autoApprove=true 下确认方向后的 exit_plan_mode 评审仍可自动批准",
-      reviewRes && reviewRes.answers?.[0]?.selected?.[0] === "Approve", JSON.stringify(reviewRes));
+    // 首轮开场消息（助手尚未产出）不得解锁自动批准
+    h.fire("session/event", h.session, { type: "turn/start", data: { turn: 1 } });
+    h.fire("session/event", h.session, { type: "user/message", data: { turn: 1, source: { kind: "user" }, content: [{ type: "text", text: "评估并改造缓存层" }] } });
 
+    const denyExitBefore = h.guard({ name: "run_code", arguments: { code: "await exit_plan_mode({ plan: '# p' })" }, agent: h.agent });
+    const allowExitLong = h.guard({ name: "run_code", arguments: { code: "await exit_plan_mode({ plan: '# p' })", timeoutMs: 600000 }, agent: h.agent });
+    ok("研判模式未交互前，#29 守卫仍拦截无 timeoutMs 的 exit_plan_mode（与条件自动批准同步）",
+      typeof denyExitBefore === "string" && allowExitLong === undefined, JSON.stringify({ denyExitBefore, allowExitLong }));
+
+    const gatedRes = h.fire("user-questions/request", reviewReq, () => "NEXT");
+    const stBefore = await h.callState("GET", h.session.id);
+    ok("研判模式首轮跳过提问直接交计划 → 不自动批准（退回人工评审卡并记 gatedAssess）",
+      gatedRes === "NEXT" && stBefore.body.autoFires === 0
+      && stBefore.body.debug.auto.gatedAssess >= 1 && stBefore.body.debug.auto.assessEngaged === false,
+      JSON.stringify({ gatedRes, fires: stBefore.body.autoFires, auto: stBefore.body.debug.auto }));
+
+    // 非实质/非提问信号均不得误解锁：权限审批弹窗、取消/超时 reject、pending、全跳
+    const approvalReq = {
+      agent: h.agent,
+      questions: [{
+        id: "perm-1",
+        question: "Allow bash?",
+        detail: "rm -rf tmp",
+        options: [{ label: "Allow" }, { label: "Deny" }],
+        intent: { kind: "approval", approve: "Allow", reject: "Deny" },
+      }],
+    };
+    await h.fire("user-questions/request", approvalReq, () => Promise.resolve({ answers: [{ id: "perm-1", selected: ["Allow"] }] }));
+
+    const askReq = {
+      agent: h.agent,
+      questions: [{ id: "q1", question: "先评估还是直接出方案？", options: [{ label: "先评估" }, { label: "直接出方案" }] }],
+    };
+    let rejCaught = false;
+    try {
+      await h.fire("user-questions/request", askReq, () => Promise.reject(new Error("ASK_ABORTED")));
+    } catch { rejCaught = true; }
+    await h.fire("user-questions/request", askReq, () => Promise.resolve({ pending: true, callId: "c-pend" }));
+    await h.fire("user-questions/request", askReq, () => Promise.resolve({ answers: [{ id: "q1", selected: [] }] }));
+
+    const stillGated = h.fire("user-questions/request", reviewReq, () => "NEXT");
+    ok("权限审批弹窗 / 取消 reject / pending 超时 / 全跳回答均不解锁研判自动批准",
+      rejCaught && stillGated === "NEXT", JSON.stringify({ rejCaught, stillGated }));
+
+    // 7b. ask_user_question 收到实质作答（异步 Promise）→ 透传不代答，并在作答完成后解锁 exit_plan_mode 自动批准
+    let nextCalled = 0;
+    const answerPayload = { answers: [{ id: "q1", selected: ["先评估"] }] };
+    const askOut = await h.fire("user-questions/request", askReq, () => { nextCalled += 1; return Promise.resolve(answerPayload); });
+    ok("autoApprove=true 下研判模式的 ask_user_question 绝不自动批准（原样透传给用户）",
+      askOut === answerPayload && nextCalled === 1, JSON.stringify(askOut));
+
+    const allowExitAfter = h.guard({ name: "run_code", arguments: { code: "await exit_plan_mode({ plan: '# p' })" }, agent: h.agent });
     const denyAsk = h.guard({ name: "run_code", arguments: { code: "await ask_user_question({ questions: [] })" }, agent: h.agent });
     const allowAsk = h.guard({ name: "run_code", arguments: { code: "await ask_user_question({ questions: [] })", timeoutMs: 600000 }, agent: h.agent });
-    ok("autoApprove=true 下 PTC 调 ask_user_question 未给 timeoutMs 仍被 #29 守卫拦截",
-      denyAsk !== undefined && allowAsk === undefined, JSON.stringify({ denyAsk, allowAsk }));
+    ok("用户实质回答提问后，#29 守卫放行 exit_plan_mode，但仍强制拦截无 timeoutMs 的 ask_user_question",
+      allowExitAfter === undefined && typeof denyAsk === "string" && allowAsk === undefined,
+      JSON.stringify({ allowExitAfter, denyAsk, allowAsk }));
+
+    const reviewRes = h.fire("user-questions/request", reviewReq, () => "NEXT");
+    const stAfter = await h.callState("GET", h.session.id);
+    ok("autoApprove=true 下用户回答提问后的 exit_plan_mode 评审自动批准并递增 autoFires",
+      reviewRes && reviewRes.answers?.[0]?.selected?.[0] === "Approve" && stAfter.body.autoFires === 1,
+      JSON.stringify({ reviewRes, fires: stAfter.body.autoFires }));
+
+    // 7c. 计划退出（plan/mode active=false）后复位，下一轮研判重新要求交互
+    h.setActive(false);
+    h.fire("session/event", h.session, { type: "plan/mode", data: { turn: 1, active: false } });
+    h.setActive(true);
+    h.fire("session/event", h.session, { type: "plan/mode", data: { turn: 2, active: true } });
+    const resetRes = h.fire("user-questions/request", reviewReq, () => "NEXT");
+    const resetGuard = h.guard({ name: "run_code", arguments: { code: "await exit_plan_mode({ plan: '# p2' })" }, agent: h.agent });
+    ok("计划模式退出重入后 assessEngaged 清零，下一轮研判重新门控",
+      resetRes === "NEXT" && typeof resetGuard === "string", JSON.stringify({ resetRes, resetGuard }));
+  } finally { h.cleanup(); }
+}
+
+// 7d. 延时回答（timed ask_user_question 的 user-question-reply 消息）解锁研判自动批准；全跳回复不解锁
+{
+  const h = await boot({ tier: "assess", autoApprove: true, planActive: true });
+  try {
+    const reviewReq = {
+      agent: h.agent,
+      questions: [{ id: "plan-review", question: "Review", intent: { kind: "plan-review", approve: "Approve" } }],
+    };
+    // 全跳的延时回答不解锁
+    h.fire("session/event", h.session, {
+      type: "user/message",
+      data: {
+        source: { kind: "user-question-reply", callId: "c-late-1", outcome: "answered" },
+        content: [{ type: "text", text: JSON.stringify({ kind: "answer_to_pending_question", answers: [{ id: "q1", selected: [] }] }) }],
+      },
+    });
+    ok("全跳的延时 user-question-reply 不解锁自动批准",
+      h.fire("user-questions/request", reviewReq, () => "NEXT") === "NEXT");
+
+    // 带 custom 文本的延时回答解锁
+    h.fire("session/event", h.session, {
+      type: "user/message",
+      data: {
+        source: { kind: "user-question-reply", callId: "c-late-2", outcome: "answered" },
+        content: [{ type: "text", text: JSON.stringify({ kind: "answer_to_pending_question", answers: [{ id: "q1", selected: [], custom: "按方案 B 执行" }] }) }],
+      },
+    });
+    const lateRes = h.fire("user-questions/request", reviewReq, () => "NEXT");
+    ok("实质作答的延时 user-question-reply 解锁研判自动批准",
+      lateRes && lateRes.answers?.[0]?.selected?.[0] === "Approve", JSON.stringify(lateRes));
+  } finally { h.cleanup(); }
+}
+
+// 7e. 跨回合纯文字研判讨论：助手在第 1 回合输出研判后，第 2 回合用户跟进确认解锁自动批准（含隔离投影重断言不误清）
+{
+  for (const withProjection of [true, false]) {
+    const h = await boot({ tier: "assess", scope: "always", autoApprove: true, planActive: false, withProjection });
+    try {
+      const reviewReq = {
+        agent: h.agent,
+        questions: [{ id: "plan-review", question: "Review", intent: { kind: "plan-review", approve: "Approve" } }],
+      };
+      // Turn 1：进入计划模式 → 开口提问 → 助手输出研判分析（不调 exit_plan_mode）→ 回合结束（原生计划保持开启）
+      h.fire("session/event", h.session, { type: "turn/start", data: { turn: 1 } });
+      h.fire("session/event", h.session, { type: "user/message", data: { turn: 1, source: { kind: "user" }, content: [{ type: "text", text: "帮我评估重构可行性" }] } });
+      h.fire("session/event", h.session, { type: "plan/mode", data: { turn: 1, active: true } });
+      h.fire("session/event", h.session, { type: "assistant/message", data: { turn: 1, message: { content: [{ type: "text", text: "可行，有 A/B 两套方案，选哪套？" }] } } });
+      h.fire("session/event", h.session, { type: "turn/end", data: { turn: 1 } });
+
+      ok("纯文字研判第 1 回合结束尚未收到用户跟进时仍不自动批准（projection=" + withProjection + "）",
+        h.fire("user-questions/request", reviewReq, () => "NEXT") === "NEXT");
+
+      // Turn 2：用户跟进确认方向 → 解锁自动批准，即便无投影时 decidePlanning 幂等重断言也不清掉
+      h.fire("session/event", h.session, { type: "turn/start", data: { turn: 2 } });
+      h.fire("session/event", h.session, { type: "user/message", data: { turn: 2, source: { kind: "user" }, content: [{ type: "text", text: "按方案 A 推进，出计划吧" }] } });
+      const t2Res = h.fire("user-questions/request", reviewReq, () => "NEXT");
+      const t2Guard = h.guard({ name: "run_code", arguments: { code: "await exit_plan_mode({ plan: '# A' })" }, agent: h.agent });
+      ok("助手研判后的第 2 回合用户跟进确认解锁自动批准与 #29 放行（projection=" + withProjection + "）",
+        t2Res && t2Res.answers?.[0]?.selected?.[0] === "Approve" && t2Guard === undefined,
+        JSON.stringify({ t2Res, t2Guard }));
+    } finally { h.cleanup(); }
+  }
+}
+
+// 7f. light 档首轮自动批准行为不变；从 light 显式切到 assess 会清掉此前遗留的交互标记
+{
+  const h = await boot({ tier: "light", autoApprove: true, planActive: true });
+  try {
+    const reviewReq = {
+      agent: h.agent,
+      questions: [{ id: "plan-review", question: "Review", intent: { kind: "plan-review", approve: "Approve" } }],
+    };
+    const lightRes = h.fire("user-questions/request", reviewReq, () => "NEXT");
+    const lightGuard = h.guard({ name: "run_code", arguments: { code: "await exit_plan_mode({ plan: '# L' })" }, agent: h.agent });
+    ok("light 档 + autoApprove=true 首轮无需前置提问仍直接自动批准与放行",
+      lightRes && lightRes.answers?.[0]?.selected?.[0] === "Approve" && lightGuard === undefined,
+      JSON.stringify({ lightRes, lightGuard }));
+
+    // 先在 light 档答一次提问，再切到 assess 档 → 历史提问不得免除新切入的研判门控
+    await h.fire("user-questions/request", {
+      agent: h.agent,
+      questions: [{ id: "q-light", question: "Continue?", options: [{ label: "Yes" }] }],
+    }, () => Promise.resolve({ answers: [{ id: "q-light", selected: ["Yes"] }] }));
+    await h.callState("POST", h.session.id, { tier: "assess" });
+    const afterSwitch = h.fire("user-questions/request", reviewReq, () => "NEXT");
+    ok("从 light 显式切换到 assess 时清空旧交互状态，不跳过研判门控",
+      afterSwitch === "NEXT", JSON.stringify(afterSwitch));
   } finally { h.cleanup(); }
 }
 
@@ -243,8 +393,9 @@ async function boot({ tier = "assess", scope = "auto", autoApprove = false, plan
     && exp.__phaseText("planning", "full") === "研判中"
     && exp.__phaseText("executing", "assess") === "执行中");
   const src = readFileSync(join(HERE, "..", "lib", "client.js"), "utf8");
-  ok("client.js 滑块第三档已规范为 id:'assess' / label:'研判' 且无旧「全量」文案",
-    src.includes('{ id: "assess", label: "研判"') && !src.includes("全量") && src.includes("不影响研判模式的提问卡"));
+  ok("client.js 滑块第三档已规范为 id:'assess' / label:'研判' 且无旧「全量」文案与已注明研判条件自动批准",
+    src.includes('{ id: "assess", label: "研判"') && !src.includes("全量")
+    && src.includes("不影响研判模式的提问卡") && src.includes("研判模式下仅在本轮回答提问或跟进确认方向后生效"));
 }
 
 if (failed > 0) {

@@ -243,7 +243,7 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
 - **`assess`（研判）**：桥接原生只读计划模式并叠加精简研判协议——先只读调研并直接回答可行性、实现难度、阻塞点与方案权衡，再通过原生 `ask_user_question` 提问卡澄清关键选择；纯探讨/可行性评估请求不会越过对话直接调 `exit_plan_mode` 开工，待用户确认推进方向并批准计划后由原生流程直接交接执行（不再额外插入合成 `PHASE 2` 催办消息；旧配置里的 `tier: "full"` 读取与提交时均自动迁移为 `assess`）。
 - **关键机制**：
   - **生效范围（`scope`）**：`auto`（默认，首轮必规划，后续任务明显变化时重规划）/ `always`（每回合必规划）/ `first`（仅首轮）；凡经 `scope` 门控需要规划的回合均走原生计划评审卡，不再于后续回合静默跳过。
-  - **自动批准（`autoApprove`）**：可选跳过人工点击批准，命中时图标播放触发动效（v1.1 字形），且不会误放行普通 `ask_user_question` 提问。
+  - **自动批准（`autoApprove`）**：可选跳过人工点击批准，命中时图标播放触发动效（v1.1 字形），且不会误放行普通 `ask_user_question` 提问；在 **研判（`assess`）** 模式下采用条件自动批准——仅在本轮研判周期内发生过实质提问作答或助手研判后的用户跟进确认时才自动批准 `exit_plan_mode`，模型首轮跳过提问直接提交的计划仍退回人工评审卡（且 `#29` 超时守卫同步保持生效）。
   - **PTC 10 分钟评审守卫（#29）**：自动拦截 PTC 下调用 `exit_plan_mode` / `ask_user_question` 却未给 `timeoutMs >= 600000` 的 `run_code`（`DSH_FLASH_PRESETS_REVIEW_GUARD=0` 可关）。
   - **无头 / 自动化**：设 `DSH_PLAN_MODE_UI_HEADLESS=off` 完全静默禁用计划模式；设 `prompt` 仅注入文本不桥接评审卡。
   - **宿主身份鉴权**：`/api/plan-mode/*` 与 `/api/flash-presets/core` 的读写均先经 DSH 宿主 `connection` 验证已授权 `owner` 身份（DSH `0.2.1-rc.5`–`0.2.2-rc.5` 走 `connection.admit` / `requestRejection`，并为未来 DSH `0.2.3+` 预留路由 `auth: "required"` + `owner` peer 校验；当前 `engines.dsh` 仅跟进 rc/正式版 `<0.2.3-0`，暂不含 `0.2.3-alpha.*` 预览版；未认证 401、非 owner 或跨源 403、缺少认证服务 503 fail-closed），再辅以 `Sec-Fetch-Site` / `Origin` 与写操作 `x-plan-mode-client: 1` 检查；局域网或自定义主机名访问请按 DSH 原生方式在 `client-connection` 的 `trustedHosts` 中配置。
