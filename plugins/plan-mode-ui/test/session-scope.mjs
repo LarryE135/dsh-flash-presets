@@ -8,10 +8,15 @@ import { EventEmitter } from "node:events";
 const HERE = dirname(fileURLToPath(import.meta.url));
 let seq = 0;
 
-async function boot(globalTier) {
+async function boot(globalTier, opts = {}) {
   const home = mkdtempSync(join(tmpdir(), "pmui-scope-"));
-  mkdirSync(join(home, "plan-mode-ui"), { recursive: true });
-  writeFileSync(join(home, "plan-mode-ui", "state.json"), JSON.stringify({ version: 1, default: { tier: globalTier, scope: "always", max: false }, sessions: {} }));
+  if (opts.noStateFile !== true) {
+    mkdirSync(join(home, "plan-mode-ui"), { recursive: true });
+    const content = opts.rawState !== undefined
+      ? opts.rawState
+      : { version: 1, default: { tier: globalTier, scope: "always", max: false }, sessions: {} };
+    writeFileSync(join(home, "plan-mode-ui", "state.json"), JSON.stringify(content));
+  }
   process.env.DSH_HOME = home;
   const handlers = new Map();
   let route = null;
@@ -114,4 +119,32 @@ async function boot(globalTier) {
   // 恢复入口已按需求移除（服务端 reset 能力保留，供脚本使用）
   if (src.includes("resetSession") || src.includes("恢复全局默认")) throw new Error("P6 面板仍残留恢复全局默认入口");
   console.log("PASS P6 客户端：无「仅本会话」，面板写会话 / 设置页写全局 / 无恢复入口");
+}
+
+// P7：新装默认设置必须为「关闭 + 自动」（tier="off", scope="auto"），且不覆盖已有 state.json
+{
+  const fresh = await boot(undefined, { noStateFile: true });
+  const g0 = await fresh.get("fresh-1");
+  if (g0.tier !== "off" || g0.scope !== "auto" || g0.max !== false || g0.autoApprove !== false) {
+    throw new Error("P7 新装无 state.json 时默认应为 off+auto，实际：" + JSON.stringify(g0));
+  }
+  if (g0.settings.default.tier !== "off" || g0.settings.default.scope !== "auto") {
+    throw new Error("P7 settings.default 应为 off+auto，实际：" + JSON.stringify(g0.settings.default));
+  }
+
+  const partial = await boot(undefined, { rawState: { version: 1, default: { tier: "invalid", scope: "invalid" }, sessions: {} } });
+  const g1 = await partial.get("fresh-2");
+  if (g1.tier !== "off" || g1.scope !== "auto") {
+    throw new Error("P7 缺省/非法 default 字段应兜底回 off+auto，实际：" + JSON.stringify(g1));
+  }
+
+  let loadedMod = null;
+  globalThis.window = { __ModuleLoader__: { load: (m) => { loadedMod = m; } } };
+  await import("../lib/client.js?defaultoff=" + Date.now());
+  const exp = loadedMod.factory(() => ({}));
+  const S = exp.__debug;
+  if (S.tier !== "off" || S.scope !== "auto" || S.gTier !== "off" || S.gScope !== "auto") {
+    throw new Error("P7 client.js 初始默认状态应为 off+auto，实际：" + JSON.stringify({ tier: S.tier, scope: S.scope, gTier: S.gTier, gScope: S.gScope }));
+  }
+  console.log("PASS P7 新装默认与兜底均为 关闭+自动（off + auto），client 初始态一致");
 }

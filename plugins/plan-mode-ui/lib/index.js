@@ -122,7 +122,7 @@ const pickScope = (v) => (SCOPES.has(v) ? v : undefined);
 // 设置分两层：default（全局默认）+ sessions（按会话覆盖）。
 // 旧格式 { tier, scope } 自动迁移成 default，会话覆盖为空。
 function load() {
-  const fallback = { default: { tier: "light", scope: "auto", max: false, autoApprove: false }, sessions: Object.create(null), updatedAt: null };
+  const fallback = { default: { tier: "off", scope: "auto", max: false, autoApprove: false }, sessions: Object.create(null), updatedAt: null };
   try {
     const raw = JSON.parse(readFileSync(storePath(), "utf8"));
     if (raw === null || typeof raw !== "object") return fallback;
@@ -145,7 +145,7 @@ function load() {
         };
       }
     }
-    const dflt = { tier: pickTier(dfltRaw.tier) ?? "light", scope: pickScope(dfltRaw.scope) ?? "auto", max: dfltRaw.max === true, autoApprove: dfltRaw.autoApprove === true };
+    const dflt = { tier: pickTier(dfltRaw.tier) ?? "off", scope: pickScope(dfltRaw.scope) ?? "auto", max: dfltRaw.max === true, autoApprove: dfltRaw.autoApprove === true };
     // 每个会话行都整份冻结：早期版本只记用户动过的那几个字段，其余跟着默认走，
     // 于是"别的会话一改全局，这个对话也被带着跑"。缺项按当前默认补齐一次。
     for (const over of Object.values(sessions)) {
