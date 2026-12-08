@@ -52,7 +52,7 @@ dsh plugin --profile web add /absolute/path/to/dsh-plan-mode-ui
 
    ```bash
    curl -s http://127.0.0.1:3081/api/plan-mode/state | head -c 300
-   # {"ok":true,"tier":"light","scope":"auto","max":false,
+   # {"ok":true,"tier":"off","scope":"auto","max":false,
    #  "settings":{"source":"default","overrides":0,"default":{...}},
    #  "phase":"idle","planning":false,"phases":[],"debug":{...}}
    ```

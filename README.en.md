@@ -239,8 +239,8 @@ Through the real DSH tool pipeline (`fl_bash` warm standby hits as low as **3 ms
 
 Composer icon and upward panel to the left of the input box, independent of your selected preset:
 
-- **`off`**: inactive; switching to `off` immediately exits native plan mode opened by this plugin (user-initiated `/plan` sessions stay untouched; run `/plan off` to exit manually).
-- **`light` (recommended default)**: bridges DSH's native plan review card; after approval, execution follows the model's normal flow.
+- **`off` (default)**: inactive; switching to `off` immediately exits native plan mode opened by this plugin (user-initiated `/plan` sessions stay untouched; run `/plan off` to exit manually).
+- **`light`**: bridges DSH's native plan review card; after approval, execution follows the model's normal flow.
 - **`assess` (Assessment & Inquiry mode)**: bridges DSH's read-only native plan mode with a concise assessment-first protocol — evaluates feasibility, difficulty, blockers, and options directly first, and clarifies user-owned choices via `ask_user_question` before drafting a plan; evaluation-only turns stay in plan mode without rushing into `exit_plan_mode`, and once a direction is confirmed and approved, execution hands off directly via native `exit_plan_mode` with no redundant synthetic `PHASE 2` steer (legacy `tier: "full"` configs and POSTs auto-migrate to `assess`).
 - **Key capabilities**:
   - **Scope (`scope`)**: `auto` (default: plans on turn 1 and re-plans when task scope shifts), `always`, or `first`; every turn gated for planning enters the native plan review card rather than silently skipping review on later turns.
