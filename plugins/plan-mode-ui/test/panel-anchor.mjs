@@ -345,46 +345,76 @@ ok("Panel useLayoutEffect 依赖包含 s.panelSid 与 s.openSeq", src.includes("
   ok("祖先 transform 包含块偏移 (260, 48) 时自动换算本地坐标",
     cbShift && cbShift.left === 408 - 260 && cbShift.top === 490 - 48, cbShift);
 
-  // 6j. readPanelFrame：优先读 currentCSSZoom，否则走 computedStyle zoom 乘积与包含块检测；top-layer (:popover-open) 免疫祖先 transform
+  // 6j. readPanelFrame：优先读 currentCSSZoom（即便为 1 也不被 data-dsh-claude-page-zoom 覆盖），
+  //     锁定最近包含块（原点 (0,0) 不被祖父覆写），content-box 计算 extraW/extraH，top-layer 免疫祖先 transform
   const origGetCS = globalThis.window.getComputedStyle;
+  const origBody = globalThis.document.body;
   try {
-    const ancestorTransform = {
+    globalThis.document.body = { getAttribute: (k) => (k === "data-dsh-claude-page-zoom" ? "1.25" : null) };
+    const grandTransform = {
       parentElement: null,
       getBoundingClientRect: () => ({ left: 240, top: 40, right: 1280, bottom: 800, width: 1040, height: 760 }),
     };
-    const fakePanelNormal = { parentElement: ancestorTransform, matches: () => false };
-    const fakePanelTop = { parentElement: ancestorTransform, currentCSSZoom: 1.25, matches: (sel) => sel === ":popover-open" };
+    const nearZeroTransform = {
+      parentElement: grandTransform,
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: 1280, bottom: 800, width: 1280, height: 800 }),
+    };
+    const fakePanelNormal = { parentElement: grandTransform, matches: () => false };
+    const fakePanelNearZero = { parentElement: nearZeroTransform, matches: () => false };
+    const fakePanelCounterZoomed = { parentElement: grandTransform, currentCSSZoom: 1, matches: (sel) => sel === ":popover-open" };
+    const fakePanelTop = { parentElement: grandTransform, currentCSSZoom: 1.25, matches: (sel) => sel === ":popover-open" };
     globalThis.window.getComputedStyle = (el) => {
-      if (el === ancestorTransform) return { zoom: "1.2", transform: "translateX(240px)" };
-      return { zoom: "1", transform: "none" };
+      if (el === grandTransform) return { zoom: "1.2", transform: "translateX(240px)" };
+      if (el === nearZeroTransform) return { zoom: "1", transform: "translateZ(0)" };
+      if (el === fakePanelNormal) return {
+        zoom: "1", transform: "none", boxSizing: "content-box",
+        paddingLeft: "15px", paddingRight: "15px", borderLeftWidth: "1px", borderRightWidth: "1px",
+        paddingTop: "15px", paddingBottom: "12px", borderTopWidth: "1px", borderBottomWidth: "1px",
+      };
+      return { zoom: "1", transform: "none", boxSizing: "border-box" };
     };
     const f1 = exp.__readPanelFrame(fakePanelNormal);
-    ok("readPanelFrame 识别祖先 zoom=1.2 与 transform 包含块原点 (240, 40)",
-      Math.abs(f1.zoom - 1.2) < 1e-6 && f1.originX === 240 && f1.originY === 40 && f1.topLayer === false, f1);
+    ok("readPanelFrame 识别祖先 zoom=1.2、transform 原点 (240, 40) 与 content-box 盒边距 (32, 29)",
+      Math.abs(f1.zoom - 1.2) < 1e-6 && f1.originX === 240 && f1.originY === 40 && f1.topLayer === false
+      && f1.extraW === 32 && f1.extraH === 29, f1);
+    const fNear = exp.__readPanelFrame(fakePanelNearZero);
+    ok("readPanelFrame 锁定最近 transform 包含块（即使原点为 0,0 也不被祖父 240,40 覆盖）",
+      fNear.originX === 0 && fNear.originY === 0, fNear);
+    const fCounter = exp.__readPanelFrame(fakePanelCounterZoomed);
+    ok("readPanelFrame 尊重 currentCSSZoom===1（被反向缩放时不被 body data-dsh-claude-page-zoom=1.25 覆写）",
+      fCounter.zoom === 1 && fCounter.topLayer === true, fCounter);
     const f2 = exp.__readPanelFrame(fakePanelTop);
     ok("readPanelFrame 优先采用 currentCSSZoom 且 top-layer (:popover-open) 免疫祖先 transform",
       Math.abs(f2.zoom - 1.25) < 1e-6 && f2.originX === 0 && f2.originY === 0 && f2.topLayer === true, f2);
   } finally {
     globalThis.window.getComputedStyle = origGetCS;
+    globalThis.document.body = origBody;
   }
 
-  // 6k. readAvoidRects：只采集按钮严格上方/下方的输入区与工作区栏，忽略同行按钮
+  // 6k. readAvoidRects：支持 composer-hero 内的 hero-workspace-row、输入区与卡片上方边框切片，并过滤同行元素
   const fakeInput = { isConnected: true, getBoundingClientRect: () => ({ left: 300, top: 690, right: 960, bottom: 738, width: 660, height: 48 }) };
   const fakeSameRow = { isConnected: true, getBoundingClientRect: () => ({ left: 360, top: 750, right: 440, bottom: 776, width: 80, height: 26 }) };
   const fakeWsRow = { isConnected: true, getBoundingClientRect: () => ({ left: 300, top: 656, right: 480, bottom: 682, width: 180, height: 26 }) };
   const fakeCard = {
     isConnected: true,
-    getBoundingClientRect: () => ({ left: 296, top: 686, right: 964, bottom: 780, width: 668, height: 94 }),
+    getBoundingClientRect: () => ({ left: 296, top: 682, right: 964, bottom: 780, width: 668, height: 98 }),
     querySelectorAll: () => [fakeInput, fakeSameRow],
   };
-  const fakeStack = { querySelectorAll: () => [fakeWsRow] };
+  const fakeHero = { querySelectorAll: () => [fakeWsRow] };
+  const fakeInnerStack = { querySelectorAll: () => [] };
   const fakeAnchor = {
     isConnected: true,
-    closest: (sel) => (sel.includes("composer-card") ? fakeCard : sel.includes("composer-stack") ? fakeStack : null),
+    // 模拟真实 DOM：composer-stack 嵌套在 composer-hero 内，合并选择器 closest('hero, stack') 会先命中内层 stack
+    closest: (sel) => {
+      if (sel.includes("composer-card")) return fakeCard;
+      if (sel.includes("composer-stack")) return fakeInnerStack;
+      if (sel.includes("composer-hero")) return fakeHero;
+      return null;
+    },
   };
   const avoids = exp.__readAvoidRects(fakeAnchor, { left: 320, top: 750, right: 346, bottom: 776, width: 26, height: 26 });
-  ok("readAvoidRects 精准提取输入区与工作区行并过滤同行元素",
-    avoids.length === 2 && avoids[0].top === 690 && avoids[1].top === 656, avoids);
+  ok("readAvoidRects 优先查外层 composer-hero（不被内层 composer-stack 截断），提取工作区行/输入区/卡片切片",
+    avoids.length === 3 && avoids[0].top === 690 && avoids[1].top === 656 && avoids[2].top === 682, avoids);
 
   // 6l. Panel 支持原生 Popover API 时渐进提升到 top layer（popover="manual" + showPopover / hidePopover）
   const popReact = makeReactMock();

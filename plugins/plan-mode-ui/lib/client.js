@@ -725,6 +725,8 @@ window.__ModuleLoader__.load({
       var originX = 0;
       var originY = 0;
       var topLayer = false;
+      var extraW = 0;
+      var extraH = 0;
       var getCS = (typeof window !== "undefined" && typeof window.getComputedStyle === "function")
         ? window.getComputedStyle : null;
       try {
@@ -732,24 +734,34 @@ window.__ModuleLoader__.load({
           topLayer = true;
         }
       } catch (e) {}
-      if (panelEl && typeof panelEl.currentCSSZoom === "number" && isFinite(panelEl.currentCSSZoom) && panelEl.currentCSSZoom > 0) {
+      var hasCurrentZoom = !!(panelEl && typeof panelEl.currentCSSZoom === "number" && isFinite(panelEl.currentCSSZoom) && panelEl.currentCSSZoom > 0);
+      if (hasCurrentZoom) {
         zoom = panelEl.currentCSSZoom;
       }
       if (getCS && panelEl) {
-        var useWalkZoom = !(typeof panelEl.currentCSSZoom === "number" && isFinite(panelEl.currentCSSZoom) && panelEl.currentCSSZoom > 0);
-        var sawNonUnitZoom = !useWalkZoom && zoom !== 1;
+        var useWalkZoom = !hasCurrentZoom;
+        var sawNonUnitZoom = false;
+        var foundCb = false;
         var cur = panelEl;
         var guard = 0;
         while (cur && guard++ < 64) {
           try {
             var cs = getCS(cur);
             if (cs) {
+              if (cur === panelEl && cs.boxSizing === "content-box") {
+                var px = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0)
+                  + (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0);
+                var py = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0)
+                  + (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+                if (isFinite(px) && px > 0) extraW = px;
+                if (isFinite(py) && py > 0) extraH = py;
+              }
               if (useWalkZoom) {
                 var z = parseZoomValue(cs.zoom);
                 if (z !== 1) { zoom *= z; sawNonUnitZoom = true; }
               }
-              // 未进入 top-layer 时，检查是否有祖先为 position:fixed 建立了非视口包含块
-              if (!topLayer && cur !== panelEl && cur !== (typeof document !== "undefined" ? document.documentElement : null)) {
+              // 未进入 top-layer 时，锁定最近一个为 position:fixed 建立非视口包含块的祖先
+              if (!topLayer && !foundCb && cur !== panelEl && cur !== (typeof document !== "undefined" ? document.documentElement : null)) {
                 var isCb = (cs.transform && cs.transform !== "none")
                   || (cs.perspective && cs.perspective !== "none")
                   || (cs.filter && cs.filter !== "none")
@@ -757,7 +769,8 @@ window.__ModuleLoader__.load({
                   || (cs.webkitBackdropFilter && cs.webkitBackdropFilter !== "none")
                   || (cs.contain && /\b(paint|layout|strict|content)\b/.test(cs.contain))
                   || (cs.willChange && /\b(transform|perspective|filter|backdrop-filter)\b/.test(cs.willChange));
-                if (isCb && originX === 0 && originY === 0 && typeof cur.getBoundingClientRect === "function") {
+                if (isCb && typeof cur.getBoundingClientRect === "function") {
+                  foundCb = true;
                   var cbRect = cur.getBoundingClientRect();
                   if (cbRect && isFinite(cbRect.left) && isFinite(cbRect.top)) {
                     originX = cbRect.left;
@@ -769,16 +782,17 @@ window.__ModuleLoader__.load({
           } catch (e) {}
           cur = cur.parentElement || null;
         }
-        if (!sawNonUnitZoom && typeof document !== "undefined" && document.body && typeof document.body.getAttribute === "function") {
+        // 仅当浏览器既没有 currentCSSZoom 又未从 computedStyle 读到非 1 zoom 时，才回退读取皮肤属性
+        if (useWalkZoom && !sawNonUnitZoom && typeof document !== "undefined" && document.body && typeof document.body.getAttribute === "function") {
           var dz = parseZoomValue(document.body.getAttribute("data-dsh-claude-page-zoom"));
           if (dz !== 1) zoom = dz;
         }
-      } else if (typeof document !== "undefined" && document.body && typeof document.body.getAttribute === "function") {
+      } else if (!hasCurrentZoom && typeof document !== "undefined" && document.body && typeof document.body.getAttribute === "function") {
         var bz = parseZoomValue(document.body.getAttribute("data-dsh-claude-page-zoom"));
         if (bz !== 1) zoom = bz;
       }
       if (!isFinite(zoom) || zoom < 0.25 || zoom > 4) zoom = 1;
-      return { zoom: zoom, originX: originX, originY: originY, topLayer: topLayer };
+      return { zoom: zoom, originX: originX, originY: originY, topLayer: topLayer, extraW: extraW, extraH: extraH };
     }
 
     // 采集紧邻触发按钮的输入区/工作区栏矩形作为避让障碍：
@@ -790,7 +804,9 @@ window.__ModuleLoader__.load({
       if (typeof anchorEl.closest !== "function") return out;
       try {
         var card = anchorEl.closest("[data-composer-card], [data-composer-seat]");
-        var stack = anchorEl.closest("[data-dsh-claude-part~='composer-stack']") || (card ? card.parentElement : null);
+        var stack = anchorEl.closest("[data-dsh-claude-part~='composer-hero']")
+          || anchorEl.closest("[data-dsh-claude-part~='composer-stack']")
+          || (card ? card.parentElement : null);
         var seen = [];
         var addRect = function (r) {
           if (!isUsableRect(r)) return;
@@ -824,8 +840,8 @@ window.__ModuleLoader__.load({
           if (cr) {
             if (cr.bottom <= anchorRect.top + 6 || cr.top >= anchorRect.bottom - 6) {
               addRect(cr);
-            } else if (out.length === 0) {
-              // 兜底：若皮肤未标 data-composer-input，但卡片整体在按钮上方/下方延展 >= 24px，取其非按钮切片
+            } else {
+              // 包含卡片本身在按钮上方/下方的延展切片（含圆角外框与内边距），确保避让时完全清空输入框边框
               if (anchorRect.top - cr.top >= 24) {
                 addRect({ left: cr.left, top: cr.top, right: cr.right, bottom: anchorRect.top, width: cr.width, height: anchorRect.top - cr.top });
               }
@@ -1194,12 +1210,6 @@ window.__ModuleLoader__.load({
           return;
         }
         ensureCss();
-        // 键盘打开（detail===0）时把焦点送进面板，否则焦点留在入口按钮上无处可去
-        if (S.focusPanel) {
-          S.focusPanel = false;
-          var tk = trackRef.current;
-          if (tk && typeof tk.focus === "function") tk.focus({ preventScroll: true });
-        }
         var rafId = 0;
         var timerId = 0;
         var cancelled = false;
@@ -1282,14 +1292,20 @@ window.__ModuleLoader__.load({
             avoidRects: avoidRects
           });
           if (!next) return;
+          // content-box 模式下 style.maxWidth / style.maxHeight 仅约束内容盒，须扣除 padding+border 防止边框盒溢出
+          var cssMaxW = frame.extraW > 0 ? Math.max(0, Math.floor(next.maxWidth - frame.extraW)) : next.maxWidth;
+          var cssMaxH = next.maxHeight !== null
+            ? (frame.extraH > 0 ? Math.max(0, Math.floor(next.maxHeight - frame.extraH)) : next.maxHeight)
+            : null;
+          var cssVpMaxH = frame.extraH > 0 ? Math.max(0, Math.floor(next.viewportMaxHeight - frame.extraH)) : next.viewportMaxHeight;
           setPos(function (prev) {
             if (prev.ready && prev.left === next.left && prev.top === next.top && prev.below === next.below
-                && prev.side === next.side && prev.maxHeight === next.maxHeight
-                && prev.maxWidth === next.maxWidth && prev.viewportMaxHeight === next.viewportMaxHeight
+                && prev.side === next.side && prev.maxHeight === cssMaxH
+                && prev.maxWidth === cssMaxW && prev.viewportMaxHeight === cssVpMaxH
                 && prev.transformOrigin === next.transformOrigin) return prev;
             return {
               left: next.left, top: next.top, ready: true, below: next.below, side: next.side,
-              maxHeight: next.maxHeight, maxWidth: next.maxWidth, viewportMaxHeight: next.viewportMaxHeight,
+              maxHeight: cssMaxH, maxWidth: cssMaxW, viewportMaxHeight: cssVpMaxH,
               transformOrigin: next.transformOrigin
             };
           });
@@ -1319,6 +1335,14 @@ window.__ModuleLoader__.load({
           if (ro) { try { ro.disconnect(); } catch (e) {} }
         };
       }, [s.open, s.panelSid, s.openSeq, s.tier, s.scope, s.phase]);
+
+      // 键盘激活（detail===0）在面板定位就绪、visibility 切换为 visible 后再移入焦点，避免 hidden 态下 focus() 被浏览器静默忽略
+      React.useEffect(function () {
+        if (!s.open || !pos.ready || !S.focusPanel) return;
+        S.focusPanel = false;
+        var tk = trackRef.current;
+        if (tk && typeof tk.focus === "function") tk.focus({ preventScroll: true });
+      }, [s.open, pos.ready]);
 
       React.useEffect(function () {
         if (!s.open) return;
