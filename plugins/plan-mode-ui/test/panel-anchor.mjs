@@ -228,6 +228,200 @@ const src = readFileSync(join(HERE, "..", "lib", "client.js"), "utf8");
 ok("client.js 已移除硬编码左上角兜底 { left: 24, top: 24, bottom: 60 }", !src.includes("left: 24, top: 24, bottom: 60"));
 ok("Panel useLayoutEffect 依赖包含 s.panelSid 与 s.openSeq", src.includes("[s.open, s.panelSid, s.openSeq, s.tier, s.scope, s.phase]"));
 
+// 6. 自适应展开算法与皮肤坐标系归一化回归（适配 dsh-claude-style 等皮肤布局）
+{
+  // 6a. dsh-claude-style 页面缩放（body zoom = 1.25）下：视口像素换算到本地坐标，不右漂、不压输入框、不裁底
+  const zoomed = exp.__computePanelPosition(
+    { left: 300, top: 750, right: 326, bottom: 776, width: 26, height: 26 },
+    306, 230, 1280, 800,
+    { zoom: 1.25, avoidRects: [{ left: 290, top: 690, right: 980, bottom: 740, width: 690, height: 50 }] }
+  );
+  const visLeft = zoomed.left * 1.25;
+  const visTop = zoomed.top * 1.25;
+  const visBottom = (zoomed.top + 230) * 1.25;
+  ok("dsh-claude-style 1.25x 页面缩放底栏：自动归一坐标并抬至输入区上方，绝不右漂或裁底",
+    zoomed && zoomed.side === "top" && zoomed.placement === "top-clear-start"
+    && Math.abs(visLeft - (300 - 12 * 1.25)) <= 2
+    && visTop >= 8 && visBottom <= 690,
+    { zoomed, visLeft, visTop, visBottom });
+
+  // 6b. dsh-claude-style 首页 Hero / 居中输入框布局：上方是输入框+工作区栏，下方空间充足 → 自动向下展开不挡输入区
+  const hero = exp.__computePanelPosition(
+    { left: 320, top: 408, right: 346, bottom: 434, width: 26, height: 26 },
+    306, 230, 1280, 800,
+    {
+      avoidRects: [
+        { left: 300, top: 352, right: 960, bottom: 398, width: 660, height: 46 },
+        { left: 300, top: 316, right: 480, bottom: 344, width: 180, height: 28 },
+      ],
+    }
+  );
+  ok("dsh-claude-style 首页居中布局（输入区在按钮上方、下方留白充足）→ 自动向下展开不遮挡输入框",
+    hero && hero.below === true && hero.side === "bottom" && hero.placement === "bottom-start" && hero.top === 444,
+    hero);
+
+  // 6c. dsh-claude-style 对话底栏 + 堆叠工作区栏（输入区 52px + 工作区行 32px，<= 140px）→ 抬到两者上方清空输入区
+  const convStacked = exp.__computePanelPosition(
+    { left: 320, top: 750, right: 346, bottom: 776, width: 26, height: 26 },
+    306, 230, 1280, 800,
+    {
+      avoidRects: [
+        { left: 300, top: 698, right: 960, bottom: 742, width: 660, height: 44 },
+        { left: 300, top: 664, right: 480, bottom: 690, width: 180, height: 26 },
+      ],
+    }
+  );
+  ok("对话底栏存在紧凑输入框与工作区栏时，自动清空输入区并保持贴合不裁切",
+    convStacked && convStacked.side === "top" && convStacked.placement === "top-clear-start"
+    && (convStacked.top + 230) <= 664 - 10 + 1,
+    convStacked);
+
+  // 6d. 超长多行草稿（输入框高度 220px > 140px 上限）→ 不把面板顶得远离按钮（保持 top=510 贴合按钮）；
+  //     左侧留白充足时自动切换 top-end 显著减少对草稿的遮挡；靠左边缘时平滑回退 top-start
+  const tallDraftSideRoom = exp.__computePanelPosition(
+    { left: 320, top: 750, right: 346, bottom: 776, width: 26, height: 26 },
+    306, 230, 1280, 800,
+    { avoidRects: [{ left: 300, top: 520, right: 960, bottom: 740, width: 660, height: 220 }] }
+  );
+  ok("超长多行草稿（>140px）左侧有留白时保持贴合按钮（top=510）并切 top-end 减少草稿遮挡",
+    tallDraftSideRoom && tallDraftSideRoom.side === "top" && tallDraftSideRoom.top === 510
+    && tallDraftSideRoom.placement === "top-end", tallDraftSideRoom);
+
+  const tallDraftLeftEdge = exp.__computePanelPosition(
+    { left: 40, top: 750, right: 66, bottom: 776, width: 26, height: 26 },
+    306, 230, 1280, 800,
+    { avoidRects: [{ left: 20, top: 520, right: 680, bottom: 740, width: 660, height: 220 }] }
+  );
+  ok("超长多行草稿（>140px）且按钮靠左边缘时保持贴合按钮并回退 top-start",
+    tallDraftLeftEdge && tallDraftLeftEdge.placement === "top-start" && tallDraftLeftEdge.top === 510, tallDraftLeftEdge);
+
+  // 6e. 分屏右缘按钮 → 自动右对齐（top-end + transformOrigin: bottom right）
+  const rightEdge = exp.__computePanelPosition(
+    { left: 1210, top: 720, right: 1236, bottom: 746, width: 26, height: 26 },
+    306, 220, 1280, 800
+  );
+  ok("右缘按钮自动切换右对齐（top-end）且不出视口右侧",
+    rightEdge && rightEdge.placement === "top-end" && rightEdge.transformOrigin === "bottom right"
+    && rightEdge.left + 306 <= 1280 - 8,
+    rightEdge);
+
+  // 6f. 矮视口（上下都放不下完整高度 230px，但右侧宽敞）→ 自动切换右侧展开，完整显示且不盖按钮
+  const shortWin = exp.__computePanelPosition(
+    { left: 80, top: 180, right: 106, bottom: 206, width: 26, height: 26 },
+    306, 230, 1280, 360
+  );
+  ok("上下空间均不足时自动切换右侧展开（完整高度、零遮挡、零裁切）",
+    shortWin && shortWin.side === "right" && shortWin.maxHeight === null
+    && shortWin.left >= 116 && shortWin.top >= 8 && shortWin.top + 230 <= 352,
+    shortWin);
+
+  // 6g. 矮视口且按钮在最右侧 → 自动切换左侧展开
+  const shortWinRight = exp.__computePanelPosition(
+    { left: 1200, top: 180, right: 1226, bottom: 206, width: 26, height: 26 },
+    306, 230, 1280, 360
+  );
+  ok("矮视口且按钮靠右时自动切换左侧展开（完整高度、零遮挡）",
+    shortWinRight && shortWinRight.side === "left" && shortWinRight.maxHeight === null
+    && shortWinRight.left + 306 <= 1190,
+    shortWinRight);
+
+  // 6h. 极端窄矮窗口（四向都放不下完整 250px）→ 在空白侧输出可滚动 maxHeight，绝不压盖按钮或裁出视口
+  const tinyWin = exp.__computePanelPosition(
+    { left: 20, top: 230, right: 46, bottom: 256, width: 26, height: 26 },
+    306, 250, 340, 280
+  );
+  ok("极端窄矮视口输出可滚动 maxHeight，保持在按钮上方不压盖触发器",
+    tinyWin && tinyWin.side === "top" && typeof tinyWin.maxHeight === "number"
+    && tinyWin.maxHeight >= 120 && tinyWin.maxHeight <= 212
+    && tinyWin.top + tinyWin.maxHeight <= 230 - 10 + 1,
+    tinyWin);
+
+  // 6i. 非视口 fixed 包含块（祖先 transform 偏移 originX/originY）→ 自动抵消包含块原点偏移
+  const cbShift = exp.__computePanelPosition(
+    { left: 420, top: 720, right: 446, bottom: 746, width: 26, height: 26 },
+    306, 220, 1280, 800,
+    { zoom: 1, originX: 260, originY: 48 }
+  );
+  ok("祖先 transform 包含块偏移 (260, 48) 时自动换算本地坐标",
+    cbShift && cbShift.left === 408 - 260 && cbShift.top === 490 - 48, cbShift);
+
+  // 6j. readPanelFrame：优先读 currentCSSZoom，否则走 computedStyle zoom 乘积与包含块检测；top-layer (:popover-open) 免疫祖先 transform
+  const origGetCS = globalThis.window.getComputedStyle;
+  try {
+    const ancestorTransform = {
+      parentElement: null,
+      getBoundingClientRect: () => ({ left: 240, top: 40, right: 1280, bottom: 800, width: 1040, height: 760 }),
+    };
+    const fakePanelNormal = { parentElement: ancestorTransform, matches: () => false };
+    const fakePanelTop = { parentElement: ancestorTransform, currentCSSZoom: 1.25, matches: (sel) => sel === ":popover-open" };
+    globalThis.window.getComputedStyle = (el) => {
+      if (el === ancestorTransform) return { zoom: "1.2", transform: "translateX(240px)" };
+      return { zoom: "1", transform: "none" };
+    };
+    const f1 = exp.__readPanelFrame(fakePanelNormal);
+    ok("readPanelFrame 识别祖先 zoom=1.2 与 transform 包含块原点 (240, 40)",
+      Math.abs(f1.zoom - 1.2) < 1e-6 && f1.originX === 240 && f1.originY === 40 && f1.topLayer === false, f1);
+    const f2 = exp.__readPanelFrame(fakePanelTop);
+    ok("readPanelFrame 优先采用 currentCSSZoom 且 top-layer (:popover-open) 免疫祖先 transform",
+      Math.abs(f2.zoom - 1.25) < 1e-6 && f2.originX === 0 && f2.originY === 0 && f2.topLayer === true, f2);
+  } finally {
+    globalThis.window.getComputedStyle = origGetCS;
+  }
+
+  // 6k. readAvoidRects：只采集按钮严格上方/下方的输入区与工作区栏，忽略同行按钮
+  const fakeInput = { isConnected: true, getBoundingClientRect: () => ({ left: 300, top: 690, right: 960, bottom: 738, width: 660, height: 48 }) };
+  const fakeSameRow = { isConnected: true, getBoundingClientRect: () => ({ left: 360, top: 750, right: 440, bottom: 776, width: 80, height: 26 }) };
+  const fakeWsRow = { isConnected: true, getBoundingClientRect: () => ({ left: 300, top: 656, right: 480, bottom: 682, width: 180, height: 26 }) };
+  const fakeCard = {
+    isConnected: true,
+    getBoundingClientRect: () => ({ left: 296, top: 686, right: 964, bottom: 780, width: 668, height: 94 }),
+    querySelectorAll: () => [fakeInput, fakeSameRow],
+  };
+  const fakeStack = { querySelectorAll: () => [fakeWsRow] };
+  const fakeAnchor = {
+    isConnected: true,
+    closest: (sel) => (sel.includes("composer-card") ? fakeCard : sel.includes("composer-stack") ? fakeStack : null),
+  };
+  const avoids = exp.__readAvoidRects(fakeAnchor, { left: 320, top: 750, right: 346, bottom: 776, width: 26, height: 26 });
+  ok("readAvoidRects 精准提取输入区与工作区行并过滤同行元素",
+    avoids.length === 2 && avoids[0].top === 690 && avoids[1].top === 656, avoids);
+
+  // 6l. Panel 支持原生 Popover API 时渐进提升到 top layer（popover="manual" + showPopover / hidePopover）
+  const popReact = makeReactMock();
+  const expPop = loadedMod.factory(() => popReact);
+  const SPop = expPop.__debug;
+  const { Panel: PanelPop } = captureComponents(expPop);
+  SPop.open = true;
+  SPop.closing = false;
+  SPop.el = makeButton("sess-pop", { left: 420, top: 720, right: 446, bottom: 746, width: 26, height: 26 }, true);
+  SPop.panelSid = "sess-pop";
+  domButtons = [SPop.el];
+  popReact.resetRender();
+  const popTree = PanelPop();
+  let popOpen = false;
+  let popAttr = null;
+  let showCalls = 0;
+  let hideCalls = 0;
+  popTree.props.ref.current = {
+    isConnected: true,
+    offsetWidth: 306,
+    offsetHeight: 220,
+    contains: () => false,
+    getAttribute: (k) => (k === "popover" ? popAttr : null),
+    setAttribute: (k, v) => { if (k === "popover") popAttr = v; },
+    matches: (sel) => sel === ":popover-open" && popOpen,
+    showPopover: () => { showCalls += 1; popOpen = true; },
+    hidePopover: () => { hideCalls += 1; popOpen = false; },
+  };
+  const popCleanups = popReact.runLayoutEffects();
+  ok("支持 Popover API 时自动设 popover='manual' 并调用 showPopover() 进入 top layer",
+    popAttr === "manual" && showCalls === 1 && popOpen === true, { popAttr, showCalls, popOpen });
+  for (const c of popCleanups) { if (typeof c === "function") c(); }
+  ok("Panel 关闭/卸载时调用 hidePopover() 退出 top layer",
+    hideCalls === 1 && popOpen === false, { hideCalls, popOpen });
+  expPop.dispose();
+}
+
 exp.dispose();
 exp2.dispose();
 exp3.dispose();
