@@ -23,6 +23,7 @@ const FILES = [
   'review-guard.js',
   'fs-lock.js',
   'plan-paths.js',
+  'prompt-cache.js',
 ];
 const checkOnly = process.argv.includes('--check');
 
