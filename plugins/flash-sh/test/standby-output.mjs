@@ -7,7 +7,10 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const arg = process.argv[2] || process.env.FLASH_SH_TEST_BIN;
-if (!arg) { console.log("SKIP standby-output：未给二进制"); process.exit(0); }
+if (!arg) {
+  console.log("SKIP standby-output：未给二进制");
+  process.exit(process.env.CI === "true" || process.env.FLASH_SH_REQUIRE_BIN === "1" ? 1 : 0);
+}
 const bin = path.resolve(arg);
 const here = path.dirname(fileURLToPath(import.meta.url));
 const m = await import(pathToFileURL(path.join(here, "..", "lib", "index.js")).href);

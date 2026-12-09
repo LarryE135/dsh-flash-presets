@@ -7,9 +7,10 @@ export const PREVIEW_MAX_CHARS = 2000;
 export const APPROVAL_HEAD_COLS = 72;
 export const APPROVAL_LINE_COLS = 50;
 
-/** 2000 字以内原样；超出截断并写明还剩多少字没显示（按 Unicode 码点计，不切断代理对）。 */
+/** 2000 字以内原样（转义不可见/Bidi/ESC 字符）；超出截断并写明还剩多少字没显示（按 Unicode 码点计，不切断代理对）。 */
 export function commandPreview(command, max = PREVIEW_MAX_CHARS) {
-  const chars = Array.from(String(command));
+  const safe = visibleText(String(command).replace(/\r\n/g, "\n"));
+  const chars = Array.from(safe);
   if (chars.length <= max) return chars.join("");
   return chars.slice(0, max).join("") + "\n…[" + (chars.length - max) + " more characters not shown; " + chars.length + " in total]";
 }
@@ -51,12 +52,15 @@ export function commandHead(command, lang = "en", maxCols = APPROVAL_HEAD_COLS) 
   const lines = raw.replace(/\r\n?/g, "\n").split("\n");
   let start = 0;
   while (start < lines.length - 1 && lines[start].trim() === "") start++;
-  const first = Array.from(lines[start]);
+  const rawFirst = lines[start];
+  // 折叠连续 4+ 个普通空格，防止用大段空格把破坏性命令尾顶出第 1 行截断范围
+  const collapsedFirst = rawFirst.replace(/ {4,}/g, " ");
+  const first = Array.from(collapsedFirst);
   const extraLines = lines.slice(start + 1).filter((l) => l.trim() !== "").length;
   const zh = lang === "zh";
   const shown = first.map((c) => c === "\t" ? " " : visibleText(c));
   const width = (parts) => parts.reduce((s, p) => s + Array.from(p).reduce((t, c) => t + colsOf(c), 0), 0);
-  const escaped = shown.some((p, i) => p !== first[i]);
+  const escaped = collapsedFirst !== rawFirst || shown.some((p, i) => p !== first[i]);
   if (width(shown) <= maxCols) {
     const text = "$ " + shown.join("").trimEnd();
     if (extraLines === 0) return { text, full: !escaped && start === 0 && shown.join("") === raw };
@@ -125,7 +129,7 @@ function summarize(reasons, lang) {
  */
 export function approvalText(input) {
   try { return approvalTextUnsafe(input); } catch (error) {
-    return { reason: String(input.detail) + "\nCommand:\n" + commandPreview(input.command) };
+    return { reason: visibleText(String(input.detail)) + "\nCommand:\n" + commandPreview(input.command) };
   }
 }
 
@@ -147,9 +151,12 @@ function approvalTextUnsafe({ kind, command, detail, reasons, remember, scope, m
         ? (zh ? "在 DSH 沙箱内运行（" + standingMode + (mode !== standingMode ? "，本次升级到 " + mode : "") + "）" : "Runs inside the DSH sandbox (" + standingMode + (mode !== standingMode ? ", escalated to " + mode : "") + ")")
         : (zh ? "在 DSH 沙箱外运行（会话：" + (mode ?? "权限未知") + "）" : "Runs outside the DSH sandbox (" + (mode ?? "mode unknown") + ")");
     }
-    line2 = fitCols(visibleText(line2.charAt(0).toUpperCase() + line2.slice(1)), APPROVAL_LINE_COLS);
+    const oneLine = (s) => String(s).replace(/[\r\n]+/g, " ");
+    line2 = fitCols(visibleText(oneLine(line2.charAt(0).toUpperCase() + line2.slice(1))), APPROVAL_LINE_COLS);
+    line3 = visibleText(oneLine(line3));
+    const safeDetail = visibleText(String(detail ?? ""));
     const tail = head.full ? "" : "\n" + (zh ? "完整命令：" : "Command:") + "\n" + commandPreview(command);
-    return head.text + "\n" + line2 + "\n" + line3 + "\n\n" + detail + tail;
+    return head.text + "\n" + line2 + "\n" + line3 + "\n\n" + safeDetail + tail;
   };
   const en = make("en");
   return { reason: en, displayReason: { en, zh: make("zh") } };

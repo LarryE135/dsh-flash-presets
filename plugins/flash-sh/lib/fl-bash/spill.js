@@ -26,11 +26,20 @@ export function spillUsage() {
 }
 
 function evictOldSpills(needBytes) {
+  const kept = [];
   while (spillState.used + needBytes > SPILL_TOTAL_CAP && spillState.files.length > 0) {
     const old = spillState.files.shift();
-    try { fs.unlinkSync(old.file); } catch (error) {}
-    spillState.used = Math.max(0, spillState.used - old.size);
+    let freed = false;
+    try {
+      fs.unlinkSync(old.file);
+      freed = true;
+    } catch (error) {
+      if (error && error.code === "ENOENT") freed = true;
+    }
+    if (freed) spillState.used = Math.max(0, spillState.used - old.size);
+    else kept.push(old);
   }
+  if (kept.length > 0) spillState.files.unshift(...kept);
 }
 
 function spillDir() {
@@ -155,7 +164,7 @@ export class Capture {
       this.write(head);
     } catch (error) {
       this.spillError = errorText(error);
-      this.fd = undefined;
+      this.closeSpill();
       this.file = undefined;
     }
   }
