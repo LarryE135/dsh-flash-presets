@@ -1,9 +1,12 @@
-// Issue #100：计划模式前缀缓存稳定化回归测试
+// Issue #100 / #104：计划模式前缀缓存稳定化回归测试
 // 验证：
 //   1. plan-mode:protocol 默认注册在 DEPLOYMENT_PERSONA_SUFFIX 之后（>= 10200），不再插在 501；
-//   2. system-prompt/assemble 钩子将原生 plan:policy 搬到所有稳定段之后、紧邻 plan-mode:protocol 之前；
+//   2. system-prompt/assemble 钩子在 assembly.contexts 可用时将原生 plan:policy 迁出 system sections
+//      移至追加式 contexts（无 contexts 时保守退回稳定段尾），使进出计划模式 system 提示词 0 字节变动，
+//      彻底保住长会话 messages 前缀缓存（Issue #104）；
 //   3. tools:sdk 中的 exit_plan_mode 移至 ToolArgsMap / ToolOutputMap 末尾，且 fail-closed 自检保证零损；
-//   4. 实测公共前缀比例：before→planning 与 planning→executing 均从 ~18% 跃升至 >95%；
+//   4. 真实 @deepseek-ai/cordis + @deepseek-ai/dsh-system-prompt 端到端验证 assemble / refreshContext /
+//      suppressRuntimeContext（includeRuntimeContext=false）与多会话隔离；
 //   5. DSH_FLASH_PRESETS_PROMPT_CACHE=0 / promptCache.enabled=false 可干净关闭。
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -115,11 +118,14 @@ function buildSampleSdk(includeExitPlanMode) {
   ok(moveSdkToolsToTail(broken) === broken, "未识别成员行触发 fail-closed 原样返回");
 }
 
-// 3. stabilizePlanPromptAssembly：把 plan:policy 与 plan-mode:protocol 挪至稳定区末尾，并实测前缀复用率
+// 3. stabilizePlanPromptAssembly：
+//    · 有 contexts 时（DSH 0.2.1+）：将 plan:policy 迁出 system sections 至 contexts，使进出计划模式 system 100% 逐字节一致；
+//    · 无 contexts 时（降级兜底）：将 plan:policy 搬到稳定段尾、紧邻 plan-mode:protocol 之前。
 {
   const personaSuffix = "FLASH OPERATING RULES\n" + "rule line\n".repeat(120);
   const planPolicyText = "You are in plan mode.\n" + "plan guidance\n".repeat(40);
-  const makeAssembly = ({ inPlan, entered, protocolText }) => ({
+  const unifiedProtocol = "ASSESSMENT MODE (tier=assess)\nTODO SYNC (do not batch)";
+  const makeAssembly = ({ inPlan, entered, protocolText = unifiedProtocol, withContexts = true }) => ({
     sections: [
       { name: "harness:identity", text: "You are an AI agent powered by DeepSeek Harness." },
       { name: "deployment:persona-prefix", text: "You are a coding agent." },
@@ -129,24 +135,28 @@ function buildSampleSdk(includeExitPlanMode) {
       { name: "deployment:persona-suffix", text: personaSuffix },
       { name: "plan-mode:protocol", text: protocolText },
     ],
-    contexts: [{ name: "working-directory", text: "/repo" }],
+    ...(withContexts ? { contexts: [{ name: "working-directory", text: "/repo" }] } : {}),
     variables: { model: "flash" },
   });
 
-  const beforeRaw = makeAssembly({ inPlan: false, entered: false, protocolText: "ACCEPTANCE (phase=idle)" });
-  const planRaw = makeAssembly({ inPlan: true, entered: true, protocolText: "ASSESSMENT MODE (tier=assess)" });
-  const execRaw = makeAssembly({ inPlan: false, entered: true, protocolText: "ACCEPTANCE (phase=executing)" });
+  const beforeRaw = makeAssembly({ inPlan: false, entered: false });
+  const planRaw = makeAssembly({ inPlan: true, entered: true });
+  const execRaw = makeAssembly({ inPlan: false, entered: true });
 
   const beforeStab = stabilizePlanPromptAssembly(beforeRaw);
   const planStab = stabilizePlanPromptAssembly(planRaw);
   const execStab = stabilizePlanPromptAssembly(execRaw);
 
   const names = planStab.sections.map((s) => s.name);
-  ok(names[names.length - 2] === "plan:policy" && names[names.length - 1] === "plan-mode:protocol",
-    "重排后 plan:policy 紧邻 plan-mode:protocol 之前且两者位于所有稳定段末尾", names.join(", "));
-  ok(planStab.contexts === planRaw.contexts && planStab.variables === planRaw.variables,
-    "contexts 与 variables 原样透传不受影响");
-  ok(stabilizePlanPromptAssembly(planStab) === planStab, "stabilizePlanPromptAssembly 幂等");
+  ok(!names.includes("plan:policy") && names[names.length - 1] === "plan-mode:protocol",
+    "有 contexts 时将 plan:policy 迁出 system sections，plan-mode:protocol 留在段尾", names.join(", "));
+  ok(planStab.contexts.some((c) => c.name === "plan:policy" && c.text === planPolicyText)
+    && planStab.contexts[0].name === "working-directory",
+    "激活态 plan:policy 完整迁入 contexts 且保留已有 runtime contexts", JSON.stringify(planStab.contexts.map((c) => c.name)));
+  ok(!execStab.contexts.some((c) => c.name === "plan:policy"),
+    "退出计划模式后 contexts 中不再含 plan:policy", JSON.stringify(execStab.contexts.map((c) => c.name)));
+  ok(planStab.variables === planRaw.variables, "variables 原样透传不受影响");
+  ok(stabilizePlanPromptAssembly(planStab) === planStab, "stabilizePlanPromptAssembly 幂等（二次调用原样返回）");
 
   const rawPlanText = renderSections(planRaw);
   const rawExecText = renderSections(execRaw);
@@ -155,12 +165,20 @@ function buildSampleSdk(includeExitPlanMode) {
   const stabBeforeText = renderSections(beforeStab);
   const stabPlanText = renderSections(planStab);
   const stabExecText = renderSections(execStab);
-  const stabPlanExecRatio = commonPrefixLen(stabPlanText, stabExecText) / stabPlanText.length;
   const stabBeforePlanRatio = commonPrefixLen(stabBeforeText, stabPlanText) / stabBeforeText.length;
 
-  ok(rawRatio < 0.1, "修复前 planning→executing 公共前缀率极低（复现 Issue #100）", (rawRatio * 100).toFixed(1) + "%");
-  ok(stabPlanExecRatio > 0.94, "修复后 planning→executing 公共前缀率 > 94%", (stabPlanExecRatio * 100).toFixed(1) + "%");
-  ok(stabBeforePlanRatio > 0.85, "修复后 before→planning 公共前缀率 > 85%", (stabBeforePlanRatio * 100).toFixed(1) + "%");
+  ok(rawRatio < 0.1, "修复前 planning→executing 公共前缀率极低（复现 Issue #100/#104）", (rawRatio * 100).toFixed(1) + "%");
+  ok(stabPlanText === stabExecText, "修复后 planning→executing system prompt 100% 逐字节一致（长会话 messages 零失效，Issue #104）",
+    `len ${stabPlanText.length} vs ${stabExecText.length}`);
+  ok(stabBeforePlanRatio > 0.85, "修复后首次进入计划模式 before→planning 公共前缀率 > 85%", (stabBeforePlanRatio * 100).toFixed(1) + "%");
+
+  // 降级兜底：无 contexts 字段时仍将 plan:policy 搬至稳定段尾紧邻 plan-mode:protocol 之前，绝不丢失
+  const noCtxPlan = makeAssembly({ inPlan: true, entered: true, withContexts: false });
+  const noCtxStab = stabilizePlanPromptAssembly(noCtxPlan);
+  const noCtxNames = noCtxStab.sections.map((s) => s.name);
+  ok(noCtxNames[noCtxNames.length - 2] === "plan:policy" && noCtxNames[noCtxNames.length - 1] === "plan-mode:protocol",
+    "无 contexts 时保守退回将 plan:policy 置稳定段尾（绝不丢弃）", noCtxNames.join(", "));
+  ok(stabilizePlanPromptAssembly(noCtxStab) === noCtxStab, "无 contexts 降级路径同样幂等");
 }
 
 // 4. 真实 plan-mode-ui 插件：验证注册的 plan-mode:protocol order >= 10200 且挂载 system-prompt/assemble 钩子
@@ -236,6 +254,93 @@ function buildSampleSdk(includeExitPlanMode) {
     if (prevHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = prevHome;
     if (prevEnv === undefined) delete process.env.DSH_FLASH_PRESETS_PROMPT_CACHE; else process.env.DSH_FLASH_PRESETS_PROMPT_CACHE = prevEnv;
     try { rmSync(home, { recursive: true, force: true }); } catch {}
+  }
+}
+
+// 5. 真实 @deepseek-ai/cordis + @deepseek-ai/dsh-system-prompt 端到端验证（Issue #104）：
+//    assemble() + refreshContext() + renderPrompt() + renderContextSections() + includeRuntimeContext=false + 多会话隔离
+{
+  let Cordis, SysPromptMod;
+  try {
+    Cordis = await import("@deepseek-ai/cordis");
+    SysPromptMod = await import("@deepseek-ai/dsh-system-prompt");
+  } catch (error) {
+    Cordis = null;
+    SysPromptMod = null;
+  }
+  if (Cordis && SysPromptMod) {
+    const prevEnv = process.env.DSH_FLASH_PRESETS_PROMPT_CACHE;
+    delete process.env.DSH_FLASH_PRESETS_PROMPT_CACHE;
+    try {
+      const { default: promptCachePlugin } = await import("../lib/prompt-cache.js");
+      const { Context } = Cordis;
+      const { default: SystemPrompt, renderPrompt, renderContextSections } = SysPromptMod;
+      const POLICY = "You are in plan mode. Read-only inspection only.";
+
+      const runRealFlow = async (includeRuntimeContext) => {
+        const ctx = new Context();
+        ctx.plugin(SystemPrompt, { includeRuntimeContext, personaPrefix: "PRE", personaSuffix: "SUF" });
+        ctx.plugin(promptCachePlugin, { enabled: true });
+        await new Promise((r) => setTimeout(r, 30));
+        const sp = ctx.get("systemPrompt");
+        const activeSessions = new WeakSet();
+        sp.section({
+          name: "plan:policy",
+          order: sp.getSectionOrder("PLAN_POLICY"),
+          text: (c) => (c.agent && activeSessions.has(c.agent.session) ? POLICY : ""),
+        });
+        sp.section({ name: "tools:sdk", order: sp.getSectionOrder("TOOLS_SDK"), interpolate: false, text: buildSampleSdk(true) });
+        sp.section({ name: "plan-mode:protocol", order: resolvePlanProtocolOrder(sp), text: "ASSESSMENT MODE\nTODO SYNC" });
+        sp.context({ name: "working-directory", order: 100, text: "/repo" });
+
+        const sessA = { id: "real-a" };
+        const sessB = { id: "real-b" };
+        const agentA = { session: sessA };
+        const agentB = { session: sessB };
+
+        const aOff = await sp.assemble({ agent: agentA });
+        const pOff = renderPrompt(aOff);
+        const cOff = renderContextSections(sp.refreshContext(aOff, { agent: agentA }));
+
+        activeSessions.add(sessA);
+        const aOn = await sp.assemble({ agent: agentA });
+        const pOn = renderPrompt(aOn);
+        const cOn = renderContextSections(sp.refreshContext(aOn, { agent: agentA }));
+
+        // 并发会话 B 未开计划模式：绝不串用 A 的 plan:policy
+        const bOff = await sp.assemble({ agent: agentB });
+        const cBOff = renderContextSections(sp.refreshContext(bOff, { agent: agentB }));
+
+        activeSessions.delete(sessA);
+        const aExit = await sp.assemble({ agent: agentA });
+        const pExit = renderPrompt(aExit);
+        const cExit = renderContextSections(sp.refreshContext(aExit, { agent: agentA }));
+
+        await ctx.stop?.();
+        return { pOff, pOn, pExit, cOff, cOn, cBOff, cExit };
+      };
+
+      const normal = await runRealFlow(true);
+      ok(normal.pOff === normal.pOn && normal.pOn === normal.pExit && !normal.pOn.includes(POLICY),
+        "真实 SystemPrompt：OFF → ON → OFF 整个 system 提示词 100% 逐字节不变且不含 plan:policy");
+      ok(!normal.cOff.some((c) => c.name === "plan:policy")
+        && normal.cOn.some((c) => c.name === "plan:policy" && c.text === POLICY)
+        && !normal.cExit.some((c) => c.name === "plan:policy"),
+        "真实 SystemPrompt + refreshContext：plan:policy 仅在开启态出现在 runtime-context，退出后干净清除",
+        JSON.stringify({ off: normal.cOff.map((c) => c.name), on: normal.cOn.map((c) => c.name), exit: normal.cExit.map((c) => c.name) }));
+      ok(!normal.cBOff.some((c) => c.name === "plan:policy"),
+        "真实 SystemPrompt：多会话并发时 Session B 绝不串用 Session A 的 plan:policy");
+
+      const suppressed = await runRealFlow(false);
+      ok(suppressed.pOff === suppressed.pOn && suppressed.pOn === suppressed.pExit,
+        "真实 SystemPrompt（includeRuntimeContext=false）：system 仍 100% 逐字节不变");
+      ok(suppressed.cOn.some((c) => c.name === "plan:policy" && c.text === POLICY)
+        && !suppressed.cExit.some((c) => c.name === "plan:policy"),
+        "真实 SystemPrompt（includeRuntimeContext=false）：required:true 保证 plan:policy 仍完整投递并可清除",
+        JSON.stringify({ on: suppressed.cOn.map((c) => c.name), exit: suppressed.cExit.map((c) => c.name) }));
+    } finally {
+      if (prevEnv === undefined) delete process.env.DSH_FLASH_PRESETS_PROMPT_CACHE; else process.env.DSH_FLASH_PRESETS_PROMPT_CACHE = prevEnv;
+    }
   }
 }
 

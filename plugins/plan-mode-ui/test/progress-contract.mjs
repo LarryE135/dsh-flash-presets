@@ -36,13 +36,19 @@ const lag = (await call("GET", P, null, session.id)).body;
 ok("两回合未更新 → lagTurns=2", lag.lagTurns === 2, String(lag.lagTurns));
 ok("两回合未更新 → lagging", lag.health === "lagging", lag.health);
 
-// strict 模式：即使没有滞后也要提醒
+const nudgeTextOf = (decision) => (decision?.messages || [])
+  .filter((m) => m?.source?.kind === "plan-mode-ui")
+  .map((m) => (m.content || []).map((c) => c.text || "").join(""))
+  .join("\n");
+
+// strict 模式：即使没有滞后也要提醒（默认走 agent/pre-step 追加，不污染 system prompt）
 const s = await boot("light", { config: { todoSync: "strict" } });
 s.fire("session/event", s.session, { type: "turn/start", data: { turn: 2 } });
 s.fire("session/event", s.session, { type: "todo/write", data: { todos } });
 s.fire("session/event", s.session, { type: "turn/end", data: { turn: 2 } });
 const stext = s.section();
-ok("strict：零滞后也提醒", stext.includes("TODO SYNC (auto)"), JSON.stringify(stext.slice(-120)));
+const sNudge = nudgeTextOf(await s.preStep({ step: 1 }));
+ok("strict：零滞后经 agent/pre-step 提醒且不写入 system", sNudge.includes("TODO SYNC (auto)") && !stext.includes("TODO SYNC (auto)"), JSON.stringify({ sNudge, tail: stext.slice(-80) }));
 ok("strict：纪律段仍在", stext.includes("TODO SYNC (do not batch)"));
 
 // remind 模式：零滞后不提醒（用干净会话，避免上面已排队的提醒串场）
@@ -50,12 +56,12 @@ const clean = await boot("light");
 clean.fire("session/event", clean.session, { type: "turn/start", data: { turn: 1 } });
 clean.fire("session/event", clean.session, { type: "todo/write", data: { todos } });
 clean.fire("session/event", clean.session, { type: "turn/end", data: { turn: 1 } });
-ok("remind：零滞后不提醒", !clean.section().includes("TODO SYNC (auto)"));
+ok("remind：零滞后不提醒", !clean.section().includes("TODO SYNC (auto)") && nudgeTextOf(await clean.preStep({ step: 1 })) === "");
 // strict 模式下同一份干净事件应提醒
 const strictClean = await boot("light", { config: { todoSync: "strict" } });
 strictClean.fire("session/event", strictClean.session, { type: "turn/start", data: { turn: 1 } });
 strictClean.fire("session/event", strictClean.session, { type: "todo/write", data: { todos } });
 strictClean.fire("session/event", strictClean.session, { type: "turn/end", data: { turn: 1 } });
-ok("strict：干净会话也提醒", strictClean.section().includes("TODO SYNC (auto)"));
+ok("strict：干净会话也提醒", nudgeTextOf(await strictClean.preStep({ step: 1 })).includes("TODO SYNC (auto)"));
 
 report(failed, "progress-contract");

@@ -15,7 +15,7 @@
 
 - **run_code 优化**：`glob` / `grep` 只读并发（关闭：`DSH_FLASH_PRESETS_CONCURRENCY=0`）；另外补丁层自带 `ptc-runtime` 常驻运行时覆盖（对整个 profile 生效，仅在移除插件卡时撤销）。
 - **计划模式**：输入框左侧的计划按钮与面板，设置在「设置 → 计划模式」。桌面端没有 web 服务时不启动。
-- **前缀缓存稳定**：自动把计划模式提示段移至工具目录之后并把 `exit_plan_mode` 排到 SDK 末尾，避免进出计划模式打断前缀缓存（关闭：`DSH_FLASH_PRESETS_PROMPT_CACHE=0`）。
+- **前缀缓存稳定**：自动将原生 `plan:policy` 与 todo 滞后提醒移出 `system` 改为追加式消息、统一恒定 `TODO SYNC`/研判文本，并把 `exit_plan_mode` 排到 SDK 末尾，避免长会话进出计划模式打断前缀缓存（关闭：`DSH_FLASH_PRESETS_PROMPT_CACHE=0`）。
 - **旧会话兼容**：早期版本用过的 5 个历史预设 id 映射到 `flash-lean-ptc-v3`，旧会话照常打开。纯内存，不改会话文件。
 - **交付门**（默认关）：工作区里有 `verify.sh` / `verify.ps1` 时，回合收尾自动验收，不通过就把失败清单交回模型。
 

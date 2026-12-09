@@ -1,22 +1,24 @@
-// 计划模式前缀缓存稳定器（Issue #100）：
+// 计划模式前缀缓存稳定器（Issue #100 / #104）：
 //
 // 根因：Prompt caching 是严格前缀匹配（渲染顺序：tools → system → messages）。
-//   1. DSH 原生 `plan:policy`（order 500）与旧版 `plan-mode:protocol`（order 501）位于
-//      `tools:sdk`（order 5000，约 10 万字符）与 `deployment:persona-suffix`（order 10200）之前，
-//      进入/退出计划模式或切换 phase 时，前面段落一变，后面 10 万字符全部错位、缓存命中率跌到 0–6%。
-//   2. `exit_plan_mode` 仅在首次进入计划模式后注册，而 PTC `tools:sdk` 按字典序渲染工具目录，
-//      `exit_plan_mode` 恰好插在 `edit` 与 `fl_bash` 之间（约第 1.3 万字符），使后面 86.9% 的工具目录错位。
+//   1. 任何一处 system prompt 文本随会话状态变动（即便位于 system 末尾），都会使后面整段 messages
+//      对话历史缓存全部失效（长会话实测命中率 98% → 0–4%，Issue #104）。
+//   2. DSH 原生 `plan:policy` 在进入/退出计划模式时在 2,358 字符与空串之间切换；
+//      `exit_plan_mode` 首次进入计划模式后注册，按字典序插在 `edit` 与 `fl_bash` 之间破坏工具目录前段。
 //
 // 方案（纯运行时无侵入，不改 node_modules/@deepseek-ai/*）：
 //   1. 将 `plan-mode:protocol` 的默认 order 迁到 `DEPLOYMENT_PERSONA_SUFFIX` 之后（10211）；
 //   2. 通过 DSH 官方 `system-prompt/assemble` waterfall 钩子：
-//      · 把原生 `plan:policy` 搬到所有稳定段之后、紧贴 `plan-mode:protocol` 之前；
+//      · 把原生 `plan:policy` 从 `assembly.sections` 迁出到 `assembly.contexts`（配合 `required: true`
+//        的运行期上下文注册，由 DSH 原生 `RuntimeContextProjection` 仅在状态切换时追加到 `messages`
+//        末尾的 `<system-reminder>`，保持 `system` 整段零变动；若无 `contexts` 通道则保守退回段尾）；
 //      · 把 `tools:sdk` 的 `ToolArgsMap` / `ToolOutputMap` 中的 `exit_plan_mode` 移到接口末尾（fail-closed 校验）。
 //   3. 可通过 `flash-presets.config.promptCache.enabled: false` 或环境变量 `DSH_FLASH_PRESETS_PROMPT_CACHE=0` 关闭。
 
 const TAG = "[prompt-cache]";
 const DEFAULT_TAIL_TOOLS = Object.freeze(["exit_plan_mode"]);
 const PLAN_TAIL_SECTIONS = Object.freeze(["plan:policy", "plan-mode:protocol"]);
+const PLAN_POLICY_CONTEXT_ORDER = 900;
 const ATTACHED_PROMPTS = new WeakSet();
 
 /** 解析 `plan-mode:protocol` 的尾部段序（位于 `DEPLOYMENT_PERSONA_SUFFIX` 之后）。 */
@@ -152,13 +154,19 @@ export function moveSdkToolsToTail(text, tailToolNames = DEFAULT_TAIL_TOOLS) {
 
 /**
  * 稳定化一次 `system-prompt/assemble` 的装配结果：
- *   1. 把 `plan:policy` 与 `plan-mode:protocol` 移至所有稳定段之后，并保持 `plan:policy` 紧邻 `plan-mode:protocol` 之前；
- *   2. 把 `tools:sdk` 中的 `exit_plan_mode` 排至 `ToolArgsMap` / `ToolOutputMap` 末尾。
+ *   1. 当 `assembly.contexts` 可用（DSH 0.2.1+ 默认具备）且未显式禁用 `relocatePlanPolicy` 时，
+ *      将 `plan:policy` 从 `assembly.sections` 移出至 `assembly.contexts`（非空时追加、为空时清除），
+ *      由 DSH 原生 `RuntimeContextProjection` 以追加式 `<system-reminder>` 用户消息投递，
+ *      使整个 `system` 提示词在进出计划模式时 0 字节变动，保住长会话 `messages` 前缀缓存（Issue #104）；
+ *      若 `assembly.contexts` 不可用，则退回将 `plan:policy` 搬到稳定段尾、紧邻 `plan-mode:protocol` 之前（Issue #100）。
+ *   2. 将 `plan-mode:protocol` 保持在所有稳定段之后；
+ *   3. 将 `tools:sdk` 中的 `exit_plan_mode` 排至 `ToolArgsMap` / `ToolOutputMap` 末尾。
  * 幂等、无副作用；未发生变化时原样返回入参。
  */
 export function stabilizePlanPromptAssembly(assembly, opts = {}) {
   if (!assembly || typeof assembly !== "object" || !Array.isArray(assembly.sections)) return assembly;
   const tailToolNames = opts.tailTools ?? DEFAULT_TAIL_TOOLS;
+  const relocate = opts.relocatePlanPolicy !== false && Array.isArray(assembly.contexts);
   const sections = assembly.sections;
   let changed = false;
 
@@ -190,7 +198,32 @@ export function stabilizePlanPromptAssembly(assembly, opts = {}) {
     stable.push(sec);
   }
 
-  const nextSections = [...stable, ...planPolicy, ...planProtocol];
+  let nextSections;
+  let nextContexts = assembly.contexts;
+  if (relocate && planPolicy.length > 0) {
+    // 将 plan:policy 移出 system sections，转由 contexts（RuntimeContextProjection）按变化追加投递
+    nextSections = [...stable, ...planProtocol];
+    changed = true;
+    const baseContexts = assembly.contexts.filter((c) => !c || typeof c !== "object" || c.name !== "plan:policy");
+    const activePolicies = planPolicy.filter((sec) => typeof sec.text === "string" && sec.text.length > 0);
+    if (activePolicies.length > 0) {
+      const mergedText = activePolicies.map((sec) => sec.text).join("\n\n");
+      const allLiteral = activePolicies.every((sec) => sec.interpolate === false);
+      nextContexts = [
+        ...baseContexts,
+        {
+          name: "plan:policy",
+          text: mergedText,
+          ...(allLiteral ? { interpolate: false } : {}),
+        },
+      ];
+    } else {
+      nextContexts = baseContexts;
+    }
+  } else {
+    nextSections = [...stable, ...planPolicy, ...planProtocol];
+  }
+
   if (!changed) {
     if (nextSections.length !== sections.length) changed = true;
     else {
@@ -200,11 +233,28 @@ export function stabilizePlanPromptAssembly(assembly, opts = {}) {
     }
   }
   if (!changed) return assembly;
-  return { ...assembly, sections: nextSections };
+  return nextContexts === assembly.contexts
+    ? { ...assembly, sections: nextSections }
+    : { ...assembly, sections: nextSections, contexts: nextContexts };
+}
+
+function extractPlanPolicyText(assembly) {
+  if (!assembly || typeof assembly !== "object" || !Array.isArray(assembly.sections)) return null;
+  let found = false;
+  const parts = [];
+  for (let i = 0; i < assembly.sections.length; i += 1) {
+    const sec = assembly.sections[i];
+    if (sec && typeof sec === "object" && sec.name === "plan:policy") {
+      found = true;
+      if (typeof sec.text === "string" && sec.text.length > 0) parts.push(sec.text);
+    }
+  }
+  return found ? parts.join("\n\n") : null;
 }
 
 /**
- * 向 `ctx` 挂载 `system-prompt/assemble` 监听器（同一 `ctx.systemPrompt` 实例幂等，不重复挂载）。
+ * 向 `ctx` 挂载 `system-prompt/assemble` 监听器与 `required: true` 的 `plan:policy` 运行期上下文提供者
+ * （同一 `ctx.systemPrompt` 实例幂等，不重复挂载）。
  * 返回可交给 `ctx.effect` 托管的清理函数（或 undefined）。
  */
 export function attachPromptCacheStabilizer(ctx, config) {
@@ -216,17 +266,55 @@ export function attachPromptCacheStabilizer(ctx, config) {
   }
   if (sp && ATTACHED_PROMPTS.has(sp)) return undefined;
   if (sp) ATTACHED_PROMPTS.add(sp);
+  // 按 session WeakMap 记录最近一次装配捕获到的 plan:policy 正文，供 refreshContext() 与
+  // includeRuntimeContext=false（runtimeContextSuppressed）路径读取，session 销毁自动回收。
+  const policyBySession = new WeakMap();
+  let offContext;
+  if (sp && typeof sp.context === "function") {
+    try {
+      offContext = sp.context({
+        name: "plan:policy",
+        order: PLAN_POLICY_CONTEXT_ORDER,
+        required: true,
+        text: (context) => {
+          if (!isPromptCacheEnabled(config)) return "";
+          const sess = context?.agent?.session;
+          if (!sess || typeof sess !== "object") return "";
+          return policyBySession.get(sess) ?? "";
+        },
+      });
+    } catch (error) {
+      offContext = undefined;
+    }
+  }
   const off = ctx.on("system-prompt/assemble", async (assembly, context, next) => {
     const out = await next();
     if (!isPromptCacheEnabled(config)) return out;
     try {
-      return stabilizePlanPromptAssembly(out);
+      const policyText = extractPlanPolicyText(out);
+      const sess = context?.agent?.session;
+      let nextOut = out;
+      if (sess && typeof sess === "object") {
+        if (policyText !== null && policyText.length > 0) {
+          policyBySession.set(sess, policyText);
+        } else if (policyBySession.has(sess)) {
+          policyBySession.delete(sess);
+          // 若 plan:policy section 被热卸载（policyText === null），同步清掉本次 assemble 已带入的旧缓存 context
+          if (policyText === null && nextOut && Array.isArray(nextOut.contexts) && nextOut.contexts.some((c) => c && c.name === "plan:policy")) {
+            nextOut = { ...nextOut, contexts: nextOut.contexts.filter((c) => !c || c.name !== "plan:policy") };
+          }
+        }
+      }
+      return stabilizePlanPromptAssembly(nextOut);
     } catch (error) {
       return out;
     }
   });
   return () => {
     if (sp) ATTACHED_PROMPTS.delete(sp);
+    if (typeof offContext === "function") {
+      try { offContext(); } catch (error) {}
+    }
     if (typeof off === "function") off();
   };
 }
