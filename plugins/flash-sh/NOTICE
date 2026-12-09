@@ -4,7 +4,7 @@ Copyright (c) 2026 LarryE135
 fl-bash 的 JS 部分（lib/、cordis.patch.yml、文档）以 MIT License 发布，许可全文见所在 npm 包根目录的 LICENSE
 （单独的 fl-bash 包与随 dsh-flash-presets 发行时都在包根）。
 
-vendor/win32-x64/flash-sh.exe 是基于 maxsh v0.1.0（单 EXE POSIX.1-2024 + Bash + maxgrep SIMD 引擎，MIT）的 Windows x64 构建，
+vendor/win32-x64/flash-sh.exe 是基于 maxsh v0.1.0（单 EXE POSIX.1-2024 + Bash + maxgrep SIMD 引擎）的 Windows x64 构建，
 完整兼容 flash-sh 1.0.3 的命令行、--timeout、--standby（FSHR/FSH1）与 Windows Job Object 进程树契约，
 静态链接了以下第三方开源组件（完整清单与版本见 THIRD_PARTY_LICENSES.md）：
 
@@ -12,3 +12,6 @@ vendor/win32-x64/flash-sh.exe 是基于 maxsh v0.1.0（单 EXE POSIX.1-2024 + Ba
     （正则与 SIMD 检索 regex-automata / aho-corasick / memchr / bstr / globset / ignore / walkdir、编码与压缩 encoding_rs / flate2 / zlib-rs / crc32fast / simdutf8、并发 crossbeam-*、Windows API 绑定 windows-sys）。
 
 每个 crate 所选许可的全文（含各自的版权声明）见 THIRD_PARTY_LICENSE_TEXTS.txt。
+
+maxsh 本体的源码以 GPL-3.0-only 公开于 https://github.com/shittass/maxsh （对应提交 24daf26），
+GPL-3.0 全文见该仓库 LICENSE；本二进制的完整对应源码以该仓库同一提交为准。
