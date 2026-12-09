@@ -41,8 +41,8 @@ const requireAll = ARGV.includes('--all');
 
 const EXPECT = {
   // 发行包里只有这两个预设（0.2.9 起收窄：v1/v2/v3b/v3e 一律不随包发行）
-  'flash-lean-ptc-v3': { rules: 13, ptc: true, order: 27, legacy: false, thr: '0.25', retain: '20000' },
-  'flash-lean-ptc-v3-balance': { rules: 3, ptc: true, order: 26, legacy: false, thr: '0.25', retain: '20000' },
+  'flash-lean-ptc-v3': { rules: 13, ptc: true, order: 27, legacy: false, thr: '0.9', retain: '20000' },
+  'flash-lean-ptc-v3-balance': { rules: 3, ptc: true, order: 26, legacy: false, thr: '0.9', retain: '20000' },
 };
 const BEGIN = '# >>> dsh-flash-presets: managed block (0.1.7+ plugin-row presets) >>>';
 const END = '# <<< dsh-flash-presets: managed block <<<';
@@ -152,8 +152,8 @@ for (const [name, exp] of Object.entries(EXPECT)) {
   check(new RegExp('^\\s*order: ' + exp.order + '$', 'm').test(text), 'order = ' + exp.order);
   const nums = [...text.matchAll(/^\s+(\d+)\. /gm)].map(m => Number(m[1]));
   check(nums.length === exp.rules, '规则条数 ' + nums.length + '（期望 ' + exp.rules + '）');
-  check(new RegExp('thresholdRatio: ' + exp.thr.replace('.', '\\.')).test(text), '压缩阈值 ' + exp.thr);
-  check(new RegExp('retainTokens: ' + exp.retain).test(text), '保留预算 ' + exp.retain);
+  check(new RegExp('thresholdRatio: (?:' + exp.thr.replace('.', '\\.') + '|!!js [^\n]*DSH_FLASH_PRESETS_COMPACTION_RATIO)').test(text), '压缩阈值（默认 ' + exp.thr + '，支持三档/环境变量覆写）');
+  check(new RegExp('retainTokens: (?:' + exp.retain + '|!!js [^\n]*DSH_FLASH_PRESETS_COMPACTION_RETAIN)').test(text), '保留预算（默认 ' + exp.retain + '，支持环境变量覆写）');
   check(/thresholdChars: 8192/.test(text) && /headChars: 4096/.test(text) && /tailChars: 1024/.test(text), '裁剪阈值 8192/4096/1024');
   check(/id: tool-workflow\r?\n\s+name: '@deepseek-ai\/dsh-tool-workflow'\r?\n\s+disabled: true/.test(text), 'tool-workflow 已停用');
   check(/mode: ptc/.test(text), 'PTC 展示层 mode: ptc');
@@ -304,8 +304,8 @@ if (bundleInstalled && !scriptBlock) {
     check(new RegExp('^[ \\t]*order: ' + exp.order + '$', 'm').test(slice), 'order = ' + exp.order);
     const nums = [...slice.matchAll(/^\s+(\d+)\. /gm)].map(m => Number(m[1]));
     check(nums.length >= exp.rules, '规则条数合计 ' + nums.length + '（期望 ≥ ' + exp.rules + '）');
-    check(new RegExp('thresholdRatio: ' + exp.thr.replace('.', '\\.')).test(slice), '压缩阈值 ' + exp.thr);
-    check(new RegExp('retainTokens: ' + exp.retain).test(slice), '保留预算 ' + exp.retain);
+    check(new RegExp('thresholdRatio: (?:' + exp.thr.replace('.', '\\.') + '|!!js [^\n]*DSH_FLASH_PRESETS_COMPACTION_RATIO)').test(slice), '压缩阈值 ' + exp.thr);
+    check(new RegExp('retainTokens: (?:' + exp.retain + '|!!js [^\n]*DSH_FLASH_PRESETS_COMPACTION_RETAIN)').test(slice), '保留预算 ' + exp.retain);
     check(/thresholdChars: 8192/.test(slice) && /headChars: 4096/.test(slice) && /tailChars: 1024/.test(slice),
           '裁剪阈值保持 8192/4096/1024');
     check(/id: tool-workflow\r?\n\s+name: '@deepseek-ai\/dsh-tool-workflow'\r?\n\s+disabled: true/.test(slice),

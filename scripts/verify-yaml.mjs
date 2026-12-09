@@ -23,6 +23,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { COMPACTION_JS_EXPRESSIONS, resolveCompactionConfig } from '../lib/compaction-config.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..');
@@ -84,11 +85,11 @@ console.log('js-yaml: ' + found.from);
 const EXPECT = {
   'flash-lean-ptc-v3.patch.yml': {
     preset: 'flash-lean-ptc-v3', order: 27, rules: 13, ptcRow: true,
-    thresholdRatio: 0.25, retainTokens: 20000, compactionRetries: 1,
+    thresholdRatio: 0.9, retainTokens: 20000, compactionRetries: 1,
   },
   'flash-lean-ptc-v3-balance.patch.yml': {
     preset: 'flash-lean-ptc-v3-balance', order: 26, rules: 3, ptcRow: true,
-    thresholdRatio: 0.25, retainTokens: 20000, compactionRetries: 1,
+    thresholdRatio: 0.9, retainTokens: 20000, compactionRetries: 1,
   },
 };
 // 合成产物只发这两个（0.2.9 起发行包收窄；v1/v2/v3b/v3e 不随包发行）
@@ -101,6 +102,12 @@ const check = (cond, msg) => {
   if (!cond) failed++;
 };
 const load = file => yaml.load(fs.readFileSync(file, 'utf8').replace(/!!js [^\n]+/g, '"__JS__"'));
+const evalJsTag = (expr, ctx, env) => new Function('ctx', 'process', 'return (' + expr + ')')(ctx, { env });
+const makeLoaderCtx = (compaction, disabled = false) => ({
+  get: (name) => (name === 'loader' ? {
+    entries: () => (compaction === undefined ? [] : [{ disabled, options: { id: 'flash-presets', config: { compaction } } }]),
+  } : undefined),
+});
 
 // 预设里的行是嵌套的：`cordis:group` 行的 config 本身又是一串行（compaction / delegation 组）。
 // 断言时先把它展平，再按 id 查找。
@@ -158,9 +165,48 @@ function checkPatchFile(file, exp) {
     }
   }
 
+  const rawText = fs.readFileSync(file, 'utf8');
   const cc = (flat.find(p => p.id === 'compaction-basic') || {}).config || {};
-  check(cc.thresholdRatio === exp.thresholdRatio, '压缩阈值 thresholdRatio = ' + cc.thresholdRatio + '（期望 ' + exp.thresholdRatio + '）');
-  check(cc.retainTokens === exp.retainTokens, '保留预算 retainTokens = ' + cc.retainTokens + '（期望 ' + exp.retainTokens + '）');
+  const ratioM = /^\s*thresholdRatio:\s*!!js\s+([^\r\n]+)$/m.exec(rawText);
+  const retainM = /^\s*retainTokens:\s*!!js\s+([^\r\n]+)$/m.exec(rawText);
+  const autoM = /^\s*auto:\s*!!js\s+([^\r\n]+)$/m.exec(rawText);
+  check(!!ratioM && ratioM[1].trim() === COMPACTION_JS_EXPRESSIONS.thresholdRatio,
+    '压缩阈值 thresholdRatio 使用规范 !!js 三档表达式（默认 ' + exp.thresholdRatio + '）');
+  check(!!retainM && retainM[1].trim() === COMPACTION_JS_EXPRESSIONS.retainTokens,
+    '保留预算 retainTokens 使用规范 !!js 表达式（默认 ' + exp.retainTokens + '）');
+  check(!!autoM && autoM[1].trim() === COMPACTION_JS_EXPRESSIONS.auto,
+    '自动压缩 auto 使用规范 !!js 表达式（默认 true）');
+  if (ratioM && retainM && autoM) {
+    const cases = [
+      { label: '默认(late)', env: {}, cfg: undefined },
+      { label: 'env=off', env: { DSH_FLASH_PRESETS_COMPACTION: 'off' }, cfg: undefined },
+      { label: 'env=0', env: { DSH_FLASH_PRESETS_COMPACTION: '0' }, cfg: undefined },
+      { label: 'env=eager', env: { DSH_FLASH_PRESETS_COMPACTION: 'eager' }, cfg: undefined },
+      { label: 'env=late', env: { DSH_FLASH_PRESETS_COMPACTION: 'late' }, cfg: { mode: 'eager' } },
+      { label: 'env RATIO=0.65', env: { DSH_FLASH_PRESETS_COMPACTION: 'eager', DSH_FLASH_PRESETS_COMPACTION_RATIO: '0.65' }, cfg: undefined },
+      { label: 'env RETAIN=35000', env: { DSH_FLASH_PRESETS_COMPACTION_RETAIN: '35000' }, cfg: undefined },
+      { label: 'profile off+0.8+12000', env: {}, cfg: { mode: 'off', thresholdRatio: 0.8, retainTokens: 12000 } },
+      { label: 'profile eager', env: {}, cfg: { mode: 'eager' } },
+      { label: 'profile auto:false', env: {}, cfg: { auto: false } },
+      { label: 'env=1 压过 profile off', env: { DSH_FLASH_PRESETS_COMPACTION: '1' }, cfg: { mode: 'off', thresholdRatio: 0.7 } },
+      { label: '非法值安全回退', env: { DSH_FLASH_PRESETS_COMPACTION: 'bogus', DSH_FLASH_PRESETS_COMPACTION_RATIO: '2.5', DSH_FLASH_PRESETS_COMPACTION_RETAIN: '-5' }, cfg: { thresholdRatio: true } },
+    ];
+    let allMatch = true;
+    for (const tc of cases) {
+      const ctx = makeLoaderCtx(tc.cfg);
+      const got = {
+        thresholdRatio: evalJsTag(ratioM[1].trim(), ctx, tc.env),
+        retainTokens: evalJsTag(retainM[1].trim(), ctx, tc.env),
+        auto: evalJsTag(autoM[1].trim(), ctx, tc.env),
+      };
+      const want = resolveCompactionConfig(tc.cfg, tc.env);
+      if (got.thresholdRatio !== want.thresholdRatio || got.retainTokens !== want.retainTokens || got.auto !== want.auto) {
+        allMatch = false;
+        check(false, 'compaction !!js [' + tc.label + '] 不一致: got=' + JSON.stringify(got) + ' want=' + JSON.stringify(want));
+      }
+    }
+    if (allMatch) check(true, 'compaction !!js 全部 ' + cases.length + ' 组用例与 resolveCompactionConfig() 逐分支一致');
+  }
   check(cc.compactionRetries === exp.compactionRetries, '压缩重试 compactionRetries = ' + cc.compactionRetries + '（期望 ' + exp.compactionRetries + '）');
   const pc = (flat.find(p => p.id === 'tool-result-pruner') || {}).config || {};
   check(pc.thresholdChars === 8192 && pc.headChars === 4096 && pc.tailChars === 1024,

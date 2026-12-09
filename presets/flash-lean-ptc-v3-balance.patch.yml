@@ -72,15 +72,15 @@
             config:
               - id: compaction-basic
                 name: '@deepseek-ai/dsh-compaction-basic'
-                # FLASH TUNING: 该路由声明 1,000,000 窗口，dsh 默认 0.8 要到 800k 才压缩。
-                # 本预设取 0.25（250k 触发）/ 保留 20000 近期轮次。2026-11-09 实测：109 个运行
-                # 的上下文峰值中位 20k、p90 34k、最大 126k —— 250k 从未触发，这颗旋钮目前是
-                # 安全网而不是降本手段；真正压上下文的是 tool-result-pruner。
+                # FLASH TUNING（Issue #99）：默认采用 late 档（thresholdRatio 0.9，自动受窗口与 headroomTokens 封顶），
+                # 避免长会话每 2–4 轮就被 0.25 过早摘要丢上下文，同时保留 maxOverflowRetries 溢出救援安全网。
+                # 三档可通过环境变量（DSH_FLASH_PRESETS_COMPACTION=off|late|eager、_RATIO、_RETAIN）或
+                # profile 补丁 `- id: flash-presets` 的 `config.compaction` 覆写，升级 dsh-flash-presets 永不丢失。
                 config:
-                  thresholdRatio: 0.25
-                  retainTokens: 20000
+                  thresholdRatio: !!js ((c0,e)=>{let c;try{const l=c0?.get?.("loader")??c0?.root?.get?.("loader");for(const x of l?.entries?.()||[])if(x?.options?.id==="flash-presets"&&!x.disabled){c=x.options.config?.compaction;break}}catch{}const n=v=>{if(typeof v!=="number"&&(typeof v!=="string"||v.trim()===""))return NaN;const x=Number(v);return Number.isFinite(x)&&x>0&&x<=1?x:NaN};const er=n(e.DSH_FLASH_PRESETS_COMPACTION_RATIO);if(er===er)return er;const em=String(e.DSH_FLASH_PRESETS_COMPACTION??"").trim().toLowerCase();if(em==="eager"||em==="early")return 0.25;if(em==="late"||em==="default"||em==="safe")return 0.9;const cr=n(c?.thresholdRatio);if(cr===cr)return cr;const cm=String(c?.mode??"").trim().toLowerCase();return cm==="eager"||cm==="early"?0.25:0.9})(ctx,process.env)
+                  retainTokens: !!js ((c0,e)=>{let c;try{const l=c0?.get?.("loader")??c0?.root?.get?.("loader");for(const x of l?.entries?.()||[])if(x?.options?.id==="flash-presets"&&!x.disabled){c=x.options.config?.compaction;break}}catch{}const k=v=>{if(typeof v!=="number"&&(typeof v!=="string"||v.trim()===""))return NaN;const x=Number(v);return Number.isInteger(x)&&x>=0?x:NaN};const er=k(e.DSH_FLASH_PRESETS_COMPACTION_RETAIN);if(er===er)return er;const cr=k(c?.retainTokens);return cr===cr?cr:20000})(ctx,process.env)
                   compactionRetries: 1
-                  auto: true
+                  auto: !!js ((c0,e)=>{let c;try{const l=c0?.get?.("loader")??c0?.root?.get?.("loader");for(const x of l?.entries?.()||[])if(x?.options?.id==="flash-presets"&&!x.disabled){c=x.options.config?.compaction;break}}catch{}const em=String(e.DSH_FLASH_PRESETS_COMPACTION??"").trim().toLowerCase();if(em==="0"||em==="false"||em==="off")return false;if(em==="1"||em==="true"||em==="late"||em==="eager"||em==="early"||em==="default"||em==="safe")return true;if(typeof c?.auto==="boolean")return c.auto;const cm=String(c?.mode??"").trim().toLowerCase();return !(cm==="0"||cm==="false"||cm==="off")})(ctx,process.env)
               - id: command-compact
                 name: '@deepseek-ai/dsh-command-compact'
               - id: tool-result-pruner
