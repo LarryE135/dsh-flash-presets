@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-// 发布前人工复核：把"人眼要看的东西"自动收集出来，人只负责确认三项。
-// 与 guard-bench-leak 的分工：守卫拦可识别的形状；这里只收集证据并做少量硬检查（二进制、submodule、可下载链接）。
+// 发布前基准复核（硬检查：inputs 外二进制 / 未登记二进制 / base64 / .gitmodules / 私有库链接）。
 import { readFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { join, dirname, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,8 +11,7 @@ const git = (args) => {
   catch { return ""; }
 };
 
-// 这份清单文档本身带着给人手抄的命令示例（grep base64,、grep 私有库链接），扫进去就会
-// 自己判自己失败。它只描述检查方法，不是被检查的交付物（第二轮审计 P2-6）。
+// 排除清单文档自身（含手工 grep 示例）
 const SELF_DOC = "benchmarks/office/grading/发布前复核清单.md";
 
 const hard = [];
@@ -23,12 +21,7 @@ const say = (s = "") => lines.push(s);
 say("办公基准 · 发布前人工复核");
 say("=".repeat(46));
 
-// ---- ① 候选：新增文本里"像数据行"的行 ----
-// 与守卫同一口径：tracked + untracked-not-ignored。只看 tracked 会漏掉"刚拷进来还没 add"的文件，
-// 而那恰恰是手滑搬真值最常见的时刻。
-// 必须用 -z（第二轮审计 P2-6）：默认 core.quotepath=true 会把中文路径转义成八进制，
-// existsSync 判为不存在、被静默跳过（23 个文件）；而设了 quotepath=false 时又会把清单文档
-// 自己的 grep 示例扫进来、自己判自己失败。按 NUL 切分两种情况都对。
+// ---- ① 候选：文档/JSON 中形似数据行（使用 -z 兼容中文路径）----
 const tracked = (git(["ls-files", "-z", "benchmarks/"]) + git(["ls-files", "-z", "-o", "--exclude-standard", "benchmarks/"]))
   .split("\0").filter(Boolean);
 const textFiles = tracked.filter((p) => /\.(md|txt|json|csv)$/i.test(p));

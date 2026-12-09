@@ -1,30 +1,6 @@
 #!/usr/bin/env node
-/**
- * 旧会话的预设 id 迁移（**已停用写盘**）：本脚本曾把会话 id 原地改写，但 DSH 的会话日志是
- * **多帧 zstd**（header 一帧、之后每次追加一帧），Node 的 zstdDecompressSync/流式解码都只返回
- * 第一帧；rewriteHeader 用第一帧重写整个文件，等于把事件流全部丢掉。2026-11-06 那次运行因此
- * 截断了 273 个会话文件（其中 83 个原本有内容）。现在 --apply / --revert 一律拒绝执行，只保留
- * 只读扫描（doctor --sessions 用）。要做兼容请改预设层（别名定义），不要动会话数据。
- *
- * 为什么需要：0.2.5 之前的 lean 系列还有一批退役 id（`flash-lean-ptc-v1`、`-v2`、`-v3b`），
- * 0.2.7 起现役的 13 条预设沿用 `flash-lean-ptc-v3`（旧 lean-v3 的 id），所以这类会话本来就能开；
- * 该脚本只用于把「已退役 id」的会话并到现役预设上（可选、默认 dry-run）：
- *   - 网页端：继续对话会带上记录的 id → 解析不到就报 agent-preset/not-found；
- *   - 一次性 runner：直接拒绝 "runs under agent preset …, which the one-shot runner does not compose"。
- * 这个脚本把 header 里的退役 id 原地改写成 `flash-lean-ptc-v3`（现役 13 条预设），
- * 旧对话于是能继续跑；不跑也不影响 lean-v3 的历史会话。
- *
- *   node scripts/migrate-legacy-preset-ids.mjs                 # 只报告（默认 dry-run）
- *   node scripts/migrate-legacy-preset-ids.mjs --apply         # 真改（先写清单，可回滚）
- *   node scripts/migrate-legacy-preset-ids.mjs --revert <清单>  # 回滚
- *   node scripts/migrate-legacy-preset-ids.mjs --dsh-home /mnt/c/Users/X/.dsh --apply
- *
- * 安全约定：
- *   - 只改 header 第一行的 `agentPreset` 字段，事件流逐字节保留；
- *   - 保留原 mtime（否则历史会话会在列表里跳到最前）；
- *   - 最近 2 分钟内写过的会话视为“正在写”，一律跳过；
- *   - `--apply` 会把 (文件 → 原 id) 写进 $DSH_HOME/backups/preset-ids-<时间戳>.json。
- */
+// 旧会话 preset id 只读扫描器（--apply / --revert 已停用：DSH 会话为多帧 zstd，
+// 原地重写会截断事件流；兼容统一走运行时别名层 lib/preset-alias.js）。
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -49,11 +25,6 @@ const REVERT = val('--revert');
 const HOME = val('--dsh-home') ?? process.env.DSH_HOME ?? path.join(os.homedir(), '.dsh');
 const log = (...a) => { if (!QUIET) console.log(...a); };
 
-/**
- * 历史 id → 现行 id `flash-lean-ptc-v3`（显示名「精简·PTC v3（lean-v3）」）。lean 系列全部对齐：
- * `-v3b`、`-v3-lite`（0.2.6 期间用过的 id）、`flash-lean-ptc`、`flash-lean` 都算 ——
- * 它们本质是同一个精简预设的历代命名。别的预设（standard / ptc / minimal / 用户自定义）一个不碰。
- */
 function isLegacy(id) {
   return typeof id === 'string' && id.startsWith('flash-lean') && !KEEP.has(id);
 }

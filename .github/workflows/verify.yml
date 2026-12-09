@@ -11,9 +11,7 @@ on:
 permissions:
   contents: read
 
-# 同一分支的连续推送取消前一次运行：省 CI 额度，也不会让旧提交的红灯盖住新提交的绿灯。
-# 必须把 event_name 也算进 group：schedule 触发的 run 的 ref 就是默认分支，
-# 以前它会取消 main 上正在跑的 push run，而 publish.sh 把 cancelled 判成红灯（本轮 P3）。
+# group 含 event_name，避免 schedule run 取消 main push run
 concurrency:
   group: verify-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
@@ -124,9 +122,7 @@ jobs:
           # 载荷本来就该以非 0 退出；不显式 exit 0 的话，Actions 包装会把最后一个原生命令的 $LASTEXITCODE（1）当作本步结果
           exit 0
 
-      # 0.1.4（0.1.2 实机报告 P1 / P2）：自检脚本在 PowerShell 7 与 Windows PowerShell 5.1 下都要正确判定第 3 项
-      # （以前 $LASTEXITCODE = -1 遮住自动变量，pwsh 7 下误报「执行异常：退出码 -1，输出：ok」）；
-      # 以及 exe 的 --version、vendor sha256、自检脚本里的期望值与 package.json 一致。
+      # 校验自检脚本在 PS 5.1 / pwsh 7 下的结果与 exe 版本/sha256 一致性
       - name: 自检脚本第 3 项（pwsh 7 与 PowerShell 5.1）+ 版本一致性（Windows）
         if: runner.os == 'Windows' && !cancelled()
         shell: pwsh
@@ -149,9 +145,7 @@ jobs:
           # 不显式 exit 0 的话，Actions 包装会把最后一个原生命令的 $LASTEXITCODE 当作本步结果。
           exit 0
 
-      # 0.1.2：Job Object 改为第一次起子进程前才建。确认 --timeout 与父进程被 taskkill /F 两条路仍带走整棵树
-      # （子进程、后台任务、子 shell、find -exec / xargs 的孙进程），且结束后不残留 flash-sh.exe。
-      # 0.1.6：测试拷一份 exe 到独有目录再跑、只数这份拷贝的进程，并全程开一个原路径诱饵进程，验证与别的 flash-sh 负载并发也不误判。
+      # 校验 Windows Job Object 超时与父进程被杀时清掉整棵子进程树（带诱饵进程防误判）
       - name: flash-sh.exe 进程树收尾（Windows）
         if: runner.os == 'Windows' && !cancelled()
         shell: pwsh
@@ -370,10 +364,7 @@ jobs:
         shell: bash
         run: bash scripts/selftest-integration.sh
 
-  # issue #23：Windows 上 `npm i -g @deepseek-ai/dsh` 装出来的是 dsh.cmd，没有 dsh.exe。
-  # `execFileSync('dsh', …)` 不做 PATHEXT 解析 → ENOENT；`execFileSync('dsh.cmd', …)` → EINVAL。
-  # 以前 doctor / verify-runtime / tune-runtime / diag / audit-* 全在这条路上静默失效，而 CI 只有 Linux，
-  # 所以一直没人发现。这个 job 就是让这类回归变红。
+  # Windows 下全局 dsh 为 dsh.cmd：覆盖 doctor / verify-runtime / tune-runtime 等 CLI 路径回归
   windows-cli:
     runs-on: windows-latest
     timeout-minutes: 45   # 安装步骤平时就要 11–12 分钟（run 47148714902：675s），给一次重试留出余量
@@ -598,9 +589,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node-version }}
-      # 插件的 peer 依赖 @deepseek-ai/dsh-llm 由 DSH 自带，装一个全局 DSH 即可解析。
-      # npm 缓存：key 含 job、OS、DSH 版本与年月（按月自然过期，避免无版本号的 pnpm 等永远停在旧元数据）。
-      # 只缓存 npm 的下载缓存目录，不缓存安装结果；装出来的内容仍由下面的安装步骤与版本确认决定。
+      # 仅按月缓存 npm 下载目录（不缓存安装结果）
       - name: npm 缓存目录
         id: npm-cache
         run: |
@@ -681,15 +670,7 @@ jobs:
           done
           test -f /tmp/pkg/x/package/NOTICE || { echo "::error::NOTICE 未随包发布"; exit 1; }
 
-  # 真实 DSH 宿主矩阵（2026-11-26 rc.5 审计）：npm 上 latest = next = 0.2.2-rc.5，但上面各 job 锁的是
-  # 0.2.1-rc.5 / rc.1 / rc.3，从没在 rc.5 上装过、启动过。这个 job 把 DSH 装进独立前缀（不碰全局），
-  # 用 dsh 自己初始化的真实 profile（不是手铺的「0.1.7 布局」），两条安装路径都走一遍，再真正启动宿主：
-  #   A 插件卡：npm pack → dsh plugin add <tgz> → dump-config 断言 / doctor --all → 带 CI 探针启动宿主
-  #     （tools/probe/host-boot：插件页行、预设与历史 id、#29 守卫、原生计划模式 set()/"/plan"、fl-bash）
-  #   B 脚本：install.sh / install.ps1 → dump-config 断言 / verify-presets / verify-yaml / doctor --all
-  #   plan-mode-ui 全量测试，宿主包换成这一版 DSH 的 node_modules
-  # 0.2.2-rc.5 锁死、阻断；latest 只在 ubuntu 上跑、不阻断（canary：latest 一旦越过 engines 上限 <0.2.3-0，
-  # 插件卡会被拒装，这里先红）。
+  # 真实 DSH 宿主矩阵（独立前缀安装，覆盖插件卡 + host-boot 探针、脚本安装与全量插件单测；0.2.2-rc.5 阻断，latest 为 canary）
   dsh-real:
     name: real DSH ${{ matrix.dsh }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -849,10 +830,7 @@ jobs:
           fi
           cd plugins/plan-mode-ui && bash test/run.sh
 
-  # 路线 A（fl-bash 进 DSH 沙箱）实机验证：用真实 DSH 0.2.2-rc.5 的沙箱提供者 @deepseek-ai/dsh-sandbox-local
-  # （Windows = ACL 受限令牌 runner；Linux = bwrap）包住真实的 flash-sh，测 workspace-write / read-only 下：
-  # git status/add/commit、npm/node、工作区内写成功、工作区外写被拒、带 sandbox_permissions 重试触发审批、${!x} / eval 载荷写工作区外被拒、
-  # 超时 / 取消杀树、argv 原样传递、启动延迟（直接 / 待命 / 沙箱）。Windows 阻断；Linux 只作参考（fl-bash 只在 Windows 注册）。
+  # fl-bash 进 DSH 沙箱（@deepseek-ai/dsh-sandbox-local）实机验证：Windows 阻断，Linux 仅参考
   fl-bash-sandbox:
     name: fl-bash sandbox (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

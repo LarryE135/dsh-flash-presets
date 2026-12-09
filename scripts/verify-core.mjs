@@ -1,13 +1,5 @@
 #!/usr/bin/env node
-// run_code 优化 A 的「安装即优化」守卫（0.4）。
-//
-// 这条守卫防的是 0.3.0 那个结构问题：A 当时搭的是 plan-mode-ui 那行的车，
-// 关掉计划模式、或用只挂部分行的精简组合，优化就静默消失——日志里一个字都没有。
-// 这里用假 ctx 直接跑 lib/core.js，断言四件事：
-//   ① core 是独立行，只 inject tools/agents（不依赖 webServer / systemPrompt）；
-//   ② 默认装上即生效：一行日志带版本 + witness，且状态 active；
-//   ③ 关掉必须显性：DSH_FLASH_PRESETS_CONCURRENCY=0 时是「未启用」而不是静默；
-//   ④ 工具还没注册时说「未生效 + 原因」，不假装成功。
+// 核心运行时与组合行单测（core / bundle / row-overrides / compaction / package-integrity / fl-bash-row）。
 import { coreStatus } from "../lib/core.js";
 import core from "../lib/core.js";
 import { readFile } from "node:fs/promises";
@@ -85,9 +77,7 @@ try {
 check(missingLogs.some((l) => /未生效/.test(l) && /工具尚未注册/.test(l)), "工具缺失时打「未生效 + 原因」", missingLogs.join(" | ").slice(0, 160));
 
 
-// ⑤ 组合配置（第七轮审计 A8）：别名行与两份冻结预设不能是 disabled —— 那会让「旧会话可打开」
-// 与「预设能选」静默失效，而 compose --check 是唯一会拦的地方。行的键写在缩进 6，插件行的
-// disabled 在缩进 12 以上，因此只认 /^ {6}disabled: true/ 这一层，不会误伤「停用某个工具」。
+// ⑤ 组合配置：核心行与冻结预设在行级（6 空格缩进）不可为 disabled
 const composedPath = fileURLToPath(new URL("../cordis.patch.yml", import.meta.url));
 const composed = (await readFile(composedPath, "utf8")).replace(/\r\n/g, "\n");
 const rowBlocks = composed.split(/\n(?=- insert:)/);
@@ -98,12 +88,7 @@ for (const id of ["flash-presets", "preset-flash-lean-ptc-v3", "preset-flash-lea
   if (b) check(!/^ {6}disabled: true/m.test(b), id + " 不是 disabled（行级）");
 }
 
-// ⑥ 单行组合（0.3.4）：4 个运行时功能挂在 id: flash-presets 一行下面。
-//   · 旧的 4 个行 id 不能再出现在组合配置里（否则插件页又变回 4 个组件，且与新行重复启动）；
-//   · 新行自身 inject 为空（任何宿主上都立即运行），子功能各自 inject；
-//   · 任一子模块加载失败（本仓库裸跑时 @deepseek-ai/dsh-llm / zod 解析不到）不连累别名层与优化 A；
-//   · 按旧行 id 写的覆盖能换算、优先级正确；
-//   · 组合配置里新行的默认值与 lib/row-overrides.js 的 BUNDLE_DEFAULTS 一致。
+// ⑥ 单行组合（flash-presets）与旧行覆盖换算断言
 for (const old of ["flash-presets-core", "flash-presets-alias", "plan-mode-ui", "delivery-gate"]) {
   check(!new RegExp("^\\s*- id: " + old + "$", "m").test(composed), "组合配置里不再有旧行 " + old);
 }
@@ -199,9 +184,7 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
   }
 }
 
-// ⑦ fl-bash 组件（Windows Bash 工具）：插件页上单独的一行 id: fl-bash（name dsh-flash-presets/fl-bash → lib/fl-bash-row.js），
-//   不挂在 flash-presets 行下；实现与 exe 随本包发行（lib/fl-bash.js 由 plugins/flash-sh 同步）；默认开；非 Windows x64 不加载；加载失败只写 info；
-//   与单独安装的 fl-bash 同时启用时只注册一个（由 fl-bash 的协调器保证，这里验证本行用 owner=dsh-flash-presets 挂载）。
+// ⑦ fl-bash 独立组件行断言（随包副本、默认开启、跨平台跳过、旧写法换算、协调器意向）
 {
   const pkgJ = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
   // 随包发行（用户决定：8 MB 不算负担，从 npm 装 presets 就能直接启用）：实现与 exe 在包里，不再依赖单独的 fl-bash 包

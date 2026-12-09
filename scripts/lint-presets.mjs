@@ -39,8 +39,7 @@ const BANNED = /\b(cat|head|tail|find|ls -r|sed -n)\b/i;
 const USES = /\|\s*head\b|head\s+-\d+|tail\s+-\d+|\bcat\s+\S|\bfind\s+\S/;
 const PLATFORM_PATHS = [['/tmp/', 'POSIX 专属临时目录'], ['C:\\', 'Windows 专属盘符'], ['/home/', '机器相关路径']];
 
-// 发行包里的每个预设都要过「写作规范」检查（规则自相矛盾 / POSIX 专属路径）。
-// 0.2.9 起 v1/v2/v3b/v3e 不随包发行（谁需要就写进 profile 补丁），所以不再有豁免名单。
+// 发行包全部预设均执行规则冲突与跨平台路径检查
 for (const file of fs.readdirSync(path.join(ROOT, 'presets')).filter((f) => f.endsWith('.patch.yml'))) {
   const full = path.join(ROOT, 'presets', file);
   const rules = parseRules(fs.readFileSync(full, 'utf8'));
@@ -126,9 +125,7 @@ if (fs.existsSync(marketPath)) {
   }
 }
 
-// ---- 2.5 陈述对账（第六轮审计 U2-2 的残留） --------------------------------
-// 随包文档会原样出现在 npm 页面：不能把「当前版本」说成还没发布，也不能继续把 lite 当成默认卡。
-// 变更日志按时间记录历史状态，「待发」在那里是合法的过去时叙述，所以不扫它。
+// ---- 2.5 随包文档陈述对账（排除 CHANGELOG 历史记录）-------------------------
 for (const doc of [...DOCS.filter((d) => d !== 'docs/CHANGELOG.md'), 'README.en.md']) {
   const text = fs.readFileSync(path.join(ROOT, doc), 'utf8');
   text.split(/\r?\n/).forEach((line, i) => {

@@ -1,34 +1,5 @@
-// 预设组合的运行期自检（0.2.6 起）。
-//
-// 背景（2026-11-06 实测事故）：某次插件热重载后，之前已经打开的 22 条会话的 agent
-// 预设组合层（tool executor / compaction / command-compact / command-goal / plan-mode）
-// 被 cordis 连同旧插件图一起 dispose 掉，且不会自动重挂。用户的体感是
-//   · 斜杠菜单里「压缩 compact」「计划 plan」「目标 goal」凭空消失；
-//   · 再发一句就报 "The selected tool executor is unavailable."，会话彻底跑不动。
-// 会话文件本身完全无损，重启 dsh（或重选一次预设）即恢复 —— 但那需要人**先发现**。
-//
-// 本模块只做两件事：
-//   1. 检测：定时扫一遍**已挂载**的 agent，用两个只读探针判断组合是否还在
-//        · commands.list(agent)        → 预设组合提供的命令（默认「自适应」：只对**这个会话
-//                                          曾经出现过**的 compact/goal 要求它还在，见下方 #67 说明）
-//        · tools.selectExecutor(agent) → 工具执行器是否仍被选中（纯查找：会抛错但不改状态）
-//      「命令层只剩 profile 全局命令」正是事故的指纹（全局 export/feedback/permission 还在）。
-//   2. 可选重挂：DSH_FLASH_PRESETS_SELFCHECK_HEAL=1 时，用会话首帧里的 preset id 调一次
-//      agentPresets.select(agent, id) 强制重挂。注意这一步**会往会话日志写一条
-//      agent-preset/selected 事件**（等同用户在选择器里点了一下），所以默认关闭。
-//
-// 不改任何会话文件（除非显式开了 heal）；任何异常都只记一条日志，绝不影响宿主。
-//
-// #67（0.3.5）：以前不配 expect 时硬性要求每个会话都有 compact。可 compact 在不少部署里
-// 根本不存在 —— 上游 web profile 默认关掉 command-compact、第三方方案接管压缩、或者会话用的
-// 根本不是本包的预设 —— 于是一装上就对每个会话报「缺 compact」，永远不会好。现在：
-//   · 不配 expect（也没有 DSH_FLASH_PRESETS_SELFCHECK_EXPECT）= 自适应：每个会话第一次被扫到
-//     时记下它实际有哪些候选命令（compact/goal）作为基线，之后只在「基线里有、现在没了」时
-//     才算命令层失效。从没出现过的命令（被上游禁用、没装）永远不期望、不报警。执行器探针
-//     照旧对所有会话生效 —— 热重载事故里执行器一定一起丢，所以基线还没建立时也能抓到。
-//   · 显式配了 expect = 和以前一样严格检查（用户自己声明的就是本 profile 应有的命令）。
-//   · 报警去重放在进程级（globalThis），插件重载 / inject 回调重跑也不会每轮重报；同一会话
-//     只有「缺的东西变了」才再报一次，一轮里坏的会话多于 3 个时合并成一条汇总。
+// 预设组合运行期自检：定时检查已挂载会话的命令基线（自适应 compact/goal，或显式 expect）与工具执行器；
+// 仅在 DSH_FLASH_PRESETS_SELFCHECK_HEAL=1 时通过 agentPresets.select 重挂（默认只报不改）。
 
 import { closeSync, existsSync, openSync, readdirSync, readSync } from "node:fs";
 import { homedir } from "node:os";
@@ -36,11 +7,10 @@ import { join } from "node:path";
 import { zstdDecompressSync } from "node:zlib";
 
 const TAG = "[composition-check]";
-// 自适应模式下的候选命令：都是本包预设组合提供的（command-compact / command-goal）。
 const AUTO_CANDIDATES = ["compact", "goal"];
-const DETAIL_LIMIT = 3;               // 一轮里逐条报警的会话数上限，多的合并成一条
-const DEFAULT_INTERVAL_MS = 120000;   // 2 分钟扫一次，代价是几十次内存查表
-const WARMUP_MS = 6000;               // 激活后先等插件图铺平
+const DETAIL_LIMIT = 3;
+const DEFAULT_INTERVAL_MS = 120000;
+const WARMUP_MS = 6000;
 const HEAD_CHUNK = 256 * 1024;
 const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
 const CACHE_MAX = 500;
@@ -59,10 +29,7 @@ function capSet(map, key, value) {
   map.set(key, value);
 }
 
-/**
- * 期望命令。返回 null = 自适应（没有显式声明）；数组 = 用户显式声明、严格检查。
- * 显式值可以是逗号分隔字符串或字符串数组；解析后为空的一律当没配（自适应）。
- */
+// 返回 null 表示自适应模式；非空数组表示显式严格检查
 function parseExpect(value) {
   let items = [];
   if (Array.isArray(value)) items = value.map((s) => String(s).trim());
@@ -74,8 +41,7 @@ function parseExpect(value) {
   return items.length > 0 ? Array.from(new Set(items)) : null;
 }
 
-// 进程级状态：插件重载时本模块可能被重新 import、inject 回调也可能重跑，
-// 放在 globalThis 上才能让基线和「已报过」跨实例保留（否则每次重启自检都会重报一遍）。
+// 进程级状态（挂 globalThis，插件热重载不丢基线与告警去重）
 const GLOBAL_KEY = Symbol.for("dsh-flash-presets.composition-check.v2");
 function sharedState() {
   let st = globalThis[GLOBAL_KEY];
@@ -87,7 +53,6 @@ function sharedState() {
   return st;
 }
 
-/** 这个会话这一轮应当有的命令。显式 expect 原样返回；自适应时 = 候选 ∩ 该会话基线（首次扫到时建立）。 */
 function expectedFor(cfg, state, id, names) {
   if (Array.isArray(cfg.expect)) return cfg.expect;
   if (!(state.baseline instanceof Map)) state.baseline = new Map();
@@ -103,7 +68,7 @@ function expectedFor(cfg, state, id, names) {
   return base;
 }
 
-// 会话首帧（只读开头一小段；会话日志是多帧 zstd，整文件解压必然失败）
+// 仅解首帧：会话日志是多帧 zstd
 const presetCache = new Map();
 const presetMiss = new Map();
 
@@ -130,7 +95,6 @@ function firstFrameText(file) {
   }
 }
 
-/** 会话首帧里的 preset id（重挂用）；读不到返回 null，30 秒内不重复重试。 */
 export function headerPresetOf(sessionId) {
   if (sessionId === undefined || sessionId === null) return null;
   const key = dshHome() + "|" + String(sessionId);
@@ -177,13 +141,11 @@ function serviceOf(ctx, name) {
   return undefined;
 }
 
-/** 命令层探针：该 agent 可见的命令名；服务不可用时 null。 */
 function commandNamesOf(commands, agent) {
   if (commands === undefined || commands === null) return null;
   try { return commands.list(agent).map((c) => c.name); } catch (error) { return null; }
 }
 
-/** 执行器探针：selectExecutor 是纯查找（缺失时抛 ToolExecutorUnavailableError）。 */
 function executorStateOf(tools, agent) {
   if (tools === undefined || tools === null || typeof tools.selectExecutor !== "function") return undefined;
   try { tools.selectExecutor(agent); return true; } catch (error) { return false; }
@@ -294,11 +256,6 @@ function start(child, cfg) {
   say("info", TAG + " 已启用：每 " + Math.round(cfg.intervalMs / 1000) + "s 扫一次已挂载会话（期望命令 " + (Array.isArray(cfg.expect) ? cfg.expect.join("/") + "（显式）" : "自适应：会话里出现过的 " + AUTO_CANDIDATES.join("/") + "；执行器每次都查") + "，自动重挂 " + (cfg.heal ? "开" : "关") + "）");
 }
 
-/**
- * 等 agents/commands 就绪后启动自检；任何异常都只记一条日志。
- * @param ctx - 插件上下文（本插件不 inject 这两个服务，用 ctx.inject 等它们出现）
- * @param options - {enabled?: boolean, expect?: string[] | string, intervalMs?: number, heal?: boolean}
- */
 export function scheduleCompositionCheck(ctx, options) {
   const opts = options !== null && typeof options === "object" ? options : {};
   if (opts.enabled === false || process.env.DSH_FLASH_PRESETS_SELFCHECK === "0") {

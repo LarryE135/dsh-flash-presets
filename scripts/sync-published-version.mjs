@@ -1,10 +1,5 @@
 #!/usr/bin/env node
-// 发布成功后跑一次：把「已发布版本」同步到仓库里所有对外可见的安装引用。
-//
-// 为什么需要它：lint-presets.mjs 用 publishedVersion 生成「文档里允许引用的已发布版本」白名单。
-// 2026-11-12 的审计（docs/审计-20261112-0.3.1.md 第 C 条）发现旧版只改 publishedVersion，
-// 而 verify-versions.mjs 的报错提示却说它会同步 marketplace 的 npm 引用 —— 结果一改就红。
-// 现在它真的同步：publishedVersion + marketplace/plugin.json + README 的 npm 安装命令。
+// 发布成功后同步 publishedVersion 与对外安装命令（marketplace / README / 安装脚本）。
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";

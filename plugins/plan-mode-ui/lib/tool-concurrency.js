@@ -1,39 +1,13 @@
-/**
- * 给 glob/grep 补“只读并发安全”标记，让原生多调用能真正并行（run_code 优化 A）。
- *
- * 为什么要补：上游 dsh-tool-fs-search 至今没有在 defineTool 里声明 isConcurrencySafe，
- * 而 dsh-tools 的调度器只认 === true（pipeline.js: executionMode()）——未声明、隐藏、
- * 抛错一律按 exclusive 串行；tools.register() 又不允许同名覆盖
- * （"tool \"glob\" is already registered"）。所以唯一不碰 node_modules 的办法是
- * 在**已注册的定义对象**上补一个分类函数：defineTool 返回的是普通可变对象，registry
- * 与调度器持有同一引用。
- *
- * 作用域：预设组合是**按 agent 挂载**的，工具定义因此也是每个 agent 一份
- * （tools.get(name, agent)）。所以除了全局视图，还要扫已挂载 agent；新 agent 由
- * 定时扫描补上（默认 15s，可调）。
- *
- * 历史：0.2.x 早期用 scripts/tune-runtime.mjs 改 profile 里的
- * node_modules/@deepseek-ai/dsh-tool-fs-search/lib/index.js。0.2.2-rc.1 起该包不再是
- * profile 依赖（从全局 dsh 安装解析），那条路径不存在，补丁静默失效。
- *
- * 开关：DSH_FLASH_PRESETS_CONCURRENCY=0 关闭；cordis 配置
- *   toolConcurrency: { enabled?: boolean, tools?: string[] | string, sweepMs?: number }
- * 卸载/插件重建时撤掉标记（ctx.effect）。
- */
+// 为 glob/grep 等只读工具在运行期补充 isConcurrencySafe: () => true（含全局、各 agent 与 executable 决策点）。
+// 开关：DSH_FLASH_PRESETS_CONCURRENCY=0 或 toolConcurrency.enabled=false；卸载时撤回自添标记。
 const TAG = "[tool-concurrency]";
 const MARK = Symbol.for("dsh-flash-presets.tool-concurrency");
 const HOOK = Symbol.for("dsh-flash-presets.tool-concurrency.hook");
 const DEFAULT_TARGETS = ["glob", "grep"];
-// 500ms：会话挂载到它第一轮的工具调用之间通常只有几秒，15s 的扫描会漏掉第一轮
-// （2026-11-06 实测：会话 18:53:12.79 挂载，三个 grep 在 18:53:17.88 就发完了，扫描没赶上）。
 const DEFAULT_SWEEP_MS = 500;
 const WARMUP_MS = 1200;
-// 前 60 秒按 sweepMs（默认 500ms）扫：会话挂载到第一轮工具调用只有几秒，慢不得。
-// 之后退到 SLOW_SWEEP_MS：新会话有 agent/created 事件即时补标，兜底扫描没必要一直 500ms
-// （第四轮审计 P2-4：原来每 500ms 永久全量扫，每次 O(agents × targets)）。
-const FAST_WINDOW_MS = 60000;
+const FAST_WINDOW_MS = 60000; // 启动前 60s 快扫，随后降频为慢扫兜底
 const SLOW_SWEEP_MS = 5000;
-// 只读工具的探测参数：只为确认“分类函数返回 true”，不会真的执行
 const PROBE = { pattern: "*" };
 
 function say(level, text) {
@@ -58,13 +32,6 @@ function getDef(tools, name, scope) {
   try { return scope === undefined ? tools.get(name) : tools.get(name, scope); } catch (error) { return undefined; }
 }
 
-/**
- * 在一个作用域里标记一批只读工具为并发安全（幂等）。
- * @param tools - ctx.tools（ToolsService）
- * @param targets - 工具名列表
- * @param scope - agent（省略 = 全局视图）
- * @returns {{marked: string[], kept: string[], missing: string[], failed: string[]}}
- */
 export function markConcurrencySafe(tools, targets, scope) {
   const result = { marked: [], kept: [], missing: [], failed: [] };
   if (tools === undefined || tools === null || typeof tools.get !== "function") {
@@ -86,7 +53,6 @@ export function markConcurrencySafe(tools, targets, scope) {
   return result;
 }
 
-/** 撤掉本模块打上的标记（只删我们加的那个函数；原生声明过的不在该列表里）。 */
 export function unmarkConcurrencySafe(tools, names, scope) {
   for (const name of Array.isArray(names) ? names : []) {
     try {
@@ -96,12 +62,7 @@ export function unmarkConcurrencySafe(tools, names, scope) {
   }
 }
 
-/**
- * 在**决策点**上兜底：pipeline 取定义走 ctx.tools.executable(name, scope, toolSet)
- * （pipeline.js:261，this.tools = ctx.tools），所以包住它就能在调度器真正问“这个工具能不能并行”
- * 之前把标记补上——不依赖定时扫描，也就没有“第一轮赶不上”的窗口。
- * @returns 还原函数；不可用/已装过则返回 null
- */
+// 包装 tools.executable，在调度器判定并行的决策点即时补标
 function installExecutableHook(tools, targetSet, onMark) {
   if (tools === null || tools === undefined || typeof tools.executable !== "function") return null;
   let previous = null;
@@ -132,7 +93,6 @@ function installExecutableHook(tools, targetSet, onMark) {
   };
 }
 
-/** 「调度器会怎么判」：pipeline 只认 === true，这里照抄它的判据。 */
 function witnessOf(tools, targets, scope) {
   return targets
     .map((name) => {
@@ -146,7 +106,6 @@ function witnessOf(tools, targets, scope) {
     .join(" ");
 }
 
-/** 汇总根作用域与全部已挂载会话作用域的判据（DSH 0.2.2-rc.5 起 glob/grep 挂在每会话预设作用域且自带原生声明）。 */
 function witnessAcross(tools, targets, agentList) {
   const scopes = [undefined, ...(Array.isArray(agentList) ? agentList : [])];
   let anyTrue = false;
@@ -188,14 +147,8 @@ function witnessAcross(tools, targets, agentList) {
   return { witness: parts.join(" "), anyTrue, anyFound, activeAgents };
 }
 
-/**
- * 等 tools/agents 就绪后标记：先全局，再按已挂载 agent；之后定时补新 agent。
- * @param ctx - 插件上下文
- * @param options - {enabled?: boolean, tools?: string[] | string, sweepMs?: number}
- */
 export function installToolConcurrency(ctx, options) {
   const opts = options !== null && typeof options === "object" ? options : {};
-  // 版本号与状态回调由挂载方（lib/core.js）传入：日志带版本，排障只认这一行。
   const VERSION = typeof opts.version === "string" && opts.version.length > 0 ? opts.version : "0.0.0";
   const report = typeof opts.onStatus === "function" ? opts.onStatus : () => {};
   if (opts.enabled === false || process.env.DSH_FLASH_PRESETS_CONCURRENCY === "0") {
@@ -219,7 +172,6 @@ export function installToolConcurrency(ctx, options) {
     state.marked.set(key, { scope, names: [...new Set([...(prev ? prev.names : []), ...names])] });
   };
 
-  /** 扫一遍：全局 + 每个已挂载 agent。返回本轮新增标记数。 */
   const sweep = (child, quiet) => {
     const tools = state.tools === null ? serviceOf(child, "tools") : state.tools;
     if (tools === undefined || tools === null || typeof tools.get !== "function") return 0;
@@ -280,12 +232,10 @@ export function installToolConcurrency(ctx, options) {
         if (state.disposed) return;
         try {
           sweep(child, false);
-          // 首次诊断始终打一行：要么「生效」，要么「未生效 + 原因」，不留静默态
           if (!state.loggedWitness) {
             const tools = state.tools;
             const first = targets[0];
             const def = tools === null || tools === undefined ? undefined : getDef(tools, first);
-            // 这一行出现在根作用域启动时，常见且无害；措辞避免读成「出错」（rc.5 审计 P3-6）
             say("info", TAG + " v" + VERSION + " 根作用域暂未生效（启动阶段的正常状态）｜原因="
               + (def === undefined ? "工具尚未注册（" + first + " 不在本宿主的工具表里）" : "判据还不是 true")
               + "｜会话挂载后会自动补标；宿主已自带并发声明时（DSH 0.2.2-rc.5 起的 glob/grep）保留上游声明，无需补标");

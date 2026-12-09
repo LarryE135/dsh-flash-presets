@@ -17,10 +17,9 @@ node_modules/
 *.tgz
 package-lock.json
 pnpm-lock.yaml
-# 但这两个锁文件要进库：供供应链扫描（依赖图可复现）与子包独立安装使用
+# 根锁文件入库：供供应链扫描与依赖图复现
 !package-lock.json
-!plugins/plan-rounds/package-lock.json
 internal-dev/
 
-# 本地回滚快照（第三方原始文件副本，不入库；可回滚的补丁在 patches/）
+# 本地回滚快照（不入库）
 backups/

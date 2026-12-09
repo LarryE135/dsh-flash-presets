@@ -1,26 +1,12 @@
 #!/usr/bin/env node
-/**
- * 把 presets/*.patch.yml 合成为组合包补丁层 cordis.patch.yml —— 零依赖、跨平台。
- *
- *   node scripts/compose-bundle-patch.mjs            # 生成/刷新 cordis.patch.yml
- *   node scripts/compose-bundle-patch.mjs --check     # 只校验"提交的文件 == 合成结果"（CI 用）
- *
- * 为什么要合成成一个文件：
- *   DSH 支持 `dsh.bundle.patch` 写成字符串或数组，但生态里的第三方工具
- *   （如 dsh-plugin-doctor）按字符串处理；单文件 cordis.patch.yml 是社区惯例，
- *   兼容性最好。本文件是唯一入口，presets/* 是源文件。
- */
+// 将 presets/*.patch.yml 合成为单文件 cordis.patch.yml（加 --check 仅校验一致）。
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..');
-// 发行包只装两个预设：精简·PTC v3（lean-v3，id flash-lean-ptc-v3，13 条，默认）
-// 与 精简·PTC v3 balance（id flash-lean-ptc-v3-balance，3 条）。
-// id 一旦发布就不再变动：DSH 把 preset id 写进会话日志，改名等于让旧会话报
-// agent-preset/not-found。0.2.7–0.2.8 把 lite 的 id 改成 -lite 是错的，0.2.9 起改回。
-// 0.2.5 的 v1/v2 与自建的 v3b/v3e **不随包发行**：谁需要就在自己的 profile 补丁里加行。
+// 发行包仅含两个冻结预设（id 不随版本变动；历史 id 走运行时别名）
 const SOURCES = [
   'presets/flash-lean-ptc-v3.patch.yml',
   'presets/flash-lean-ptc-v3-balance.patch.yml',
@@ -38,8 +24,7 @@ const HEADER = [
   '',
 ].join('\n');
 
-// 运行时调优：随组合包一起落到 profile（B = PTC 常驻运行时）。
-// 不能写成插件代码里的热改——executionMode 在 ptc-runtime 构造函数里读，构造后改不动。
+// 运行时调优（PTC 常驻进程，必须在配置层覆盖，构造后不可热改）
 const RUNTIME = [
   '',
   '# 运行时调优（随组合包生效；实测数据见仓库内 docs/压测-run_code开销.md，不随包发行）：PTC 运行时改为会话内常驻进程，',
@@ -50,12 +35,7 @@ const RUNTIME = [
   '    executionMode: persistent-in-memory',
 ].join('\n');
 
-// 0.3.4 起本包的运行时功能只占**一行**（插件页上原来是 4 个组件：flash-presets-core / plan-mode-ui /
-// flash-presets-alias / delivery-gate，标题全是裸模块名）。入口 lib/bundle.js 自己 inject 为空，
-// 4 个功能作为子插件各按自己的 inject 启动、互不牵连 —— 桌面端缺 webServer 时只有计划模式宿主等待，
-// 别名层 / 优化 A 照常（当初拆行要解决的 T1-1 仍然成立）。
-// 用户按旧行 id 写的覆盖由 lib/row-overrides.js 在运行时读回并换算，不改写用户文件。
-// 默认值必须与 lib/row-overrides.js 的 BUNDLE_DEFAULTS 一致（verify-core.mjs 断言）。
+// 单一运行时行（默认值须与 lib/row-overrides.js BUNDLE_DEFAULTS 一致）
 const BUNDLE_ROW = [
   '',
   '# 运行时功能（一行）：run_code 优化 A、计划模式宿主、前缀缓存稳定、历史 preset id 兼容、自动压缩调参、交付门，',
@@ -83,9 +63,7 @@ const BUNDLE_ROW = [
   '          maxRounds: 2',
 ].join('\n');
 
-// Bash 工具 fl-bash：插件页上单独的一个组件（不挂在 flash-presets 行下），实现与 exe 随本包发行。
-// 行的模块是本包子路径 dsh-flash-presets/fl-bash（lib/fl-bash-row.js）：任何平台都能加载，只在 Windows x64 上注册工具，
-// 其他平台只写一行 info，不会变成红行。默认值必须与 lib/fl-bash-row.js 的 ROW_DEFAULTS 一致。
+// fl-bash 独立组件行（默认值须与 lib/fl-bash-row.js ROW_DEFAULTS 一致）
 const FL_BASH_ROW = [
   '',
   '',
@@ -101,12 +79,7 @@ const FL_BASH_ROW = [
   '        enabled: true',
   '',
 ].join('\n');
-// 0.3.2 上下文瘦身（第二轮研究实测，见 docs/研究-DSH-0.2.2-rc.3-上下文注入.md）：
-//   · tool-skill 默认把整段技能描述塞进目录；技能一多就是上千字符。压到 60 字符，语义保留。
-//   · 两项 DeepSeek 专用上报不进上下文，但每请求会把整份会话日志（实测 34KB）与插件清单（6KB）
-//     再传一遍。默认关掉；要用服务端分析时删掉这两条即可。
-// 注意：这里是 patch（不是 insert），DSH 的 applyPatches 对非 insert 条目是「有则改、无则只警告」，
-// 所以放到没有这些行的 profile 里也不会让启动失败。
+// 输入与请求体瘦身（依据见 docs/研究与实验归档.md；patch 条目在无目标行的 profile 中仅告警不报错）
 const LEAN_ROWS = [
   '',
   '# 技能目录里每条描述的截断长度（默认整段；60 足够表达用途）。',
