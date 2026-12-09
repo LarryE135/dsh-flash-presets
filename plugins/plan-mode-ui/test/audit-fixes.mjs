@@ -227,13 +227,15 @@ const seenMsg = (c, text) => () => text + "，seen=" + JSON.stringify(c.seen);
   console.log("PASS A12 light 档 + 原生计划模式在跑 → 系统提示段让位（不注入验收/产物指令）");
 }
 
-// A13：full 档、原生已退出（批准后）→ 必须恢复注入验收与执行纪律
+// A13：assess（兼容旧 full）档、原生已退出（批准后）→ 保持统一研判与执行实测纪律（不带动态 phase= 破坏缓存）
 {
   const c = await boot({ tier: "full", projections: { stateOf: (s, n) => (n === "plan" ? { active: false } : undefined) } });
   const spec = c.section();
   const text = spec.text({ agent: { session: c.session } });
-  if (!text.includes("ACCEPTANCE")) throw new Error("A13 full 档原生已退出却没注入验收段");
-  console.log("PASS A13 full 档 + 原生已退出 → 恢复注入验收段与执行纪律");
+  if (!text.includes("ASSESSMENT MODE (tier=assess)") || !/measured numbers/i.test(text) || !text.includes("TODO SYNC")) {
+    throw new Error("A13 assess 档原生已退出却缺少统一研判/实测执行纪律: " + text.slice(0, 120));
+  }
+  console.log("PASS A13 assess 档 + 原生已退出 → 保持统一研判与执行实测纪律");
 }
 
 // A11（本次线上故障的回归）：读不到投影 + 簿记说"开着" —— 仍必须每轮重发 /plan

@@ -123,8 +123,9 @@ async function boot({ tier = "assess", scope = "auto", autoApprove = false, plan
     ok("研判模式要求先回答可行性/难度与选项权衡", /feasibility/i.test(p) && /difficulty/i.test(p) && /trade-offs/i.test(p), p);
     ok("研判模式引导先调 ask_user_question 且注明 PTC timeoutMs: 600000", p.includes("ask_user_question") && p.includes("timeoutMs: 600000"), p);
     ok("研判模式明令纯探讨回合不得提前调 exit_plan_mode", /do NOT call exit_plan_mode yet/i.test(p), p);
-    ok("研判模式规划期含 TODO SYNC (deferred) 且不含 P0-EXEC.yml / EVIDENCE.md",
-      p.includes("TODO SYNC (deferred)") && !p.includes("P0-EXEC.yml") && !p.includes("EVIDENCE.md"), p);
+    ok("研判模式规划期含统一 TODO SYNC（规划期禁调）且不含 P0-EXEC.yml / EVIDENCE.md",
+      p.includes("TODO SYNC (do not batch)") && p.includes("do NOT call todo_write yet")
+      && !p.includes("P0-EXEC.yml") && !p.includes("EVIDENCE.md"), p);
   } finally { h.cleanup(); }
 }
 
@@ -133,8 +134,8 @@ async function boot({ tier = "assess", scope = "auto", autoApprove = false, plan
   const h = await boot({ tier: "light", planActive: true });
   try {
     const p = h.prompt();
-    ok("light 档原生规划期保持纯桥接，不注入 ASSESS_POLICY",
-      !p.includes("ASSESSMENT MODE") && p.includes("TODO SYNC (deferred)"), p);
+    ok("light 档原生规划期保持纯桥接，不注入 ASSESSMENT MODE，含统一 TODO SYNC",
+      !p.includes("ASSESSMENT MODE") && p.includes("TODO SYNC (do not batch)"), p);
   } finally { h.cleanup(); }
 }
 
@@ -171,25 +172,29 @@ async function boot({ tier = "assess", scope = "auto", autoApprove = false, plan
       st.body.phase === "executing" && st.body.indicator === "executing" && h.steers.length === 0,
       JSON.stringify({ phase: st.body.phase, ind: st.body.indicator, steers: h.steers }));
     const execPrompt = h.prompt();
-    ok("executing 阶段提示词含 ACCEPTANCE + 实测回报 + TODO SYNC，不含旧 EVIDENCE.md / P0-EXEC.yml / 合成 PHASE 2",
-      execPrompt.includes("ACCEPTANCE") && /measured numbers/i.test(execPrompt)
+    ok("executing 阶段提示词含统一 ASSESSMENT MODE + 实测回报 + TODO SYNC，不含动态 phase= / EVIDENCE.md / P0-EXEC.yml / 合成 PHASE 2",
+      execPrompt.includes("ASSESSMENT MODE (tier=assess)") && /measured numbers/i.test(execPrompt)
       && execPrompt.includes("TODO SYNC (do not batch)")
-      && !execPrompt.includes("EVIDENCE.md") && !execPrompt.includes("P0-EXEC.yml") && !execPrompt.includes("PHASE 2"),
+      && !execPrompt.includes("phase=") && !execPrompt.includes("EVIDENCE.md")
+      && !execPrompt.includes("P0-EXEC.yml") && !execPrompt.includes("PHASE 2"),
       execPrompt);
   } finally { h.cleanup(); }
 }
 
-// 5. 研判模式 idle 回合（native=false, phase=idle）仍保留轻量研判与实测提醒
+// 5. 研判模式 idle / planning / executing 三态系统提示逐字节完全一致（Issue #104 零前缀缓存失效）
 {
-  const h = await boot({ tier: "assess", scope: "first", planActive: false });
+  const hIdle = await boot({ tier: "assess", scope: "first", planActive: false });
+  const hPlan = await boot({ tier: "assess", scope: "first", planActive: true });
   try {
-    const idlePrompt = h.prompt();
-    ok("idle 回合注入 ACCEPTANCE + ASSESS_IDLE（含 ask_user_question 与 TODO SYNC）且不含 EVIDENCE.md",
-      idlePrompt.includes("ACCEPTANCE") && idlePrompt.includes("ASSESSMENT MODE (tier=assess)")
+    const idlePrompt = hIdle.prompt();
+    const planPrompt = hPlan.prompt();
+    ok("idle 回合注入统一 ASSESSMENT MODE（含 ask_user_question、实测回报与 TODO SYNC）且与规划期逐字节一致",
+      idlePrompt === planPrompt
+      && idlePrompt.includes("ASSESSMENT MODE (tier=assess)")
       && idlePrompt.includes("ask_user_question") && idlePrompt.includes("TODO SYNC (do not batch)")
-      && !idlePrompt.includes("EVIDENCE.md"),
+      && !idlePrompt.includes("phase=") && !idlePrompt.includes("EVIDENCE.md"),
       idlePrompt);
-  } finally { h.cleanup(); }
+  } finally { hIdle.cleanup(); hPlan.cleanup(); }
 }
 
 // 6. 单向兼容迁移：旧 state.json 中的 "full" 与 POST { tier: "full" } 均自动规范为 "assess"

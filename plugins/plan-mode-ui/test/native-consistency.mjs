@@ -14,7 +14,7 @@ const text1 = h1.section();                       // 先装配，探针才有内
 const s1 = (await h1.call("GET", "/api/plan-mode/state", null, h1.session.id)).body;
 const p1 = (await h1.call("GET", "/api/plan-mode/progress", null, h1.session.id)).body;
 ok("服务兜底：state.native=true", s1.native === true, String(s1.native));
-ok("服务兜底：段落用延后版", text1.includes("TODO SYNC (deferred)"), text1.slice(0, 60));
+ok("服务兜底：段落含统一 TODO SYNC 且探针记 planning=true", text1.includes("TODO SYNC (do not batch)") && (s1.debug.section || {}).planning === true, JSON.stringify({ head: text1.slice(0, 60), probe: s1.debug.section }));
 ok("服务兜底：探针来源=service 或 bookkeeping", ["service", "bookkeeping"].includes((((s1.debug.section || {}).sources) || {}).via), JSON.stringify((s1.debug.section || {}).sources));
 
 // ② 投影明确说"未激活"，但服务仍返回 true → 以投影为准，三处都必须 false
@@ -28,7 +28,7 @@ const s2 = (await h2.call("GET", "/api/plan-mode/state", null, h2.session.id)).b
 const p2 = (await h2.call("GET", "/api/plan-mode/progress", null, h2.session.id)).body;
 ok("投影优先：state.native=false", s2.native === false, String(s2.native));
 ok("投影优先：progress.plan.native=false", p2.plan.native === false, JSON.stringify(p2.plan));
-ok("投影优先：段落用纪律版", text2.includes("TODO SYNC (do not batch)"), text2.slice(0, 60));
+ok("投影优先：段落含统一 TODO SYNC 且探针记 planning=false", text2.includes("TODO SYNC (do not batch)") && (s2.debug.section || {}).planning === false && text1 === text2, JSON.stringify({ head: text2.slice(0, 60), probe: s2.debug.section }));
 ok("投影优先：探针来源=projection", (((s2.debug.section || {}).sources) || {}).via === "projection", JSON.stringify((s2.debug.section || {}).sources));
 
 // ③ 非弃用 snapshot() 优先：提供 snapshot() 时绝不触碰已弃用的 stateOf()（plan 与 todos 均适用）

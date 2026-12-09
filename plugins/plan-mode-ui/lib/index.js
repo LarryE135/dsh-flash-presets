@@ -39,35 +39,32 @@ const ALREADY_EXECUTING_CALLS = 2;
 // 导致"回填实测值"这一步没法被脚本统一校验。这里给出唯一 schema。
 const P0_SCHEMA = "P0-EXEC.yml uses exactly these keys (tooling parses them — do not rename, and do not nest them differently):\n```yaml\nversion: 1\nsummary: { total: 12, passed: 12, failed: 0 }        # fill after running\nchecks:\n  - id: C1\n    assert: \"one line: what this check proves\"\n    run: \"exact shell command\"\n    expect: \"observable result: stdout text or exit code\"\n    measured: \"the value you actually observed\"        # fill after running\n    result: pass        # pass | fail -- fill after running\n```\nAfter execution, fill `measured` and `result` on EVERY row (not only the failing ones) and keep `summary` consistent with them.";
 
-// 计划阶段的 todo 纪律：原版的问题不是"没有列表"，而是列表只在收尾时打勾。
-// 这段把"建条 + 逐项打勾 + 禁止攒到底"写死进计划要求，DSH 原生 TodoDock 才有内容可渲染。
-// 注意：这段在任何档位都会注入（含 light 与原生接管），因此不能出现 P0-EXEC 之类的
+// 计划/执行统一版 todo 纪律（Issue #104）：
+// 把"规划阶段暂不建表"与"执行阶段第一步即建表并逐项打勾"写进同一段恒定文本，
+// 避免随 planning/executing 状态来回切换文本而打碎 system prompt 前缀缓存。
+// 注意：这段在任何非 off 档位都会注入（含 light 与原生接管），因此不能出现 P0-EXEC 之类的
 // 本插件专有产物名 —— 否则原生计划模式在跑时会与验收正文冲突（测试 A12 盯着这点）。
 const TODO_SYNC = [
-  "TODO SYNC (do not batch). Before the first tool call, open the step list with todo_write —",
-  "one item per plan step or acceptance check.",
-  "After EVERY tool result that closes an item, immediately call todo_write again:",
-  "that item -> completed, exactly one next item -> in_progress.",
+  "TODO SYNC (do not batch). Create the step list with todo_write at the right moment, not before it:",
+  "- In a PLANNING step (plan mode is active, or the request only asks for a plan): do NOT call todo_write yet — planning progress is tracked by the plan itself, and plan-mode policy forbids todo_write there.",
+  "- In an EXECUTION step (after plan approval or direct implementation): BEFORE the first tool call, your FIRST action is todo_write — one item per plan step or acceptance check, first one in_progress.",
+  "After EVERY tool result that closes an item, immediately call todo_write again: that item -> completed, exactly one next item -> in_progress.",
   "Never leave all status updates to the end; a list that only fills in at the finish line is stale."
 ].join("\n");
 
-// 规划阶段的变体：原生 plan mode 明确禁止用 todo_write 记录"规划过程"，
-// 而纪律版要求"第一个工具调用前就建列表"——两条同时注入时模型二选一，
-// 通常服从 plan mode，于是列表永远不出现（用户看到的正是"没有 todo list"）。
-// 所以按阶段分流：规划阶段只承诺"批准后的第一个动作就是建列表"。
-const TODO_SYNC_DEFER = [
-  "TODO SYNC (deferred). This step is a PLANNING step: do NOT open the step list yet — planning progress is",
-  "tracked by the plan itself, and the plan-mode policy forbids using todo_write to track it.",
-  "The moment the plan is approved (or an execution instruction arrives), your FIRST action is todo_write:",
-  "one item per plan step or acceptance check, first one in_progress. Then after EVERY tool result that closes",
-  "an item, immediately call todo_write again: that item -> completed, exactly one next item -> in_progress.",
-  "Never leave all status updates to the end; a list that only fills in at the finish line is stale."
+// 研判模式（tier=assess，UI 标签「研判」）统一恒定协议（Issue #88 / #104）：
+// 合并规划期、探讨空闲期与批准执行期指令为单一静态段落，不再随 nativeGoverning / phase 切换文案或拼接 phase=xxx，
+// 彻底消除 system prompt 变动引起的整段 messages 前缀缓存失效；不含 P0-EXEC.yml / EVIDENCE.md。
+const ASSESS_PROTOCOL = [
+  "ASSESSMENT MODE (tier=assess):",
+  "- Before editing or planning: inspect read-only first, then answer feasibility, difficulty/cost, concrete blockers or risks, and 2–3 actionable options with trade-offs grounded in the codebase.",
+  "- Clarify user-owned decisions via ask_user_question BEFORE drafting a plan or calling exit_plan_mode (scope, approach, constraints, or whether to proceed). Under PTC run_code, make ask_user_question the sole call and pass timeoutMs: 600000. Never ask facts you can inspect in code.",
+  "- Evaluation/discussion turns: while in plan mode or when the user asks about feasibility, difficulty, or trade-offs without explicitly requesting implementation, stay read-only, deliver the assessment, and clarify via ask_user_question (or wait) — do NOT edit files and do NOT call exit_plan_mode yet.",
+  "- Call exit_plan_mode ONLY after key choices are confirmed and the user confirms moving to an executable plan (or explicitly says to skip discussion and plan directly).",
+  "- Execution turns (after plan approval or for confirmed implementation work): execute the confirmed plan/decisions faithfully, verify every change with real commands, and report the measured numbers."
 ].join("\n");
 
-// 研判模式（tier=assess，UI 标签「研判」）：紧随搬至稳定区之后的原生 plan:policy 注入（Issue #100）。
-// 精简直接：只读核查 → 先回答可行性/难度/阻塞与方案权衡 → 用 ask_user_question 澄清关键选择 →
-// 未获明确推进确认前不提前调 exit_plan_mode（Issue #88）。
-// 不含 P0-EXEC.yml 等旧版产物名，与 plan:policy 只读约束及 TODO SYNC (deferred) 无冲突。
+// 以下三段仅在显式关闭 promptCache（DSH_FLASH_PRESETS_PROMPT_CACHE=0 / promptCache.enabled=false）时作旧口径回退
 const ASSESS_POLICY = [
   "ASSESSMENT MODE (tier=assess — supplements plan:policy above):",
   "- Inspect read-only first, then answer the user's question directly before planning: state feasibility, difficulty/cost, concrete blockers or risks, and 2–3 actionable options with trade-offs grounded in the codebase.",
@@ -76,7 +73,6 @@ const ASSESS_POLICY = [
   "- Call exit_plan_mode ONLY after key choices are confirmed and the user confirms moving to an executable plan (or explicitly says to skip discussion and plan directly)."
 ].join("\n");
 
-// 研判模式在未进入原生计划模式的空闲回合（如 scope=auto/first 下的简短追问）仍给出轻量防误动提示
 const ASSESS_IDLE = [
   "ASSESSMENT MODE (tier=assess): if the user asks about feasibility, difficulty, or trade-offs, or introduces ambiguous scope, inspect read-only first, give the direct assessment, and clarify via ask_user_question (PTC run_code: sole call, timeoutMs: 600000) before editing files.",
   "For confirmed implementation work, follow the agreed decisions, verify changes with real commands, and report the measured numbers."
@@ -1715,16 +1711,53 @@ export default {
         }
       });
     }, "plan-mode-ui: review timeout guard");
-    // Issue #100：挂载前缀缓存稳定器（将原生 plan:policy 移至稳定段尾紧邻 plan-mode:protocol，
-    // 并将 tools:sdk 中的 exit_plan_mode 排至末尾），避免进出计划模式打断约 10 万字符前缀缓存。
+    // Issue #100 / #104：挂载前缀缓存稳定器（将原生 plan:policy 迁出 system 至追加式 runtime-context，
+    // 并将 tools:sdk 中的 exit_plan_mode 排至末尾），避免进出计划模式打断 system 与长会话 messages 缓存。
     // 同一 ctx.systemPrompt 上已由 bundle 的 prompt-cache 子插件挂载时自动幂等跳过。
     ctx.effect(() => (isPromptCacheEnabled(cfg.promptCache)
       ? attachPromptCacheStabilizer(ctx, cfg.promptCache)
       : undefined), "plan-mode-ui: prompt cache stabilizer");
+    // Issue #104：todo 同步滞后提醒（TODO SYNC (auto)）改由 agent/pre-step 以追加式 <system-reminder>
+    // 消息投递到 messages 末尾，绝不修改 system prompt，避免单次提醒触发两次全会话缓存失效。
+    ctx.effect(() => {
+      if (typeof ctx.on !== "function") return undefined;
+      return ctx.on("agent/pre-step", async (payload, next) => {
+        const decision = await next();
+        try {
+          if (!isPromptCacheEnabled(cfg.promptCache)) return decision;
+          if (!decision || decision.kind !== "enter" || payload?.signal?.aborted) return decision;
+          if (headlessForced() || todoSyncMode === "off") return decision;
+          const msgs = Array.isArray(decision.messages) ? decision.messages : [];
+          const claimed = Array.isArray(payload?.messages) ? payload.messages : [];
+          // 空的首步探测或被上游清空消息的取消步绝不凭空追加提醒唤醒额外模型回合（与 dsh-agent 一致）
+          if (msgs.length === 0 && (payload?.step === 1 || claimed.length > 0)) return decision;
+          const sess = payload?.agent?.session;
+          const syncKey = sessionKey(sess);
+          if (syncKey === undefined || isSubagent(sess)) return decision;
+          const st = settingsFor(syncKey);
+          if (st.tier === "off" && st.max !== true) return decision;
+          const pending = syncNudge.get(syncKey);
+          if (pending === undefined) return decision;
+          const line = syncLine(pending);
+          const lag = pending?.lagTurns ?? 0;
+          const done = (pending?.counts?.completed ?? 0) + "/" + (pending?.counts?.total ?? 0);
+          const rawSummary = "TODO SYNC (auto): " + lag + " turn(s) behind (" + done + " marked)";
+          const summary = rawSummary.length <= 120 ? rawSummary : rawSummary.slice(0, 119) + "…";
+          const msg = createUserMessage({
+            content: [{ type: "text", text: "<system-reminder>\n" + line + "\n</system-reminder>" }],
+            source: { kind: "plan-mode-ui", form: "notice", summary },
+          });
+          syncNudge.delete(syncKey);
+          capSet(nudgeCount, syncKey, (nudgeCount.get(syncKey) ?? 0) + 1);
+          return { ...decision, messages: [...msgs, msg] };
+        } catch (error) {
+          return decision;
+        }
+      });
+    }, "plan-mode-ui: todo sync nudge pre-step");
     ctx.effect(() => ctx.systemPrompt.section({
       name: "plan-mode:protocol",
-      // Issue #100：默认排在 DEPLOYMENT_PERSONA_SUFFIX(10200) 之后（10211），
-      // 配合 system-prompt/assemble 将原生 plan:policy 一并搬到稳定段之后紧贴本段，保护前面约 10 万字符工具目录前缀缓存；
+      // Issue #100 / #104：默认排在 DEPLOYMENT_PERSONA_SUFFIX(10200) 之后（10211），
       // 仅在显式关闭 promptCache（DSH_FLASH_PRESETS_PROMPT_CACHE=0 或 promptCache.enabled=false）时回退旧位 501。
       order: isPromptCacheEnabled(cfg.promptCache)
         ? resolvePlanProtocolOrder(ctx.systemPrompt)
@@ -1740,15 +1773,17 @@ export default {
         // 子代理会话不注入任何内容（含 Max 行）：规划拦截只针对主对话
         if (context?.agent?.session !== undefined && isSubagent(context.agent.session)) return "";
         if (body === null && maxLine === "") return ""; // 关档且没开 Max → 不注入
+        const pcOn = isPromptCacheEnabled(cfg.promptCache);
         // 段落按会话取阶段：装配上下文里带 agent.session
         const rec = recordFor(context?.agent?.session);
         const phase = rec === undefined ? "idle" : rec.phase;
         sectionStats.evals += 1;
         if (rec !== undefined) sectionStats.hits += 1;
-        // 滞后提醒：一次性取出并清除，避免每回合重复占字节
+        // 滞后提醒：默认（promptCache 开启）走 agent/pre-step 追加投递，绝不写入 system（Issue #104）；
+        // 仅在显式关闭 promptCache 时保留旧版在 system 内一次性注入。
         const syncKey = sessionKey(context?.agent?.session);
         let syncText = "";
-        if (syncKey !== undefined && todoSyncMode !== "off") {
+        if (!pcOn && syncKey !== undefined && todoSyncMode !== "off") {
           const pending = syncNudge.get(syncKey);
           if (pending !== undefined) {
             syncNudge.delete(syncKey);
@@ -1757,9 +1792,8 @@ export default {
             capSet(nudgeCount, syncKey, (nudgeCount.get(syncKey) ?? 0) + 1);
           }
         }
-        // todo 纪律是独立段：light 档与「原生计划接管」时同样注入，
-        // 否则用户切到 light 仍然看不到列表（这正是 v0.5.x 的坑）。
-        let todoBlock = "";   // 规划/执行两版文案，取决于后文的投影判定
+        // todo 纪律使用统一恒定单版本（Issue #104）：覆盖规划与执行两种情形，不再随状态切换破坏前缀缓存
+        const todoBlock = todoSyncMode === "off" || st.tier === "off" ? "" : TODO_SYNC;
         const merge = (s) => [s, todoBlock, syncText].filter(Boolean).join("\n");
         const head = "ACCEPTANCE (plan-mode tier=" + st.tier + ", scope=" + st.scope + ", phase=" + phase + ")";
         const scopeLine = st.scope === "first"
@@ -1770,16 +1804,10 @@ export default {
         const bridgedNow = sessionKey(context?.agent?.session);
         const bridgedTier = bridgedNow === undefined ? undefined : bridgeTier.get(bridgedNow);
         // 让位判据不能只看本地簿记（重启后它是空的）：以会话投影的真实状态为准。
-        // 否则 light 档会掉进下面的通用分支，注入 P0-EXEC/CONVENTIONS/“然后实现”那一整套，
-        // 与原生 plan:policy 的"只读、只出计划"直接冲突 —— 模型会挑那个让它干活的。
         // 单一判据（见 nativeState）：投影权威 → 服务 → 簿记，并顺手校正簿记。
         const nsNow = nativeState(ctx, context?.agent?.session, bridgedNow);
         const nativeGoverning = nsNow.active;
-        // 阶段分流：plan mode 生效（或本插件处于 planning）时用"延后建列表"版，
-        // 否则用"立刻建列表 + 逐项打勾"版 —— 两版不会同时出现，避免指令打架。
         const planningNow = phase === "planning" || nativeGoverning;
-        todoBlock = todoSyncMode === "off" || st.tier === "off" ? ""
-          : planningNow ? TODO_SYNC_DEFER : TODO_SYNC;
         if (bridgedNow !== undefined) capSet(sectionProbe, bridgedNow, { key: bridgedNow, tier: st.tier,
           mode: st.tier, phase,
           planning: planningNow, head: todoBlock.slice(0, 160),
@@ -1793,17 +1821,24 @@ export default {
             + " acceptance check in this same turn; do not wait for an approval step.";
           return merge([headlessBody, sameTurn].filter(Boolean).join("\n"));
         }
-        if (st.tier === "light") return merge(maxLine);       // 纯桥接档：不注入计划/验收文本（同步提醒仍要给）
-        if (nativeGoverning) {
-          // 研判模式（tier=assess）：紧随原生 plan:policy 叠加精简的只读研判与提问协议（不含 P0-EXEC 产物名）
-          if (st.tier === "assess") return merge([maxLine, ASSESS_POLICY].filter(Boolean).join("\n"));
-          return merge(maxLine);                              // 原生计划模式在跑：其余档位整段让位，只留 Max 行 + 提醒
+        if (st.tier === "light") return merge(maxLine);       // 纯桥接档：只留 Max 行 + 恒定 todo 纪律（零动态文本）
+        // 研判模式（tier=assess）在原生桥接路径（规划 / 批准执行 / 空闲）使用统一恒定 ASSESS_PROTOCOL，
+        // 消除 idle ↔ planning ↔ executing 间 system 文本变化与 phase=xxx 抖动（Issue #104）。
+        const isBridgedAssess = st.tier === "assess" && (
+          nativeGoverning
+          || phase === "idle"
+          || (phase === "executing" && (rec?.resumedByNative === true || bridgedTier === "assess"))
+        );
+        if (pcOn && isBridgedAssess) {
+          return merge([maxLine, ASSESS_PROTOCOL].filter(Boolean).join("\n"));
         }
-        // 研判模式（tier=assess）在原生批准进入执行后：简洁执行与实测回报提醒（不再塞入合成 PHASE 2 或 P0-EXEC）
+        if (nativeGoverning) {
+          if (st.tier === "assess") return merge([maxLine, ASSESS_POLICY].filter(Boolean).join("\n"));
+          return merge(maxLine);                              // 原生计划模式在跑：其余档位整段让位，只留 Max 行
+        }
         if (st.tier === "assess" && phase === "executing" && (rec?.resumedByNative === true || bridgedTier === "assess")) {
           return merge([head, scopeLine, maxLine, ASSESS_EXEC].filter(Boolean).join("\n"));
         }
-        // 研判模式（tier=assess）在未进原生计划模式的空闲回合（如 scope=auto/first 的后续短问）：保留轻量研判与验证提醒
         if (st.tier === "assess" && phase === "idle") {
           return merge([head, scopeLine, maxLine, ASSESS_IDLE].filter(Boolean).join("\n"));
         }
