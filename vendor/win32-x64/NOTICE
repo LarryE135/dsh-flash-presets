@@ -4,10 +4,11 @@ Copyright (c) 2026 LarryE135
 fl-bash 的 JS 部分（lib/、cordis.patch.yml、文档）以 MIT License 发布，许可全文见所在 npm 包根目录的 LICENSE
 （单独的 fl-bash 包与随 dsh-flash-presets 发行时都在包根）。
 
-vendor/win32-x64/flash-sh.exe 是 flash-sh（作者自研的 Rust 实现，MIT；源码见 https://github.com/LarryE135/fl-bash ）的 Windows x64 构建，
+vendor/win32-x64/flash-sh.exe 是基于 maxsh v0.1.0（单 EXE POSIX.1-2024 + Bash + maxgrep SIMD 引擎，MIT）的 Windows x64 构建，
+完整兼容 flash-sh 1.0.3 的命令行、--timeout、--standby（FSHR/FSH1）与 Windows Job Object 进程树契约，
 静态链接了以下第三方开源组件（完整清单与版本见 THIRD_PARTY_LICENSES.md）：
 
-  - 全部 18 个 Rust crate 为 MIT、Apache-2.0、MIT/Apache-2.0 双许可或 Unlicense/MIT 宽松许可
-    （正则引擎 regex / aho-corasick / memchr、哈希 md-5 / sha2 / rustc-hash、Windows API 绑定 windows-sys）。
+  - 全部 29 个第三方 Rust crate 均为 MIT、Zlib、BSD-3-Clause、MIT/Apache-2.0、Unlicense/MIT 或 0BSD/MIT/Apache-2.0 宽松许可
+    （正则与 SIMD 检索 regex-automata / aho-corasick / memchr / bstr / globset / ignore / walkdir、编码与压缩 encoding_rs / flate2 / zlib-rs / crc32fast / simdutf8、并发 crossbeam-*、Windows API 绑定 windows-sys）。
 
-每个 crate 所选许可的全文（含各自的版权声明；全部 18 个 crate 均选用 MIT 许可）见 THIRD_PARTY_LICENSE_TEXTS.txt。
+每个 crate 所选许可的全文（含各自的版权声明）见 THIRD_PARTY_LICENSE_TEXTS.txt。
