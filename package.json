@@ -30,7 +30,7 @@
   "scripts": {
     "build": "node scripts/compose-bundle-patch.mjs",
     "check": "node scripts/compose-bundle-patch.mjs --check",
-    "verify": "node scripts/sync-lib.mjs --check && node scripts/sync-fl-bash.mjs --check && node scripts/verify-core.mjs && node scripts/verify-session-compat.mjs && node scripts/verify-yaml.mjs && node scripts/verify-presets.mjs --repo-only && node scripts/lint-presets.mjs && node scripts/guard-bench-leak.mjs && node scripts/verify-versions.mjs && node scripts/check-preset-compat.mjs && node scripts/render-bench-table.mjs --check && node scripts/check-bash32-cjk.mjs && node scripts/check-ps1.mjs",
+    "verify": "node scripts/sync-lib.mjs --check && node scripts/sync-fl-bash.mjs --check && node scripts/verify-core.mjs && node scripts/verify-session-compat.mjs && node scripts/verify-yaml.mjs && node scripts/verify-presets.mjs --repo-only && node scripts/lint-presets.mjs && node scripts/guard-bench-leak.mjs && node scripts/verify-versions.mjs && node scripts/check-preset-compat.mjs && node scripts/render-bench-table.mjs --check && node scripts/check-bash32-cjk.mjs && node scripts/check-ps1.mjs && node scripts/sync-checksums.mjs --check",
     "verify:versions": "node scripts/verify-versions.mjs",
     "ab:run": "bash scripts/ab-run.sh",
     "ab:overlay": "node scripts/ab-overlay.mjs",
@@ -48,7 +48,7 @@
     "retarget:sessions": "node scripts/retarget-session-presets.mjs",
     "verify:release": "node scripts/verify-release-hygiene.mjs",
     "pack:plugin": "node scripts/pack-plugin.mjs",
-    "prepack": "node scripts/sync-lib.mjs && node scripts/sync-fl-bash.mjs && node scripts/compose-bundle-patch.mjs",
+    "prepack": "node scripts/sync-lib.mjs && node scripts/sync-fl-bash.mjs && node scripts/compose-bundle-patch.mjs && node scripts/sync-checksums.mjs",
     "verify:alias": "node tools/probe/alias-vs-config.mjs --composed",
     "verify:full": "node scripts/verify-all.mjs"
   },
@@ -59,6 +59,7 @@
     "docs/plugin-detail.zh.md",
     "docs/plugin-detail.en.md",
     "cordis.patch.yml",
+    "package-checksums.json",
     "presets/flash-lean-ptc-v3.patch.yml",
     "presets/flash-lean-ptc-v3-balance.patch.yml",
     "presets/legacy-preset-map.json",
