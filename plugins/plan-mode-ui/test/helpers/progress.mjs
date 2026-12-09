@@ -55,12 +55,14 @@ export async function boot(tier, opts) {
   const preStep = async (opts2) => {
     const o2 = opts2 || {};
     const fn = handlers.get("agent/pre-step");
+    const defaultMsgs = [{ role: "user", content: [{ type: "text", text: "go" }], source: { kind: "user" } }];
     const init = {
       kind: o2.kind || "enter",
-      messages: Array.isArray(o2.messages) ? o2.messages : [{ role: "user", content: [{ type: "text", text: "go" }], source: { kind: "user" } }],
+      messages: Array.isArray(o2.messages) ? o2.messages : defaultMsgs,
     };
+    const payloadMessages = Array.isArray(o2.payloadMessages) ? o2.payloadMessages : init.messages;
     if (typeof fn !== "function") return init;
-    return fn({ agent: { session }, step: o2.step ?? 1, turn: o2.turn ?? 1, signal: o2.signal }, async () => init);
+    return fn({ agent: { session }, messages: payloadMessages, step: o2.step ?? 1, turn: o2.turn ?? 1, signal: o2.signal }, async () => init);
   };
 
   return { session, fire, call, preStep, section: () => (sectionSpec === null ? "" : sectionSpec.text({ agent: { session } })) };

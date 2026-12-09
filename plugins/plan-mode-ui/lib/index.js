@@ -1723,27 +1723,36 @@ export default {
       if (typeof ctx.on !== "function") return undefined;
       return ctx.on("agent/pre-step", async (payload, next) => {
         const decision = await next();
-        if (!isPromptCacheEnabled(cfg.promptCache)) return decision;
-        if (!decision || decision.kind !== "enter" || payload?.signal?.aborted) return decision;
-        if (headlessForced() || todoSyncMode === "off") return decision;
-        const msgs = Array.isArray(decision.messages) ? decision.messages : [];
-        // 空的首步探测（无用户/系统消息）绝不凭空追加提醒唤醒额外模型回合
-        if (payload?.step === 1 && msgs.length === 0) return decision;
-        const sess = payload?.agent?.session;
-        const syncKey = sessionKey(sess);
-        if (syncKey === undefined || isSubagent(sess)) return decision;
-        const st = settingsFor(syncKey);
-        if (st.tier === "off" && st.max !== true) return decision;
-        const pending = syncNudge.get(syncKey);
-        if (pending === undefined) return decision;
-        syncNudge.delete(syncKey);
-        capSet(nudgeCount, syncKey, (nudgeCount.get(syncKey) ?? 0) + 1);
-        const line = syncLine(pending);
-        const msg = createUserMessage({
-          content: [{ type: "text", text: "<system-reminder>\n" + line + "\n</system-reminder>" }],
-          source: { kind: "plan-mode-ui", form: "notice", summary: line },
-        });
-        return { ...decision, messages: [...msgs, msg] };
+        try {
+          if (!isPromptCacheEnabled(cfg.promptCache)) return decision;
+          if (!decision || decision.kind !== "enter" || payload?.signal?.aborted) return decision;
+          if (headlessForced() || todoSyncMode === "off") return decision;
+          const msgs = Array.isArray(decision.messages) ? decision.messages : [];
+          const claimed = Array.isArray(payload?.messages) ? payload.messages : [];
+          // 空的首步探测或被上游清空消息的取消步绝不凭空追加提醒唤醒额外模型回合（与 dsh-agent 一致）
+          if (msgs.length === 0 && (payload?.step === 1 || claimed.length > 0)) return decision;
+          const sess = payload?.agent?.session;
+          const syncKey = sessionKey(sess);
+          if (syncKey === undefined || isSubagent(sess)) return decision;
+          const st = settingsFor(syncKey);
+          if (st.tier === "off" && st.max !== true) return decision;
+          const pending = syncNudge.get(syncKey);
+          if (pending === undefined) return decision;
+          const line = syncLine(pending);
+          const lag = pending?.lagTurns ?? 0;
+          const done = (pending?.counts?.completed ?? 0) + "/" + (pending?.counts?.total ?? 0);
+          const rawSummary = "TODO SYNC (auto): " + lag + " turn(s) behind (" + done + " marked)";
+          const summary = rawSummary.length <= 120 ? rawSummary : rawSummary.slice(0, 119) + "…";
+          const msg = createUserMessage({
+            content: [{ type: "text", text: "<system-reminder>\n" + line + "\n</system-reminder>" }],
+            source: { kind: "plan-mode-ui", form: "notice", summary },
+          });
+          syncNudge.delete(syncKey);
+          capSet(nudgeCount, syncKey, (nudgeCount.get(syncKey) ?? 0) + 1);
+          return { ...decision, messages: [...msgs, msg] };
+        } catch (error) {
+          return decision;
+        }
       });
     }, "plan-mode-ui: todo sync nudge pre-step");
     ctx.effect(() => ctx.systemPrompt.section({

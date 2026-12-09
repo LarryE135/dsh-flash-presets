@@ -281,6 +281,17 @@ function buildSampleSdk(includeExitPlanMode) {
         const ctx = new Context();
         ctx.plugin(SystemPrompt, { includeRuntimeContext, personaPrefix: "PRE", personaSuffix: "SUF" });
         ctx.plugin(promptCachePlugin, { enabled: true });
+        // 模拟组合包同时加载 prompt-cache 子插件与 plan-mode-ui 子插件：
+        // Cordis 对不同插件 fork 每次返回的 ctx.get("systemPrompt") 是不同 Traceable Proxy，
+        // 必须解包到真实底层实例完成幂等去重，绝不能挂第二套监听器把 policyBySession 掏空。
+        let secondAttachReturn = "NOT_CALLED";
+        ctx.plugin({
+          name: "second-stabilizer-caller",
+          inject: ["systemPrompt"],
+          apply(subCtx) {
+            secondAttachReturn = attachPromptCacheStabilizer(subCtx, { enabled: true });
+          },
+        });
         await new Promise((r) => setTimeout(r, 30));
         const sp = ctx.get("systemPrompt");
         const activeSessions = new WeakSet();
@@ -317,10 +328,13 @@ function buildSampleSdk(includeExitPlanMode) {
         const cExit = renderContextSections(sp.refreshContext(aExit, { agent: agentA }));
 
         await ctx.stop?.();
-        return { pOff, pOn, pExit, cOff, cOn, cBOff, cExit };
+        return { pOff, pOn, pExit, cOff, cOn, cBOff, cExit, secondAttachReturn };
       };
 
       const normal = await runRealFlow(true);
+      ok(normal.secondAttachReturn === undefined,
+        "真实 Cordis 跨插件作用域二次挂载自动通过底层解包幂等跳过（不覆盖 refreshContext）",
+        String(normal.secondAttachReturn));
       ok(normal.pOff === normal.pOn && normal.pOn === normal.pExit && !normal.pOn.includes(POLICY),
         "真实 SystemPrompt：OFF → ON → OFF 整个 system 提示词 100% 逐字节不变且不含 plan:policy");
       ok(!normal.cOff.some((c) => c.name === "plan:policy")

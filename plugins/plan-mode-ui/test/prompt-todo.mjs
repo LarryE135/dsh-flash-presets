@@ -48,18 +48,29 @@ fire("session/event", session, { type: "turn/end", turn: 6 });
 ok("滞后后 system prompt 仍不含 TODO SYNC (auto)（不破坏前缀缓存）", !full.section().includes("TODO SYNC (auto)"));
 const emptyProbe = await preStep({ step: 1, messages: [] });
 ok("空的首步探测不追加提醒（不唤醒空回合且不扣额度）", nudgeTextOf(emptyProbe) === "");
+const cancelledStep = await preStep({
+  step: 2,
+  payloadMessages: [{ role: "user", content: [{ type: "text", text: "steer" }], source: { kind: "user" } }],
+  messages: [],
+});
+ok("上游清空消息的取消步不追加提醒（不唤醒取消步且不扣额度）", nudgeTextOf(cancelledStep) === "");
 const rejected = await preStep({ step: 1, kind: "reject" });
 ok("被拒绝的 pre-step 不消费提醒", nudgeTextOf(rejected) === "");
 
 const d1 = await preStep({ step: 1 });
 const n1 = nudgeTextOf(d1);
+const nudgeMsg = (d1?.messages || []).find((m) => m?.source?.kind === "plan-mode-ui");
 ok("滞后后经 agent/pre-step 追加自动提醒", n1.includes("TODO SYNC (auto)") && n1.includes("<system-reminder>"), n1.slice(-140));
+ok("提醒 source 遵守 DSH notice 协议且 summary <= 120 字符",
+  nudgeMsg?.source?.form === "notice" && typeof nudgeMsg?.source?.summary === "string" && nudgeMsg.source.summary.length > 0 && nudgeMsg.source.summary.length <= 120,
+  JSON.stringify(nudgeMsg?.source));
 ok("提醒带落后轮数", /\d+ turn\(s\) behind/.test(n1));
 ok("提醒带进度分数", /1\/3/.test(n1));
 ok("提醒只投递一次", nudgeTextOf(await preStep({ step: 1 })) === "");
 
 fire("session/event", session, { type: "turn/end", turn: 7 });
-ok("第二次滞后仍提醒（额度内）", nudgeTextOf(await preStep({ step: 1 })).includes("TODO SYNC (auto)"));
+ok("第二次滞后在工具续跑步（step>1, messages=[]）正常投递（额度内）",
+  nudgeTextOf(await preStep({ step: 2, payloadMessages: [], messages: [] })).includes("TODO SYNC (auto)"));
 fire("session/event", session, { type: "turn/end", turn: 8 });
 ok("额度用尽后不再提醒", nudgeTextOf(await preStep({ step: 1 })) === "");
 
