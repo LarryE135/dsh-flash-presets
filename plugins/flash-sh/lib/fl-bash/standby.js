@@ -762,6 +762,13 @@ export class SandboxedStandbyPool {
   }
 }
 
+// 记录 spawn 失败的返回对象（用 WeakSet 而非不可枚举属性，保证返回对象永远是纯无损 JSON，
+// 满足 DSH @deepseek-ai/dsh-util-values snapshotJsonValue 的 Reflect.ownKeys 校验 — Issue #102）。
+const SPAWN_FAILED = new WeakSet();
+export function isSpawnFailed(result) {
+  return result !== null && typeof result === "object" && SPAWN_FAILED.has(result);
+}
+
 /**
  * 运行一次 flash-sh；与宿主无关，便于单测。支持传入 standbyPool 复用预热待命进程。
  * 注：工具调用始终非交互、stdin 关闭（普通模式 stdio[0]="ignore"；--standby 模式在读完 FSH1 帧后
@@ -793,7 +800,9 @@ export function runFlashSh(bin, { command, cwd, timeoutMs, maxOutputBytes, signa
           detached: process.platform !== "win32", // POSIX：独立进程组，超时 / 取消时能连孙进程一起杀
         });
       } catch (error) {
-        resolve({ exitCode: spawnExitCode(null, error, null), stdout: "", stderr: "", timedOut: false, truncated: false, error: errorText(error) });
+        const result = { exitCode: spawnExitCode(null, error, null), stdout: "", stderr: "", timedOut: false, truncated: false, error: errorText(error) };
+        SPAWN_FAILED.add(result);
+        resolve(result);
         return;
       }
     }
@@ -885,7 +894,7 @@ export function runFlashSh(bin, { command, cwd, timeoutMs, maxOutputBytes, signa
         else if (c.truncated && c.spillCapped) problems.push("full " + c.label + " saved only up to the " + (SPILL_TOTAL_CAP >> 20) + " MB spill cap");
       }
       if (problems.length) result.error = problems.join("; ");
-      if (spawnError) Object.defineProperty(result, "spawnFailed", { value: true, enumerable: false });
+      if (spawnError) SPAWN_FAILED.add(result);
       resolve(result);
       // 返回结果后再在下一事件循环 tick 异步预热下一条命令的待命进程（不阻塞本次调用返回）
       if (standbyPool && !spawnError) {

@@ -299,6 +299,53 @@ console.log("fl-bash 沙箱待命池（SandboxedStandbyPool）单元测试");
   pOld.dispose(true);
 }
 
+// ── 7. Issue #102：跨平台（含 Windows）验证 .asar workdir 与 TOCTOU cwd 消失不触发 SANDBOX_UNAVAILABLE / 不毒化沙箱 ──
+{
+  const asar102 = path.join(ws, "core.asar");
+  const vanish102 = path.join(ws, "vanish-102");
+  fs.writeFileSync(asar102, "asar-bytes");
+  fs.mkdirSync(vanish102, { recursive: true });
+  const sbState102 = new mod.SandboxState();
+  let removed = false;
+  const sandbox102 = {
+    async confine(argv, policy) {
+      if (!removed) {
+        removed = true;
+        fs.rmSync(vanish102, { recursive: true, force: true });
+      }
+      return {
+        argv: [process.execPath, fakeRunner, "--workspace", policy.workspaceRoot, "--temp", path.join(tmp, "priv-102"), "--mode", policy.mode, "--write-sid", "S-1-4-ws", "--temp-write-sid", "S-1-4-102", "--", ...argv],
+        enforcement: "partial",
+        denialSignatures: [],
+        runnerFailureRules: [],
+      };
+    },
+  };
+  const services102 = {
+    sandbox: sandbox102,
+    sandboxPolicy: { resolve: ({ mode: m } = {}) => ({ mode: m ?? "workspace-write", workspaceRoot: ws, sessionId: "s102" }) },
+    workingDirectory: { ensure: async () => ws },
+    approval: { request: async () => "allowed-once" },
+  };
+  const def102 = mod.toolDefinition({ get: (n) => services102[n] }, mod.resolveConfig({ enabled: true }, {}), fakeBin, { sandboxState: sbState102 });
+  const exec102 = { agent: { session: { id: "s102", header: { cwd: ws }, cwd: ws } }, callId: "c102" };
+
+  let eAsar = null;
+  try { await def102.execute({ command: "echo hi", workdir: asar102 }, exec102); } catch (e) { eAsar = e; }
+  ok(eAsar !== null && /workdir is not an existing directory/.test(eAsar.message) && !sbState102.broken,
+    "Issue #102（跨平台）：.asar 文件 workdir 准确报错且不置 sandboxState.broken", eAsar && eAsar.message);
+
+  let eVanish = null;
+  try { await def102.execute({ command: "echo hi", workdir: vanish102 }, exec102); } catch (e) { eVanish = e; }
+  ok(eVanish !== null && /workdir is not an existing directory/.test(eVanish.message) && !/SANDBOX_UNAVAILABLE/.test(eVanish.message) && !sbState102.broken,
+    "Issue #102（跨平台）：confine 期间 cwd 消失引发 spawn ENOENT 仍报 workdir 且不置 broken", eVanish && eVanish.message);
+
+  const okRes = await def102.execute({ command: "echo ok102", workdir: ws }, exec102);
+  ok(okRes.exitCode === 0 && okRes.sandbox?.mode === "workspace-write" && !sbState102.broken,
+    "Issue #102（跨平台）：workdir 报错后下一条命令照常在沙箱内执行", JSON.stringify({ exitCode: okRes.exitCode, sandbox: okRes.sandbox }));
+  fs.rmSync(asar102, { force: true });
+}
+
 try { fs.rmSync(ws, { recursive: true, force: true }); } catch {}
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
 console.log(failed === 0 ? "沙箱待命池单元测试 " + passed + " 项：全部通过" : "沙箱待命池单元测试：" + failed + " 项失败（共 " + (passed + failed) + "）");
