@@ -1425,6 +1425,45 @@ console.log(m.spillUsage().dir);`;
 
   // W-6：DESCRIPTION 明确说明内置子集、bash/sh 自转发与 UTF-8 输出，且 < 1600 字符
   ok(mod.DESCRIPTION.length < 1600 && /subsets/.test(mod.DESCRIPTION) && /bash\/sh self-forward/.test(mod.DESCRIPTION) && /UTF-8/.test(mod.DESCRIPTION), "W-6：DESCRIPTION 补充子集/自转发/UTF-8 说明且 < 1600 字符（" + mod.DESCRIPTION.length + "）");
+
+  // Issue #102：isUsableWorkdir 在 stat 期间临时置 process.noAsar = true 绕过 Electron asar 假目录，且返回结果永远是无损 JSON
+  {
+    const root102 = fs.mkdtempSync(path.join(os.tmpdir(), "flb-asar-102-"));
+    const fakeAsar = path.join(root102, "core.asar");
+    fs.writeFileSync(fakeAsar, "not-a-directory");
+    const origStatSync = fs.statSync;
+    let sawNoAsarTrue = false;
+    try {
+      // 模拟 Electron asar 补丁：未置 process.noAsar=true 时，.asar 文件与内部路径都谎报 isDirectory()=true
+      fs.statSync = function (p, ...rest) {
+        if (process.noAsar === true) sawNoAsarTrue = true;
+        if (process.noAsar !== true && (p === fakeAsar || String(p).startsWith(fakeAsar + path.sep))) {
+          return { isDirectory: () => true };
+        }
+        return origStatSync.call(fs, p, ...rest);
+      };
+      const hadBefore = Object.prototype.hasOwnProperty.call(process, "noAsar");
+      ok(mod.isUsableWorkdir(root102) === true, "Issue #102：真实目录 isUsableWorkdir → true");
+      ok(mod.isUsableWorkdir(fakeAsar) === false && sawNoAsarTrue === true, "Issue #102：.asar 文件在 process.noAsar=true 下如实判 false");
+      ok(mod.isUsableWorkdir(path.join(fakeAsar, "node_modules")) === false, "Issue #102：.asar 内部虚拟路径如实判 false");
+      ok(mod.isUsableWorkdir(path.join(root102, "missing")) === false && mod.isUsableWorkdir("") === false, "Issue #102：不存在路径与空串判 false");
+      ok(Object.prototype.hasOwnProperty.call(process, "noAsar") === hadBefore, "Issue #102：stat 后精确恢复 process.noAsar 属性存在性");
+      process.noAsar = false;
+      mod.isUsableWorkdir(root102);
+      ok(process.noAsar === false, "Issue #102：原值 process.noAsar=false 在调用后还原为 false");
+      delete process.noAsar;
+    } finally {
+      fs.statSync = origStatSync;
+      fs.rmSync(root102, { recursive: true, force: true });
+    }
+    const missingBin = path.join(os.tmpdir(), "flb-definitely-missing-" + process.pid + "-" + Date.now());
+    const spawnRes = await mod.runFlashSh(missingBin, { command: "echo hi", cwd: os.tmpdir(), timeoutMs: 2000, maxOutputBytes: 4096 });
+    const ownKeys = Reflect.ownKeys(spawnRes);
+    const allEnumerableStrings = ownKeys.every((k) => typeof k === "string" && Object.prototype.propertyIsEnumerable.call(spawnRes, k));
+    ok(mod.isSpawnFailed(spawnRes) === true && spawnRes.spawnFailed === undefined && allEnumerableStrings === true,
+      "Issue #102：spawn 失败由 WeakSet 标记，返回对象不含不可枚举/Symbol 键（纯无损 JSON）",
+      JSON.stringify({ marked: mod.isSpawnFailed(spawnRes), keys: ownKeys.map(String) }));
+  }
 }
 
 if (failed > 0) {

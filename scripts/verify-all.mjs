@@ -26,7 +26,7 @@ const run = (label, cmd, args, env) => {
   return ok;
 };
 
-// 1) 权威闸门（13 个检查串联：sync-lib / sync-fl-bash / 核心行 / 会话兼容 / YAML / 结构 / 文本审计 / 基准防泄漏 / 版本 / 兼容闸门 / 基准表 / bash3.2 / ps1）
+// 1) 权威闸门（14 个检查串联：sync-lib / sync-fl-bash / 核心行 / 会话兼容 / YAML / 结构 / 文本审计 / 基准防泄漏 / 版本 / 兼容闸门 / 基准表 / bash3.2 / ps1 / checksums）
 run("npm run verify", NPM_BIN, ["run", "verify"]);
 
 // 1b) fl-bash 单元测试与安全对抗回归（与 CI 对齐）

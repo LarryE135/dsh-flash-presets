@@ -148,14 +148,54 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
   console.info = console.warn = console.error = (...a) => logs.push(a.join(" "));
   try { await bundle.apply(fakeCtx, ro.BUNDLE_DEFAULTS); } finally { Object.assign(console, saved); }
   const st = bundle.bundleState();
-  check(st.features.alias === "mounted" && st.features.core === "mounted", "别名层与优化 A 不受其他子模块加载失败影响", JSON.stringify(st.features));
+  check(st.features.alias === "mounted" && st.features.core === "mounted" && st.features.promptCache === "mounted", "别名层、优化 A 与前缀缓存稳定器不受其他子模块加载失败影响", JSON.stringify(st.features));
+  check(st.compaction && st.compaction.mode === "late" && st.compaction.auto === true && st.compaction.thresholdRatio === 0.9 && st.compaction.retainTokens === 20000, "默认自动压缩配置为 late（auto=true, 0.9, 20000）", JSON.stringify(st.compaction));
   check(logs.some((l) => /没能读取 profile 补丁/.test(l)), "读不到 profile 补丁时显性告警（不静默跳过旧覆盖）");
   const aliasMount = mounted.find((m) => m.name === "dsh-flash-presets/alias");
   check(!!aliasMount && JSON.stringify(aliasMount.inject) === '["agentPresets"]', "别名层作为子插件只 inject agentPresets");
   const coreMount = mounted.find((m) => m.name === "flash-presets-core");
   check(!!coreMount && coreMount.cfg.toolConcurrency.enabled === true, "优化 A 子插件拿到 toolConcurrency 配置");
+  const pcMount = mounted.find((m) => m.name === "dsh-flash-presets/prompt-cache");
+  check(!!pcMount && JSON.stringify(pcMount.inject) === '["systemPrompt"]', "前缀缓存稳定器作为子插件只 inject systemPrompt（CLI/Web/桌面通用）");
   for (const [k, v] of Object.entries(st.features)) {
     if (k === "planMode" || k === "deliveryGate") check(v === "mounted" || /^load-failed/.test(v), k + " 已挂载或明确记为 load-failed", v);
+  }
+}
+
+// ⑥b 自动压缩配置与包内完整性检查（Issue #99 / #101）
+{
+  const cc = await import("../lib/compaction-config.js");
+  const rDef = cc.resolveCompactionConfig(undefined, {});
+  check(rDef.mode === "late" && rDef.auto === true && rDef.thresholdRatio === 0.9 && rDef.retainTokens === 20000 && rDef.warnings.length === 0, "compaction 默认值：late / auto=true / 0.9 / 20000");
+  const rOff = cc.resolveCompactionConfig(undefined, { DSH_FLASH_PRESETS_COMPACTION: "off" });
+  check(rOff.mode === "off" && rOff.auto === false && rOff.thresholdRatio === 0.9 && rOff.source === "env", "compaction env=off 关自动压缩");
+  const rEager = cc.resolveCompactionConfig({ mode: "eager" }, {});
+  check(rEager.mode === "eager" && rEager.auto === true && rEager.thresholdRatio === 0.25 && rEager.source === "profile", "compaction profile mode=eager → 0.25");
+  const rEnvOver = cc.resolveCompactionConfig({ mode: "off", thresholdRatio: 0.5 }, { DSH_FLASH_PRESETS_COMPACTION: "late", DSH_FLASH_PRESETS_COMPACTION_RATIO: "0.75", DSH_FLASH_PRESETS_COMPACTION_RETAIN: "15000" });
+  check(rEnvOver.auto === true && rEnvOver.thresholdRatio === 0.75 && rEnvOver.retainTokens === 15000 && rEnvOver.source === "env", "compaction 环境变量优先于 profile 配置");
+  const rBad = cc.resolveCompactionConfig({ mode: "invalid", thresholdRatio: 2, retainTokens: -1 }, { DSH_FLASH_PRESETS_COMPACTION: "wat", DSH_FLASH_PRESETS_COMPACTION_RATIO: "0" });
+  check(rBad.auto === true && rBad.thresholdRatio === 0.9 && rBad.retainTokens === 20000 && rBad.warnings.length >= 4, "compaction 非法配置安全回退并输出告警", JSON.stringify(rBad.warnings));
+
+  const pi = await import("../lib/package-integrity.js");
+  const os = await import("node:os");
+  const tmpPkg = fs.mkdtempSync(path.join(os.tmpdir(), "fp-int-"));
+  const tmpBak = fs.mkdtempSync(path.join(os.tmpdir(), "fp-bak-"));
+  try {
+    fs.mkdirSync(path.join(tmpPkg, "lib"), { recursive: true });
+    fs.writeFileSync(path.join(tmpPkg, "cordis.patch.yml"), "original\n");
+    fs.writeFileSync(path.join(tmpPkg, "lib", "a.js"), "export const a = 1;\n");
+    const manifest = pi.computePackageChecksums(tmpPkg);
+    fs.writeFileSync(path.join(tmpPkg, pi.MANIFEST_FILE), JSON.stringify(manifest, null, 2) + "\n");
+    const clean = pi.checkPackageIntegrity(tmpPkg);
+    check(clean.ok === true && clean.modified.length === 0 && clean.checked === 2, "package-integrity：未改动时通过", JSON.stringify(clean));
+    fs.writeFileSync(path.join(tmpPkg, "cordis.patch.yml"), "user-edited\n");
+    const dirty = pi.checkPackageIntegrity(tmpPkg);
+    check(dirty.ok === false && dirty.modified.length === 1 && dirty.modified[0] === "cordis.patch.yml", "package-integrity：手工改动包内文件被准确检出", JSON.stringify(dirty));
+    const backed = pi.backupModifiedFiles(tmpPkg, dirty.modified, tmpBak);
+    check(backed.length === 1 && fs.readFileSync(backed[0].dest, "utf8") === "user-edited\n", "package-integrity：backupModifiedFiles 准确备份改动文件");
+  } finally {
+    fs.rmSync(tmpPkg, { recursive: true, force: true });
+    fs.rmSync(tmpBak, { recursive: true, force: true });
   }
 }
 

@@ -40,9 +40,9 @@ Installing this bundle adds **4 components** to the DSH Plugins page (streamline
 
 | Component | Row ID | Default | Role |
 |---|---|---|---|
-| **Lean PTC v3 (`lean-v3`)** | `preset-flash-lean-ptc-v3` | Enabled (default preset) | 13 behavioral rules + 25% compaction threshold + output trimming + PTC tool surface |
+| **Lean PTC v3 (`lean-v3`)** | `preset-flash-lean-ptc-v3` | Enabled (default preset) | 13 behavioral rules + 3-mode compaction (default `late` 90% safety net) + output trimming + PTC tool surface |
 | **Lean PTC v3 balance** | `preset-flash-lean-ptc-v3-balance` | Enabled | Same compaction/trimming/PTC framework, keeping only 3 core rules |
-| **Flash Lean Presets (runtime)** | `flash-presets` | Enabled (`deliveryGate` off) | Single row hosting 4 runtime features: `glob`/`grep` read-only concurrency, plan-mode host, legacy preset-id alias layer, and opt-in delivery gate |
+| **Flash Lean Presets (runtime)** | `flash-presets` | Enabled (`deliveryGate` off) | Single row hosting 5 runtime features: `glob`/`grep` read-only concurrency, plan-mode host, prompt prefix-cache stabilizer, legacy preset-id alias layer, and opt-in delivery gate |
 | **fl-bash (Windows Bash)** | `fl-bash` | **On by default (Windows x64)** | Bundled `flash-sh.exe` (~1.7 MB) providing `fl_bash` with zero Git Bash / WSL dependency; gracefully skipped on other platforms |
 
 > **Profile-wide runtime effects**: Three things apply across the target profile, not only to this package's presets — the resident PTC runtime (`ptc-runtime: persistent-in-memory`, removed only by removing the plugin card), `glob`/`grep` read-only concurrency (`DSH_FLASH_PRESETS_CONCURRENCY=0` disables it), and the in-memory legacy preset-id alias layer (`DSH_FLASH_PRESETS_ALIAS=0` disables it). Two input-side lean patches are also applied (`tool-skill.catalogDescriptionMaxLength: 60` and disabling two DeepSeek-specific upload rows).
@@ -200,15 +200,15 @@ Through the real DSH tool pipeline (`fl_bash` warm standby hits as low as **3 ms
 
 | Mechanism | When It Acts | Setting | Effect |
 |---|---|---|---|
-| **Turn compaction** | Stored context grows large | `thresholdRatio: 0.25`, `retainTokens: 20000` (default: 0.8) | Replaces old history with summaries earlier in long sessions |
+| **Turn compaction** | Stored context grows large | Default `late` mode (`thresholdRatio: 0.9`, `retainTokens: 20000`), configurable via `off` / `late` / `eager` (`0.25`) or explicit ratio | Avoids premature summaries on long sessions while keeping `maxOverflowRetries` overflow rescue active |
 | **Output trimming** | Tool result enters context | Threshold 8192, keeps first 4096 / last 1024 chars | Prevents one huge tool output from blowing context |
 | **Disabled plugins** | System prompt assembly | 6 rarely used plugins set to `disabled: true` | Drops fixed tool schema overhead |
 | **Behavioral rules** | Every model step | `lean-v3` (13 rules) / `balance` (3 rules) | Encourages cheap probes, batched calls, incremental edits, single-pass delivery |
 
 | Preset | ID | Rules | Compaction | When to Use |
 |---|---|---:|---|---|
-| **Lean PTC v3 (`lean-v3`)** | `flash-lean-ptc-v3` | 13 | 0.25 / 20k | **Default.** Best token efficiency for day-to-day coding and scripting |
-| **Lean PTC v3 balance** | `flash-lean-ptc-v3-balance` | 3 | 0.25 / 20k | Minimal guardrails (scope/language, no secrets, switch after 2 failures) when the model needs more room |
+| **Lean PTC v3 (`lean-v3`)** | `flash-lean-ptc-v3` | 13 | `late` 0.9 / 20k (`off`/`eager` optional) | **Default.** Best token efficiency for day-to-day coding and scripting |
+| **Lean PTC v3 balance** | `flash-lean-ptc-v3-balance` | 3 | `late` 0.9 / 20k (`off`/`eager` optional) | Minimal guardrails (scope/language, no secrets, switch after 2 failures) when the model needs more room |
 
 > Implementation notes with source line references: [four mechanisms write-up](docs/技术文档-省token四机制.md) (Chinese). Compared to the official PTC preset, this bundle omits `time-context` (no current date/time) and `tool-schedule`, and sets 6 rarely used plugins (`tool-plugin-manager`, `tool-workflow`, `tool-ralph`, `workflow-ptc`, `tool-subagent-codex`, `tool-subagent-claude-code`) to `disabled: true`.
 
@@ -246,6 +246,7 @@ Composer icon and upward panel to the left of the input box, independent of your
   - **Scope (`scope`)**: `auto` (default: plans on turn 1 and re-plans when task scope shifts), `always`, or `first`; every turn gated for planning enters the native plan review card rather than silently skipping review on later turns.
   - **Auto-approve (`autoApprove`)**: optionally approves `exit_plan_mode` automatically (v1.1 animated glyph) without touching normal `ask_user_question` prompts; in **`assess`** mode, auto-approval is conditional and activates only after the user has substantively answered an `ask_user_question` inquiry or sent a follow-up reply after an assessment message in the active cycle — plans submitted on turn 1 without prior inquiry fall back to the native review card (with the `#29` timeout guard kept active).
   - **PTC 10-minute review timeout guard (#29)**: blocks `run_code` calls invoking `exit_plan_mode` / `ask_user_question` without `timeoutMs >= 600000` (`DSH_FLASH_PRESETS_REVIEW_GUARD=0` disables).
+  - **Prompt prefix-cache stabilization (#100)**: moves `plan-mode:protocol` (10211) and DSH's native `plan:policy` after `tools:sdk` and `deployment:persona-suffix`, and moves `exit_plan_mode` to the tail of `tools:sdk` interfaces so entering/leaving plan mode preserves the ~100k-char tool catalog prefix cache (`DSH_FLASH_PRESETS_PROMPT_CACHE=0` or `promptCache: { enabled: false }` disables).
   - **Headless / CI**: `DSH_PLAN_MODE_UI_HEADLESS=off` disables plan mode completely; `prompt` injects text without bridging review cards.
   - **Host-identity authentication**: every GET/POST route under `/api/plan-mode/*` and `/api/flash-presets/core` authenticates the DSH host `owner` identity first (fail-closed: `ctx.connection.admit` / `requestRejection` on DSH `0.2.1-rc.5`–`0.2.2-rc.5`, with forward-compatible route `auth: "required"` + `owner` peer handling prepared for future DSH `0.2.3+`; `engines.dsh` currently tracks rc/stable releases `<0.2.3-0` and does not include `0.2.3-alpha.*` previews; `401` unauthenticated, `403` untrusted/non-owner, `503` if host auth is unavailable), followed by supplemental `Sec-Fetch-Site`, `Origin`, and `x-plan-mode-client: 1` write checks. For LAN or reverse-proxy access, configure `trustedHosts` on DSH's `client-connection`.
 
@@ -266,6 +267,12 @@ Override only the sections you need in `~/.dsh/profiles/<name>/cordis.patch.yml`
     toolConcurrency: { enabled: true }   # glob/grep concurrency (env: DSH_FLASH_PRESETS_CONCURRENCY=0)
     alias:           { enabled: true }   # legacy preset IDs (env: DSH_FLASH_PRESETS_ALIAS=0)
     planMode:        { enabled: true }   # plan-mode host; todoSync / lagTurns go here too
+    promptCache:     { enabled: true }   # plan-mode prefix-cache stabilizer (env: DSH_FLASH_PRESETS_PROMPT_CACHE=0)
+    compaction:                          # 3-mode auto-compaction (env: DSH_FLASH_PRESETS_COMPACTION=off|late|eager, _RATIO, _RETAIN)
+      mode: late                         # off (manual /compact only) | late (default 0.9, keeps overflow rescue) | eager (0.25)
+      # thresholdRatio: 0.8              # optional explicit threshold ratio in (0, 1]
+      # retainTokens: 20000              # optional explicit retained-tail token budget
+      # auto: false                      # optional explicit boolean (also disables maxOverflowRetries rescue)
     deliveryGate:    { enabled: false }  # delivery gate (env: DSH_DELIVERY_GATE=0/1); maxRounds / scripts / timeoutMs
 
 - id: fl-bash
@@ -276,6 +283,8 @@ Override only the sections you need in `~/.dsh/profiles/<name>/cordis.patch.yml`
     sandbox: auto                        # auto | off (0.3.5+: run inside the DSH sandbox; off = per-command approval; env: DSH_FL_BASH_SANDBOX=0/1)
 ```
 
+> **Upgrade-safe customization (#101)**: **Do not hand-edit files inside `node_modules/dsh-flash-presets/`** — `dsh plugin update` overwrites the package directory. Put your overrides in `~/.dsh/profiles/<name>/cordis.patch.yml` under `- id: flash-presets` or use environment variables. If local edits inside the package are detected, startup logs and `node scripts/doctor.mjs --profile <name>` warn you and `--backup-local-edits` creates a timestamped backup before upgrading.
+>
 > Overrides written against pre-0.3.4 row IDs (`flash-presets-core`, `plan-mode-ui`, `flash-presets-alias`, `delivery-gate`, `flash-sh`) are automatically read back and translated at startup. To turn off only plan mode, set `planMode: { enabled: false }` — **do not disable the whole `flash-presets` row**, or legacy-session support and concurrency optimization will also stop.
 
 ---
@@ -332,7 +341,7 @@ node scripts/diag-preset-load.mjs --profile desktop
 ## Development & Verification
 
 ```console
-npm run verify                             # 13 authoritative checks (sync-lib, sync-fl-bash, core, session compat, YAML, structure, lint, bench leak guard, versions, compat gate, bench table, bash 3.2, ps1)
+npm run verify                             # 14 authoritative checks (sync-lib, sync-fl-bash, core, session compat, YAML, structure, lint, bench leak guard, versions, compat gate, bench table, bash 3.2, ps1, package checksums)
 node plugins/flash-sh/test/unit.mjs        # fl-bash unit tests
 node plugins/flash-sh/test/adversarial.mjs # fl-bash adversarial security suite (348 adversarial + 29 benign + 52 read-only/memory bypass + 165 borrowing/sensitive-write/extraction/git-subcommand/dot-source + 50 memory-still-works + 8 pathological glob)
 bash scripts/selftest.sh                   # Installer / uninstall / merger / publish-guard E2E tests

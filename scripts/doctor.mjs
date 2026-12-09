@@ -25,6 +25,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { resolvePlatformTags, hasPlatformTags } from './platform-tags.mjs';
 import { loadAliasMap } from '../lib/preset-alias.js';
+import { checkPackageIntegrity, backupModifiedFiles } from '../lib/package-integrity.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -62,6 +63,7 @@ if (argv.includes('--help') || argv.includes('-h')) {
     '  --dump             顺带跑 dsh --dump-config，确认合成配置认得这些预设',
     '  --sessions         检查旧会话的 preset id（只读扫描，不改写任何会话文件）',
     '  --fix              把 !!js 平台标签解析成普通值后写回（写前备份）',
+    '  --backup-local-edits  将包内被手工改动过的文件按时间戳备份到 $DSH_HOME/backups/（升级前防覆盖）',
     '  --warn-only        发现问题也退出 0（默认退出码 1）',
     '  -h, --help         打印本帮助',
     '',
@@ -114,11 +116,44 @@ if (version) {
   }
 }
 
+// ── 包内文件完整性自检与升级前备份（Issue #101，独立成函数供缺失 patchPath 时也可执行）──
+const installedPkgPath = path.join(home, 'profiles', profile, 'node_modules', 'dsh-flash-presets');
+function runPackageIntegrityCheck() {
+  console.log('[10] 包内文件完整性（防升级静默覆盖）');
+  const pkgRoot = fs.existsSync(path.join(installedPkgPath, 'package.json'))
+    ? installedPkgPath
+    : path.resolve(here, '..');
+  const integ = checkPackageIntegrity(pkgRoot);
+  if (integ.skipped) {
+    info('当前包目录无校验清单（' + integ.skipped + '），跳过');
+  } else if (integ.ok) {
+    ok('核对 ' + integ.checked + ' 个包内文件全部与发行一致（升级不会丢失自定义）');
+  } else {
+    const touched = [...integ.modified, ...integ.missing.map((f) => f + '（缺失）')];
+    warn('检测到 ' + touched.length + ' 个包内文件被手工改动（' + pkgRoot + '）：');
+    for (const f of touched.slice(0, 8)) info('  - ' + f);
+    info('dsh plugin update 会整目录覆盖 node_modules/dsh-flash-presets/！');
+    info('建议把压缩/缓存调参迁到 ~/.dsh/profiles/' + profile + '/cordis.patch.yml 的 `- id: flash-presets`（config.compaction / config.promptCache）或环境变量 DSH_FLASH_PRESETS_COMPACTION*');
+    if (flag('--backup-local-edits') && integ.modified.length > 0) {
+      const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+      const backupDir = path.join(home, 'backups', 'dsh-flash-presets-' + stamp);
+      const saved = backupModifiedFiles(pkgRoot, integ.modified, backupDir);
+      ok('已备份 ' + saved.length + ' 个改动文件到 ' + backupDir);
+      for (const s of saved.slice(0, 8)) info('  → ' + s.dest);
+    } else if (integ.modified.length > 0) {
+      info('升级前一键备份：node "' + path.join(here, 'doctor.mjs') + '" --profile ' + profile + ' --backup-local-edits');
+    }
+  }
+}
+
 // ── 2/3. 托管块与残留 ────────────────────────────────────────────────────────
 console.log('[2] 托管块');
 if (!fs.existsSync(patchPath)) {
   bad('补丁文件不存在 —— 没装，或 profile 名字不对（当前 profile=' + profile + '）');
   problems.push('补丁文件缺失');
+  if (fs.existsSync(path.join(installedPkgPath, 'package.json')) || flag('--backup-local-edits')) {
+    runPackageIntegrityCheck();
+  }
   console.log('');
   console.log('结论：先确认 profile 名，再运行 scripts/install.sh 或 install.ps1。');
   process.exit(flag('--warn-only') ? 0 : 1);
@@ -488,6 +523,9 @@ console.log('[9] profile 里有没有与本机 dsh 版本对不上、会被静�
     }
   }
 }
+
+// ── 10. 包内文件完整性（Issue #101：升级防覆盖提醒与备份）────────────────────
+runPackageIntegrityCheck();
 
 // ── --fix ────────────────────────────────────────────────────────────────────
 if (flag('--fix')) {

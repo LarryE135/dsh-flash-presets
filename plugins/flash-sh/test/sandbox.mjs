@@ -562,6 +562,65 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   fs.rmSync(outside14Home, { recursive: true, force: true });
 }
 
+// ── 15. Issue #102：asar 文件 workdir 与 TOCTOU spawnFailed 不得误报 SANDBOX_UNAVAILABLE 或毒化整条会话 ──
+{
+  const asarFile = path.join(ws, "core.asar");
+  fs.writeFileSync(asarFile, "asar-payload");
+  const sbState15 = new mod.SandboxState();
+  let confineCalls = 0;
+  const baseSandbox15 = fakeSandbox();
+  const svc15 = {
+    sandbox: {
+      confine: async (argv, policy, signal) => {
+        confineCalls += 1;
+        return baseSandbox15.confine(argv, policy, signal);
+      },
+    },
+    sandboxPolicy: { resolve: ({ mode: m } = {}) => ({ mode: m ?? "workspace-write", workspaceRoot: ws }) },
+    workingDirectory: { ensure: async () => ws },
+    approval: { request: async () => "allowed-once" },
+  };
+  const def15 = mod.toolDefinition({ get: (n) => svc15[n] }, mod.resolveConfig({ enabled: true }, {}), bin, { sandboxState: sbState15 });
+  const exec15 = { agent: { session: { id: "sess-15", header: { cwd: ws }, cwd: ws } }, callId: "c15" };
+  let err15a = null;
+  try { await def15.execute({ command: "echo hi", workdir: asarFile }, exec15); } catch (e) { err15a = e; }
+  ok(err15a !== null && /workdir is not an existing directory/.test(err15a.message) && !/SANDBOX_UNAVAILABLE/.test(err15a.message),
+    "Issue #102：.asar 文件作为 workdir 直接报 workdir 错误而非 SANDBOX_UNAVAILABLE", err15a && err15a.message);
+  ok(!sbState15.broken && confineCalls === 0,
+    "Issue #102：.asar 拦截在 confine 之前且绝不置 sandboxState.broken", JSON.stringify({ broken: sbState15.broken, confineCalls }));
+
+  // TOCTOU：workdir 在前置校验通过后、confine 期间被移除 → spawn ENOENT 仍归因 workdir，不毒化沙箱
+  const vanishDir = path.join(ws, "vanish-15");
+  fs.mkdirSync(vanishDir, { recursive: true });
+  const sbState15b = new mod.SandboxState();
+  let removedOnce = false;
+  const svc15b = {
+    sandbox: {
+      confine: async (argv, policy, signal) => {
+        if (!removedOnce) {
+          removedOnce = true;
+          fs.rmSync(vanishDir, { recursive: true, force: true });
+        }
+        return baseSandbox15.confine(argv, policy, signal);
+      },
+    },
+    sandboxPolicy: { resolve: ({ mode: m } = {}) => ({ mode: m ?? "workspace-write", workspaceRoot: ws }) },
+    workingDirectory: { ensure: async () => ws },
+    approval: { request: async () => "allowed-once" },
+  };
+  const def15b = mod.toolDefinition({ get: (n) => svc15b[n] }, mod.resolveConfig({ enabled: true }, {}), bin, { sandboxState: sbState15b });
+  let err15b = null;
+  try { await def15b.execute({ command: "echo hi", workdir: vanishDir }, exec15); } catch (e) { err15b = e; }
+  ok(err15b !== null && /workdir is not an existing directory/.test(err15b.message) && !/SANDBOX_UNAVAILABLE/.test(err15b.message),
+    "Issue #102：confine 后 cwd 消失引发 spawn ENOENT 仍归因 workdir", err15b && err15b.message);
+  ok(!sbState15b.broken, "Issue #102：cwd 消失引发 spawn ENOENT 不置 sandboxState.broken", String(sbState15b.broken));
+  // 紧接着用有效目录调用，沙箱仍然保持完整生效
+  const okAfter = await def15b.execute({ command: "echo still-sandboxed", workdir: ws }, exec15);
+  ok(okAfter.exitCode === 0 && okAfter.sandbox?.mode === "workspace-write" && okAfter.sandbox?.enforcement === "partial",
+    "Issue #102：workdir 错误之后后续调用继续走沙箱", JSON.stringify(okAfter.sandbox));
+  fs.rmSync(asarFile, { force: true });
+}
+
 fs.rmSync(ws, { recursive: true, force: true });
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(failed === 0 ? "沙箱单元测试 " + passed + " 项：全部通过" : "沙箱单元测试：" + failed + " 项失败（共 " + (passed + failed) + "）");

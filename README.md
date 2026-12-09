@@ -40,9 +40,9 @@
 
 | 组件 | 行 ID | 默认状态 | 作用 |
 |---|---|---|---|
-| **精简·PTC v3（lean-v3）** | `preset-flash-lean-ptc-v3` | 开启（默认预设） | 13 条行为纪律 + 25% 压缩阈值 + 工具裁剪 + PTC 工具面 |
+| **精简·PTC v3（lean-v3）** | `preset-flash-lean-ptc-v3` | 开启（默认预设） | 13 条行为纪律 + 三档可配压缩（默认 `late` 90% 兜底） + 工具裁剪 + PTC 工具面 |
 | **精简·PTC v3 balance** | `preset-flash-lean-ptc-v3-balance` | 开启 | 与 `lean-v3` 共用同一套压缩/裁剪/PTC 框架，仅保留 3 条核心约束 |
-| **Flash 精简预设（运行时）** | `flash-presets` | 开启（交付门默认关） | 单行聚合 4 项运行时能力：`glob`/`grep` 只读并发、计划模式宿主、旧预设 ID 内存兼容层、交付门 |
+| **Flash 精简预设（运行时）** | `flash-presets` | 开启（交付门默认关） | 单行聚合 5 项运行时能力：`glob`/`grep` 只读并发、计划模式宿主、前缀缓存稳定器、旧预设 ID 内存兼容层、交付门 |
 | **fl-bash（Windows Bash）** | `fl-bash` | **Windows x64 默认开启** | 内置 `flash-sh.exe`（约 1.7 MB），为 Windows x64 提供无需 Git Bash/WSL 的 `fl_bash` 工具；其他平台优雅跳过 |
 
 > **Profile 级运行时生效范围**：以下 3 项对目标 profile 生效，不仅限于本包预设——常驻 PTC 运行时（`ptc-runtime: persistent-in-memory`，仅移除本插件卡时撤销）、`glob`/`grep` 只读并发（`DSH_FLASH_PRESETS_CONCURRENCY=0` 可关）、旧预设 ID 内存兼容层（`DSH_FLASH_PRESETS_ALIAS=0` 可关）。另含两项低开销上下文瘦身（`tool-skill.catalogDescriptionMaxLength: 60` 与关闭两项 DeepSeek 专用上报）。
@@ -200,15 +200,15 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
 
 | 机制 | 作用时刻 | 设置 | 效果 |
 |---|---|---|---|
-| **轮次压缩** | 上下文存量过大时 | `thresholdRatio: 0.25`，`retainTokens: 20000`（官方默认 0.8） | 长会话更早进入可控摘要 |
+| **轮次压缩** | 上下文存量过大时 | 默认 `late` 档（`thresholdRatio: 0.9`、`retainTokens: 20000`），支持 `off` / `late` / `eager`（`0.25`）三档及阈值覆写 | 长会话不在 25% 过早摘要丢上下文，同时保留 `maxOverflowRetries` 溢出救援 |
 | **工具输出裁剪** | 工具结果进入上下文时 | 阈值 8192，保留头 4096 / 尾 1024 字符 | 防止单条大输出撑爆上下文 |
 | **停用低频插件** | 组装系统提示时 | 6 个低频插件 `disabled: true` | 减少固定 tool schema 提示开销 |
 | **行为纪律** | 模型每一步决策时 | `lean-v3` 13 条 / `balance` 3 条 | 引导廉价探测、批量调用、增量改写、一次验收即交付 |
 
 | 预设 | ID | 规则 | 压缩 | 定位 |
 |---|---|---:|---|---|
-| **精简·PTC v3（lean-v3）** | `flash-lean-ptc-v3` | 13 | 0.25 / 20k | **默认**。预算控制最强，适合绝大多数日常开发与脚本任务 |
-| **精简·PTC v3 balance** | `flash-lean-ptc-v3-balance` | 3 | 0.25 / 20k | 仅保留语言/范围、禁写密钥、连败两次换路子 3 条，适合攻坚与开放探索 |
+| **精简·PTC v3（lean-v3）** | `flash-lean-ptc-v3` | 13 | `late` 0.9 / 20k（可配 `off`/`eager`） | **默认**。预算控制最强，适合绝大多数日常开发与脚本任务 |
+| **精简·PTC v3 balance** | `flash-lean-ptc-v3-balance` | 3 | `late` 0.9 / 20k（可配 `off`/`eager`） | 仅保留语言/范围、禁写密钥、连败两次换路子 3 条，适合攻坚与开放探索 |
 
 > 逐项源码原理见 [技术文档 · 省 token 的四套机制](docs/技术文档-省token四机制.md)。相对官方 PTC 预设，本包默认移除了 `time-context`（无当前日期时间）与 `tool-schedule`（无定时任务），并将 6 个低频插件（`tool-plugin-manager` / `tool-workflow` / `tool-ralph` / `workflow-ptc` / `tool-subagent-codex` / `tool-subagent-claude-code`）设为 `disabled: true`。
 
@@ -245,6 +245,7 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
   - **生效范围（`scope`）**：`auto`（默认，首轮必规划，后续任务明显变化时重规划）/ `always`（每回合必规划）/ `first`（仅首轮）；凡经 `scope` 门控需要规划的回合均走原生计划评审卡，不再于后续回合静默跳过。
   - **自动批准（`autoApprove`）**：可选跳过人工点击批准，命中时图标播放触发动效（v1.1 字形），且不会误放行普通 `ask_user_question` 提问；在 **研判（`assess`）** 模式下采用条件自动批准——仅在本轮研判周期内发生过实质提问作答或助手研判后的用户跟进确认时才自动批准 `exit_plan_mode`，模型首轮跳过提问直接提交的计划仍退回人工评审卡（且 `#29` 超时守卫同步保持生效）。
   - **PTC 10 分钟评审守卫（#29）**：自动拦截 PTC 下调用 `exit_plan_mode` / `ask_user_question` 却未给 `timeoutMs >= 600000` 的 `run_code`（`DSH_FLASH_PRESETS_REVIEW_GUARD=0` 可关）。
+  - **前缀缓存稳定化（#100）**：将 `plan-mode:protocol`（10211）与原生 `plan:policy` 一并移至 `tools:sdk` 与 `deployment:persona-suffix` 之后，并把 PTC `tools:sdk` 中的 `exit_plan_mode` 排到接口末尾，避免进出计划模式打断约 10 万字符的工具目录前缀缓存（`DSH_FLASH_PRESETS_PROMPT_CACHE=0` 或 `promptCache: { enabled: false }` 可关）。
   - **无头 / 自动化**：设 `DSH_PLAN_MODE_UI_HEADLESS=off` 完全静默禁用计划模式；设 `prompt` 仅注入文本不桥接评审卡。
   - **宿主身份鉴权**：`/api/plan-mode/*` 与 `/api/flash-presets/core` 的读写均先经 DSH 宿主 `connection` 验证已授权 `owner` 身份（DSH `0.2.1-rc.5`–`0.2.2-rc.5` 走 `connection.admit` / `requestRejection`，并为未来 DSH `0.2.3+` 预留路由 `auth: "required"` + `owner` peer 校验；当前 `engines.dsh` 仅跟进 rc/正式版 `<0.2.3-0`，暂不含 `0.2.3-alpha.*` 预览版；未认证 401、非 owner 或跨源 403、缺少认证服务 503 fail-closed），再辅以 `Sec-Fetch-Site` / `Origin` 与写操作 `x-plan-mode-client: 1` 检查；局域网或自定义主机名访问请按 DSH 原生方式在 `client-connection` 的 `trustedHosts` 中配置。
 
@@ -265,6 +266,12 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
     toolConcurrency: { enabled: true }   # glob/grep 只读并发（env: DSH_FLASH_PRESETS_CONCURRENCY=0）
     alias:           { enabled: true }   # 历史 preset id 兼容（env: DSH_FLASH_PRESETS_ALIAS=0）
     planMode:        { enabled: true }   # 计划模式宿主；todoSync / lagTurns 亦写在此处
+    promptCache:     { enabled: true }   # 计划模式前缀缓存稳定器（env: DSH_FLASH_PRESETS_PROMPT_CACHE=0）
+    compaction:                          # 自动压缩三档（env: DSH_FLASH_PRESETS_COMPACTION=off|late|eager、_RATIO、_RETAIN）
+      mode: late                         # off（仅 /compact）| late（默认 0.9，保溢出救援）| eager（0.25 早压）
+      # thresholdRatio: 0.8              # 可选：显式覆盖压缩触发比例 (0, 1]
+      # retainTokens: 20000              # 可选：显式覆盖保留尾预算
+      # auto: false                      # 可选：显式开关自动压缩（会连带关闭 maxOverflowRetries 溢出救援）
     deliveryGate:    { enabled: false }  # 交付门（env: DSH_DELIVERY_GATE=0/1）；maxRounds / scripts / timeoutMs
 
 - id: fl-bash
@@ -275,6 +282,8 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
     sandbox: auto                        # auto | off（0.3.5 起默认进 DSH 沙箱；off = 退回按命令审批；env: DSH_FL_BASH_SANDBOX=0/1）
 ```
 
+> **升级不丢配置（#101）**：**请勿手工修改 `node_modules/dsh-flash-presets/` 下的文件**——`dsh plugin update` 会整目录覆盖它们。请统一把自定义调参写入 `~/.dsh/profiles/<名称>/cordis.patch.yml` 的 `- id: flash-presets` 段或使用环境变量；若检测到包内文件被手工改过，启动日志与 `node scripts/doctor.mjs --profile <名称>` 会给出告警，升级前可用 `--backup-local-edits` 一键备份改动。
+>
 > 0.3.2 及以前按旧行 ID（`flash-presets-core` / `plan-mode-ui` / `flash-presets-alias` / `delivery-gate` / `flash-sh`）写的覆盖升级后仍会被自动读回换算并打印日志提示；若只需关闭计划模式，请设 `planMode: { enabled: false }`，**不要关闭整行 `flash-presets`**（否则会连带关闭旧会话兼容与并发优化）。
 
 ---
@@ -331,7 +340,7 @@ node scripts/diag-preset-load.mjs --profile desktop
 ## 开发与校验
 
 ```console
-npm run verify                             # 13 项权威闸门（sync-lib / sync-fl-bash / core / 会话兼容 / YAML / 结构 / 文本审计 / 基准防泄漏 / 版本 / 兼容闸门 / 基准表 / bash 3.2 / ps1）
+npm run verify                             # 14 项权威闸门（sync-lib / sync-fl-bash / core / 会话兼容 / YAML / 结构 / 文本审计 / 基准防泄漏 / 版本 / 兼容闸门 / 基准表 / bash 3.2 / ps1 / 包完整性清单）
 node plugins/flash-sh/test/unit.mjs        # fl-bash 单元测试
 node plugins/flash-sh/test/adversarial.mjs # fl-bash 安全对抗回归（348 对抗 + 29 良性 + 52 只读/记忆绕过 + 165 跨命令借用/敏感写/解包/git 子命令/点号执行 + 50 记忆仍生效 + 8 病态通配）
 bash scripts/selftest.sh                   # 安装器 / 卸载 / merger / 发布守卫端到端自测
