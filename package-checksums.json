@@ -23,7 +23,7 @@
     "lib/plan-paths.js": "aea1772a17c96cde55dc9de33e0c5f914e484c82799058792448eeebb63e0bb1",
     "lib/preset-alias.js": "c8dff79576ccd54563d7f4cf1718d67e2716026f0c1175b0fe332165ea612313",
     "lib/progress.js": "73b83f22b62be46c87198676a502c1ffe16169ba1e6a33d3486419f6b052e5fa",
-    "lib/prompt-cache.js": "3f71867011cc32e835de6caeee0f922ab0f268332a02a0a10a36d4a5acb37aab",
+    "lib/prompt-cache.js": "3ccc3a1cc2690f637da0084333e85a5a1256a3d3db78545fe798ccc2380a91de",
     "lib/review-guard.js": "5e9d1cdfa8bb68979667e206f23a0ea6bc03c8186d75748f4f6be79766014069",
     "lib/row-overrides.js": "147cafd7334abd8b20178ef6ab0cc70df145a6bcbd802b3ef85ad870703f3ac4",
     "lib/tool-concurrency.js": "f4da640bb46b5b4fb0f463710c076c8831e96da886130aff4a602488512e4ad2",

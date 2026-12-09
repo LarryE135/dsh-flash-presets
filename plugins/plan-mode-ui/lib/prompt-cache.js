@@ -209,9 +209,11 @@ export function stabilizePlanPromptAssembly(assembly, opts = {}) {
  */
 export function attachPromptCacheStabilizer(ctx, config) {
   if (!ctx || typeof ctx.on !== "function") return undefined;
-  const sp = ctx.systemPrompt !== undefined
-    ? ctx.systemPrompt
-    : (() => { try { return typeof ctx.get === "function" ? ctx.get("systemPrompt") : undefined; } catch (error) { return undefined; } })();
+  let sp;
+  try { sp = typeof ctx.get === "function" ? ctx.get("systemPrompt") : undefined; } catch (error) { sp = undefined; }
+  if (sp === undefined) {
+    try { sp = ctx.systemPrompt; } catch (error) { sp = undefined; }
+  }
   if (sp && ATTACHED_PROMPTS.has(sp)) return undefined;
   if (sp) ATTACHED_PROMPTS.add(sp);
   const off = ctx.on("system-prompt/assemble", async (assembly, context, next) => {

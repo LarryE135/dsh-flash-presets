@@ -213,6 +213,25 @@ function buildSampleSdk(includeExitPlanMode) {
     ok(isPromptCacheEnabled({ enabled: false }) === false, "promptCache.enabled=false 关闭前缀稳定化");
     process.env.DSH_FLASH_PRESETS_PROMPT_CACHE = "1";
     ok(isPromptCacheEnabled({ enabled: false }) === true, "DSH_FLASH_PRESETS_PROMPT_CACHE=1 优先于 promptCache.enabled=false");
+
+    // 严格 Cordis Proxy（未声明 inject 时直接读 ctx.systemPrompt 抛错，必须优先经 ctx.get 读取且幂等）
+    const strictSp = { id: "strict-sp" };
+    let strictListener = null;
+    const strictCtx = new Proxy({
+      get: (k) => (k === "systemPrompt" ? strictSp : undefined),
+      on: (_ev, cb) => { strictListener = cb; return () => { strictListener = null; }; },
+    }, {
+      get(target, prop, receiver) {
+        if (prop === "systemPrompt") throw new Error('cannot get property "systemPrompt" without inject');
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const offStrict = attachPromptCacheStabilizer(strictCtx, {});
+    ok(typeof offStrict === "function" && typeof strictListener === "function",
+      "严格 Cordis Proxy 未 inject systemPrompt 时经 ctx.get 安全挂载");
+    ok(attachPromptCacheStabilizer(strictCtx, {}) === undefined,
+      "严格 Cordis Proxy 同一 systemPrompt 实例二次挂载自动幂等跳过");
+    if (typeof offStrict === "function") offStrict();
   } finally {
     if (prevHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = prevHome;
     if (prevEnv === undefined) delete process.env.DSH_FLASH_PRESETS_PROMPT_CACHE; else process.env.DSH_FLASH_PRESETS_PROMPT_CACHE = prevEnv;
