@@ -1,11 +1,5 @@
 #!/usr/bin/env node
-// 防作弊守卫：公开仓库里一旦出现私有评分资产（真值 / 评分器代码 / 私有材料包），构建直接失败。
-//
-// 审计后重写（2026-10-31）：旧版遍历目录，有三处盲区 —— 软链接扫不到、`任务目录.csv` 按名字白名单可被真值覆盖、
-// 历史提交看不见。新版以「将要进仓库的文件」为准（tracked + untracked-not-ignored），并补了历史扫描与内容校验。
-//
-// 七道闸：① 哈希黑名单 ② 命名黑名单 ③ 结构性（inputs 之外禁止表格） ④ 输入件不得长成交付件
-//         ⑤ 公开基准目录禁 Python ⑥ 任务目录.csv 内容校验 ⑦ 历史提交
+// 私有评测资产防泄漏守卫（7 道闸：指纹 / 命名 / 目录表格 / 同构表头 / 禁 Python / 目录行数 / 历史 git blob）。
 import { readFileSync, readdirSync, existsSync, statSync } from "node:fs";
 import { join, dirname, relative, extname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -157,10 +151,7 @@ for (const file of files) {
   }
 }
 
-// ---- ⑦ 历史闸：提交过又删掉的私有资产也在仓库里 ----
-// 审计发现只按文件名扫历史会被"改成陌生名字再提交"绕过，所以这里连**内容**一起判：
-// ① 历史 blob 的 sha256 命中私有指纹；② 历史 blob 是 CSV 且表头等于某题交付表头；
-// ③ 历史 blob 是 truth.json 形状（含 task_id + tables + input_files）。
+// ---- ⑦ 历史闸：扫描所有可达 git blob（指纹 / 交付表头 / truth.json 结构）----
 if (hasGit) {
   const objects = git(["rev-list", "--all", "--objects"]);
   if (objects !== null) {

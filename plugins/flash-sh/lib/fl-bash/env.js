@@ -1,6 +1,4 @@
-/**
- * fl-bash 子进程环境脱敏、文件哈希、进程树终止与沙箱 confine 校验工具（无内部依赖）。
- */
+// fl-bash 子进程环境脱敏、哈希、进程树终止与 confine 校验。
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -14,24 +12,17 @@ export function sha256File(file) {
   return crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 }
 
-// ── 子进程环境脱敏 ───────────────────────────────────────────────────────────────────────────
-// 名字里的凭据字样（不分大小写）。_PAT / _PASS / _PWD / _AUTH 按「词」匹配：不误伤 *_PATH（NODE_PATH、LD_LIBRARY_PATH）、PWD、OLDPWD 与 GIT_AUTHOR_*。
+// 凭据键名（不误伤 *_PATH / PWD / GIT_AUTHOR_*）、敏感前缀与带凭据 URL
 const SECRET_NAME = /KEY|PASSWORD|PASSWD|SECRET|TOKEN|CREDENTIAL|COOKIE|JWT|OAUTH|(^|_)PASS($|_)|_PWD($|_)|(^|_)PAT($|_)|(^|_)AUTH(?!OR(_|$))/i;
-// 整个前缀都不传：DSH 自己的、云 / 代码托管 / 包管理的配置（里面常夹带凭据或会改变子进程行为）
 const SECRET_PREFIX = /^(DSH_|AWS_|GITHUB_|GH_|NPM_CONFIG_|YARN_NPM_|AZURE_DEVOPS_)/i;
-// 值是带凭据的 URL（postgres://u:p@h、https://u:p@proxy、https://ghp_xxx@github.com/...）
 const URL_WITH_CREDENTIALS = /[a-z][a-z0-9+.-]*:\/\/[^/\s@]+@/i;
 
-/** 这个环境变量会不会被 childEnv 剥掉（doctor / 测试用）。 */
 export function isSecretEnv(name, value = "") {
   return SECRET_PREFIX.test(name) || SECRET_NAME.test(name) || URL_WITH_CREDENTIALS.test(String(value));
 }
 
-// [audit P3-5] flash-sh 自己读的 FLASH_SH_* 控制变量里，会改变命令查找 / 解析方式的不传给子进程：
-//   FLASH_SH_NO_APPLETS、FLASH_SH_APPLET、FLASH_SH_SELF_SH、FLASH_SH_FAKE_DEV、FLASH_SH_NO_HOME、
-//   FLASH_SH_JQ（非 builtin 的值）以及将来新增的未知 FLASH_SH_*（失败即关闭）。
+// 剥离会改变 flash-sh 解析行为的 FLASH_SH_*（仅放行白名单与 FLASH_SH_JQ=builtin）
 const SHELL_ENV_KEEP = new Set(["FLASH_SH_READ_BYTES", "FLASH_SH_NO_INPROC", "FLASH_SH_NO_OUTBUF"]);
-/** 这个 FLASH_SH_* 变量会不会被 childEnv 剥掉（会改变 flash-sh 的命令查找 / 解析方式）。 */
 export function isShellControlEnv(name, value = "") {
   const up = String(name).toUpperCase();
   if (!up.startsWith("FLASH_SH_")) return false;
@@ -62,9 +53,6 @@ function withGitSafeConfig(out, env) {
   return out;
 }
 
-/**
- * 传给 flash-sh 的环境：去掉疑似凭据与改变命令解析的 FLASH_SH_*，并注入 safe.bareRepository=explicit。
- */
 export function childEnv(env = process.env) {
   const out = {};
   for (const k in env) {
@@ -79,10 +67,7 @@ export function childEnv(env = process.env) {
   return withGitSafeConfig(out, env);
 }
 
-/**
- * Windows 上杀整棵进程树的命令：用 %SystemRoot%\System32\taskkill.exe 的绝对路径（不走 PATH，防止被同名程序顶替），
- * 参数 /PID <pid> /T（连同子进程）/F（强制）。
- */
+// 使用 System32 绝对路径调 taskkill 防止 PATH 劫持
 export function taskkillCommand(pid, env = process.env) {
   const root = env.SystemRoot || env.SYSTEMROOT || env.windir || env.WINDIR || "C:\\Windows";
   return { file: path.win32.join(root, "System32", "taskkill.exe"), args: ["/PID", String(pid), "/T", "/F"] };
@@ -118,11 +103,7 @@ export function timeoutSeconds(timeoutMs) {
   return String(ms / 1000);
 }
 
-/**
- * 统一解析子进程退出码：按 spawnError.code 字符串先判 ENOENT(127) / EACCES|EPERM(126)
- * （Node 在 spawn 失败的 close 回调里可能给出负 libuv errno 如 -13，必须先于数值 code 判断），
- * 其余情况保留真实退出码。
- */
+// 先于数值 code 判 spawnError.code（Node close 回调可能给负 libuv errno）
 export function spawnExitCode(code, spawnError, killedBy = null) {
   if (spawnError?.code === "ENOENT") return 127;
   if (spawnError?.code === "EACCES" || spawnError?.code === "EPERM") return 126;

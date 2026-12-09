@@ -1,16 +1,6 @@
 #!/usr/bin/env node
-// 发行包 × 别名表 的一致性探针（第六轮审计 U2-3 / U2-4 的可自动化部分）。
-//
-// 它回答一个问题：**装好的组合配置里，别名表指向的那个 id 真的存在吗？**
-// 0.2.8 → 0.2.9 那次事故就是这个问题答错了（会话里的 id 解析到一个包里没有的定义）。
-//
-// 用它喂三种输入都行：
-//   node tools/probe/alias-vs-config.mjs <dump.txt>        # dsh --profile x --dump-config 的输出（CI 里就这么跑）
-//   node tools/probe/alias-vs-config.mjs --composed        # 直接读仓库里的 cordis.patch.yml
-//   node tools/probe/alias-vs-config.mjs                    # 等价于 --composed
-//
-// 不覆盖什么：真实的「建会话 → 升级 → resume」。那一步需要能跑模型的 provider，
-// CI 里没有凭据，只能人工（见 docs/审计索引.md 第 7 节）。
+// 发行包 × 别名表一致性探针：断言 legacy-preset-map.json 指向的 canonical id 在合成配置中真实存在。
+//   node tools/probe/alias-vs-config.mjs [--composed | <dump.txt>]
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';

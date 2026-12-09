@@ -1,29 +1,11 @@
 #!/usr/bin/env node
-/**
- * Structural check of the presets — dependency-free, cross-platform (Windows / macOS / Linux).
- *
- * Two layers:
- *   A. 仓库层（在 clone 里运行时）：文件齐不齐、两个安装器是否都调用共享助手、文档版本、本机路径泄漏、
- *      以及那些"换台设备才会炸"的回归（URL.pathname 拼路径、bash-only 安装器、CRLF 检出 .sh）。
- *   B. 安装层：按 $DSH_HOME 判断是 0.1.7+ 的插件行式安装（profile 补丁里的托管块）还是旧版目录式
- *      （.agent-presets/），并断言关键取值。
- *
- *   node scripts/verify-presets.mjs                    # 仓库层 + 已装预设的取值
- *   node scripts/verify-presets.mjs --repo-only        # 只查仓库层（发布前守卫 / CI）
- *   node scripts/verify-presets.mjs --all              # 要求三个预设都已安装
- *   DSH_HOME=/tmp/dsh node scripts/verify-presets.mjs                   # POSIX
- *   $env:DSH_HOME = "$env:TEMP\dsh"; node scripts\verify-presets.mjs    # Windows
- *   DSH_HOME=/tmp/dsh DSH_PROFILE=headless node scripts/verify-presets.mjs
- *
- * Exit code 0 = every check passed.
- */
+// 预设结构、取值、行尾与文档链接检查（支持 --repo-only / --all）。
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// NOTE: always resolve the script directory with fileURLToPath — on Windows
-// `new URL(import.meta.url).pathname` yields `/D:/...`, and path.join then builds `D:\D:\...`.
+// 必须用 fileURLToPath，避免 Windows 下 URL.pathname 生成 /D:/...
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..');
 
@@ -32,17 +14,13 @@ const profile = process.env.DSH_PROFILE || 'web';
 const patchFile = path.join(dshHome, 'profiles', profile, 'cordis.patch.yml');
 const legacyRoot = path.join(dshHome, '.agent-presets');
 
-// 命令行开关：
-//   --repo-only  只跑 A 层（仓库结构），不看本机安装状态 —— 发布前守卫用这个
-//   --all        要求三个预设都已安装（默认只校验"装了的那几个"）
 const ARGV = process.argv.slice(2);
 const repoOnly = ARGV.includes('--repo-only');
 const requireAll = ARGV.includes('--all');
 
 const EXPECT = {
-  // 发行包里只有这两个预设（0.2.9 起收窄：v1/v2/v3b/v3e 一律不随包发行）
-  'flash-lean-ptc-v3': { rules: 13, ptc: true, order: 27, legacy: false, thr: '0.9', retain: '20000' },
-  'flash-lean-ptc-v3-balance': { rules: 3, ptc: true, order: 26, legacy: false, thr: '0.9', retain: '20000' },
+  'flash-lean-ptc-v3': { rules: 13, ptc: true, order: 27, thr: '0.9', retain: '20000' },
+  'flash-lean-ptc-v3-balance': { rules: 3, ptc: true, order: 26, thr: '0.9', retain: '20000' },
 };
 const BEGIN = '# >>> dsh-flash-presets: managed block (0.1.7+ plugin-row presets) >>>';
 const END = '# <<< dsh-flash-presets: managed block <<<';
@@ -64,18 +42,14 @@ if (fs.existsSync(path.join(repo, 'presets'))) {
   for (const [name, exp] of Object.entries(EXPECT)) {
     const fileName = exp.file ?? name + '.patch.yml';
     const modern = path.join(repo, 'presets', fileName);
-    const legacy = path.join(repo, 'presets', 'legacy-0.1.5', name, 'agent.cordis.yml');
     check(read(modern) !== null && fs.statSync(modern).size > 5000,
           'presets/' + fileName + '（0.1.7+ 插件行式，>5 KB）');
-    if (exp.legacy) check(read(legacy) !== null, 'presets/legacy-0.1.5/' + name + '/agent.cordis.yml（旧版回退）');
     const text = read(modern) || '';
     check(!/\/(home|Users)\/[^ ]*\/|[A-Za-z]:\\\\/.test(text), fileName + ' 不含本机绝对路径');
     check(new RegExp('^- insert:$', 'm').test(text), fileName + ' 含行首 - insert: 条目');
   }
 
-  // issue #5：DSH 的 system-prompt 插值是严格模式，{{var}} 必须是已注册变量，
-  // 否则整轮对话直接抛 unknown prompt variable 并中止。DSH 目前只注册 provider / model
-  // （工作目录走 runtime context，不走占位符）。
+  // DSH system-prompt 严格插值，只允许已注册变量 provider / model
   const PROMPT_VARS = new Set(['provider', 'model']);
   for (const f of ['presets/flash-lean-ptc-v3.patch.yml',
                    'presets/flash-lean-ptc-v3-balance.patch.yml',
@@ -138,9 +112,7 @@ if (fs.existsSync(path.join(repo, 'presets'))) {
   check(/\.mjs/.test(ga) && /\.yml/.test(ga), '.gitattributes 覆盖 .mjs / .yml');
 }
 
-// ── A2. 仓库层取值断言（直接读预设文件，不依赖安装状态）──────────────────────
-// 2026-10-24 审计补：此前取值断言只在 --repo-only 之外跑，导致本地 `npm run verify`
-// 改了阈值或 id 也能过（CI 因为有安装步骤才挡住）。这里补一份不依赖 DSH_HOME 的版本。
+// ── A2. 仓库层取值断言 ───────────────────────────────────────────────────────
 console.log('\n[仓库层取值]');
 for (const [name, exp] of Object.entries(EXPECT)) {
   const file = path.join(repo, 'presets', exp.file ?? name + '.patch.yml');
@@ -159,11 +131,8 @@ for (const [name, exp] of Object.entries(EXPECT)) {
   check(/mode: ptc/.test(text), 'PTC 展示层 mode: ptc');
 }
 
-// ── A3. 行尾与文档链接（2026-10-24 审计补）───────────────────────────────────
-// 行尾检查以 .gitattributes 为准：eol=lf 的文件不许有 CR，eol=crlf 的（*.ps1/.cmd/.bat）必须是 CRLF。
+// ── A3. 行尾与文档链接 ───────────────────────────────────────────────────────
 const attrText = read(path.join(repo, '.gitattributes')) || '';
-// 以整条属性行为准解析，并尊重后出现的更具体规则（如 `benchmarks/office/**/inputs/** -text`）。
-// 旧实现只认 `eol=`，会把 `* text=auto eol=lf` 上的 -text 例外也当成"必须是 LF"，导致数据件误报。
 const attrRules = [];
 for (const line of attrText.split(/\r?\n/)) {
   const m = /^\s*(\S+)\s+(.+)$/.exec(line);
@@ -293,9 +262,9 @@ if (bundleInstalled && !scriptBlock) {
   };
   for (const [name, exp] of Object.entries(EXPECT)) {
     const slice = sliceOf(name);
-    if (!slice) {                    // 没装这个预设就跳过：装 v3 是常态，不该据此判失败
+    if (!slice) {
       console.log('\n[' + name + '] 未安装（跳过）');
-      if (requireAll) check(false, '预设 ' + name + ' 未安装（--all 要求三个都在）');
+      if (requireAll) check(false, '预设 ' + name + ' 未安装（--all 要求全部现役预设都在）');
       continue;
     }
     console.log('\n[' + name + '（已安装）]');
@@ -316,29 +285,13 @@ if (bundleInstalled && !scriptBlock) {
   check(ptcPreset, 'PTC 展示层 mode: ptc');
   check(!/\/(home|Users)\/[^ ]*\/\.dsh\//.test(installedSlice), '已装预设里未写入本机 DSH_HOME 绝对路径');
 } else if (legacyInstalled) {
-  for (const [name, exp] of Object.entries(EXPECT)) {
-    if (!exp.legacy) continue;                       // legacy 只出货 v1
-    console.log('\n[' + name + '（已安装 · 旧式）]');
-    const dir = path.join(legacyRoot, name);
-    const presetYml = read(path.join(dir, 'preset.yml'));
-    const compose = read(path.join(dir, 'agent.cordis.yml'));
-    check(presetYml !== null, 'preset.yml 存在');
-    check(compose !== null, 'agent.cordis.yml 存在');
-    if (!compose) continue;
-    check(/thresholdRatio:\s*0\.3\b/.test(compose), '压缩阈值 thresholdRatio: 0.3');
-    check(/retainTokens:\s*50000\b/.test(compose), '保留预算 retainTokens: 50000');
-    const rules = (compose.match(/^\s{6,}\d+\.\s/gm) || []).length;
-    check(rules >= exp.rules, 'persona 规则条数 ' + rules + '（期望 ≥ ' + exp.rules + '）');
-    check(!/\/(home|Users)\/|[A-Za-z]:\\/.test(compose), '不含本机绝对路径');
-    if (exp.ptc) check(/mode:\s*ptc/.test(compose), 'PTC 展示层 mode: ptc');
-  }
+  check(false, '检测到已停用的旧版目录式安装（' + legacyRoot + '），请升级至插件卡或 0.1.7+ 脚本安装');
 } else {
   check(false, '未检测到安装（先运行 scripts/install.sh 或 scripts/install.ps1）');
 }
 }
 
-// 打包完整性：presets/ 下的每个补丁都必须出现在 package.json 的 files 白名单里，
-// 否则 npm 包里会缺文件，而文档又让人用 --patch presets/xxx 去装（0.2.6 曾漏了 v3.1 变体）。
+// 断言 package.json#files 覆盖全部 presets/*.patch.yml
 {
   const repoRoot = path.resolve(here, '..');
   const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));

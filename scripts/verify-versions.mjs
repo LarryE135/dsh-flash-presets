@@ -81,9 +81,7 @@ if (existsSync(join(REPO, "dist"))) {
   if (stale.length > 0) console.log("  · dist/ 里的历史附件（不参与校验；publish.sh 发版前会清掉组合包）：" + stale.join(", "));
 }
 
-// ⑦ 安装器 / marketplace / README 里写死的引用（第三轮审计 R3-4）
-//    git tag 引用必须等于当前版本；npm 包号允许是「当前版本」或「已发布版本」——
-//    版本号先落地、npm 后发时，文档里的 npm 命令必须指向真正装得到的那个版本。
+// ⑦ 安装器 / marketplace / README 版本引用一致性校验（npm / git tag / clone -b / 裸 #vX.Y.Z）
 const tagSources = ["scripts/install.sh", "scripts/install.ps1", "marketplace/plugin.json", "README.md", "README.en.md"];
 const npmOk = new Set([base, pub].filter(Boolean));
 for (const f of tagSources) {
@@ -95,9 +93,6 @@ for (const f of tagSources) {
   // 本轮审计发现 README 写着 0.3.2、clone 却还在拉 v0.3.0，而下面的闸门看不见这种写法。
   const cloneRefs = [...text.matchAll(/-b v(\d+\.\d+\.\d+)/g)].map((m) => m[1]);
   const badNpm = [...new Set(npmRefs.filter((v) => !npmOk.has(v)))];
-  // 版本号先落地、tag 后打时，安装器必须指向真正存在的 tag（= 已发布版本），否则照抄命令
-  // 会 404，所以两者都接受。注意没有任何脚本会替你改这些引用：发版提交里要手改，
-  // scripts/publish-npm.sh 会在发布前断言它们等于本次版本（第二轮审计 P1-1）。
   const gitOk = new Set([base, pub].filter(Boolean));
   const badGit = [...new Set(gitRefs.filter((v) => !gitOk.has(v)))];
   check(badNpm.length === 0, f + " 的 npm 引用 ∈ {" + [...npmOk].join(", ") + "}", "出现 " + badNpm.join(", "));
@@ -106,9 +101,7 @@ for (const f of tagSources) {
   check(badClone.length === 0, f + " 的 git clone -b 引用 ∈ {" + [...gitOk].join(", ") + "}", "出现 " + badClone.join(", "));
 }
 
-// ⑧ 裸写 #vX.Y.Z（不带包名）一样会把用户钉在某个版本上，上面三条闸都看不见这种写法：
-//    README 里一句「把 `#v0.3.3` 换成 `#main`」就足以让 npm 页面上的安装建议指向一个无关版本
-//    （第四轮审计 P1-2 就是这么漏过去的）。
+// ⑧ 裸 #vX.Y.Z 版本引用校验
 const refOk = new Set([base, pub].filter(Boolean));
 for (const f of tagSources) {
   if (!existsSync(join(REPO, f))) continue;

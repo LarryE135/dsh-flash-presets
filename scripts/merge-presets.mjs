@@ -1,16 +1,5 @@
 #!/usr/bin/env node
-/**
- * Insert / replace / remove the Flash 精简 preset block in a DSH profile patch file.
- *
- * One implementation shared by scripts/install.sh and scripts/install.ps1 — Node is
- * always present for a DSH user, Python may not be (especially on Windows).
- *
- *   node scripts/merge-presets.mjs --patch <cordis.patch.yml>
- *   node scripts/merge-presets.mjs --patch <cordis.patch.yml> --remove
- *   node scripts/merge-presets.mjs --patch <cordis.patch.yml> --check
- *
- * Exit codes: 0 = ok, 3 = patch file is not a block-style YAML array, 1 = usage/IO error.
- */
+// 跨平台 profile 补丁托管块合并器（install.sh 与 install.ps1 共用；--patch / --remove / --check；exit 3=非块状数组）。
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -50,12 +39,7 @@ function detectEol(s) {
   return crlf > lf ? '\r\n' : '\n';
 }
 
-/**
- * 0.2.6–0.2.8 的脚本安装会把 id 写成 flash-lean-ptc-v3-lite；0.2.9 起这个 id 不在补丁里，
- * 而脚本安装这条路没有别名层，那些会话就会 not-found（第五轮审计 T0-1）。
- * 所以升级时若发现旧块里有 -lite，就额外写一行「兼容行」：规则与 v3 相同、order 放到 99、
- * 名字标「勿选」。全新安装（旧块里没有 -lite）不会多这一行。
- */
+// 脚本安装无别名层：升级检测到旧 -lite 时追加 order:99 兼容行，全新安装不写
 function buildLiteCompatBody() {
   const src = path.join(presetsDir, 'flash-lean-ptc-v3.patch.yml');
   if (!fs.existsSync(src)) throw new Error('缺少兼容行源文件: ' + src);
@@ -121,9 +105,7 @@ function stripBlock(raw) {
   return out.join('');
 }
 
-// 安装器真正写过的行：v3、balance，以及升级时才补的 -lite 兼容行。
-// v1 / v2 是 0.2.5 及更早的孤立行，0.2.6 起安装器不再写它们 —— 那是用户照 README 自己加回来的，
-// 认领等于静默删除（第六轮审计 U1-2）。
+// 仅认领本安装器产出的行（v3 / balance / -lite 兼容行），不动用户自加的 v1/v2 等行
 const INSTALLER_IDS = new Set(['preset-flash-lean-ptc-v3', 'preset-flash-lean-ptc-v3-balance', 'preset-flash-lean-ptc-v3-lite']);
 
 // 去行尾空白、去空行、抹掉公共缩进：用户复制粘贴常改缩进，语义一样就不该算「改过」。
@@ -155,9 +137,7 @@ function splitEntries(lines, indent) {
   return out;
 }
 
-// 安装器自己会写进去的每一条（按 id 索引）。认领前拿它做逐行比对 ——
-// 这是本轮 P1：只比结构的话，用户把 thresholdRatio 改成 0.9 的条目也「结构相符」，
-// 于是被当成残留删掉，还打印「内容与安装器写入的一致」（实测复现）。
+// 逐行子集认领：条目所有行必须均为安装器已知行（保留用户手改过的预设行）
 let installerEntries = null;
 function installerEntryMap() {
   if (installerEntries !== null) return installerEntries;
@@ -168,13 +148,7 @@ function installerEntryMap() {
   return map;
 }
 
-// 判据分两层（第六轮审计 U1-2 + 第三轮自查 P1-1）：
-//   ① 结构：包装行 + config.id 与 id 对应；
-//   ② 内容：用户这一条里的**每一行**都必须是安装器也会写的那一行 —— 只要有一行是安装器不会写的
-//      （比如把 thresholdRatio 从 0.25 改成 0.9），就认定「用户改过」，整条保留。
-// 用子集而不是逐字相等，是因为老版本安装器写的条目更短（少几个键）；逐字相等会把那些历史条目
-// 判成「用户自加」而留下两份同 id 的卡（selftest 的 -lite 升级用例正是这种情形）。
-// 代价：用户手工**删掉**某个键时，会被当作老安装器的短条目而补齐 —— 这是无法区分的，取不重复。
+// 两层判据：结构匹配 + 条目每行均属于安装器已知行集（允许更短的老版本条目，绝不删改过的行）
 function entryLineSet(text) {
   return new Set(normalizeEntry(text).split('\n').map((l) => l.replace(/\s+/g, ' ')));
 }
@@ -195,10 +169,7 @@ function isInstallerEntry(id, text) {
 const lead = (s) => (s.match(/^\s*/) || [''])[0].length;
 const isCommentLine = (s) => s.trimStart().startsWith('#');
 
-// 条目（从 start 行、缩进 indent 开始）的最后一个非空行号。
-// 关键：条目内部可能有空行（v3 的 suffix: |- 里就有一个）。以前「遇空行即结束」会把
-// 199 行的条目截成 13 行 —— 13 行前缀必然全在安装器行集里，于是判成「安装器写的」，
-// 删掉前 13 行、后面 176 行成孤儿，卸载路径还会静默写出非法 YAML（第四轮审计 P0）。
+// 按缩进归零判定条目末行（内部可能含空行，如 suffix: |-）
 function entryRange(lines, start, indent) {
   let end = start;
   let j = start + 1;
@@ -217,16 +188,7 @@ function entryRange(lines, start, indent) {
   return end;
 }
 
-/**
- * 认领托管块之外的历史残留：老安装方式（写裸行、或手工粘贴）留下的
- * `- id: preset-flash-lean-ptc-vN` 条目不会被 stripBlock 识别，重复安装就会变成两份。
- * 这里把它们整条摘掉（只摘"整条都由我们的预设行组成"的条目，别人的行一个不碰），
- * 随后由托管块统一重建 —— 结果就是"装几次都只有一份"。
- *
- * 第四轮审计后的两条硬约束：
- *   ① 条目边界按「缩进归零」算，不按「第一个空行」算；
- *   ② `- insert:` 数组里逐条摘，不再整数组摘 —— 别人的条目、数组内的注释都保住。
- */
+// 逐条认领托管块外的历史残留预设行（按缩进算边界，保留同数组内其他条目与注释）
 function adoptForeignRows(text) {
   const lines = text.split(/(?<=\n)/);
   // 去掉行尾的 CRLF/LF 再匹配：CRLF 文件里 \r 会让 (?:#.*)?$ 失配，带行尾注释的包装行就漏认，

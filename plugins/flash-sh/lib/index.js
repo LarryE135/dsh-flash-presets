@@ -1,30 +1,6 @@
-// fl-bash：Windows x64 上可选的 Bash 兼容 shell 工具（工具名 fl_bash）。0.1.x 叫 dsh-flash-sh、工具名 flash_sh。
-//
-// 一份实现，两种装法：
-//   · 独立组合包：本包自己的补丁行 id: fl-bash-standalone（cordis.patch.yml）；
-//   · dsh-flash-presets 里单独的组件行 id: fl-bash：presets（0.3.4 起）把本文件与 exe 逐字节随包发行
-//     （lib/fl-bash.js、vendor/win32-x64/，由 presets 的 scripts/sync-fl-bash.mjs 同步），由 presets 的 lib/fl-bash-row.js
-//     用 createPlugin({ owner: "dsh-flash-presets" }) 挂上。
-//   底层解释器仍叫 flash-sh（vendor/win32-x64/flash-sh.exe），只是实现细节。
-//   两者同时启用时，经进程级协调器（globalThis[Symbol.for("dsh-flash-sh/coordinator@1")]）只注册一次：
-//   presets 子功能优先（优先级 2 ＞ 独立行 1），独立行检测到后跳过并记日志；presets 那边被关掉/卸载时独立行接管。
-//   别的插件（第三方）已经注册了 fl_bash 时两边都不抢，等它注销后再补上。
-//
-// 开关优先级：环境变量 DSH_FL_BASH=0/1（旧名 DSH_FLASH_SH 仍认）＞ config.enabled ＞ 默认 false。
-// 只在 Windows x64 注册（DSH_FL_BASH_ANY_PLATFORM=1 / allowNonWindows 仅供开发验证，需配合 binPath）。
-//
-// 安全面（2026-11-24 审计修复，见 README「安全」）：
-//   · 审批闸失败即关闭：拿不到会话权限模式也要审批；审批服务缺失 / 调用出错一律拒绝执行。
-//   · 只读免审批：命令里全是内置只读命令（ls cat grep sed(无 -i/w/e) awk(无 system/重定向/管道) find(无 -exec/-delete) …）、
-//     不写文件、不后台、参数不指向工作区外、分类器判为可记忆时，sandboxed / 只读会话里直接执行（approvalMemory=off 时仍每次问）。
-//   · 会话级记忆：按单个命令名 + 特征（| 管道；> 写文件、& 后台绑定到命令头，如 >@echo）分别记；一条命令的全部命令名与特征都批准过就不再问；
-//     写到会被当代码执行的路径（.git/ package.json .npmrc .env* node_modules/ *.ps1/*.sh … 见 EXEC_*）不可记忆；
-//     危险命令（rm -r/-f、写到工作区外、shell 套 shell、内联代码、eval/source、git push/clean/reset --hard …）每次都问。
-//   · 子进程环境脱敏 childEnv()：名字含 KEY/PASSWORD/PASSWD/SECRET/TOKEN/CREDENTIAL 的变量与所有 DSH_* 不传给子进程；
-//     会改变 flash-sh 命令解析的 FLASH_SH_*（NO_APPLETS、SELF_SH、APPLET、非 builtin 的 JQ …）也不传。
-//   · 大输出内存有界：只留头尾（UTF-8 字符边界），超出部分流式写到 mkdtemp 目录下的 0600 文件（进程内总量 ≤ 64 MB），
-//     结果里给出路径；启动时清理 24 小时前的残留目录。
-//   · 超时：exe 的 --timeout 杀整棵进程树并在 stderr 打标记；插件再加 5 秒硬杀。靠标记区分「真超时」与「脚本自己 exit 124」。
+// fl-bash：Windows x64 Bash 兼容 shell 工具（fl_bash，底层内嵌 flash-sh.exe）。
+// 支持独立包（fl-bash-standalone）与 dsh-flash-presets 组件行（id: fl-bash，优先），经进程级协调器防双注册。
+// 开关：DSH_FL_BASH（兼容 DSH_FLASH_SH）> config.enabled > 默认 false；安全面均为 fail-closed（见 README）。
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -235,13 +211,7 @@ export function decide(cfg, platform = process.platform, arch = process.arch) {
 
 // 子进程环境脱敏 / 审批卡文案已拆至 ./fl-bash/env.js 与 ./fl-bash/approval-ui.js
 
-// ── 命令分类：会话级审批记忆的规则键 ＋ 危险判定 ─────────────────────────────────────────────
-//
-// 原则（2026-11-24 第二轮审计）：看不懂的写法一律每次都问。分类器只为「这一类是否已经批准过」服务，
-// 不是沙箱：它只在「可记忆」与「每次都问」之间选，判不准时一律选后者。
-// 命令名先归一化再比对名单：去掉路径（/usr/bin/rm、C:\…\cmd.exe）、盘符、结尾的点和空格、
-// 扩展名（.exe/.com/.bat/.cmd/.ps1…），并转小写（Windows 上 RM.exe = rm）。规则键仍用原样的命令名，
-// 所以 /usr/bin/rm、RM.exe 与 rm 是不同的类，彼此不能借用批准。
+// ── 命令分类（fail-closed：判不准一律 cacheable=false；先归一化再比名单，规则键保原样）──
 const OPERATORS = ["&&", "||", ";;", "|&", "|", ";", "&", "(", ")", "\n"];
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "mksh", "fish", "csh", "tcsh", "ash", "yash", "flash-sh", "cmd", "powershell", "powershell_ise", "pwsh", "wsl", "busybox", "git-bash", "conhost", "wt"]);
 const WRAPPERS = new Set(["sudo", "doas", "runas", "su", "runuser", "gosu", "env", "nohup", "xargs", "timeout", "command", "builtin", "exec", "nice", "renice", "time", "stdbuf", "watch", "start", "parallel", "coproc", "setsid", "chroot", "flock", "ionice", "taskset", "chrt", "numactl", "cpulimit", "strace", "ltrace", "gdb", "lldb", "valgrind", "script", "unbuffer", "faketime", "fakeroot", "firejail", "proot", "catchsegv", "entr", "vim", "vi", "nvim", "view", "ex", "ed", "emacs", "call", "npx", "bunx", "pnpx", "uvx", "pipx", "dotnet-script", "cmdkey", "psexec", "wmic", "forfiles", "at"]);
@@ -264,9 +234,7 @@ const AWKS = new Set(["awk", "gawk", "mawk", "nawk"]);
 const READONLY_HEADS = new Set(["ls", "cat", "head", "tail", "wc", "grep", "sort", "uniq", "cut", "tr", "diff", "cmp", "basename", "dirname", "realpath", "pwd", "echo", "printf", "seq", "nl", "tac", "comm", "paste", "fold", "du", "md5sum", "sha256sum", "base64", "test", "[", "true", "false", "find", "sed", "awk"]);
 // 这些命令的参数只是字面文本、不当作文件读，不做「参数指向工作区外」检查
 const READONLY_TEXT_ONLY = new Set(["echo", "printf", "seq", "basename", "dirname", "true", "false"]);
-// [#72 防御性加固] base64 / tr / fold / nl：flash-sh 内置 applet 目前都不认 -o / --output（报 invalid option、退出码 1、不写盘），
-// 但只要以后加上（比如兼容 macOS 的 base64 -o），这些写法就会写文件。现在就按写文件处理：不算只读，输出文件当写入目标。
-// 认的写法：短选项簇里任意位置的 o（-o X、-oX、-do X），--output X、--output=X 及其缩写（--o、--out、--outp=X …）；遇到 -- 之后不再当选项。
+// base64/tr/fold/nl 带 -o/--output 提前按写文件处理（防御后续兼容带输出选项）
 const OUTPUT_FLAG_HEADS = new Set(["base64", "tr", "fold", "nl"]);
 const outputFlagOf = (a) => {
   const t = String(a);
@@ -432,11 +400,7 @@ function lex(command) {
       continue;
     }
     if (c === " " || c === "\t" || c === "\r") { flush(); i += 1; continue; }
-    // 算术复合命令 (( ... ))：里面的 > < 不是重定向
-    // 照 flash-sh parser.rs try_arith_command / parse_arith_until_close：第一个深度为 1 的 ")" 后面不是 ")" 就不是算术，
-    // 而是嵌套子 shell（bash 实测 ((echo hi);(echo there)) 两条都执行）→ 退回普通词法，这个 "(" 按运算符处理。
-    // 若 (( ... )) 内含引号/反斜杠/注释符，或闭合 )) 后面紧跟非分隔符词（如 ((echo "))echo "); sh -c ...），
-    // 一律标记 complexArith（每次都问）并退回嵌套子 shell 词法，避免引号失步。
+    // 算术命令 (( ... ))：首闭合 ")" 后非 ")" 为嵌套子 shell；含引号/反斜杠/注释或粘连尾词则标 complexArith 并退回子 shell 词法
     const forArith = lastWord !== null && !lastWord.quoted && lastWord.text === "for" && tokens[tokens.length - 1] === lastWord;
     if (word === null && !inCond && (cmdPos || forArith) && c === "(" && s[i + 1] === "(") {
       let j = i + 2;
@@ -573,12 +537,7 @@ function realpathLoose(abs, P) {
   return undefined;
 }
 
-/**
- * 写目标是否落在工作区外（或无法判定）。/dev/null、NUL 与临时目录（/tmp、os.tmpdir()）不算外部。
- * UNC（\\server\share、//server/share、\\.\设备）与 CON/COM1 等设备名一律算外部。
- * followLinks（默认：platform 与本机一致时开）：字面上落在工作区 / 临时目录内时，再按真实路径（解开符号链接 / 联接点）
- * 复核一次，必须仍落在某个允许的根里；UNC 路径不做 realpath（避免为了判定而去连网络共享）。
- */
+// 判定写目标是否越出工作区/临时目录（UNC 与设备名一律算外部；followLinks 时 realpath 复核但不解 UNC）
 export function isOutsideWorkspace(target, { cwd, workspace, platform = process.platform, tmpdir = os.tmpdir(), followLinks } = {}) {
   if (typeof target !== "string" || target === "") return true;
   if (/^\/dev\/(null|stdout|stderr|tty)$/.test(target) || /^nul$/i.test(target)) return false;
@@ -627,9 +586,7 @@ function globTargetPrefix(word) {
   return word.text;
 }
 
-// [audit4] 一级路径里的通配按 bash 规则切成记号：* / ? / 单个字面字符；[...] 字符类一律当「任意一个字符」（偏保守，多匹配只会多问）。
-// 字符类按 bash 规则找结尾：[ 之后可有 ! 或 ^，紧跟的 ] 是字面字符（[]e]、[!]x]），[:alpha:] [=a=] [.a.] 里的 ] 不算结尾。
-// 判不清（找不到结尾的 [、不闭合的 [: 等）返回 null，调用方按「可能匹配敏感名 / 工作区外」处理。
+// 按 bash 规则切分一级通配（判不清返回 null，调用方按命中处理）
 export function globTokens(pat, win = false) {
   const toks = [];
   for (let i = 0; i < pat.length; i++) {
@@ -670,9 +627,7 @@ export function globMatch(toks, name, win = false) {
   return j === toks.length;
 }
 
-// [audit P2] 写到「会被别的工具当代码 / 配置执行」的路径：不可记忆，每次都问（批准过同一条也再问）。
-// 看路径的每一级（原样写法、相对工作区的解析结果、跟随符号链接后的真实路径），不分大小写；
-// Windows 上先去掉每级结尾的点和空格、:stream 数据流后缀，带 ~数字 的级（8.3 短名）一律算。通配目标：模式可能匹配到下面任何名字就算。
+// 写往代码/配置敏感路径（含 8.3 短名、NTFS :stream、符号链接目标与通配命中）一律不可记忆
 const EXEC_DIRS = new Set([".git", ".husky", ".githooks", ".vscode", "node_modules", ".venv", "venv", ".cargo", ".idea", ".devcontainer", ".yarn"]);
 const EXEC_NAMES = /^(package\.json|\.npmrc.*|\.yarnrc.*|\.pnpmfile\.[cm]?js|conftest\.py|sitecustomize\.py|usercustomize\.py|setup\.py|pyproject\.toml|build\.rs|\.pre-commit-config\.ya?ml|lefthook.*\.ya?ml|\.env.*|makefile|gnumakefile|\.gitattributes|\.gitmodules|\.gitconfig|\.bashrc|\.bash_profile|\.bash_login|\.profile|\.zshrc|\.zshenv|\.zprofile|\.inputrc)$/;
 const EXEC_EXTS = /\.(ps1|psm1|psd1|bat|cmd|sh|bash|zsh|exe|com|vbs|vbe|wsf|wsh|msi|scr|lnk)$/;
@@ -824,10 +779,7 @@ function gitAlwaysAsk(sub, subArgsW) {
 
 const PYTHON_DANGER_MODS = new Set(["timeit", "code", "pdb", "cprofile", "profile", "trace", "runpy", "pip", "http.server", "webbrowser", "ensurepip", "pydoc", "doctest", "smtpd", "ftplib", "zipapp", "idlelib", "json.tool", "zipfile", "tarfile", "gzip", "compileall", "py_compile", "lib2to3", "site", "sqlite3", "asyncio"]);
 
-/**
- * 照 flash-sh applets/awk.rs lex() 把 awk 程序里的字符串换成 ""、/re/ 字面量换成 //、去掉 # 注释，其余原样。
- * 词法错误（未闭合的字符串 / 正则、正则里换行）返回 undefined，调用方改看原文。
- */
+// 剥离 awk 字符串、正则与 # 注释；词法错误返回 undefined 交由调用方回看原文
 function awkStripLiterals(src) {
   let out = "";
   let i = 0;
@@ -970,10 +922,7 @@ function sedScriptDangerous(prog) {
 // [perf] 通配目录扫描的上限：超过就判「不算只读」（只会多问）。目录条目数（含不匹配的）与需要 realpath 的匹配项数分别计。
 export const GLOB_SCAN_MAX_ENTRIES = 10000;
 export const GLOB_SCAN_MAX_LINKS = 64;
-/**
- * 通配命中的目录条目要不要按真实路径复核：符号链接、联接点（Windows 上 libuv 把所有重解析点都报成链接）、
- * 以及既不是普通文件也不是目录的条目（类型不明、FIFO、套接字、设备…）一律要；普通文件 / 目录只做词法判定。
- */
+// 仅对符号链接/重解析点/非常规条目做 realpath 复核
 const PLAIN_ENTRY_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.+-]*$/;
 function plainEntryName(name) {
   return PLAIN_ENTRY_NAME.test(name) && !/[.]$/.test(name) && !WIN_DEVICE.test(name);
@@ -985,12 +934,7 @@ export function globEntryNeedsRealpath(dirent) {
   } catch { return true; }
 }
 
-/**
- * 给一条命令归类：
- *   key        会话级记忆的规则键：命令名集合（排序去重，原样）＋特征（| 管道，> 写文件，& 后台）
- *   cacheable  可否「批准一次、本会话不再问」
- *   reasons    不可记忆的原因（危险 / 无法可靠分析）
- */
+// 归类命令：返回 { key, cacheable, reasons, readOnly, ... }
 export function classifyCommand(command, ctx = {}) {
   const reasons = [];
   const why = (r) => { if (!reasons.includes(r)) reasons.push(r); };
@@ -1001,10 +945,7 @@ export function classifyCommand(command, ctx = {}) {
   if (flags.complexArith) why("complex or ambiguous (( ... )) expression");
   const heads = new Set();
   const features = new Set();
-  // 只读免审批判定：任何拿不准的地方都置 false（失败即关闭）；最终还要求 cacheable、无 > / & 特征
-  // 原文任何位置（含单引号里）出现 $( 或反引号也不放行：变量值在算术 / 数组下标求值时可能触发存起来的命令替换。
-  // 注意：这只是原文检查，printf 的 \x24 / for 赋值的 \$\( 能造出不含 $( 原文的载荷；真正的执行入口 ${!x} 另在 classifyCommand 末尾每次都问，
-  // 赋值类写法（${x:=}、printf -v）也不算只读。
+  // 只读免审批判定（fail-closed；原文含 $( / 反引号、赋值展开、> / & 一律为 false）
   let readOnly = !/\$\{[#!]?[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?:?=/.test(String(command)) && !flags.substitution && !flags.heredoc && !flags.unbalanced && !flags.complexArith && !flags.background && !STORED_SUBST.test(String(command));
   if (flags.background) features.add("&");
   // [audit P2] 写文件 > 绑定到具体命令头：哪一段（管道 / 列表里的一条简单命令）产生的写，记成 >@该命令头；
@@ -1013,8 +954,7 @@ export function classifyCommand(command, ctx = {}) {
   let segWrote = false;
   let segHead;
   const addWrite = () => { features.add(">"); segWrote = true; };
-  // [audit2 P3-2] 整块重定向（} > f、done > f、fi > f、) > f）只绑定到块内的命令头，不再外溢到块外（cat f; { echo hi; } > out 不记 >@cat）。
-  // headSeq：按出现顺序记下每段的命令头；blockStack：块开始时 headSeq 的长度；segBlock：本段闭合的块里的命令头（undefined = 本段没闭合块）。
+  // 块级重定向仅绑定至块内命令头；ctx.readOnly===false 时跳过目录扫描
   const headSeq = [];
   const blockStack = [];
   let segBlock;
@@ -1076,9 +1016,7 @@ export function classifyCommand(command, ctx = {}) {
     try {
       const last = cw.text.split(/[\\/]/).pop();
       if (/[@!+*?]\(/.test(last)) return true;
-      // [audit2] 不再把通配编成 JS 正则（*a*a*a*… 会指数回溯、a[* 会直接抛 SyntaxError）。
-      // 粗略且偏保守：[...] 一律当「任意一个字符」（含 []x]、[[:alpha:]]、[!x] 这类写法，多匹配只会让命令不算只读），线性时间匹配。
-      // [audit4] 字符类按 bash 规则找结尾（globTokens）；判不清 → 不算只读
+      // 线性时间通配匹配（防正则回溯与非法 [...] 抛错）
       const toks = globTokens(last, plat === "win32");
       if (toks === null) return true;
       const match = (name) => globMatch(toks, name, plat === "win32");
@@ -1581,13 +1519,9 @@ export function classifyCommand(command, ctx = {}) {
       // [audit4 C1] 同一条命令里 cd 过再跑 git：新目录可能是另一个（裸）仓库 → 每次都问
       if (cwds.some((d) => d !== ctx.cwd)) why("git runs after cd: the new directory may be another repository (its config/hooks may run commands)");
       const sub = args[k];
-      // [audit5 C10] git 记忆改为白名单：只有明确只读的子命令（及只读用法，如 branch/tag 只列、stash list、worktree list）共用 cmd:git；
-      // 其余已知子命令按「git 子命令」分别记忆（sub:git commit ≠ sub:git checkout）；能改 hook / config / refs 而导致执行的每次都问；
-      // 不认识的子命令（含 git co 这类别名、PATH 里的 git-<name> 外部程序）每次都问。
+      // git 白名单：只读子命令共用 cmd:git，其余已知子命令按 sub:git <subcmd> 分别记忆，未知/危险子命令每次问
       const ro = gitReadOnlyUse(sub, argsW.slice(k + 1));
-      // [lfs] git lfs：认识的子命令按 sub:git lfs <子命令> 分别记忆（pull / push / fetch / checkout / ls-files / status / track …，互不借用）；
-      // 改 hook / config 或重写历史的（install / uninstall / update / migrate）和不认识的 lfs 子命令每次都问。git-lfs 是 PATH 里的外部程序，
-      // 全局选项（-c / --git-dir / -C …）与 cd 之后的规则在上面已经照旧判过。
+      // git lfs：已知子命令按 sub:git lfs <subcmd> 分别记忆，install/uninstall/update/migrate 及未知子命令每次问
       if (sub === "lfs") {
         const lw = argsW.slice(k + 1);
         const ls = lw[0] && !isFlag(lw[0]) ? lw[0].text : undefined;
@@ -2033,9 +1967,7 @@ export function classifyCommand(command, ctx = {}) {
         if (archiveFile) addTarget(archiveFile);
       } else {
         if (!dirSet) addTargetText(".");
-        // [audit2] 解包写到哪些路径由归档内容决定（可含 .git/hooks、package.json、.husky…），命令行上看不到 → 每次都问（-t/--list 只列目录除外）
-        // [audit4 C11] 只列目录：有 t / --list，并且任何选项簇（或旧式第一个参数）里都没有 x / --extract / --get
-        // （之前按所有参数找 t，tar -x -f p.tar test 里的成员名 test 会被当成 -t）
+        // 解包类除纯列目录（-t/--list 且无 -x）外一律每次问
         const optLike = (a, idx) => (a.startsWith("-") && !a.startsWith("--")) || (idx === 0 && startIdx === 1);
         const listing = args.some((a, idx) => a === "--list" || (optLike(a, idx) && /^-?[A-Za-z]+$/.test(a) && /t/.test(a.replace(/^-/, ""))))
           && !args.some((a, idx) => /^--(extract|get|delete|append|update|catenate|concatenate|diff|compare)$/.test(a) || (optLike(a, idx) && /^-?[A-Za-z]+$/.test(a) && /x/.test(a.replace(/^-/, ""))));
@@ -2124,9 +2056,7 @@ export function classifyCommand(command, ctx = {}) {
     const text = globTargetPrefix(tw);
     if (text === undefined || dirs.some((d) => d === undefined)) opaqueWrites.push(tw.text);
     if (text === undefined || outsideFor(text, dirs)) outside.push(tw.text);
-    // [ebf2798 审计 P1-1] cd 之后各段的工作目录是「可能的目录集合」（cd 可能失败，原目录也保留）。以前只要有一个候选目录让写目标落在
-    // 工作区外，就整条按「写工作区外」处理、不再查敏感路径；沙箱路线又把「写工作区外」交给沙箱拦，于是
-    // `cd src; echo x > ../package.json`（真正落点 = 工作区根的 package.json）一次都不问。现在对落在工作区内的那些候选目录照查敏感路径。
+    // cd 后的候选目录集：对落在工作区内的候选目录仍须检查敏感路径（防止 cd src && > ../package.json 绕过）
     const insideDirs = text === undefined ? [] : dirs.filter((d) => d !== undefined && !outsideFor(text, [d]));
     if (insideDirs.length > 0) {
       const hit = execWriteTarget(tw, insideDirs, ctx, plat);
@@ -2222,18 +2152,7 @@ export function approvalRules(cls) {
 
 const FEATURE_TEXT = { "|": "| (pipes)", ">": "> (writing files inside the workspace)", "&": "& (background jobs)" };
 
-// ── DSH 沙箱（路线 A：与原生 pwsh / bash 工具同一套边界与审批）────────────────────────────────
-// 有 ctx.sandbox（@deepseek-ai/dsh-sandbox-local 等）且会话不是完全访问时，每次调用都用
-//   ctx.sandbox.confine([flash-sh, "--timeout", s, "-c", command], 会话沙箱策略)
-// 包一层再启动（与 pwsh-sandbox 的 confine 用法相同）。沙箱就是边界：命令分类器不再逐条审批，只保留两类每次都问：
-//   (a) 写工作区内会被当代码 / 配置执行的路径（.git/、package.json、.npmrc、.env*、.vscode/、.github/workflows/、*.ps1/*.sh/*.bat/*.cmd …，
-//       名单同 EXEC_*；写目标定不下来、解包、git config 写入也算），因为这些文件之后会在沙箱外被执行；
-//   (b) 推送 / 发布类不可撤回的对外动作：git push --force/-f/--force-with-lease/--mirror/--delete/--prune、+refspec、:branch，
-//       npm / yarn / pnpm publish（含 unpublish）。
-// 被沙箱拒绝时结果里带 [sandbox: file access denied under <mode> mode]；模型对同一条命令带 sandbox_permissions + justification 重试时
-// 走 ctx.approval（只认 allowed-once，单次有效，不记忆），与 @deepseek-ai/dsh-sandbox 的 approveEscalation 语义一致。
-// 沙箱不可用（没有 ctx.sandbox、confine 抛错、拿不到会话策略、config.sandbox=off）→ 退回上面的命令分类器审批（行为与 c222b8a 相同），
-// 绝不在沙箱外无审批地跑；退回原因写日志。
+// ── DSH 沙箱路线 A：confine 包裹执行，仅对 (a) 工作区内敏感代码/配置写与 (b) 不可撤回推送/发布每次问；不可用则退回分类器 ──
 export const SANDBOX_MODE_ORDER = ["read-only", "workspace-write", "danger-full-access"];
 /** 某个生效模式可以升级到的更宽模式（@deepseek-ai/dsh-sandbox WIDER_MODES）。 */
 export const WIDER_MODES = Object.freeze({ "read-only": ["workspace-write", "danger-full-access"], "workspace-write": ["danger-full-access"] });
@@ -2256,11 +2175,7 @@ export function validateEscalationArgs(sandboxPermissions, justification) {
   if (justification !== undefined && justification.trim().length === 0) throw new Error("fl_bash: invalid justification: expected a non-empty sentence");
 }
 
-/**
- * 单次升级审批（@deepseek-ai/dsh-sandbox approveEscalation 的同义实现，不引入依赖）：
- * 申请的模式等于当前生效模式 → 不问；必须严格更宽；没有审批服务 / 没有 agent → 拒绝；只有 allowed-once 放行，且只对这一次调用有效。
- * 完全访问会话里没有更宽的模式：申请 workspace-write 报参数错误，申请 danger-full-access 等于当前模式、不问——与原生一致。
- */
+// 单次沙箱升级审批（与 dsh-sandbox approveEscalation 同义，只认 allowed-once 且不记忆）
 export async function approveEscalation(approval, exec, { requestedMode, justification, effectiveMode, command }) {
   if (requestedMode === effectiveMode) return effectiveMode;
   if (!(WIDER_MODES[effectiveMode] ?? []).includes(requestedMode)) {
@@ -2289,11 +2204,7 @@ export async function approveEscalation(approval, exec, { requestedMode, justifi
   throw new Error("fl_bash: sandbox escalation to \"" + requestedMode + "\" requires approval, but no approval channel is available (" + String(outcome) + ")");
 }
 
-// ── [P1-2] 发布类命令：每次都问、不进会话记忆，沙箱路线与回退路线同一判定 ─────────────────────────────
-// 不可撤回 / 影响已发布包的动作：npm/pnpm/yarn/bun publish、unpublish、owner、access、dist-tag、deprecate、pkg set scripts…，
-// cargo publish / yank / owner，twine upload，poetry / uv / flit / hatch publish，gem push / yank，gh release create / upload / delete / edit。
-// npm 接受子命令的唯一前缀（npm pub、npm publ、npm unp 都会走 publish / unpublish，npm 10 lib/npm.js deref → abbrev）：按前缀匹配，
-// 宁可多问（npm de 既可能是 dedupe 也可能是 deprecate，按问处理）。别名表里明确指向别的命令的（un = uninstall 等）不算。
+// ── 发布类命令：沙箱与回退路线共用，每次都问且不进记忆（npm 按子命令唯一前缀匹配） ──
 const NPM_COMMANDS = ["access", "adduser", "audit", "bugs", "cache", "ci", "completion", "config", "dedupe", "deprecate", "diff", "dist-tag", "docs", "doctor", "edit", "exec", "explain", "explore", "find-dupes", "fund", "get", "help", "help-search", "hook", "init", "install", "install-ci-test", "install-test", "link", "ll", "login", "logout", "ls", "org", "outdated", "owner", "pack", "ping", "pkg", "prefix", "profile", "prune", "publish", "query", "rebuild", "repo", "restart", "root", "run-script", "sbom", "search", "set", "shrinkwrap", "star", "stars", "start", "stop", "team", "test", "token", "uninstall", "unpublish", "unstar", "update", "version", "view", "whoami"];
 const NPM_ALIASES = { author: "owner", home: "docs", issues: "bugs", info: "view", show: "view", find: "search", add: "install", unlink: "uninstall", remove: "uninstall", rm: "uninstall", r: "uninstall", un: "uninstall", rb: "rebuild", list: "ls", ln: "link", create: "init", i: "install", it: "install-test", cit: "install-ci-test", up: "update", c: "config", s: "search", se: "search", tst: "test", t: "test", ddp: "dedupe", v: "view", run: "run-script", "clean-install": "ci", "clean-install-test": "install-ci-test", x: "exec", why: "explain", la: "ll", verison: "version", ic: "ci", innit: "init", in: "install", ins: "install", inst: "install", insta: "install", instal: "install", isnt: "install", isnta: "install", isntal: "install", isntall: "install", "install-clean": "ci", "isntall-clean": "ci", hlep: "help", "dist-tags": "dist-tag", upgrade: "update", udpate: "update", rum: "run-script", sit: "install-ci-test", urn: "run-script", ogr: "org", "add-user": "adduser" };
 const NPM_RISKY = ["publish", "unpublish", "owner", "access", "dist-tag", "deprecate", "undeprecate", "set-script"];
@@ -2435,16 +2346,7 @@ export function remoteRiskReasons(command) {
 
 const OPAQUE_WRITE_REASON = /extracts an archive|decodes files|written (names|paths) are not visible|member paths/;
 
-// ── [P1-1] 沙箱路线：分类器判「每次都问」(cacheable === false) 的命令 ──────────────────────────────────────────
-// 沙箱只拦工作区外的写；工作区内 .git/hooks、package.json、*.sh 这类「沙箱外会被别的工具当代码 / 配置执行」的路径要靠
-// (a) 规则每次问。(a) 原来只看分类器解析出来的写目标（execHits / opaqueWrites），而分类器对包装器（env / timeout / xargs …）、
-// 另起的 shell（sh -c）、eval、内联解释器（python -c / node -e）、总是确认类（dd / curl / ln …）、find -exec、双引号或反引号里的
-// 命令替换 根本不解析写目标 —— 回退路线靠 cacheable === false 每次问兜住，沙箱路线却一次都不问（0.3.5 审计 P1-1）。
-// 这里对 cacheable === false 的每条原因分三类：
-//   · 与写目标无关、或沙箱已经兜住的（写工作区外、rm -rf、here-document、case、破坏性 git …）：不问，与原生一致；
-//   · 能把里面的命令拿出来再判一次的（包装器、sh -c、eval、xargs、find -exec、命令替换、npx / npm exec …）：展开后递归判定；
-//   · 其余（写目标确实判不出：内联代码、${!x}、命令名来自变量、dd / ln / chmod 以外的总是确认类 …）：每次问。
-// 只会比 #69 多问，不会少问；判不准一律问。
+// ── 沙箱路线复核 cacheable=false 命令：沙箱已兜住的放行，可展开的包装/子 shell 递归判，其余不透明写每次问 ──
 const SB_DEPTH_MAX = 8;
 const SB_PLACEHOLDER = '"$FL_BASH_ARG"'; // xargs / find -exec 的运行时参数：$ 展开 → 若落在写目标位置即 opaqueWrites → 问
 const SB_POSIX_SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "yash", "flash-sh"]);
@@ -2704,19 +2606,9 @@ export function sandboxAskReasons(command, where = {}, depth = 0) {
   return [...new Set(reasons)];
 }
 
-// [main 审计] 沙箱路线：写目标不在命令行上、而由补丁 / 手搓的 git 对象 / 外部仓库决定的 git 写法，以及写项目级包管理器配置的命令。
-// 分类器按子命令记忆它们（cacheable），走不到 sandboxOpaqueReasons，原来一次都不问：
-//   git apply x.patch / git am（补丁可改 package.json、.husky/、*.sh，与 patch -p1 同类）、
-//   git update-index --cacheinfo / --index-info、read-tree、mktree、commit-tree、replace、fast-import（手搓索引 / 提交后 checkout 写出任意内容）、
-//   merge / pull / cherry-pick / rebase / revert 用 subtree 策略（把整棵树挪进 .husky/ 等目录）、
-//   git fetch / pull 命令行给地址（与 curl 一样从外部带进内容）、
-//   yarn config set / set version / plugin、npm / pnpm config set --location project（写 .yarnrc.yml / .yarn/ / .npmrc）。
-// 只会多问；日常的 git status / add / commit / push / checkout 分支 / pull（按已配置的远程）不受影响。
+// 沙箱路线补充拦截：写目标来自补丁/git对象/外部地址或写项目级包管理器配置的命令每次问
 const SB_GIT_GLOBAL_VAL = /^(-c|-C|--git-dir|--work-tree|--namespace|--exec-path|--super-prefix|--config-env|--attr-source|--list-cmds)$/;
-// [ebf2798 审计 P1-3] git 把检出内容写到「工作树」里；工作树 / 新仓库目录本身指向敏感目录时，从已有历史检出就等于写 hook：
-// `echo evil > pre-commit; git add pre-commit; git commit -m x; git --work-tree=.git/hooks checkout HEAD -- pre-commit`
-// 每一步在沙箱里都不问，最后一步把可执行的 .git/hooks/pre-commit 写出来（沙箱外下一次 git commit 就会执行）。
-// 这里只看「工作树 / 目标目录」这一个路径：--work-tree、GIT_WORK_TREE=、-C、worktree add / clone / submodule add 的目标目录。
+// 工作树/目标目录（--work-tree / GIT_WORK_TREE / -C / worktree add / clone / submodule add）指向敏感目录时每次问
 function sbGitDirHit(word, dir, where) {
   const text = String(word.text ?? "");
   if (word.dollar || /[`$~*?[{]/.test(word.bare ?? text)) return "a git work tree / target directory given by shell expansion";
@@ -2777,9 +2669,7 @@ function sandboxIndirectWriteReasons(command, where = {}) {
         }
         return pos;
       };
-      // [ebf2798 审计 P1-4] #77 让 `git fetch / pull <地址>` 每次问（外部内容进来后 checkout / merge 可写出 package.json、.husky/ 等），
-      // 但先 `git remote add evil <地址>`（或 set-url 改掉 origin）再按远程名 fetch / pull 就绕过了；clone / submodule add 同样直接带进外部仓库
-      // （submodule add 还写 .gitmodules）。这几种在沙箱路线也每次问；按已配置的远程名 fetch / pull 照旧不问。
+      // 禁止通过 remote add/set-url、clone 或 submodule add 绕过外连地址检查
       if (sub === "remote" && /^(add|set-url)$/.test(rest.find((a) => !a.startsWith("-")) ?? "")) out.push("git remote " + rest.find((a) => !a.startsWith("-")) + " points a remote at a repository given on the command line (a later fetch / pull brings its content in, and checkout / merge can write package.json, .husky/ …)");
       else if (sub === "clone") out.push("git clone brings in content from a repository given on the command line (it can contain package.json, .husky/, *.sh …)");
       else if (sub === "submodule" && /^(add|set-url)$/.test(rest.find((a) => !a.startsWith("-")) ?? "")) out.push("git submodule " + rest.find((a) => !a.startsWith("-")) + " brings in content from a repository given on the command line and writes .gitmodules");
@@ -3245,11 +3135,7 @@ export async function gate(ctx, cfg, exec, command, where, memory, log) {
 
 // 输出捕获、待命池与 runFlashSh 已拆至 ./fl-bash/spill.js 与 ./fl-bash/standby.js
 
-/**
- * 解析 workdir（绝对，或相对于会话工作区）。Windows 上把 /d/x 这种 MSYS 写法换成 D:\x（与 flash-sh 的理解一致，
- * 也与审批分类器一致）；UNC / \\.\ 设备路径只在工作区本身就在同一个网络共享下时才允许——
- * 否则连 stat 都不做就拒绝（在 Windows 上，访问 \\host\share 本身就会向对方发起 SMB 认证）。
- */
+// 解析 workdir（兼容 MSYS /d/x；拒绝不在当前共享根下的 UNC/设备路径，防触发隐式 SMB 认证）
 export function resolveWorkdir(workdir, base, workspace, platform = process.platform, tmpdir = os.tmpdir(), homedir = os.homedir()) {
   if (typeof workdir !== "string" || workdir.trim() === "") return base;
   const win = platform === "win32";
@@ -3271,12 +3157,7 @@ export function resolveWorkdir(workdir, base, workspace, platform = process.plat
   return cwd;
 }
 
-/**
- * 判断路径是否是操作系统可用的真实目录（作为子进程 cwd）。
- * Electron 会给 fs 打 asar 补丁，把 `.asar` 归档及其内部虚拟路径报成 `isDirectory() === true`，
- * 但 OS 无法以归档文件为 cwd 启动进程（spawn 直接 ENOENT — Issue #102）。
- * 这里在同步 stat 期间临时置 `process.noAsar = true` 绕过 asar 虚拟层，并在 finally 精确还原。
- */
+// 检测 OS 真实目录作为子进程 cwd（临时置 process.noAsar=true 绕过 Electron asar 虚拟层，防 spawn ENOENT）
 export function isUsableWorkdir(p) {
   if (typeof p !== "string" || p === "") return false;
   const had = Object.prototype.hasOwnProperty.call(process, "noAsar");
@@ -3348,9 +3229,7 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
       const workspace = await resolveCwd(ctx, exec);
       const base = workspace ?? process.cwd();
       const cwd = resolveWorkdir(a.workdir, base, workspace);
-      // [ebf2798 审计 P1-5] 判「工作区内 / 外」用会话的根（沙箱策略的 workspaceRoot，退而求其次会话创建时的 cwd），不用当前工作目录：
-      // DSH 的 working_directory 工具不经审批就能换到任意已存在目录（"without changing … permissions"），以前退回路线把换过去的目录
-      // 当成工作区：working_directory → ~ 之后 `echo … > .config/…` 按 echo 的会话记忆不再问，「写工作区外每次问」形同虚设。
+      // 工作区边界以会话根 workspaceRoot 为准（不受 working_directory 切换放宽）
       const root = sessionRootOf(ctx, exec) ?? workspace;
       // 退回路线取两者的交集（只有同时在会话根和当前工作目录里才算工作区内）；沙箱路线两边各判一次取并集。都只会比以前更严。
       const narrow = narrowerWorkspace(root, workspace);
@@ -3502,12 +3381,7 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
 
 // 进程级协调已拆至 ./fl-bash/coordinator.js（共享 Symbol.for("dsh-flash-sh/presets-intent@1")）
 
-/**
- * 生成一个插件对象。owner 决定日志前缀与协调优先级：
- *   "fl-bash"（默认，独立包那一行） / "dsh-flash-presets"（presets 里的 fl-bash 组件行，优先）。
- * 独立行不会立刻注册：先确认 presets 那边会不会提供（见 PRESETS_INTENT_KEY / presetsRowHint），
- * 这样两包同开时启动阶段也不会出现「独立行先注册、presets 随后接管」的双注册窗口。
- */
+// 创建插件实例（owner 决定协调优先级；独立行先等待 presets 意向表态以防双注册窗口）
 export function createPlugin({ owner = "fl-bash" } = {}) {
   const meta = OWNERS[owner] ?? { priority: 0, label: owner };
   const prefix = owner === "fl-bash" ? "" : "(" + owner + ") ";

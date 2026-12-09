@@ -1,26 +1,19 @@
-/**
- * fl-bash 有界输出捕获与磁盘溢出（Capture + 64 MB 限额 FIFO 淘汰 + 24h 残留清理 + 流式超时标记检测）。
- */
+// fl-bash 有界输出捕获与磁盘溢出（64 MB FIFO 淘汰 + 24h 清理 + 流式超时标记）。
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { errorText } from "./env.js";
 
-/** 进程内所有 spill 文件的总量上限。 */
 export const SPILL_TOTAL_CAP = 64 * 1024 * 1024;
-/** 启动时清理多久以前的 spill 目录。 */
 export const SPILL_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 export const SPILL_PREFIX = "fl-bash-spill-";
-/** 0.1.x（dsh-flash-sh）的 spill 目录前缀：清理时一并认。 */
 export const LEGACY_SPILL_PREFIXES = Object.freeze(["dsh-flash-sh-spill-"]);
 const ownSpillName = (n) => n.startsWith(SPILL_PREFIX) || LEGACY_SPILL_PREFIXES.some((p) => n.startsWith(p));
-/** exe 在 --timeout 到点时写到 stderr 的标记（native/flash-sh/src/proc.rs start_timeout）。 */
 export const TIMEOUT_MARK = /flash-sh: timed out after [0-9.]+s, process tree killed/;
 
 const spillState = { dir: undefined, dirError: undefined, used: 0, seq: 0, files: [] };
 
-/** 测试用：重置 spill 状态（目录 / 总量计数）。 */
 export function _resetSpill(opts = {}) {
   spillState.dir = opts.dir;
   spillState.dirError = undefined;

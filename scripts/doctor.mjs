@@ -1,21 +1,5 @@
 #!/usr/bin/env node
-/**
- * 一条命令回答"装了预设之后 DSH 到底是哪儿不舒服"。
- *
- *   node scripts/doctor.mjs                    # 体检 web profile
- *   node scripts/doctor.mjs --profile headless
- *   node scripts/doctor.mjs --patch <文件路径>   # 直接体检某个补丁文件
- *   node scripts/doctor.mjs --fix               # 就地修：把 !!js 平台标签解成布尔（先备份）
- *   node scripts/doctor.mjs --dump              # 额外跑一次 dsh --dump-config，确认预设真的被认
- *
- * 检查项（逐条给结论，不做猜测）：
- *   1. DSH 版本是否支持"插件行预设"（0.1.7+）
- *   2. 托管块数量（0=没装；>1=重复安装）
- *   3. 托管块外的裸行（老安装方式残留，会导致预设列表重复）
- *   4. !!js 标签（非标准 YAML，普通解析器必报错；装到用户机器上应已解析掉）
- *   5. 补丁能否被标准 YAML 解析器读通，报错给到行号
- *   6. 可选：dump-config 里能不能找到三个预设 id
- */
+// 用户侧一键体检与修复（--profile / --patch / --fix / --dump / --sessions / --all / --backup-local-edits / --warn-only）。
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -317,9 +301,7 @@ if (fs.existsSync(path.join(pluginDir, 'package.json'))) {
     }
   }
 }
-// 0.3.4 把 4 个运行时行合成 flash-presets 一行。按旧行 id 写在用户补丁里的覆盖，DSH 只在 stderr 打一句
-// 「entry not found」就丢弃；插件会在运行时读回并换算（lib/row-overrides.js），这里静态地再报一遍，
-// 让人知道它们还在起作用、该怎么改写。旧插件卡（仍有 4 行）不报。
+// 静态报告按旧 4 行 id 写的覆盖（运行时已由 lib/row-overrides.js 换算，提示用户迁移至 id: flash-presets）
 {
   const OLD = { 'flash-presets-core': 'toolConcurrency', 'plan-mode-ui': 'planMode', 'flash-presets-alias': 'alias', 'delivery-gate': 'deliveryGate', 'flash-sh': 'fl-bash 行（id: fl-bash 的 config）' };
   let installedSingle = false;
@@ -398,10 +380,7 @@ if (fs.existsSync(stateFile)) {
   } catch { warn('状态文件存在但解析失败：' + stateFile); }
 }
 
-// ── 7. 旧会话的预设 id ──────────────────────────────────────────────────────
-// 会话把预设 id 写进 header；0.2.6 改了 id，旧会话不迁移就解析不到（一次性 runner 直接拒绝）。
-// 脚本安装形态下「托管块里有定义」的历史 id 是能打开的（升级路径会给 -lite 留一行兼容行，
-// 见 [3] 的处置），所以判断能不能打开要看块内定义，而不是一律按「没有别名层」判红。
+// ── 7. 旧会话的预设 id（脚本安装形态下兼查托管块内定义）────────────────────
 const legacyInBlock = new Set(LEGACY_IDS.filter((id) => insideCount(id) > 0));
 console.log('[7] 旧会话的预设 id');
 if (!flag('--sessions') && !flag('--all')) {
@@ -481,15 +460,7 @@ if (flag('--dump') || flag('--all')) {
   }
 }
 
-// ── 9. 因版本不兼容被静默禁用的插件行 ────────────────────────────────────────
-// dsh 挂载预设/插件行时，peer 版本对不上的行会被直接跳过，只在 stderr 说一句
-//   disabling profile plugin row "tool-fs-search": Plugin …@0.2.1-rc.5 is incompatible with dsh 0.2.2-rc.1
-// 然后照常启动：用户看到的是「工具少了」，而不是「装错了」。2026-11-08 实测 headless profile
-// 就是这样丢了 glob/grep，之前几十次 bench 都没发现。
-//
-// 这段告警只在**会话挂载**时出现，--dump-config 看不到，所以这里改成静态比对：profile 里
-// 每个 @deepseek-ai/* 包声明的、对 dsh-* 运行时的**精确版本**要求，必须等于本机 dsh 版本。
-// 只认精确版本（`0.2.1-rc.5` 这种），范围要求（`~4.1.0`、`*`）跳过，避免误报。
+// ── 9. 因精确 peer 版本不兼容会被静默禁用的 @deepseek-ai/* 插件行 ────────────
 console.log('[9] profile 里有没有与本机 dsh 版本对不上、会被静默禁用的插件');
 {
   const dshVersion = tryDshVersion();

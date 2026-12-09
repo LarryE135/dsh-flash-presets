@@ -1,13 +1,7 @@
 #!/usr/bin/env bash
-# A/B 跑批：同一批题、两臂、逐题交错（同一题的两臂紧邻，减少环境漂移）。
-#
-# 为什么要有这个脚本：手工跑批踩过两次坑 —— overlay 写成裸行列表被静默忽略、persona 插件
-# 挂载报错导致规则从未进 prompt，两次的表现都是"两臂结果一模一样"。所以先做金丝雀：
-# 两臂的编号规则条数必须不同、且都能在合成配置里看到，否则立即中止。
-#
-#   bash scripts/ab-run.sh --treat candidates/x.patch.yml --out /tmp/ab --reps 2
-#   （--route 可选：把模型路由指到别处，例如本地 WB Proxy）
-#   SCORE_CMD 可选：给每轮交付物打分，模板里用 {deliverables} 占位。
+# A/B 跑批：同一批题、两臂、逐题交错（减少环境漂移）；开跑前先做金丝雀确认两臂规则数不同。
+#   bash scripts/ab-run.sh --treat path/to/variant.patch.yml --out /tmp/ab --reps 2
+#   --route 可选（自定义模型路由）；SCORE_CMD 可选（{deliverables} 占位）。
 set -uo pipefail
 cd "${BASH_SOURCE[0]%/*}/.." || exit 1
 

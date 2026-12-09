@@ -1,11 +1,4 @@
-// Host half of dsh-plan-mode-ui: plan-tier state + system-prompt section + HTTP API.
-//
-//   GET  /api/plan-mode/state  -> { ok, tier, scope, updatedAt, phase, planning, debug }
-//   POST /api/plan-mode/state  { tier?, scope? }  -> same shape
-//
-// The browser half (lib/client.js) draws the composer entry and panel; this half
-// keeps the value on disk so it survives reloads and reaches the model through
-// ctx.systemPrompt.
+// Host half of dsh-plan-mode-ui: plan-tier state, system-prompt section, and HTTP API (/api/plan-mode/*).
 
 import { readFileSync, writeFileSync, mkdirSync, renameSync } from "node:fs";
 import { createUserMessage } from "@deepseek-ai/dsh-llm";
@@ -35,15 +28,10 @@ const PLAN_PROBE_MS = 1000;
 // 计划交付后还调了这么多次工具 → 它其实已经在执行，收尾时别再催一遍
 const ALREADY_EXECUTING_CALLS = 2;
 
-// P0-EXEC.yml 的键名定死：之前两次试跑分别写成 measured: 和 result:{stdout,exit,status}，
-// 导致"回填实测值"这一步没法被脚本统一校验。这里给出唯一 schema。
+// 统一 P0-EXEC.yml schema（供脚本校验）
 const P0_SCHEMA = "P0-EXEC.yml uses exactly these keys (tooling parses them — do not rename, and do not nest them differently):\n```yaml\nversion: 1\nsummary: { total: 12, passed: 12, failed: 0 }        # fill after running\nchecks:\n  - id: C1\n    assert: \"one line: what this check proves\"\n    run: \"exact shell command\"\n    expect: \"observable result: stdout text or exit code\"\n    measured: \"the value you actually observed\"        # fill after running\n    result: pass        # pass | fail -- fill after running\n```\nAfter execution, fill `measured` and `result` on EVERY row (not only the failing ones) and keep `summary` consistent with them.";
 
-// 计划/执行统一版 todo 纪律（Issue #104）：
-// 把"规划阶段暂不建表"与"执行阶段第一步即建表并逐项打勾"写进同一段恒定文本，
-// 避免随 planning/executing 状态来回切换文本而打碎 system prompt 前缀缓存。
-// 注意：这段在任何非 off 档位都会注入（含 light 与原生接管），因此不能出现 P0-EXEC 之类的
-// 本插件专有产物名 —— 否则原生计划模式在跑时会与验收正文冲突（测试 A12 盯着这点）。
+// 恒定 todo 纪律（避免随 planning/executing 切换打碎 system 前缀缓存；不含专有产物名以兼容原生计划模式）
 const TODO_SYNC = [
   "TODO SYNC (do not batch). Create the step list with todo_write at the right moment, not before it:",
   "- In a PLANNING step (plan mode is active, or the request only asks for a plan): do NOT call todo_write yet — planning progress is tracked by the plan itself, and plan-mode policy forbids todo_write there.",
@@ -52,9 +40,7 @@ const TODO_SYNC = [
   "Never leave all status updates to the end; a list that only fills in at the finish line is stale."
 ].join("\n");
 
-// 研判模式（tier=assess，UI 标签「研判」）统一恒定协议（Issue #88 / #104）：
-// 合并规划期、探讨空闲期与批准执行期指令为单一静态段落，不再随 nativeGoverning / phase 切换文案或拼接 phase=xxx，
-// 彻底消除 system prompt 变动引起的整段 messages 前缀缓存失效；不含 P0-EXEC.yml / EVIDENCE.md。
+// 研判模式（tier=assess）恒定协议（避免随状态切换打碎前缀缓存）
 const ASSESS_PROTOCOL = [
   "ASSESSMENT MODE (tier=assess):",
   "- Before editing or planning: inspect read-only first, then answer feasibility, difficulty/cost, concrete blockers or risks, and 2–3 actionable options with trade-offs grounded in the codebase.",
@@ -131,8 +117,7 @@ function load() {
         const tier = pickTier(v.tier), scope = pickScope(v.scope);
         const max = typeof v.max === "boolean" ? v.max : undefined;
         const autoApprove = typeof v.autoApprove === "boolean" ? v.autoApprove : undefined;
-        // 0.5.1 起没有"钉住"概念：只要这一行有任何取值，它就是用户对这个对话的显式设置。
-        // （旧版 pinned 字段只被读一次，不再写回。）
+        // 会话行存在即代表显式覆盖；旧版 pinned 仅读不写回
         if (tier === undefined && scope === undefined && max === undefined && autoApprove === undefined) continue;
         sessions[id] = {
           ...(tier === undefined ? {} : { tier }),
@@ -149,9 +134,7 @@ function load() {
       if (over.tier === undefined) over.tier = dflt.tier;
       if (over.scope === undefined) over.scope = dflt.scope;
       if (over.max === undefined) over.max = dflt.max;
-      // 注意：autoApprove 故意**不补齐**。它是"权限开关"而不是"这个对话的调参"，
-      // 补齐会在升级首次加载时把当时全局值烤进所有既有会话行，之后改设置页就再也影响不到它们。
-      // 行里没有该字段时，settingsFor() 会落回全局默认 —— 这正是我们要的"跟随全局"。
+      // autoApprove 故意不补齐：未显式设置时始终跟随全局默认
     }
     return {
       default: dflt,
@@ -191,8 +174,7 @@ const SESSIONS_PATH = () => join(dshHome(), "plan-mode-ui", "sessions.json");
 const PLANNED_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const PLANNED_MAX = 1000;
 const plannedSessions = loadPlanned();
-// #45：本插件开过、还没确认退出的原生计划模式（落盘）。原生计划模式状态存在会话里、重启 / 重载后仍开着，
-// 而 bridgeTier 只在内存 —— 只看 bridgeTier 的话，重启后切到「关闭」就再也不会退出，目标模式的回合在计划模式里空转。
+// 落盘记录本插件开启的原生计划模式归属（重启后切 off 仍可收回）
 const bridgeOwned = loadOwned();
 
 function loadPlanned() {
@@ -236,8 +218,7 @@ function unmarkOwned(key) {
 function savePlanned(mutation = {}) {
   try {
     mkdirSync(join(dshHome(), "plan-mode-ui"), { recursive: true });
-    // 同一 $DSH_HOME 可能同时跑多个实例（桌面端 + CLI）：加跨进程锁，锁内先从盘重读再合并写回，
-    // 避免两个进程互相覆写抹掉对方的 planned 与 #45 的 bridged 归属（第六轮审计 P0-11）。
+    // 跨进程锁内重读合并写回，避免多实例覆写 planned / bridged
     withLock(SESSIONS_PATH() + ".lock", () => {
       const now = Date.now();
       const diskPlanned = loadPlanned();
@@ -310,9 +291,7 @@ function touchSession(session) {
   const key = sessionKey(session);
   if (key !== undefined) lastSession = key;
 }
-// 工具飞行计数的唯一加减入口：加的时候记住回合，减的时候只认同一回合 —— 迟到的
-// tool/result 若把新回合的计数清零，15 分钟的 pruneStale 就会提前删掉记录，
-// 那一回合的 PHASE 2 无处可投（本轮审计 P2）。
+// 同回合才减飞行计数，防迟到 tool/result 误清导致 pruneStale 提前删记录
 function noteToolFlight(key, delta, turn) {
   if (key === undefined) return;
   if (delta > 0) {
@@ -351,9 +330,7 @@ function pruneStale() {
   for (const [k, at] of plannedAt) { if (now - at > PLANNED_ICON_TTL_MS) plannedAt.delete(k); }
   for (const [key, rec] of phaseRecords) {
     if (now - rec.planningAt <= PLANNING_TTL_MS) continue;
-    // 回合仍在进行（例如一次 20 分钟的工具调用，期间没有任何事件）：保留记录，
-    // 否则 PHASE 2 永远不会被投递，这一回合就白规划了。
-    // 有工具调用仍在飞行（一次 20 分钟的渲染就是这样）：回合是活的，不能清
+    // 活跃回合或仍有飞行工具调用时不清理；超 2×TTL 按 0 兜底防永久泄漏
     const inflight = (pendingTools.get(key) ?? 0) > 0 || (pendingPtc.get(key)?.size ?? 0) > 0;
     const since = pendingSince.get(key);
     // 缺 end 的飞行计数（PTC 子调用被取消、宿主的 abandon 只对未 start 的条目生效）会让 TTL 兜底
@@ -369,11 +346,7 @@ function pruneStale() {
 // 仅供回归测试：会话头解析与评审守卫（实现已拆至 ./plan-paths.js 与 ./review-guard.js）
 export { sessionHeader as __sessionHeaderForTest };
 export { reviewTimeoutReason as __reviewTimeoutReasonForTest, reviewGuardStats as __reviewGuardStatsForTest };
-// ── todo 同步监测 ────────────────────────────────────────────────
-// 列表本身由 DSH 原生 TodoDock 渲染（数据源 = 会话投影 todos）；这里只管两件事：
-// ① 把「写没写、写晚没有」算成健康度并通过 /progress 暴露给客户端；
-// ② 滞后时在下一回合的系统提示里塞一条一次性提醒（治"只在收尾打勾"）。
-// 四个表一律用 capSet 写入（有界，避免多会话泄漏）；键与 state.sessions 一致：id:<sessionId>
+// ── todo 同步监测（数据源为宿主投影 todos，四表均用 capSet 有界写入）──────────
 const todoTrack = new Map();   // key -> { todos, lastWriteTurn, at }
 const turnTrack = new Map();   // key -> 当前回合号
 const syncNudge = new Map();   // key -> 进度快照（单一来源，文案与计数不再混拼）
@@ -417,9 +390,7 @@ function progressOf(ctx, key) {
   const track = key === undefined ? undefined : todoTrack.get(key);
   const todos = proj.available ? proj.todos : (track?.todos ?? []);
   const turn = (key === undefined ? undefined : turnTrack.get(key)) ?? (track?.lastWriteTurn ?? 0);
-  // 恢复会话时内存里的 track 是空的（重启后），而投影里的 todo 还在。
-  // 若此时把 lastWriteTurn 当 0，lagTurns 就等于整条会话的回合数，模型会被迫先重写一遍 todo。
-  // 未知就当"刚写过"（等于 turn），只在内存里确实有记录时才按真实写入轮次判断。
+  // 重启恢复会话时未知写入轮次按 turn 计，避免把历史总轮数算成滞后
   const lastWrite = track === undefined ? turn : (track.lastWriteTurn ?? 0);
   const progress = deriveProgress({ todos, turn, lastWriteTurn: lastWrite, threshold: lagTurnsThreshold });
   return { ...progress, available: proj.available || track !== undefined, degraded: proj.service !== true,
@@ -448,9 +419,7 @@ function readPlanProjection(ctx, session) {
   return { available: false, active: false, source: "none" };
 }
 
-// 统一原生计划状态权威判据（投影优先 → planMode 领域服务次之）：
-// 消除此前 builtinPlanActive（服务优先）与 nativeState / decidePlanning（投影优先）的顺序分裂，
-// 并支持通过 agentPresets.serviceFor(agent, "planMode") 读取被预设 isolate 的 planMode 服务（同时不再模块级缓存旧服务实例）。
+// 原生计划状态权威判据：投影优先 -> planMode 服务（支持 agentPresets.serviceFor）
 function readNativePlan(ctx, session, agent) {
   if (session === undefined || session === null) return { available: false, active: false, source: "none" };
   const proj = readPlanProjection(ctx, session);
@@ -479,14 +448,7 @@ function builtinPlanActive(ctx, session, agent) {
   return readNativePlan(ctx, session, agent).active === true;
 }
 
-// ── 原生计划模式桥接（混合工作）────────────────────────────────────────────
-// light ：纯桥接 —— 不注入额外协议，DSH 自带 plan mode 全权接管
-//         （政策段 / /plan off / exit_plan_mode / 对话框上方的计划评审卡）。
-// assess：研判模式 —— 同样桥接原生只读计划模式，并在 plan:policy 之后叠加简洁的
-//         研判与提问协议（ASSESS_POLICY）；批准后直接由 DSH 原生 exit_plan_mode 交接执行，
-//         不再额外投递冗余的合成 PHASE 2 用户消息。
-// DSH 0.2.x 的回合顺序是 turn/start → user/message，用户输入落在回合内，
-// 所以"这个回合是不是用户开启的"必须在收到 user/message 时判定（turnOpening）。
+// ── 原生计划模式桥接（light 纯桥接；assess 叠加研判协议；user/message 为回合决策点）──
 const turnOpening = new Map();         // sessionKey → 本回合还没有助手输出/用户输入
 const decidedTurn = new Map();         // sessionKey → 已决策过的回合号（异步桥接期间的并发保护）
 function decidePlanning(ctx, session, key, evTurn, prompt) {
@@ -562,11 +524,7 @@ function decidePlanning(ctx, session, key, evTurn, prompt) {
 }
 
 const gateStats = { turnStart: 0, noKey: 0, subagent: 0, builtin: 0, notUser: 0, scope: 0, seen: 0, off: 0, bridgeOk: 0, noAgent: 0, lastTurn: null, lastType: null };
-// 自动批准（设置页开关）：命中「计划评审」时直接回批准，短路后续答题器。
-// 研判模式（tier=assess）下采用条件自动批准：必须在本轮研判周期内发生过真实用户交互
-// （实质回答过 ask_user_question，或在助手研判输出后收到用户跟进/确认消息）才放行；
-// 模型首轮跳过提问直接交计划时退回人工评审卡，且 #29 超时守卫同步不豁免。
-// 计数只用于状态自检（debug.auto），不影响行为。
+// 自动批准：命中 plan-review 短路返回批准；assess 模式下须先有真实用户交互才放行
 const autoStats = { approved: 0, skipped: 0, gatedAssess: 0, failed: 0 };
 // 每个会话本轮研判周期内是否已发生过真实用户交互（有界 Map，周期进/出或销毁时清除）
 const assessEngaged = new Map();
@@ -583,11 +541,7 @@ const bridgeTier = new Map();          // sessionKey → "light" | "assess"（�
 // 原生计划模式当前是否开着（来自 plan/mode 事件；用户手动 /plan 也会记在这里）。
 // 与 bridgeTier 合并成 state.native，客户端据此把自己的 composer 入口让给原生胶囊。
 const nativeOpen = new Set();
-// 计划已批准的时间（approval / 自动执行都算）：
-// 有了它，图标在"计划落地但本回合已结束"时仍显示「已计划」，而不是掉回默认色。
-// 新回合开始时清掉（下一轮可能是全新任务），并受 PLANNED_ICON_TTL_MS 约束（30 分钟）。
-// 用户"主动退出"的意图（面板按钮 / 切到关闭）：plan/mode 变 false 时必须把它和
-// "exit_plan_mode 批准"区分开 —— 否则 full 档一退出就被当成批准，直接投递执行阶段。
+// 计划批准时间戳（受 PLANNED_ICON_TTL_MS 约束）与用户主动退出意图标记
 const cancelIntent = new Set();
 const plannedAt = new Map();
 const PLANNED_ICON_TTL_MS = 30 * 60 * 1000;
@@ -596,11 +550,7 @@ function turnRunning(key) {
   const at = activeTurns.get(key);
   return at !== undefined && Date.now() - at <= ACTIVE_TURN_MAX_MS;
 }
-// 四态指示器（唯一权威，客户端不再自己组合 native+phase）：
-//   off       —— 计划模式未开启，也不在执行阶段
-//   armed     —— 已开启但没有回合在跑（图标静止）
-//   planning  —— 已开启且回合进行中（书写动画）
-//   executing —— full 档批准后（原生已关，但正处于执行阶段，优先于 native）
+// 四态指示器权威：off | armed | planning | executing
 function indicatorOf(ctx, id) {
   const key = id === null ? lastSession : "id:" + id;
   if (key === null || key === undefined || key === "") return "off";
@@ -615,10 +565,7 @@ function indicatorOf(ctx, id) {
   if (nativeOf(ctx, id)) return turnRunning(key) ? "planning" : "armed";
   return "off";
 }
-// ── 计划模式的唯一判据 ──────────────────────────────────────────────
-// 之前三条路径各看一半：段落看投影、/state 看簿记、/progress 又看投影，于是出现
-// "面板说计划模式开着、提示词却按执行阶段发指令"的分裂。现在统一走这里：
-//   投影（权威）→ planMode 服务 → 簿记兜底（并把簿记校正成与权威一致）
+// 唯一判据：投影 -> planMode 服务 -> 本地簿记（并同步校正簿记）
 function syncNativeBook(key, active) {
   if (key === undefined) return;
   if (active) nativeOpen.add(key);
@@ -651,9 +598,7 @@ function nativeOf(ctx, id) {
 function probePlanSeen(live, session) {
   if (live.planSeen === true) return true;
   const now = Date.now();
-  // 三态：true=已落地，false=确认没落地，undefined=被节流跳过（未知）。
-  // 以前节流时返回 false —— 默认 PTC 预设下内层调用毫秒级连发，「计划刚落盘就动手」的整个窗口
-  // 都被判成「没计划」，callsAfterPlan 恒为 0，收尾照样追加 PHASE 2（第五轮审计 P1-1）。
+  // 三态：true=已落地 / false=未落地 / undefined=节流跳过（避免 PTC 连发被误判为 false）
   if (live.planProbeAt !== undefined && now - live.planProbeAt < PLAN_PROBE_MS) return undefined;
   live.planProbeAt = now;
   if (hasPlanFile(session, live.startedAt) === true) {
@@ -685,11 +630,7 @@ function runningAfterPlan(live) {
 
 // 计划产物路径判定与写入目标提取已拆至 ./plan-paths.js（isPlanArtifactWrite / isPlanArtifactPath / extractWriteTargets）
 
-// 工具「开始」的统一处理：tool/call 与 tool/ptc-dispatch-start 都走这里。
-// 以前 ptc 分支只处理结束事件、也没有 planSeen 探测，于是默认 PTC 预设下
-// callsAfterPlan 永远是 0，「计划已交付还在干 → 收尾别再催」的短路失效（本轮审计 P1）。
-// countFlight=false：PTC 子调用的飞行状态只记在 pendingPtc（按 subCallId 配对），不进 pendingTools ——
-// 它的结束事件 tool/ptc-dispatch 只走 notePtcEnd，若开始时也 +1，计数就只加不减（0.3.4 审计 P1）。
+// 统一工具开始处理（tool/call 与 ptc-dispatch-start）；PTC 子调用走 pendingPtc，countFlight=false
 function onToolStart(live, session, key, turn, name, countFlight = true, args = undefined) {
   if (live === undefined || isSubagent(session)) return;
   live.sawToolCall = true;
@@ -699,9 +640,7 @@ function onToolStart(live, session, key, turn, name, countFlight = true, args = 
     return;
   }
   const toolName = String(name !== undefined && name !== null ? name : "");
-  // #56 / P1-R2：PTC 外层 run_code 开始前记录快照；若其内部子调用全部都是计划产物写入，
-  // 结束（或 turn-stopping）时回滚外层 run_code 对 lastToolStartAt / callsAfterPlan 的推进，
-  // 避免连续两次 run_code 写多份计划产物被误判为「已在执行」而吞掉 PHASE 2。
+  // 记录外层 run_code 快照：若其子调用全为计划产物写入，结束时回滚执行计数避免吞掉 PHASE 2
   if (countFlight && /^run_code$/i.test(toolName)) {
     rollbackPlanOnlyPtc(live);
     live.ptcOuterSnap = {
@@ -776,13 +715,8 @@ function commandHandle(ctx) {
   } catch (error) { /* 没有 commands 服务 */ }
   return null;
 }
-// 事件派发期间会话正在 append（"session append cannot reenter while another append
-// is being published"），所以任何会写会话的动作（commands.execute 内部会 append
-// command/run、command/done）都必须跳出当前派发栈，改成宏任务再执行。
+// 跳出 session/event append 重入栈再执行 commands.execute（第 4 参数 AbortSignal 必需）
 function defer(fn) { setTimeout(fn, 0); }
-// commands.execute(agent, line, attachments, signal) —— 第 4 个参数是必需的 AbortSignal。
-// 之前只传 3 个：async 函数体内 signal.aborted 立刻抛错，promise 被 .catch 吞掉，
-// 于是"桥接成功"只是假象（命令从未真正执行）。这是桥接不生效的第二个原因。
 function runPlanCommand(ctx, agent, line) {
   const svc = commandHandle(ctx);
   if (svc === null || agent === undefined) return null;
@@ -1051,13 +985,7 @@ async function handleState(req, res, ctx, peer) {
         }
         state = { ...state, updatedAt: new Date().toISOString() };
         save();
-        // 档位切到「关闭」= 全关：立刻退出原生计划模式，而不是等下一个回合才收尾。
-        // （否则面板上会同时出现"关闭"和"退出计划模式"，看起来像两件互相打架的事。）
-        // 判据与 decidePlanning 的 off 分支保持同一份：只关"插件自己开的"。
-        // 用户手动 /plan 开的原生计划不归这个开关管（那是他自己的选择，退出走 action=plan-off）。
-        // nativeOpen 不在这里清：以 plan/mode 事件为准，别让簿记比真实状态更干净。
-        // 与"关闭即退出"对称：仅在显式改档位（patch.tier 或 reset）切到轻量/研判时立刻进入原生计划模式；
-        // 只改 max/autoApprove/scope 不强开原生计划模式，light↔assess 切换同步更新 bridgeTier（第六轮审计 P1-R4）。
+        // 显式切档位时同步进/退原生计划模式（切 off 只关插件自开的；只改 max/autoApprove/scope 不强开）
         if (requested !== null && (patch.tier !== undefined || patch.reset === true)) {
           const onKey = "id:" + requested;
           const effAfter = settingsFor(onKey);
@@ -1237,21 +1165,8 @@ export default {
       if (Number.isFinite(fromEnv) && fromEnv >= 1) lagTurnsThreshold = Math.floor(fromEnv);
     }
     try { console.info("[plan-mode-ui] host ready (two-phase)"); } catch (e) {}
-    // 历史 preset id 的解析兜底**不在这里**：它是独立插件 lib/alias-plugin.js，只 inject agentPresets
-    // （0.2.9–0.3.2 在 cordis.patch.yml 里单独一行 flash-presets-alias；0.3.4 起由 lib/bundle.js 作为子插件挂上）。挂在这一行上的话，
-    // 桌面端（Electron）会因为 webServer 缺失而停在 pending，别名层就不存在了（第五轮审计 T1-1）。
-    // 组合自检（0.2.6）：插件热重载会让**已挂载**会话的预设组合（tool executor / compaction /
-    // command-compact / command-goal / plan-mode）失效且不自动重挂 —— 体感就是「压缩、计划消失，
-    // 一说话就报 tool executor unavailable」。这里每 2 分钟只读地探一次，发现即报警；
-    // 需要自动重挂时开 DSH_FLASH_PRESETS_SELFCHECK_HEAL=1（会写一条 agent-preset/selected）。
+    // 别名层与并发优化由 lib/bundle.js 分别独立挂载（不依赖 webServer）；此处仅挂组合自检
     try { scheduleCompositionCheck(ctx, cfg.compositionCheck); } catch (error) { try { console.error("[composition-check] 调度失败（已忽略）:", error); } catch (e2) {} }
-    // run_code 优化 A **不在这里**：0.3.x 它搭的是这一行的车，结果关掉计划模式或用精简组合时
-    // 优化会静默消失，而且这一行 inject 了 webServer / systemPrompt，宿主缺任一个就停在 pending、
-    // 连带 A 也不跑。现在它是独立插件 lib/core.js（只 inject tools/agents；0.3.2 是单独一行 flash-presets-core，0.3.4 起由 lib/bundle.js 作为子插件挂上），
-    // 装上包就生效，与计划模式开不开无关。
-    // 旧 preset id 自愈（改写会话首帧）已在 0.2.9 里**删除**：它改写用户数据、不清 DSH 的
-    // 会话投影缓存所以基本无效、锁文件还不释放（第五轮审计 T2-3）。别名层已经覆盖同一件事，
-    // 而且纯内存、不写文件。
     ctx.effect(() => {
       const dispose = ctx.webServer.register({ kind: "exact", auth: "required", path: API + "/state", handler: (req, res, peer) => handleState(req, res, ctx, peer) });
       return () => { if (typeof dispose === "function") dispose(); };
@@ -1602,14 +1517,7 @@ export default {
     }
 
 
-    // ── 自动批准（设置页「计划模式」分区的开关）──────────────────────────────
-    // 实现方式：注册 user-questions 瀑布监听器。exit_plan_mode 的评审就是走这条瀑布征询的，
-    // 命中时直接返回批准答案即可短路后续答题器（含 Web 评审卡）。
-    // 约束：只认 intent.kind === "plan-review" 且请求里恰好一个问题；任何不匹配、异常、
-    // 已取消、子代理会话都 next() 退回人工 —— 宁可弹卡，不可误批。
-    // prepend 是必需的，不是优化：瀑布按注册顺序依次调用，Web 答题器（dsh-api-remotes）
-    // 一旦接到请求就会转发到浏览器并挂起等人点确认 —— 排在它后面等于永远轮不到我们，
-    // 自动批准会 100% 静默失效。prepend 让我们与加载顺序无关地排在第一位。
+    // ── 自动批准：prepend 排在 Web 答题器前，仅短路单题 plan-review ──────────
     ctx.effect(() => ctx.on("user-questions/request", (request, next) => {
       let q;
       try {
@@ -1663,15 +1571,7 @@ export default {
       }
     }, { prepend: true }));
 
-    // ── #29：PTC 预设下的评审超时守卫 ─────────────────────────────────────────
-    // 背景：lean-v3 预设用 tool-presentation mode=ptc，run_code 是唯一能直接调的工具，
-    // exit_plan_mode / ask_user_question 只能写在 run_code 里调用。run_code 默认 120 s 截止
-    // （ptc-runtime-node timeoutMs 默认 120000，上限 maxTimeoutMs 600000），而这 120 s 包含
-    // 等人点评审卡的时间 —— 用户读计划超过两分钟，评审就被 ASK_ABORTED 掐断；模型看到
-    // "retained variables were preserved" 会拿同一份 plan 再交一次，于是出现两张同名计划卡。
-    // 做法：在派发前用 tools.guard 拦下「含等人答复的调用、却没给足 timeoutMs」的 run_code，
-    // 让模型带上 timeoutMs 重发。拦截发生在执行之前，不弹卡、不跑代码，只多一个回合。
-    // 自动批准开着时评审瞬间返回，不拦；子代理会话不拦；宿主没有 guard API 时整段跳过。
+    // ── PTC 评审超时守卫：拦下含 exit_plan_mode/ask_user_question 但 timeoutMs 不足的 run_code ──
     ctx.effect(() => {
       // ctx.get 在服务未注册时会抛（同文件另外 5 处都包了 try/catch）：这里漏包会让整个插件加载失败。
       const tools = ctx.tools !== undefined
@@ -1695,10 +1595,7 @@ export default {
           const reason = reviewTimeoutReason(exec, (agent, toolName) => {
             const sess = agent === undefined || agent === null ? undefined : agent.session;
             if (sess === undefined || sess === null || isSubagent(sess)) return true;   // 子代理：放行
-            // 自动批准只处理「计划评审」这一种问题；ask_user_question 是普通提问，仍然要等人回答，
-            // 自动批准开着也不能放行（否则 #29 在提问路径上原样复发）。
-            // 研判模式（assess）下必须与条件自动批准使用完全一致的判定（canAutoApprovePlan）：
-            // 本轮尚未发生用户交互时 exit_plan_mode 会退回人工评审卡，此时也不得豁免 timeoutMs>=600000。
+            // 仅对可自动批准的 exit_plan_mode 豁免超时；ask_user_question 与未交互的 assess 均不豁免
             if (toolName !== "exit_plan_mode") return false;
             const key = sessionKey(sess);
             const st = key === undefined ? undefined : settingsFor(key);
@@ -1711,14 +1608,11 @@ export default {
         }
       });
     }, "plan-mode-ui: review timeout guard");
-    // Issue #100 / #104：挂载前缀缓存稳定器（将原生 plan:policy 迁出 system 至追加式 runtime-context，
-    // 并将 tools:sdk 中的 exit_plan_mode 排至末尾），避免进出计划模式打断 system 与长会话 messages 缓存。
-    // 同一 ctx.systemPrompt 上已由 bundle 的 prompt-cache 子插件挂载时自动幂等跳过。
+    // 挂载前缀缓存稳定器（同一 ctx.systemPrompt 幂等跳过）
     ctx.effect(() => (isPromptCacheEnabled(cfg.promptCache)
       ? attachPromptCacheStabilizer(ctx, cfg.promptCache)
       : undefined), "plan-mode-ui: prompt cache stabilizer");
-    // Issue #104：todo 同步滞后提醒（TODO SYNC (auto)）改由 agent/pre-step 以追加式 <system-reminder>
-    // 消息投递到 messages 末尾，绝不修改 system prompt，避免单次提醒触发两次全会话缓存失效。
+    // todo 滞后提醒经 agent/pre-step 追加 <system-reminder>，不修改 system prompt
     ctx.effect(() => {
       if (typeof ctx.on !== "function") return undefined;
       return ctx.on("agent/pre-step", async (payload, next) => {

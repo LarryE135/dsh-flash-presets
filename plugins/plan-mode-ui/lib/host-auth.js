@@ -1,16 +1,5 @@
-/**
- * 共享 HTTP 宿主鉴权与请求防护模块（由 plan-mode-ui 与 lib/core.js 共用，单一来源）。
- *
- * 鉴权策略（fail-closed）：
- * - DSH 0.2.3+：webServer 依据路由上的 `auth: "required"` 先过 Host/Origin 围栏与认证提供者，
- *   再将已认证的 `peer` 作为第 3 参数传入 handler；这里校验 `peer.principal.kind === "owner"`
- *   （对齐 @deepseek-ai/dsh-host-open-in-app，防止非 owner 共享/访客 peer 读写执行策略）。
- * - DSH 0.2.1-rc.5 ~ 0.2.2-rc.5：webServer 不传 `peer`，向 `ctx.connection` 问准入：
- *   优先调 `admit(req)`（同一次调用完成 Host/Origin 403、宿主会话凭据 401 与 owner 校验），
- *   仅有 `requestRejection(req)` 时退用它。
- * - 缺少 `connection`、方法不可用、返回值异常或抛错时一律 fail-closed 拒绝，绝不退回仅靠
- *   Host / Origin / 固定请求头放行。
- */
+// 共享 HTTP 宿主鉴权（fail-closed）：DSH 0.2.3+ 校 peer.principal.kind==="owner"，
+// 旧版走 ctx.connection.admit(req) / requestRejection(req)；缺失服务或异常一律拒绝。
 
 export const MAX_BODY_BYTES = 8192;
 
@@ -32,10 +21,7 @@ export function sendJson(res, status, body) {
   }
 }
 
-/**
- * 读取 HTTP 请求体：返回 `{ ok: true, text }` 或 `{ ok: false, tooLarge: true }`。
- * 按字节计数（不是 UTF-16 字符数），超限时不销毁连接：让调用方先回 413，再 req.resume() 把剩余数据读掉。
- */
+// 按字节计数；超限先返回 tooLarge 供调用方回 413，不直接销毁连接
 export function readBody(req, maxBytes = MAX_BODY_BYTES) {
   return new Promise((resolve) => {
     const chunks = [];
@@ -62,12 +48,7 @@ export function normalizeHost(rawHost, protocol) {
   return lower;
 }
 
-/**
- * 安全读取宿主服务：优先 `ctx.get(name)`（Cordis 无 inject 要求的安全读取）；
- * 仅当未提供 `ctx.get` 或其返回 `undefined` 时，在独立 try/catch 内退回直挂属性 `ctx[name]`，
- * 避免真实 Cordis Proxy 在未声明 `inject` 时读 `ctx.webServer` / `ctx.connection` 抛错中断后续逻辑。
- * 若 `ctx.get(name)` 自身抛错则向上抛出（便于鉴权路径 fail-closed）。
- */
+// 优先 ctx.get(name)，仅缺省时 try/catch 读直挂属性（防 Cordis Proxy 未 inject 抛错）；ctx.get 抛错向上透传
 export function readService(ctx, name) {
   if (ctx === null || ctx === undefined) return undefined;
   if (typeof ctx.get === "function") {
@@ -133,10 +114,7 @@ export function admitHostRequest(ctx, req, peer) {
   return { ok: false, status: 503, message: "host authentication unavailable" };
 }
 
-/**
- * 浏览器来源与写操作 CSRF 补充检查（在 admitHostRequest 验证宿主身份之后执行；
- * Host 信任列表由 DSH 宿主 connection 的 loopback / bindAddress / trustedHosts 统一把关）。
- */
+// 浏览器同源与写操作自定义头防 CSRF 补充检查（在 admitHostRequest 之后）
 export function sameOrigin(req, method) {
   const host = req && req.headers ? req.headers.host : undefined;
   if (typeof host !== "string" || host.trim().length === 0) return false;
@@ -150,8 +128,6 @@ export function sameOrigin(req, method) {
       if (normalizeHost(parsed.host, parsed.protocol) !== normalizeHost(host, parsed.protocol)) return false;
     } catch (error) { return false; }
   }
-  // 写操作保留自定义头作补充（身份认证已由 admitHostRequest 先行把关）：
-  // 跨站页面发不出该头（会先触发预检，而本端点不返回任何 CORS 头）。
   if (method === "POST" && req.headers["x-plan-mode-client"] !== "1") return false;
   return true;
 }
