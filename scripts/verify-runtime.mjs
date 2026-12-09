@@ -55,6 +55,11 @@ const sliceOf = (name) => {
   return dump.slice(a, b < 0 ? dump.length : b);
 };
 
+const fieldBlock = (text, key) => {
+  const m = new RegExp('^([ \\t]*)' + key + ':[ \\t]*([^\\n]*)(?:\\n((?:\\1[ \\t]+[^\\n]*\\n?)*))?', 'm').exec(text);
+  return m ? (m[2] + ' ' + (m[3] || '')) : '';
+};
+
 console.log('dump 来源: ' + (arg || 'dsh --dump-config') + '（' + dump.length + ' 字节）');
 for (const [name, exp] of Object.entries(EXPECT)) {
   const slice = sliceOf(name);
@@ -62,8 +67,10 @@ for (const [name, exp] of Object.entries(EXPECT)) {
   check(slice !== '' || !SHIPPED.has(name), SHIPPED.has(name) ? '进入合成结果' : '未安装（对照版本，默认不装）');
   if (!slice) continue;
   check(new RegExp('^\\s*order: ' + exp.order + '$', 'm').test(slice), 'order = ' + exp.order);
-  check(slice.includes('thresholdRatio: ' + exp.thr) || /thresholdRatio: !!js [^\n]*DSH_FLASH_PRESETS_COMPACTION_RATIO/.test(slice), '压缩阈值 ' + exp.thr + '（或动态 !!js）');
-  check(slice.includes('retainTokens: ' + exp.retain) || /retainTokens: !!js [^\n]*DSH_FLASH_PRESETS_COMPACTION_RETAIN/.test(slice), '保留预算 ' + exp.retain + '（或动态 !!js）');
+  const thrVal = fieldBlock(slice, 'thresholdRatio');
+  const retVal = fieldBlock(slice, 'retainTokens');
+  check(thrVal.trim() === exp.thr || (/^!!js\b/.test(thrVal) && thrVal.includes('DSH_FLASH_PRESETS_COMPACTION_RATIO')), '压缩阈值 ' + exp.thr + '（或动态 !!js）');
+  check(retVal.trim() === exp.retain || (/^!!js\b/.test(retVal) && retVal.includes('DSH_FLASH_PRESETS_COMPACTION_RETAIN')), '保留预算 ' + exp.retain + '（或动态 !!js）');
   const rules = [...slice.matchAll(/^\s+(\d{1,2})\. /gm)].map((m) => Number(m[1]))
     .filter((n, i, all) => all.indexOf(n) === i);
   check(rules.length === exp.rules, '规则条数 ' + rules.length + '（期望 ' + exp.rules + '）');
