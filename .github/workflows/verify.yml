@@ -433,7 +433,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dsh: ["0.2.1-rc.5", "0.2.2-rc.1", "0.2.2-rc.3"]   # 声明的下限 + 历史 rc（rc.1；rc.3 是 #29 报告者的版本）；当前 npm latest/next（0.2.2-rc.5）见下面的 dsh-real（rc.1 起要求 Node ≥ 24.9，上面已 pin 24）
+        # 0.2.3-alpha.4（2026-12 新增）：0.4.0 起 engines.dsh 放宽到 >=0.2.1-rc.5 <0.2.4-0，这一项是零豁免安装的回归闸门——
+        # 若版本闸再被写窄，这里会以 "Plugin dsh-flash-presets@X is incompatible with dsh 0.2.3-alpha.4" 直接变红。
+        # 该版本要求 Node ^24.22.3 || >=26.13.1，下面 pin 的 24 会解析到最新 24.x，满足要求。
+        dsh: ["0.2.1-rc.5", "0.2.2-rc.1", "0.2.2-rc.3", "0.2.3-alpha.4"]   # 声明的下限 + 历史 rc（rc.1；rc.3 是 #29 报告者的版本）+ 0.2.3 预览线；当前 npm latest/next（0.2.2-rc.5）见下面的 dsh-real（rc.1 起要求 Node ≥ 24.9，上面已 pin 24）
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
