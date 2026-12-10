@@ -12,9 +12,9 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { quoteWin } from "./lib/run-dsh.mjs";
 
 const IS_WIN = process.platform === "win32";
-const NPM = IS_WIN ? "npm.cmd" : "npm";
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 const pkg = JSON.parse(readFileSync(join(REPO, "package.json"), "utf8"));
 const argv = process.argv.slice(2);
@@ -23,16 +23,30 @@ const opt = (name, dflt) => {
   return i >= 0 && argv[i + 1] ? argv[i + 1] : dflt;
 };
 const want = opt("--version", pkg.version);
+if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(String(want))) {
+  console.error("✖ 非法 semver 版本号：" + String(want));
+  process.exit(2);
+}
+if (!/^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/.test(String(pkg.name))) {
+  console.error("✖ 非法 npm 包名：" + String(pkg.name));
+  process.exit(2);
+}
 const budget = Number(opt("--timeout", process.env.PUBLISH_VERIFY_TIMEOUT || 120));
 const quiet = argv.includes("--quiet");
 
 const view = (spec, field) => {
   try {
-    const out = execFileSync(NPM, ["view", spec, field, "--json"], {
-      encoding: "utf8",
-      shell: IS_WIN,
-      stdio: ["ignore", "pipe", "pipe"],
-    }).trim();
+    const npmArgs = ["view", spec, field, "--json"];
+    const out = (IS_WIN
+      ? execFileSync(["npm.cmd", ...npmArgs.map(quoteWin)].join(" "), {
+        encoding: "utf8",
+        shell: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      })
+      : execFileSync("npm", npmArgs, {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      })).trim();
     return JSON.parse(out);
   } catch {
     return null; // 404 / 网络抖动一律当作"还没生效"

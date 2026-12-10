@@ -45,7 +45,7 @@ if (fs.existsSync(path.join(repo, 'presets'))) {
     check(read(modern) !== null && fs.statSync(modern).size > 5000,
           'presets/' + fileName + '（0.1.7+ 插件行式，>5 KB）');
     const text = read(modern) || '';
-    check(!/\/(home|Users)\/[^ ]*\/|[A-Za-z]:\\\\/.test(text), fileName + ' 不含本机绝对路径');
+    check(!/\/(home|Users)\/[^ ]*\/|[A-Za-z]:\\/.test(text), fileName + ' 不含本机绝对路径');
     check(new RegExp('^- insert:$', 'm').test(text), fileName + ' 含行首 - insert: 条目');
   }
 
@@ -179,9 +179,25 @@ walkRepo(repo);
 check(lfViolations.length === 0, 'eol=lf 的文件无 CRLF' + (lfViolations.length ? '（' + lfViolations.slice(0, 3).join(', ') + '）' : ''));
 check(crlfViolations.length === 0, 'eol=crlf 的文件确实是 CRLF' + (crlfViolations.length ? '（' + crlfViolations.slice(0, 3).join(', ') + '）' : ''));
 
-const mdFiles = ['README.md', 'README.en.md', 'CONTRIBUTING.md',
-  ...fs.readdirSync(path.join(repo, 'docs')).filter((f) => f.endsWith('.md')).map((f) => 'docs/' + f)];
-// GitHub 的锚点规则：小写、去掉除连字符以外的标点（保留中日韩字符）、空格转连字符。
+const mdFiles = (() => {
+  const out = [];
+  const collectMd = (dir, depth = 0) => {
+    if (!fs.existsSync(dir)) return;
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (SKIP_DIRS.has(e.name)) continue;
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) {
+        if (depth === 0 && (e.name === 'docs' || e.name === 'marketplace' || e.name === 'plugins')) collectMd(full, depth + 1);
+        else if (depth > 0 && depth < 3 && e.name !== 'test' && e.name !== 'vendor') collectMd(full, depth + 1);
+      } else if (e.isFile() && e.name.endsWith('.md')) {
+        out.push(path.relative(repo, full).split(path.sep).join('/'));
+      }
+    }
+  };
+  collectMd(repo, 0);
+  return out;
+})();
+// GitHub 的锚点规则：小写、去掉除连字符以外的标点（保留中日韩字符）、空格转连字符；跳过围栏代码块内的 # 注释。
 const slug = (s) => s.trim().toLowerCase()
   .replace(/[`*_~]/g, '')
   .replace(/[^\w\-\u3400-\u9fff ]/g, '')
@@ -190,12 +206,17 @@ const anchorsOf = (rel) => {
   const full = path.join(repo, rel);
   if (!fs.existsSync(full)) return new Set();
   const out = new Set();
-  for (const line of fs.readFileSync(full, 'utf8').split('\n')) {
-    const m = /^(#{1,6})\s+(.*)$/.exec(line);
+  let inFence = false;
+  for (const rawLine of fs.readFileSync(full, 'utf8').split(/\r?\n/)) {
+    if (/^\s*(?:```|~~~)/.test(rawLine)) { inFence = !inFence; continue; }
+    if (inFence) continue;
+    const m = /^(#{1,6})\s+(.*)$/.exec(rawLine);
     if (m) out.add(slug(m[2]));
   }
   return out;
 };
+const isGitCheckout = fs.existsSync(path.join(repo, '.git'));
+const SELF_GH_RE = /^https:\/\/github\.com\/LarryE135\/dsh-flash-presets\/(?:blob|tree|raw)\/main\/(.+)$/;
 const brokenLinks = [];
 const brokenAnchors = [];
 for (const rel of mdFiles) {
@@ -205,7 +226,25 @@ for (const rel of mdFiles) {
   const own = anchorsOf(rel);
   for (const m of body.matchAll(/\]\(([^)\s]+)\)/g)) {
     const target = m[1];
-    if (/^(https?:|mailto:)/.test(target)) continue;
+    if (/^(https?:|mailto:)/.test(target)) {
+      // 校验指向本仓库 main 分支的自链接，避免删改文档后留下 404 死链（Audit 8）
+      const selfM = isGitCheckout ? SELF_GH_RE.exec(target) : null;
+      if (selfM) {
+        const [rawSub, hash] = selfM[1].split('#');
+        let decoded = rawSub;
+        try { decoded = decodeURIComponent(rawSub); } catch {}
+        const targetAbs = path.resolve(repo, decoded);
+        const relNorm = path.relative(repo, targetAbs).split(path.sep).join('/');
+        if (relNorm.startsWith('..') || !fs.existsSync(targetAbs)) {
+          brokenLinks.push(rel + ' -> ' + target);
+        } else if (hash && decoded.endsWith('.md')) {
+          let decHash = hash;
+          try { decHash = decodeURIComponent(hash); } catch {}
+          if (!anchorsOf(relNorm).has(decHash)) brokenAnchors.push(rel + ' -> ' + target);
+        }
+      }
+      continue;
+    }
     if (target.startsWith('#')) {
       const want = target.slice(1);
       if (want && !own.has(want)) brokenAnchors.push(rel + ' -> ' + target);
@@ -213,9 +252,13 @@ for (const rel of mdFiles) {
     }
     const [clean, hash] = target.split('#');
     if (!clean) continue;
-    if (!fs.existsSync(path.resolve(path.dirname(full), clean))) { brokenLinks.push(rel + ' -> ' + target); continue; }
-    if (hash && /^(README(\.en)?\.md|CONTRIBUTING\.md|docs\/.*\.md)$/.test(clean)) {
-      if (!anchorsOf(clean).has(hash)) brokenAnchors.push(rel + ' -> ' + target);
+    let decodedClean = clean;
+    try { decodedClean = decodeURIComponent(clean); } catch {}
+    const resolvedTarget = path.resolve(path.dirname(full), decodedClean);
+    if (!fs.existsSync(resolvedTarget)) { brokenLinks.push(rel + ' -> ' + target); continue; }
+    if (hash && decodedClean.endsWith('.md')) {
+      const targetRel = path.relative(repo, resolvedTarget).split(path.sep).join('/');
+      if (!targetRel.startsWith('..') && !anchorsOf(targetRel).has(hash)) brokenAnchors.push(rel + ' -> ' + target);
     }
   }
 }
@@ -255,10 +298,23 @@ if (bundleInstalled && !scriptBlock) {
   const sliceOf = n => {
     // 必须按整行精确匹配：preset-flash-lean-ptc-v3 是 preset-flash-lean-ptc-v3-balance 的前缀，
     // 用 indexOf 会落到 -balance 那一行上（0.2.7 加兼容别名时踩过）。
-    const m = new RegExp('^[ \\t]*- id: preset-' + n + '[ \\t]*$', 'm').exec(text);
+    const m = new RegExp('^([ \\t]*)- id: preset-' + n + '[ \\t]*$', 'm').exec(text);
     if (!m) return '';
-    const b = text.indexOf('- id: preset-', m.index + m[0].length);
-    return text.slice(m.index, b < 0 ? text.length : b);
+    const indent = m[1].length;
+    const after = m.index + m[0].length;
+    const rest = text.slice(after);
+    const lines = rest.split(/\r?\n/);
+    let off = 0;
+    for (let i = 1; i < lines.length; i++) {
+      off += lines[i - 1].length + 1;
+      const line = lines[i];
+      const t = line.trim();
+      if (t === END) return text.slice(m.index, after + off);
+      if (t === '' || t.startsWith('#')) continue;
+      const ind = line.length - line.trimStart().length;
+      if (ind <= indent) return text.slice(m.index, after + off);
+    }
+    return text.slice(m.index);
   };
   for (const [name, exp] of Object.entries(EXPECT)) {
     const slice = sliceOf(name);

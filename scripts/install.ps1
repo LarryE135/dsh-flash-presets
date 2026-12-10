@@ -142,6 +142,25 @@ function Test-BundleInstalled {
   } catch { return $false }
 }
 
+function Get-BackupPath {
+  $base = "$patch.bak-$stamp"
+  if (-not (Test-Path -LiteralPath $base)) { return $base }
+  $n = 1
+  while (Test-Path -LiteralPath "$base-$n") { $n++ }
+  return "$base-$n"
+}
+
+function Invoke-NodeSafe([string[]]$NodeArgs) {
+  $prevEap = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    $out = & node @NodeArgs 2>&1 | Out-String
+    return @{ Code = $LASTEXITCODE; Output = $out }
+  } finally {
+    $ErrorActionPreference = $prevEap
+  }
+}
+
 function Install-Modern {
   if (-not (Test-Path -LiteralPath $patch)) { throw "缺少 $patch" }
   # 第五轮审计 T3-6：默认拒绝与插件卡叠加（预设会重复注册），-Force 才继续。
@@ -153,19 +172,25 @@ function Install-Modern {
     Write-Host "  确实要叠加（不推荐）：install.ps1 -Profile $Profile -Force"
     Restore-DshHome; exit 4
   }
-  Copy-Item -LiteralPath $patch -Destination "$patch.bak-$stamp"
-  Write-Host "已备份 $patch → cordis.patch.yml.bak-$stamp"
+  $bakPath = Get-BackupPath
+  Copy-Item -LiteralPath $patch -Destination $bakPath
+  Write-Host "已备份 $patch → $(Split-Path -Leaf $bakPath)"
   Invoke-Merge @()
   Write-Host "已写入托管块：$patch"
-  & node $verifyYaml $patch | Out-Null
-  if ($LASTEXITCODE -eq 0) {
-    Write-Host 'YAML 校验通过。'
-  } elseif ($LASTEXITCODE -eq 2) {
-    Write-Host "⚠ YAML 校验已跳过（未安装 js-yaml）。安装后可用：node `"$verifyYaml`" `"$patch`""
-  } else {
-    Write-Warning "YAML 校验未通过：回滚到安装前备份后退出（$patch.bak-${stamp}）"
-    if (Test-Path -LiteralPath "$patch.bak-$stamp") { Copy-Item -LiteralPath "$patch.bak-$stamp" -Destination $patch -Force }
-    throw "YAML 校验未通过，未完成安装。复查：node `"$verifyYaml`" `"$patch`""
+  if (Test-Path -LiteralPath $verifyYaml) {
+    $yr = Invoke-NodeSafe @($verifyYaml, $patch)
+    if ($yr.Code -eq 0) {
+      Write-Host 'YAML 校验通过。'
+    } elseif ($yr.Code -eq 2) {
+      Write-Host "⚠ YAML 校验已跳过（未安装 js-yaml）。安装后可用：node `"$verifyYaml`" `"$patch`""
+    } else {
+      if ($yr.Output) { [Console]::Error.WriteLine($yr.Output.Trim()) }
+      if (Test-Path -LiteralPath $bakPath) {
+        Copy-Item -LiteralPath $bakPath -Destination $patch -Force
+        Write-Warning "YAML 校验未通过：已回滚到安装前备份（$(Split-Path -Leaf $bakPath)）"
+      }
+      throw "YAML 校验未通过，未完成安装。复查：node `"$verifyYaml`" `"$patch`""
+    }
   }
   # 旧会话的 preset id 由插件卡的「别名层」（lib/preset-alias.js，只 inject agentPresets）在解析时兜底；
   # 脚本安装这条路没有别名层，升级时 merge-presets 会为旧托管块里出现过的 -lite 额外留一行兼容行。
@@ -197,8 +222,8 @@ function Install-Runtime {
   if (-not (Test-Path -LiteralPath $tune)) { Write-Host "  未找到 tune-runtime.mjs，已跳过（不影响两个预设）。"; return }
   # --no-backup：Install-Modern 开头已经整份备份过，不必再留一份 .bak-tune-*
   # 必须看退出码：tune-runtime 做完 dump-config 校验才返回 0（与 install.sh 对齐）
-  node $tune --apply --profile $Profile --no-backup | Out-Null
-  $tuneRc = $LASTEXITCODE
+  $tr = Invoke-NodeSafe @($tune, '--apply', '--profile', $Profile, '--no-backup')
+  $tuneRc = $tr.Code
   if ($tuneRc -eq 0 -and (Test-Path -LiteralPath $patch) -and (Select-String -LiteralPath $patch -Pattern 'executionMode: persistent-in-memory' -Quiet)) {
     Write-Host "  已写入 ptc-runtime: persistent-in-memory（profile 级覆盖，对该 profile 的所有预设生效）"
     Write-Host "  改过配置需重启 dsh 才生效；卸载时会被一并撤掉。"
@@ -212,7 +237,7 @@ function Revert-Runtime {
   if (-not (Select-String -LiteralPath $patch -Pattern '# >>> tune-runtime' -Quiet -ErrorAction SilentlyContinue)) { return }
   $tune = Join-Path $here 'scripts\tune-runtime.mjs'
   if ((Get-Command node -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath $tune)) {
-    node $tune --revert --profile $Profile --no-backup | Out-Null
+    $null = Invoke-NodeSafe @($tune, '--revert', '--profile', $Profile, '--no-backup')
   }
   if (Select-String -LiteralPath $patch -Pattern '# >>> tune-runtime' -Quiet -ErrorAction SilentlyContinue) {
     Write-Host "  ⚠ 仍残留 tune-runtime 块，请手动检查 $patch"
@@ -226,7 +251,7 @@ function Revert-Runtime {
 function Prune-Backups {
   $dir = Split-Path -Parent $patch
   $mine = @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue |
-    Where-Object { $_.Name -match '^cordis\.patch\.yml\.bak-(tune-)?\d+(-\d+)?$' } |
+    Where-Object { $_.Name -match '^cordis\.patch\.yml\.bak-(tune-)?\d{8}-\d{6}(-\d+)?$' } |
     Sort-Object LastWriteTime -Descending)
   if ($mine.Count -le 10) { return }
   $mine | Select-Object -Skip 10 | ForEach-Object {
@@ -236,11 +261,18 @@ function Prune-Backups {
 
 function Uninstall-Modern {
   if (-not (Test-Path -LiteralPath $patch)) { Write-Host "缺少 ${patch}（无需卸载）"; return }
-  Copy-Item -LiteralPath $patch -Destination "$patch.bak-$stamp"
+  $bakPath = Get-BackupPath
+  Copy-Item -LiteralPath $patch -Destination $bakPath
   Revert-Runtime
-  Invoke-Merge @('--remove')
+  $only = ($Presets -join ',')
+  $mr = Invoke-NodeSafe @($merge, '--patch', $patch, '--only', $only, '--remove')
+  if ($mr.Code -ne 0) {
+    if ($mr.Output) { [Console]::Error.WriteLine($mr.Output.Trim()) }
+    if (Test-Path -LiteralPath $bakPath) { Copy-Item -LiteralPath $bakPath -Destination $patch -Force }
+    throw "移除托管块失败（exit $($mr.Code)），已从 $(Split-Path -Leaf $bakPath) 回滚"
+  }
   Prune-Backups
-  Write-Host "已移除托管块（备份 cordis.patch.yml.bak-${stamp}）"
+  Write-Host "已移除托管块（备份 $(Split-Path -Leaf $bakPath)）"
 }
 
 if ($mode -eq 'modern') {

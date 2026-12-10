@@ -32,6 +32,7 @@ import path from 'node:path';
 import os from 'node:os';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
+import { splitZstdFrames } from './lib/zstd-frames.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const argv = process.argv.slice(2);
@@ -63,24 +64,15 @@ if (REVERT !== null) {
   process.exit(0);
 }
 
-function frameOffsets(buf) {
-  const out = [];
-  let i = buf.indexOf(MAGIC, 0);
-  while (i !== -1) { out.push(i); i = buf.indexOf(MAGIC, i + 4); }
-  return out;
-}
-
 function decodeFrames(buf) {
-  const offs = frameOffsets(buf);
+  const { frames: rawFrames, skippableCount, truncated } = splitZstdFrames(buf);
   const frames = [];
-  for (let k = 0; k < offs.length; k++) {
-    const end = k + 1 < offs.length ? offs[k + 1] : buf.length;
-    const slice = buf.subarray(offs[k], end);
+  for (const slice of rawFrames) {
     let text = null;
     try { text = zlib.zstdDecompressSync(slice).toString('utf8'); } catch { text = null; }
-    frames.push({ start: offs[k], end, slice, text });
+    frames.push({ slice, text });
   }
-  return frames;
+  return { frames, skippableCount, truncated };
 }
 
 /** 只改 header 与 agent-preset/selected 两类行；优先做字节级替换，失败再回退到重新序列化。 */
@@ -109,7 +101,9 @@ function retargetLine(line, isHeaderLine) {
 function analyze(file) {
   const buf = fs.readFileSync(file);
   if (buf.length < 4 || buf.readUInt32LE(0) !== 0xfd2fb528) return { ok: false, reason: 'not-zstd' };
-  const frames = decodeFrames(buf);
+  const { frames, skippableCount, truncated } = decodeFrames(buf);
+  if (truncated) return { ok: false, reason: 'truncated-or-corrupt-zstd' };
+  if (skippableCount > 0) return { ok: false, reason: 'skippable-frame-unsupported' };
   if (frames.length === 0) return { ok: false, reason: 'no-frame' };
   if (frames.some((f) => f.text === null)) return { ok: false, reason: 'undecodable-frame' };
   const firstLines = frames[0].text.split(NL).filter(Boolean);
@@ -168,8 +162,9 @@ function rebuild(buf, frames, edits) {
 
 /** 第一遍校验：逐行语义比对，只允许 agentPreset 字段变化。 */
 function verifySemantics(oldBuf, newBuf, edits) {
-  const oldFrames = decodeFrames(oldBuf);
-  const newFrames = decodeFrames(newBuf);
+  const { frames: oldFrames, truncated: oldTrunc } = decodeFrames(oldBuf);
+  const { frames: newFrames, truncated: newTrunc } = decodeFrames(newBuf);
+  if (oldTrunc || newTrunc) return 'truncated-zstd-frame';
   if (oldFrames.length !== newFrames.length) return 'frame-count ' + oldFrames.length + '->' + newFrames.length;
   const keyOf = (e) => e.frame + ':' + e.line;
   const expect = new Map(edits.map((e) => [keyOf(e), e.after]));
@@ -209,17 +204,62 @@ function purgeProjectionCache(sessionId) {
   return removed;
 }
 
+function writeFullAtomic(dest, data, mode) {
+  const tmp = dest + '.retarget-tmp-' + process.pid + '-' + Date.now();
+  let fd = null;
+  try {
+    fd = fs.openSync(tmp, 'w', mode);
+    let offset = 0;
+    while (offset < data.length) {
+      const n = fs.writeSync(fd, data, offset, data.length - offset);
+      if (n <= 0) throw new Error('short write to ' + tmp);
+      offset += n;
+    }
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = null;
+    fs.renameSync(tmp, dest);
+  } catch (err) {
+    if (fd !== null) { try { fs.closeSync(fd); } catch {} }
+    try { fs.unlinkSync(tmp); } catch {}
+    throw err;
+  }
+}
+
+function isInsideDir(baseDir, candidate) {
+  const base = path.resolve(baseDir);
+  const rel = path.relative(base, path.resolve(candidate));
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
 function revert(dir) {
-  const manifestPath = path.join(dir, 'manifest.json');
+  if (!FORCE) {
+    console.error('拒绝回滚：请先停掉 DSH，再加 --force 确认执行回滚。');
+    process.exit(3);
+  }
+  const absBackupDir = path.resolve(dir);
+  const manifestPath = path.join(absBackupDir, 'manifest.json');
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  const targetHome = typeof manifest.home === 'string' && manifest.home.length > 0 ? manifest.home : HOME;
+  const targetSessionsRoot = path.resolve(targetHome, 'sessions');
   let restored = 0;
   for (const row of manifest.files) {
-    const backup = path.join(dir, row.rel);
+    const backup = path.resolve(absBackupDir, row.rel);
+    const dest = path.resolve(row.file);
+    if (!isInsideDir(absBackupDir, backup) || !isInsideDir(targetSessionsRoot, dest)) {
+      console.error('✖ 跳过越界路径条目：' + JSON.stringify(row));
+      continue;
+    }
     if (!fs.existsSync(backup)) { console.log('缺少备份：' + backup); continue; }
-    fs.copyFileSync(backup, row.file);
+    const data = fs.readFileSync(backup);
+    const mode = (() => { try { return fs.statSync(dest).mode & 0o777; } catch { return 0o600; } })();
+    writeFullAtomic(dest, data, mode);
+    try { fs.chmodSync(dest, mode); } catch {}
+    const sid = row.sessionId || path.basename(path.dirname(dest));
+    purgeProjectionCache(sid);
     restored++;
   }
-  console.log('已回滚 ' + restored + ' / ' + manifest.files.length + ' 个文件（投影缓存会在下次启动自动重建）');
+  console.log('已回滚 ' + restored + ' / ' + manifest.files.length + ' 个文件（已同步清理投影缓存）');
 }
 
 const sessionsRoot = path.join(HOME, 'sessions');
@@ -235,6 +275,7 @@ const walk = (dir) => {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     const p = path.join(dir, e.name);
     if (e.isDirectory()) { walk(p); continue; }
+    if (!e.isFile()) continue;
     const m = /^session(?:\.v([1-9][0-9]*))?\.jsonl(\.zstd)?$/.exec(e.name);
     if (m === null) continue;
     if (m[2] !== '.zstd') continue; // 未压缩日志（编码不匹配）不是本脚本的事
@@ -282,6 +323,12 @@ const manifest = { stamp, home: HOME, canonical: CANONICAL, aliases: WANTED, fil
 let changed = 0;
 let failed = 0;
 
+const manifestPath = path.join(backupDir, 'manifest.json');
+const flushManifest = () => {
+  writeFullAtomic(manifestPath, Buffer.from(JSON.stringify(manifest, null, 1), 'utf8'), 0o600);
+};
+flushManifest();
+
 for (const t of targets) {
   const rel = path.relative(sessionsRoot, t.file);
   const backup = path.join(backupDir, rel);
@@ -297,28 +344,26 @@ for (const t of targets) {
   }
   const before = fs.statSync(t.file);
   const mtime = before.mtime;
-  const tmp = t.file + '.retarget-tmp';
   // 保留原文件权限位：会话文件是 600，rename 出来的新文件若按默认 umask 会变 644
-  const fd = fs.openSync(tmp, 'w', before.mode & 0o777);
-  fs.writeSync(fd, newBuf);
-  fs.fsyncSync(fd);
-  fs.closeSync(fd);
-  fs.renameSync(tmp, t.file);
+  writeFullAtomic(t.file, newBuf, before.mode & 0o777);
   try { fs.chmodSync(t.file, before.mode & 0o777); } catch {}
   try { fs.utimesSync(t.file, mtime, mtime); } catch {}
   const disk = verifyFromDisk(t.file);
   if (disk !== null) {
     failed++;
-    fs.copyFileSync(backup, t.file);
+    writeFullAtomic(t.file, fs.readFileSync(backup), before.mode & 0o777);
+    try { fs.utimesSync(t.file, mtime, mtime); } catch {}
     console.log('  ✖ 写后校验失败，已回滚：' + sessionId + '（' + disk + '）');
     continue;
   }
   const purged = purgeProjectionCache(sessionId);
   manifest.files.push({ file: t.file, rel, sessionId, edits: t.info.edits.length, purgedCache: purged.length });
+  // 每落盘一个文件就增量刷新 manifest，防止中途崩溃丢失已改文件的回滚索引
+  flushManifest();
   changed++;
 }
 
-fs.writeFileSync(path.join(backupDir, 'manifest.json'), JSON.stringify(manifest, null, 1));
+flushManifest();
 console.log('');
 console.log('完成：改写 ' + changed + ' 个会话，失败 ' + failed + ' 个。');
 console.log('备份 + manifest：' + backupDir);

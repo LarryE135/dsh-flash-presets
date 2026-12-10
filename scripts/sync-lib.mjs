@@ -32,6 +32,11 @@ if (missing.length) {
   console.error('✖ plugins/plan-mode-ui/lib 缺文件：' + missing.join(', '));
   process.exit(1);
 }
+const unlisted = fs.readdirSync(srcDir).filter((f) => f.endsWith('.js') && !f.startsWith('.') && !FILES.includes(f));
+if (unlisted.length) {
+  console.error('✖ plugins/plan-mode-ui/lib 中存在未登记到 sync-lib.mjs FILES 的源文件：' + unlisted.join(', '));
+  process.exit(1);
+}
 
 // 客户端 bundle 的注册 id 必须等于**本包名**：DSH 的 client-modules 以包名作为
 // boot graph 的 row id，而源码 bundle 里 window.__ModuleLoader__.load({ id }) 写的是

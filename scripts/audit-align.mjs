@@ -23,6 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 
 import { runDsh, resolveDsh, tryDshVersion } from './lib/run-dsh.mjs';
+import { splitZstdFrames } from './lib/zstd-frames.mjs';
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const argv = process.argv.slice(2);
 const arg = (name, fallback) => { const i = argv.indexOf(name); return i >= 0 && argv[i + 1] !== undefined ? argv[i + 1] : fallback; };
@@ -30,7 +31,6 @@ const HOME = arg('--dsh-home', process.env.DSH_HOME || path.join(os.homedir(), '
 const PROFILE = arg('--profile', 'web');
 const AS_JSON = argv.includes('--json');
 const LIMIT = Number(arg('--limit', '8')) || 8;
-const MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
 const NL = String.fromCharCode(10);
 const CANONICAL_LOG = /^session(?:\.v([1-9][0-9]*))?\.jsonl$/u;
 
@@ -68,13 +68,11 @@ function parseGeneration(name) {
 }
 
 function decodeFrames(buf) {
-  const offs = [];
-  let i = buf.indexOf(MAGIC, 0);
-  while (i !== -1) { offs.push(i); i = buf.indexOf(MAGIC, i + 4); }
+  const { frames, truncated } = splitZstdFrames(buf);
+  if (truncated) return [null];
   const out = [];
-  for (let k = 0; k < offs.length; k++) {
-    const end = k + 1 < offs.length ? offs[k + 1] : buf.length;
-    try { out.push(zlib.zstdDecompressSync(buf.subarray(offs[k], end)).toString('utf8')); }
+  for (const slice of frames) {
+    try { out.push(zlib.zstdDecompressSync(slice).toString('utf8')); }
     catch { out.push(null); }
   }
   return out;
@@ -95,16 +93,17 @@ function loadAliases() {
 }
 const BUILTIN = new Set(['standard', 'minimal', 'ptc', 'cordis']);
 function rosterFromDump(text) {
-  const ids = new Set();
+  const ids = new Set(BUILTIN);
+  let parsedCount = 0;
   const lines = text.replace(/\r\n/g, NL).split(NL);
   for (let i = 0; i < lines.length; i++) {
     if (lines[i].trimEnd() !== "  name: '@deepseek-ai/dsh-agent-preset'") continue;
     for (let j = i; j < Math.min(i + 4, lines.length); j++) {
       const m = /^\s+id: ([A-Za-z0-9._-]+)\s*$/.exec(lines[j]);
-      if (m !== null) { ids.add(m[1]); break; }
+      if (m !== null) { ids.add(m[1]); parsedCount++; break; }
     }
   }
-  return ids;
+  return { ids, parsedCount };
 }
 function loadRoster() {
   try {
@@ -112,8 +111,8 @@ function loadRoster() {
       encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 180000,
       maxBuffer: 64 * 1024 * 1024, env: { ...process.env, DSH_HOME: HOME }
     });
-    const ids = rosterFromDump(out);
-    if (ids.size > 0) return { ids, source: 'dsh --profile ' + PROFILE + ' --dump-config' };
+    const { ids, parsedCount } = rosterFromDump(out);
+    if (parsedCount > 0) return { ids, source: 'dsh --profile ' + PROFILE + ' --dump-config' };
   } catch { /* 落到下面的目录扫描 */ }
   const ids = new Set(BUILTIN);
   const dir = path.join(HOME, 'profiles', PROFILE);
@@ -156,7 +155,22 @@ function loadWorkspace() {
   return { listed, archived, found: doc !== null };
 }
 
+function aliasLayerInstalled() {
+  if (argv.includes('--no-alias')) return false;
+  if (argv.includes('--alias-layer')) return true;
+  const pj = path.join(HOME, 'profiles', PROFILE, 'package.json');
+  if (fs.existsSync(pj)) {
+    try {
+      const j = JSON.parse(fs.readFileSync(pj, 'utf8').replace(/^\uFEFF/, ''));
+      const bundles = j && j.dsh && j.dsh.profile && j.dsh.profile.bundles;
+      if (Array.isArray(bundles)) return bundles.includes('dsh-flash-presets');
+    } catch { /* 清单损坏时继续探测文件 */ }
+  }
+  return fs.existsSync(path.join(HOME, 'profiles', PROFILE, 'node_modules', 'dsh-flash-presets', 'lib', 'alias-plugin.js'));
+}
+
 const aliases = loadAliases();
+const aliasLayer = aliasLayerInstalled();
 const roster = loadRoster();
 const workspace = loadWorkspace();
 
@@ -254,11 +268,11 @@ for (const project of projectDirs) {
 const bucketOf = (id) => {
   if (id === null) return 'none';
   if (roster.ids.has(id)) return 'defined';
-  if (Object.prototype.hasOwnProperty.call(aliases.ids, id)) return 'aliased';
+  if (Object.prototype.hasOwnProperty.call(aliases.ids, id)) return aliasLayer ? 'aliased' : 'unresolved';
   return 'orphan';
 };
 const runsAs = (id) => (id === null ? 'default' : bucketOf(id) === 'aliased' ? aliases.ids[id] : bucketOf(id) === 'defined' ? id : null);
-const buckets = { none: 0, defined: 0, aliased: 0, orphan: 0 };
+const buckets = { none: 0, defined: 0, aliased: 0, unresolved: 0, orphan: 0 };
 const byAlias = {};
 const byRunsAs = {};
 const legacyVisible = {};
@@ -281,6 +295,7 @@ const report = {
   home: HOME,
   profile: PROFILE,
   roster: { ids: [...roster.ids].sort(), source: roster.source },
+  aliasLayer,
   aliases: aliases.ids,
   sessions: rows.length,
   storage,
@@ -296,7 +311,7 @@ const report = {
   rows
 };
 const broken = storage.versionMismatch.length + storage.identityMismatch.length + storage.ghosts.length + storage.legacyFlat.length;
-const failed = broken > 0 || buckets.orphan > 0;
+const failed = broken > 0 || buckets.orphan > 0 || buckets.unresolved > 0;
 
 if (AS_JSON) {
   process.stdout.write(JSON.stringify(report, null, 2) + NL);
@@ -322,7 +337,10 @@ console.log('');
 console.log('② 解析层（preset id 能不能解析）');
 console.log('   roster（' + roster.source + '）：' + [...roster.ids].sort().join(', '));
 console.log('   alias 表：' + Object.keys(aliases.ids).length + ' 个历史 id → ' + aliases.canonical);
-console.log('   分布：defined ' + buckets.defined + '｜aliased ' + buckets.aliased + '｜none ' + buckets.none + '｜orphan ' + buckets.orphan);
+console.log('   分布：defined ' + buckets.defined + '｜aliased ' + buckets.aliased + '｜unresolved ' + buckets.unresolved + '｜none ' + buckets.none + '｜orphan ' + buckets.orphan);
+if (buckets.unresolved > 0) {
+  console.log('   ✗ ' + buckets.unresolved + ' 个历史 id 会话因当前 profile 未安装插件卡（缺少别名层）而不可解析');
+}
 if (buckets.orphan > 0) {
   for (const row of rows.filter((r) => bucketOf(r.effective) === 'orphan').slice(0, LIMIT)) console.log('   ✗ ' + row.sid + ' → ' + row.effective);
 }
@@ -335,7 +353,7 @@ else {
   for (const [id, entry] of Object.entries(byAlias).sort((a, b) => b[1].total - a[1].total)) {
     console.log('     ' + String(entry.total).padStart(4) + '  ' + id.padEnd(24) + ' 侧栏可见 ' + String(entry.visible).padStart(3) + '  不可见 ' + String(entry.hidden).padStart(3) + '  → 实际跑 ' + entry.runsAs);
   }
-  console.log('   一次性改写：node scripts/retarget-session-presets.mjs --apply --yes --force（需先停 dsh）');
+  console.log('   一次性改写（仅 GitHub 源码仓库提供，不随 npm 包发行）：node scripts/retarget-session-presets.mjs --apply --yes --force（需先停 dsh）');
 }
 console.log('');
 console.log('④ 组合层（打开后实际跑哪个预设）');

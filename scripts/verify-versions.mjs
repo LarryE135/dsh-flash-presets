@@ -15,6 +15,7 @@ const pkg = json("package.json");
 const base = pkg.version;
 const pub = pkg.publishedVersion;
 const plugin = json("plugins/plan-mode-ui/package.json").version;
+const flBashVer = existsSync(join(REPO, "plugins/flash-sh/package.json")) ? json("plugins/flash-sh/package.json").version : null;
 const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
 const check = (ok, label, detail) => {
@@ -24,7 +25,12 @@ const check = (ok, label, detail) => {
 
 if (!SEMVER.test(base)) problems.push("package.json 的 version 不是合法语义版本：" + base);
 if (!SEMVER.test(plugin)) problems.push("插件 package.json 的 version 不是合法语义版本：" + plugin);
-console.log("  真源：主包 " + base + "（publishedVersion " + pub + "）· 插件 " + plugin);
+if (flBashVer !== null) {
+  check(SEMVER.test(flBashVer), "plugins/flash-sh/package.json 的 version 为合法语义版本（" + flBashVer + "）", flBashVer);
+  const flCheck = read("plugins/flash-sh/scripts/check-flash-sh.ps1");
+  check(flCheck.includes("fl-bash " + flBashVer), "check-flash-sh.ps1 引用 fl-bash 版本 = " + flBashVer);
+}
+console.log("  真源：主包 " + base + "（publishedVersion " + pub + "）· 插件 " + plugin + (flBashVer ? " · fl-bash " + flBashVer : ""));
 
 // ① lock 文件
 if (existsSync(join(REPO, "package-lock.json"))) {
@@ -77,7 +83,9 @@ if (existsSync(join(REPO, "dist"))) {
   const nearPlugin = zips.filter((f) => f.startsWith("dsh-plan-mode-ui-") && f.includes(plugin) && f !== expectPlugin);
   check(nearBundle.length === 0, "dist/ 组合包附件名必须是 " + expectBundle, nearBundle.join(", "));
   check(nearPlugin.length === 0, "dist/ 插件附件名必须是 " + expectPlugin, nearPlugin.join(", "));
-  const stale = zips.filter((f) => !f.includes(base) && (f.startsWith("dsh-flash-presets-") || f.startsWith("dsh-plan-mode-ui-")));
+  const stale = zips.filter((f) =>
+    (f.startsWith("dsh-flash-presets-") && f !== expectBundle)
+    || (f.startsWith("dsh-plan-mode-ui-") && f !== expectPlugin));
   if (stale.length > 0) console.log("  · dist/ 里的历史附件（不参与校验；publish.sh 发版前会清掉组合包）：" + stale.join(", "));
 }
 

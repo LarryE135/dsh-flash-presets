@@ -65,16 +65,30 @@ jobs:
             exit 1
           }
           PKG_VER="$(node -p "require('./package.json').version")"
+          PUB_VER="$(node -p "require('./package.json').publishedVersion || ''")"
           EXPECT_TAG="v${PKG_VER}"
           [ "$INPUT_TAG" = "$EXPECT_TAG" ] || {
             echo "✖ tag ($INPUT_TAG) 与 package.json version ($PKG_VER) 不一致" >&2
             exit 1
           }
+          [ "$PUB_VER" = "$PKG_VER" ] || {
+            echo "✖ package.json publishedVersion ($PUB_VER) != version ($PKG_VER)" >&2
+            exit 1
+          }
+          # 核对 README / 安装器 / marketplace 的版本引用全部指向本次版本（与 publish-npm.sh 同口径）
+          for rfile in README.md README.en.md; do
+            [ -f "$rfile" ] || continue
+            grep -qF "dsh-flash-presets@${PKG_VER}" "$rfile" || { echo "✖ ${rfile} 缺少 dsh-flash-presets@${PKG_VER}" >&2; exit 1; }
+            STALE="$(grep -oE 'dsh-flash-presets@[0-9]+\.[0-9]+\.[0-9]+' "$rfile" | sort -u | grep -v "@${PKG_VER}" || true)"
+            [ -z "$STALE" ] || { echo "✖ ${rfile} 残留旧版本安装命令：${STALE}" >&2; exit 1; }
+          done
+          BADCMD="$(grep -hoE 'dsh-flash-presets[@#](v)?[0-9]+[.][0-9]+[.][0-9]+' scripts/install.sh scripts/install.ps1 marketplace/plugin.json | sort -u | grep -vE "^dsh-flash-presets[@#](v)?${PKG_VER}$" || true)"
+          [ -z "$BADCMD" ] || { echo "✖ 安装器/市场清单残留旧版本引用：${BADCMD}" >&2; exit 1; }
           echo "TAG_SHA=$TAG_SHA" >> "$GITHUB_ENV"
           echo "PKG_VER=$PKG_VER" >> "$GITHUB_ENV"
-          echo "✓ tag $INPUT_TAG ($TAG_SHA) 在 origin/main 上且与 package.json ($PKG_VER) 一致"
+          echo "✓ tag $INPUT_TAG ($TAG_SHA) 在 origin/main 上且与 package.json / publishedVersion / README / 安装器 ($PKG_VER) 一致"
 
-      - name: 核对该提交的 verify.yml CI 全部通过且无失败 run
+      - name: 核对该提交的 verify.yml CI 全部通过且无失败/进行中 run
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -85,19 +99,24 @@ jobs:
             const data = JSON.parse(process.argv[1]);
             const runs = Array.isArray(data.workflow_runs) ? data.workflow_runs : [];
             if (runs.length === 0) { console.error("✖ 目标提交没有任何 verify.yml run"); process.exit(1); }
+            const pending = runs.filter((r) => r.status !== "completed");
+            if (pending.length > 0) {
+              console.error("✖ 存在尚未完成的 verify.yml run：" + pending.map((r) => `${r.id}(${r.status})`).join(", "));
+              process.exit(1);
+            }
             const bad = new Set(["failure", "timed_out", "startup_failure", "action_required", "stale"]);
-            const failed = runs.filter((r) => r.status === "completed" && bad.has(r.conclusion));
+            const failed = runs.filter((r) => bad.has(r.conclusion));
             if (failed.length > 0) {
               console.error("✖ 发现失败的 verify.yml run：" + failed.map((r) => `${r.id}(${r.conclusion})`).join(", "));
               process.exit(1);
             }
-            const completed = runs.filter((r) => r.status === "completed" && r.conclusion !== "cancelled");
-            if (completed.length === 0) { console.error("✖ 尚未有已完成的 verify.yml run"); process.exit(1); }
-            if (completed[0].conclusion !== "success") {
-              console.error("✖ 最新已完成的 verify.yml run 不是 success：" + completed[0].conclusion);
+            // 必须存在至少一次含全平台矩阵（push / workflow_dispatch）且成功的 run，防止仅凭跳过 macOS 的 PR run 放行
+            const fullOk = runs.filter((r) => r.conclusion === "success" && (r.event === "push" || r.event === "workflow_dispatch"));
+            if (fullOk.length === 0) {
+              console.error("✖ 缺少 main push / workflow_dispatch 的全平台（含 macOS）成功 verify.yml run");
               process.exit(1);
             }
-            console.log(`✓ verify.yml CI 闸门通过（最新完成 run ${completed[0].id} = success，0 失败 run）`);
+            console.log(`✓ verify.yml CI 闸门通过（${fullOk.length} 个全平台 run 成功，0 失败/进行中 run）`);
           ' "$RUNS_JSON"
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -114,6 +133,7 @@ jobs:
           npm i --no-save --no-audit --no-fund js-yaml@4
           npm run verify
           node scripts/compose-bundle-patch.mjs --check
+          node scripts/bench-release-checklist.mjs
           node scripts/verify-release-hygiene.mjs
           bash scripts/selftest.sh
 
@@ -139,10 +159,11 @@ jobs:
             try {
               const raw = execFileSync("npm", ["view", "dsh-flash-presets", "versions", "--json"], { encoding: "utf8" });
               const parsed = JSON.parse(raw);
-              versions = Array.isArray(parsed) ? parsed : [parsed];
+              versions = Array.isArray(parsed) ? parsed : (typeof parsed === "string" ? [parsed] : []);
               latest = execFileSync("npm", ["view", "dsh-flash-presets", "dist-tags.latest"], { encoding: "utf8" }).trim();
             } catch (e) {
-              console.log("⚠ 无法读取现有 npm versions，继续：", e.message);
+              console.error("✖ 无法读取现有 npm versions（fail-closed）：", e.message);
+              process.exit(1);
             }
             if (versions.includes(ver)) {
               const msg = `版本 ${ver} 已存在于 npm registry（latest=${latest}）`;
@@ -150,7 +171,21 @@ jobs:
               console.error("✖ " + msg);
               process.exit(1);
             }
-            console.log(`✓ 版本 ${ver} 尚未发布（当前 npm latest=${latest || "none"}）`);
+            const parts = (v) => v.split(/[.+-]/).slice(0, 3).map((x) => Number(x));
+            const cmp = (a, b) => {
+              const pa = parts(a), pb = parts(b);
+              for (let i = 0; i < 3; i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d !== 0) return d; }
+              return 0;
+            };
+            const stable = versions.filter((v) => /^[0-9]+\.[0-9]+\.[0-9]+$/.test(v));
+            const max = stable.slice().sort(cmp).pop();
+            if (max !== undefined && cmp(ver, max) <= 0) {
+              const msg = `要发布的 ${ver} 不高于 registry 最大已发布版本 ${max}（禁止倒挂）`;
+              if (dry) { console.log("ℹ dry_run: " + msg); process.exit(0); }
+              console.error("✖ " + msg);
+              process.exit(1);
+            }
+            console.log(`✓ 版本 ${ver} 严格高于当前最大版本 ${max || "none"}（latest=${latest || "none"}）`);
           '
 
       - name: 试打包检查清单（npm pack --dry-run）
@@ -172,12 +207,12 @@ jobs:
           # prepublishOnly 的所有校验已在上方显式完成；这里用 --ignore-scripts 避免在干净 runner 重复跑耗时的 selftest
           npm publish --provenance --access public --ignore-scripts
 
-      - name: 发布后复核 gitHead 与 attestations
+      - name: 发布后复核 registry 生效、gitHead 与 attestations
         if: ${{ !inputs.dry_run }}
         shell: bash
         run: |
           set -euo pipefail
-          sleep 5
+          node scripts/verify-published.mjs --version "$PKG_VER"
           PUB_HEAD="$(npm view "dsh-flash-presets@${PKG_VER}" gitHead)"
           [ "$PUB_HEAD" = "$TAG_SHA" ] || { echo "✖ registry gitHead ($PUB_HEAD) != tag ($TAG_SHA)" >&2; exit 1; }
           npm view "dsh-flash-presets@${PKG_VER}" dist.attestations --json

@@ -55,23 +55,42 @@ const COMPACTION_TAGS = [
 
 const TAGS = [...PLATFORM_TAGS, ...COMPACTION_TAGS];
 
+// 剥离单行里的双引号/单引号字面量与行内注释（`# ...`），只留下未加引号的 YAML 结构文本
+function stripQuotedAndComment(line) {
+  let out = '';
+  let quote = null;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (quote !== null) {
+      if (quote === '"' && c === '\\' && i + 1 < line.length) { i++; continue; }
+      if (quote === "'" && c === "'" && line[i + 1] === "'") { i++; continue; }
+      if (c === quote) quote = null;
+      continue;
+    }
+    if (c === '"' || c === "'") { quote = c; continue; }
+    if (c === '#' && (i === 0 || /\s/.test(line[i - 1]))) break;
+    out += c;
+  }
+  return out;
+}
+
 export function resolvePlatformTags(text, platform = process.platform, env = process.env) {
   let out = text;
   const compaction = resolveCompactionConfig(null, env);
   for (const tag of TAGS) {
     out = out.replace(tag.re, (_m, indent) => indent + tag.key + ': ' + tag.want(platform, compaction));
   }
-  const nonComment = out.split(/\r?\n/).filter(l => !l.trimStart().startsWith('#')).join('\n');
-  const leftover = nonComment.match(/!!js[ \t]+[^\n]*/);
+  const nonComment = out.split(/\r?\n/).map(stripQuotedAndComment).join('\n');
+  const leftover = nonComment.match(/(?:^|[\s:])(!!js(?:\/[^\s]*|\s+[^\n]*)?)/m);
   if (leftover) {
-    throw new Error('遇到不认识的 !!js 表达式，未做平台解析：' + leftover[0].trim() +
+    throw new Error('遇到不认识的 !!js 表达式，未做平台解析：' + leftover[1].trim() +
       ' —— 请在 scripts/platform-tags.mjs 里登记它，否则写进 profile 的补丁会被普通解析器判为坏文件');
   }
   return out;
 }
 
 export function hasPlatformTags(text) {
-  return String(text).split(/\r?\n/).some(l => !l.trimStart().startsWith('#') && /!!js/.test(l));
+  return String(text).split(/\r?\n/).some((l) => /(?:^|[\s:])!!js(?:\/|\s|$)/.test(stripQuotedAndComment(l)));
 }
 
 export function describeTags() {

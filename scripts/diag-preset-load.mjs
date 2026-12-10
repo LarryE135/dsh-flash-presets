@@ -7,14 +7,14 @@ import path from 'node:path';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 
-import { runDsh, resolveDsh, tryDshVersion } from './lib/run-dsh.mjs';
+import { runDshCapture, resolveDsh } from './lib/run-dsh.mjs';
 const args = process.argv.slice(2);
 const opt = (name, def) => {
   const i = args.indexOf('--' + name);
   return i >= 0 && args[i + 1] ? args[i + 1] : def;
 };
 const profile = opt('profile', 'web');
-const dshHome = opt('dsh-home', path.join(os.homedir(), '.dsh'));
+const dshHome = opt('dsh-home', process.env.DSH_HOME || path.join(os.homedir(), '.dsh'));
 const profileDir = path.join(dshHome, 'profiles', profile);
 
 const say = (s) => console.log(s);
@@ -71,27 +71,36 @@ const bundles = (() => {
 })();
 say('bundles : ' + (bundles.length ? bundles.join(', ') : '(无)'));
 
-// DSH 自身安装目录里的插件包也算“能找到”
+// DSH 自身安装目录里的插件包也算“能找到”（解析 symlink 真实路径 + 扫描全局/本地 node_modules）
 try {
-  // 以前这里用 `node -e` + `command -v dsh`：command -v 是 POSIX 内建，Windows 的 cmd 下必然失败。
-  // 现在直接复用 run-dsh 的解析结果（Windows 上会给出 dsh.cmd 的绝对路径）。
-  const dshBin = dshBinDir();
-  if (!dshBin) throw new Error('dsh 路径未知');
-  const root = path.resolve(dshBin, '..');
-  for (const base of [path.join(root, 'node_modules'), path.join(root, '..', 'node_modules')]) {
+  const roots = new Set();
+  const dshFile = resolveDsh().file;
+  if (dshFile && dshFile !== 'dsh') {
+    const candidates = [dshFile];
+    try { candidates.push(fs.realpathSync(dshFile)); } catch {}
+    for (const f of candidates) {
+      const dir = path.dirname(f);
+      roots.add(path.join(dir, 'node_modules'));
+      roots.add(path.join(dir, 'node_modules', '@deepseek-ai', 'dsh', 'node_modules'));
+      roots.add(path.join(dir, '..', 'node_modules'));
+      roots.add(path.join(dir, '..', 'node_modules', '@deepseek-ai', 'dsh', 'node_modules'));
+      roots.add(path.join(dir, '..', 'lib', 'node_modules', '@deepseek-ai', 'dsh', 'node_modules'));
+      roots.add(path.join(dir, '..', '..', 'node_modules'));
+    }
+  }
+  if (process.env.LOCALAPPDATA) roots.add(path.join(process.env.LOCALAPPDATA, 'dsh-alpha', 'node_modules'));
+  for (const base of roots) {
     if (!fs.existsSync(base)) continue;
     for (const scope of fs.readdirSync(base)) {
       if (!scope.startsWith('@')) continue;
-      for (const sub of fs.readdirSync(path.join(base, scope))) addName(scope + '/' + sub);
+      const scopeDir = path.join(base, scope);
+      try {
+        if (!fs.statSync(scopeDir).isDirectory()) continue;
+        for (const sub of fs.readdirSync(scopeDir)) addName(scope + '/' + sub);
+      } catch {}
     }
   }
 } catch {}
-
-// dsh 所在目录（找不到就返回空串，调用方按“未知”处理）。
-function dshBinDir() {
-  const file = resolveDsh().file;
-  return file === 'dsh' ? '' : path.dirname(file);
-}
 const baseName = (n) => n.split('/').slice(0, 2).join('/'); // 去掉 /tools 之类的子路径
 const inAsar = /app\.asar/.test(fs.realpathSync(pkgDir));
 const haveBase = new Set([...have].map(baseName));
@@ -117,14 +126,23 @@ if (fs.existsSync(client)) {
   say('  · 包内没有 lib/client.js（只有计划模式才需要，属于正常）');
 }
 
-// 5) 组合配置能否解析
-try {
-  const out = runDsh( ['--profile', profile, '--dump-config'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  const rows = (out.match(/id: preset-flash-lean-ptc-v[\w-]+/g) || []);
-  ok('--dump-config 解析成功，预设行 ' + rows.length + ' 条：' + [...new Set(rows)].join(', '));
-  const warns = out.split(/\r?\n/).filter((l) => /not found|mismatch|unknown/i.test(l));
-  if (warns.length) { bad('组合期有 ' + warns.length + ' 条告警：'); warns.slice(0, 10).forEach((w) => say('      ' + w.trim())); }
-} catch (e) {
-  say('  · dsh --dump-config 不可用（桌面版 profile 由 Electron 独占管理时会这样，属正常）：' + String(e.message || e).split('\n')[0]);
+// 5) 组合配置能否解析（同时检查 stdout 与 stderr：DSH 的 disabling/not found 告警写在 stderr）
+{
+  const r = runDshCapture(['--profile', profile, '--dump-config'], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, DSH_HOME: dshHome },
+  });
+  if (r.status === 0) {
+    const out = String(r.stdout || '');
+    const err = String(r.stderr || '');
+    const rows = (out.match(/id: preset-flash-lean-ptc-v[\w-]+/g) || []);
+    ok('--dump-config 解析成功，预设行 ' + rows.length + ' 条：' + [...new Set(rows)].join(', '));
+    const warns = (out + '\n' + err).split(/\r?\n/).filter((l) => /not found|mismatch|unknown|disabling profile plugin row/i.test(l));
+    if (warns.length) { bad('组合期有 ' + warns.length + ' 条告警：'); warns.slice(0, 10).forEach((w) => say('      ' + w.trim())); }
+  } else {
+    const msg = String(r.stderr || (r.error && r.error.message) || ('exit ' + r.status)).split('\n')[0];
+    say('  · dsh --dump-config 不可用（桌面版 profile 由 Electron 独占管理时会这样，属正常）：' + msg);
+  }
 }
 

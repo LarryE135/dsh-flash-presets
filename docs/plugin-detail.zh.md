@@ -1,4 +1,4 @@
-为 DeepSeek V4.1 Flash 调校的 DeepSeek Harness 预设：更早压缩上下文、裁切过长的工具输出、关掉低频工具、用 run_code 合并调用。它不改变模型能力上限，只让能力范围内的任务花更少的预算。
+为 DeepSeek V4.1 Flash 调校的 DeepSeek Harness 预设：三档可配自动压缩（默认 `late` 90% 兜底）、裁切过长的工具输出、关掉低频工具、用 run_code 合并调用。它不改变模型能力上限，只让能力范围内的任务花更少的预算。
 
 ### 两个预设
 

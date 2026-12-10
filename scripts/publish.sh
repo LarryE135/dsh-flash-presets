@@ -77,7 +77,7 @@ const sorted = runs.slice().sort((a, b) => {
 // 红 run 是偶发的，就在 Actions 里对那个 run 点 Re-run（重跑会更新同一个 run 的结论），绿了再发。被并发取消的 run 照旧忽略。
 const red = sorted.find((r) => ["failure", "timed_out", "startup_failure", "action_required", "stale"].includes(r.conclusion));
 if (red) { console.error("bad:" + red.conclusion + " (run " + red.databaseId + ", " + (red.event || "?") + ")"); process.exit(5); }
-const decisive = sorted.find((r) => !["skipped", "neutral"].includes(r.conclusion));
+const decisive = sorted.find((r) => !["skipped", "neutral", "cancelled"].includes(r.conclusion));
 if (!decisive) { console.error("no-success"); process.exit(6); }
 if (decisive.conclusion !== "success") { console.error("bad:" + (decisive.conclusion || "null")); process.exit(5); }
 const ok = sorted.filter((r) => r.conclusion === "success");
@@ -130,17 +130,16 @@ fi
 git remote get-url origin >/dev/null 2>&1 || git remote add origin "$REMOTE" 2>/dev/null || true
 if git remote get-url origin >/dev/null 2>&1; then
   git fetch -q origin main 2>/dev/null || fail "取不到远端 main（git fetch origin main 失败）" "检查网络 / 凭据后重试；核对不了就不发"
-  if git rev-parse -q --verify origin/main >/dev/null 2>&1; then
-    git merge-base --is-ancestor origin/main HEAD || fail "远端 main 有本地没有的提交" "先 git pull --rebase origin main（解决冲突）再重试；没对齐就不要发版"
-    AHEAD="$(git rev-list --count origin/main..HEAD 2>/dev/null || echo 0)"
-    if [ "${AHEAD:-0}" != "0" ]; then
-      fail "本地有 $AHEAD 个提交不在 origin/main 上（main 受分支保护，直推会被拒）" \
-        "改走 PR：git switch -c <branch> && git push -u origin <branch>，等四个必过检查绿了再合进 main，然后重跑本脚本"
-    fi
-    git merge-base --is-ancestor "$(git rev-parse "$TAG^{commit}")" origin/main || \
-      fail "标签 ${TAG}（$(git rev-parse --short "$TAG^{commit}")）指向的提交不在远端 main 上" \
-        "先经 PR 合进 main，再在 main 的那个提交上打 tag；不要发孤儿提交"
+  git rev-parse -q --verify origin/main >/dev/null 2>&1 || fail "fetch 后仍找不到 origin/main 引用" "检查 remote 配置后重试"
+  git merge-base --is-ancestor origin/main HEAD || fail "远端 main 有本地没有的提交" "先 git pull --rebase origin main（解决冲突）再重试；没对齐就不要发版"
+  AHEAD="$(git rev-list --count origin/main..HEAD 2>/dev/null || echo 0)"
+  if [ "${AHEAD:-0}" != "0" ]; then
+    fail "本地有 $AHEAD 个提交不在 origin/main 上（main 受分支保护，直推会被拒）" \
+      "改走 PR：git switch -c <branch> && git push -u origin <branch>，等四个必过检查绿了再合进 main，然后重跑本脚本"
   fi
+  git merge-base --is-ancestor "$(git rev-parse "$TAG^{commit}")" origin/main || \
+    fail "标签 ${TAG}（$(git rev-parse --short "$TAG^{commit}")）指向的提交不在远端 main 上" \
+      "先经 PR 合进 main，再在 main 的那个提交上打 tag；不要发孤儿提交"
 fi
 
 # 硬规则：远端已有的同名 tag 不得移动。
@@ -168,7 +167,8 @@ fi
 
 # ⑤ npm 必须先发（第六轮 P1-C13：移至 DRY_RUN 与 git push tag 之前，避免先推 tag 后因 npm 未上线失败）
 # 判定一律走 node scripts/verify-published.mjs（内部用 npm view）：直连 registry 会命中边缘缓存，别自写探测。
-if [ "${ALLOW_MISSING_NPM:-0}" != "1" ] && command -v node >/dev/null 2>&1; then
+if [ "${ALLOW_MISSING_NPM:-0}" != "1" ]; then
+  command -v node >/dev/null 2>&1 || fail "找不到 node，无法复核 npm 上是否已生效" "装 node 后重跑；确实只发 git 请设 ALLOW_MISSING_NPM=1"
   if ! node scripts/verify-published.mjs --version "$PKG_VERSION" --timeout 8 --quiet >/dev/null 2>&1; then
     fail "npm 上查不到 ${PKG_VERSION}（Release 会给出装不到的版本）" \
       "先跑 bash scripts/publish-npm.sh（发布 + 复核），再回来建 Release" \
@@ -199,15 +199,15 @@ rm -f dist/dsh-flash-presets-*.zip   # dist/ 只放本次附件，免得旧包�
   TITLE="${RELEASE_TITLE:-$TAG}"
   if [ -n "$NOTES_FILE" ]; then
     [ -s "$NOTES_FILE" ] || fail "Release 说明文件不存在或为空：$NOTES_FILE" "RELEASE_NOTES=<非空的 markdown 文件> bash scripts/publish.sh"
-    gh_ release create "$TAG" "dist/dsh-flash-presets-$TAG.zip" --title "$TITLE" --notes-file "$NOTES_FILE"
+    gh_ release create "$TAG" "dist/dsh-flash-presets-$TAG.zip" -R "$GH_USER/$REPO" --title "$TITLE" --notes-file "$NOTES_FILE"
   else
     echo "⚠ 没给 RELEASE_NOTES，Release 正文只写「见 README 版本历史」；发版后可在网页上补"
-    gh_ release create "$TAG" "dist/dsh-flash-presets-$TAG.zip" --title "$TITLE" --notes "见 README 版本历史"
+    gh_ release create "$TAG" "dist/dsh-flash-presets-$TAG.zip" -R "$GH_USER/$REPO" --title "$TITLE" --notes "见 README 版本历史"
   fi
   echo "完成：https://github.com/$GH_USER/$REPO"
 else
-  cat <<MSG
-没有可用的 GitHub 凭据（未安装 gh 或未登录）。二选一：
+  cat >&2 <<MSG
+✖ 没有可用的 GitHub 凭据（未安装 gh 或未登录），Release 未创建。二选一：
 
 A) 网页创建仓库后推送（无需装东西）
    1. 打开 https://github.com/new?name=$REPO （不要勾选 README/LICENSE）
@@ -219,4 +219,5 @@ A) 网页创建仓库后推送（无需装东西）
 B) 装上 GitHub CLI 后重跑本脚本（可自动建仓库 + 发布 Release）
        bash scripts/publish.sh
 MSG
+  exit 1
 fi

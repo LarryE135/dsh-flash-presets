@@ -5,6 +5,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { fileURLToPath } from 'node:url';
+import { splitZstdFrames } from './lib/zstd-frames.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const LEGACY_MAP_IDS = (() => {
+  try {
+    const doc = JSON.parse(fs.readFileSync(path.join(HERE, '..', 'presets', 'legacy-preset-map.json'), 'utf8'));
+    if (doc && doc.aliases && typeof doc.aliases === 'object') return new Set(Object.keys(doc.aliases));
+  } catch {}
+  return null;
+})();
 
 const TARGET = 'flash-lean-ptc-v3';
 // 真实预设一律不动：v1/v2 有它们自己的定义（0.2.9 起的兼容卡），v3/balance 是现役。
@@ -26,14 +37,16 @@ const HOME = val('--dsh-home') ?? process.env.DSH_HOME ?? path.join(os.homedir()
 const log = (...a) => { if (!QUIET) console.log(...a); };
 
 function isLegacy(id) {
-  return typeof id === 'string' && id.startsWith('flash-lean') && !KEEP.has(id);
+  if (typeof id !== 'string') return false;
+  if (LEGACY_MAP_IDS !== null) return LEGACY_MAP_IDS.has(id);
+  return id.startsWith('flash-lean') && !KEEP.has(id);
 }
 
 function isZstd(file) {
   return file.endsWith('.zstd');
 }
 
-/** 流式解压只读到第一行就停：大会话（几 MB）不必整个解压。 */
+/** 流式解压只读到第一行就停：大会话（几 MB）不必整个解压；finally 销毁 raw 防泄漏 FD。 */
 async function readHeaderLine(file) {
   const raw = fs.createReadStream(file);
   const stream = isZstd(file) ? raw.pipe(zlib.createZstdDecompress()) : raw;
@@ -47,8 +60,42 @@ async function readHeaderLine(file) {
     }
   } catch (error) {
     throw new Error('解压/读取失败：' + error.message);
+  } finally {
+    try { stream.destroy(); } catch {}
+    if (stream !== raw) { try { raw.destroy(); } catch {} }
   }
   return buf;
+}
+
+/** 读取会话的有效 preset（以最后一条 agent-preset/selected 事件为准，缺省回落 header.agentPreset）。 */
+function readEffectivePreset(file) {
+  const rawBuf = fs.readFileSync(file);
+  let text = '';
+  if (isZstd(file)) {
+    const { frames, truncated } = splitZstdFrames(rawBuf);
+    if (truncated || frames.length === 0) throw new Error('zstd 帧不完整或为空');
+    const parts = [];
+    for (const frame of frames) {
+      parts.push(zlib.zstdDecompressSync(frame).toString('utf8'));
+    }
+    text = parts.join('\n');
+  } else {
+    text = rawBuf.toString('utf8');
+  }
+  const lines = text.split('\n').filter(Boolean);
+  if (lines.length === 0) throw new Error('空会话日志');
+  const header = parseHeader(lines[0]);
+  let effective = typeof header.agentPreset === 'string' ? header.agentPreset : null;
+  for (let i = 1; i < lines.length; i++) {
+    if (!lines[i].includes('agent-preset/selected')) continue;
+    try {
+      const ev = JSON.parse(lines[i]);
+      if (ev && ev.type === 'agent-preset/selected' && typeof ev.data?.agentPreset === 'string') {
+        effective = ev.data.agentPreset;
+      }
+    } catch {}
+  }
+  return { header, effective };
 }
 
 function parseHeader(line) {
@@ -235,20 +282,20 @@ async function main() {
   return 0;
 }
 
-/** 给 doctor/其它脚本用：只扫 header，不改文件。 */
+/** 给 doctor/其它脚本用：只读扫描每个会话的有效 preset（最后一条 agent-preset/selected 优先，否则 header），不改文件。 */
 export async function scanSessions(home) {
   const files = listSessionFiles(path.join(home, 'sessions'));
   const legacy = new Map();
   const skipped = [];
   for (const file of files) {
-    let header;
-    try { header = parseHeader(await readHeaderLine(file)); } catch (error) {
+    let effective;
+    try { ({ effective } = readEffectivePreset(file)); } catch (error) {
       skipped.push([file, error.message]);
       continue;
     }
-    if (!isLegacy(header.agentPreset)) continue;
-    if (!legacy.has(header.agentPreset)) legacy.set(header.agentPreset, []);
-    legacy.get(header.agentPreset).push(file);
+    if (!isLegacy(effective)) continue;
+    if (!legacy.has(effective)) legacy.set(effective, []);
+    legacy.get(effective).push(file);
   }
   return { files: files.length, legacy, skipped };
 }

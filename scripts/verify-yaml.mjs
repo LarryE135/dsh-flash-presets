@@ -223,7 +223,7 @@ function checkPatchFile(file, exp) {
   } else {
     check(!present, '不含 PTC 展示层（精简版为纯工具面）');
   }
-  check(!/\/(home|Users)\/|[A-Za-z]:\\\\/.test(fs.readFileSync(file, 'utf8')), '不含本机绝对路径');
+  check(!/\/(home|Users)\/|[A-Za-z]:\\/.test(fs.readFileSync(file, 'utf8')), '不含本机绝对路径');
 }
 
 const args = process.argv.slice(2);

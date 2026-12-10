@@ -6,7 +6,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$HERE"
 
-TAG="$(sed -n 's/.*当前版本：\(v[0-9][0-9.]*\).*/\1/p' README.md | head -1)"
+TAG="$(sed -n 's/.*当前版本：\(v[0-9][0-9A-Za-z.-]*\).*/\1/p' README.md | head -1)"
 [ -n "$TAG" ] || { echo "✖ README 里没有「当前版本：vX.Y.Z」" >&2; exit 1; }
 VER="${TAG#v}"
 PKG_VER="$(node -p 'require("./package.json").version')"
@@ -21,7 +21,9 @@ PUB_VER="$(node -p 'require("./package.json").publishedVersion || ""')"
 [ "$PUB_VER" = "$VER" ] || fail "package.json.publishedVersion（${PUB_VER}）≠ 要发的 $VER" "发版提交里必须同时改它"
 # 分支保护后 main 只能 squash 合并：在本地分支头打的 tag 不在 main 上，
 # npm 的 gitHead 会指向一个别人拉不到的提交（0.3.1 的 5d02bee 就是这么来的）。
-git fetch -q origin main >/dev/null 2>&1 || true
+git fetch -q origin main || fail "取不到远端 main（git fetch origin main 失败）" "检查网络 / 凭据后重试；核对不了就不发"
+git merge-base --is-ancestor origin/main HEAD 2>/dev/null || fail "本地 HEAD 落后于 origin/main" \
+  "先 git switch main && git pull --ff-only origin main，对齐远端 main 再发"
 git merge-base --is-ancestor "$TAG^{commit}" origin/main 2>/dev/null || fail "标签 ${TAG} 指向的提交不在 origin/main 上" \
   "PR squash 合并后本地 SHA ≠ main 上的提交：先 git switch main && git reset --hard origin/main，再在 main 头打 tag"
 [ "$(git rev-parse HEAD)" = "$(git rev-parse "$TAG^{commit}")" ] || fail "标签 $TAG 不在 HEAD 上" \
@@ -60,7 +62,8 @@ if [ -z "$PUBLISHED" ]; then
   echo "⚠ 拿不到已发布版本列表：已按 ALLOW_UNKNOWN_CI=1 跳过版本序检查"
 else
   node -e '
-const list = JSON.parse(process.argv[1] || "[]");
+const raw = JSON.parse(process.argv[1] || "[]");
+const list = Array.isArray(raw) ? raw : (typeof raw === "string" ? [raw] : []);
 const ver = process.argv[2];
 const parts = (v) => v.split(/[.+-]/).slice(0, 3).map((x) => Number(x));
 const cmp = (a, b) => { const pa = parts(a); const pb = parts(b); for (let i = 0; i < 3; i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d !== 0) return d; } return 0; };
@@ -107,7 +110,7 @@ const sorted = runs.slice().sort((a, b) => {
 // 红 run 是偶发的，就在 Actions 里对那个 run 点 Re-run（重跑会更新同一个 run 的结论），绿了再发。被并发取消的 run 照旧忽略。
 const red = sorted.find((r) => ["failure", "timed_out", "startup_failure", "action_required", "stale"].includes(r.conclusion));
 if (red) { console.error("bad:" + red.conclusion + " (run " + red.databaseId + ", " + (red.event || "?") + ")"); process.exit(5); }
-const decisive = sorted.find((r) => !["skipped", "neutral"].includes(r.conclusion));
+const decisive = sorted.find((r) => !["skipped", "neutral", "cancelled"].includes(r.conclusion));
 if (!decisive) { console.error("no-success"); process.exit(6); }
 if (decisive.conclusion !== "success") { console.error("bad:" + (decisive.conclusion || "null")); process.exit(5); }
 const ok = sorted.filter((r) => r.conclusion === "success");

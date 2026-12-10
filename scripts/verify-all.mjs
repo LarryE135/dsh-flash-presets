@@ -26,12 +26,14 @@ const run = (label, cmd, args, env) => {
   return ok;
 };
 
-// 1) 权威闸门（14 个检查串联：sync-lib / sync-fl-bash / 核心行 / 会话兼容 / YAML / 结构 / 文本审计 / 基准防泄漏 / 版本 / 兼容闸门 / 基准表 / bash3.2 / ps1 / checksums）
+// 1) 权威闸门（16 个检查串联：sync-lib / sync-fl-bash / compose-bundle-patch / verify-fl-bash-release --offline / 核心行 / 会话兼容 / YAML / 结构 / 文本审计 / 基准防泄漏 / 版本 / 兼容闸门 / 基准表 / bash3.2 / ps1 / checksums）
 run("npm run verify", NPM_BIN, ["run", "verify"]);
 
-// 1b) fl-bash 单元测试与安全对抗回归（与 CI 对齐）
+// 1b) fl-bash 单元测试、安全对抗与沙箱回归（与 CI 对齐）
 run("fl-bash 单元测试（unit.mjs）", "node", ["plugins/flash-sh/test/unit.mjs"]);
 run("fl-bash 安全对抗回归（adversarial.mjs）", "node", ["plugins/flash-sh/test/adversarial.mjs"]);
+run("fl-bash 沙箱策略回归（sandbox.mjs）", "node", ["plugins/flash-sh/test/sandbox.mjs"]);
+run("fl-bash 待命沙箱池（sandbox-standby.mjs）", "node", ["plugins/flash-sh/test/sandbox-standby.mjs"]);
 
 // 2) 别名表 × 合成配置
 run("别名表 × 合成配置", "node", ["tools/probe/alias-vs-config.mjs", "--composed"]);
@@ -52,12 +54,13 @@ try {
     run("全新安装后结构校验", "node", ["scripts/verify-presets.mjs"], { DSH_HOME: home });
   } else {
     console.log("\n(跳过 bash 安装步骤：当前环境没有 bash)");
+    results.push({ label: "安装与结构校验（需要 bash）", ok: process.env.CI !== "true", skipped: true });
   }
 } finally {
   rmSync(home, { recursive: true, force: true });
 }
 
-// 5) 组合包补丁层与 presets 同步（check-preset-compat / lint-presets / check-bash32-cjk / check-ps1 已在步骤 1 npm run verify 内跑过）
+// 5) 组合包补丁层与 presets 同步（已在 npm run verify 内校验，单独复核）
 run("组合包补丁层与 presets 同步", "node", ["scripts/compose-bundle-patch.mjs", "--check"]);
 
 // 6) 端到端自测（含「README 必须有当前版本小节」这类断言，CI 里挂在 Self-test 步）
@@ -66,17 +69,23 @@ if (hasBash) {
   run("整体组合自测", "bash", ["scripts/selftest-integration.sh"]);
 } else {
   console.log("\n(跳过 bash 自测：当前环境没有 bash)");
+  results.push({ label: "bash 端到端自测（需要 bash）", ok: process.env.CI !== "true", skipped: true });
 }
 
 const failed = results.filter((r) => !r.ok);
+const skipped = results.filter((r) => r.skipped);
 console.log("\n" + "=".repeat(64));
-for (const r of results) console.log("  " + (r.ok ? "\u2713" : "\u2717") + " " + r.label);
+for (const r of results) console.log("  " + (r.skipped ? (r.ok ? "-" : "\u2717") : (r.ok ? "\u2713" : "\u2717")) + " " + r.label + (r.skipped ? "（已跳过）" : ""));
 console.log("=".repeat(64));
 if (failed.length) {
   console.error("✖ verify:full 失败：" + failed.length + " / " + results.length + " 步未通过");
   console.error("  未通过：" + failed.map((r) => r.label).join("、"));
   process.exit(1);
 }
-console.log("✓ verify:full 全部通过（" + results.length + " 步）。");
+if (skipped.length) {
+  console.log("⚠ verify:full 可执行步骤通过（" + (results.length - skipped.length) + " 通过，" + skipped.length + " 项因缺 bash 跳过）。");
+} else {
+  console.log("✓ verify:full 全部通过（" + results.length + " 步）。");
+}
 console.log("  未覆盖：Windows/macOS 专属步骤、plugin-tests 矩阵、装 DSH 后的 bundle-install / integration");
 console.log("  —— 这些只在 CI 跑，改动涉及它们时请看 Actions 结果。");

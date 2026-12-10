@@ -6,9 +6,19 @@ import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
+const gitErrors = [];
 const git = (args) => {
-  try { return execFileSync("git", args, { cwd: REPO, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); }
-  catch { return ""; }
+  try {
+    return execFileSync("git", args, {
+      cwd: REPO,
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (err) {
+    gitErrors.push("git " + args.join(" ") + " 失败: " + String(err && err.message || err).split("\n")[0]);
+    return "";
+  }
 };
 
 // 排除清单文档自身（含手工 grep 示例）
@@ -24,6 +34,7 @@ say("=".repeat(46));
 // ---- ① 候选：文档/JSON 中形似数据行（使用 -z 兼容中文路径）----
 const tracked = (git(["ls-files", "-z", "benchmarks/"]) + git(["ls-files", "-z", "-o", "--exclude-standard", "benchmarks/"]))
   .split("\0").filter(Boolean);
+if (gitErrors.length > 0) hard.push(...gitErrors);
 const textFiles = tracked.filter((p) => /\.(md|txt|json|csv)$/i.test(p));
 const suspicious = [];
 for (const rel of textFiles) {
