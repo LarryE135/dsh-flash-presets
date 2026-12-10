@@ -237,7 +237,8 @@ function controls(src) { return src.includes(".pmo-glyph[data-phase='planned'] .
   if ((await c.state()).native !== true) throw new Error("I10 前置：没桥接上");
   const r = await c.post({ tier: "off" });
   if (r.ok !== true || r.tier !== "off") throw new Error("I10 写入关闭档失败：" + JSON.stringify(r));
-  await new Promise((res) => setTimeout(res, 20));
+  // 轮询而不是固定等 20 ms：/plan off 经 defer 异步派发，CI runner 繁忙时固定等待易偶发抢跑
+  for (let i = 0; i < 50 && !c.seen.includes("/plan off"); i++) await new Promise((res) => setTimeout(res, 10));
   if (!c.seen.includes("/plan off")) throw new Error("I10 切到关闭后没有立即退出原生计划模式，seen=" + JSON.stringify(c.seen));
   const d = await c.state();
   if (d.native !== false) throw new Error("I10 native 应为 false，实际 " + d.native);

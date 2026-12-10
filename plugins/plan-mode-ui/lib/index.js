@@ -817,7 +817,7 @@ function releaseIfOff(ctx, key) {
   return true;
 }
 
-function nativeLeave(ctx, agent, key) {
+function nativeLeave(ctx, agent, key, immediate = false) {
   const svc = planModeHandle(ctx, agent);
   bridgeTier.delete(key);
   if (agent === undefined) { cancelIntent.delete(key); return; }
@@ -832,14 +832,16 @@ function nativeLeave(ctx, agent, key) {
       return;
     } catch (error) { console.error("[plan-mode-ui] native plan-mode leave failed:", error); }
   }
-  defer(() => {
+  const dispatch = () => {
     const pending = runPlanCommand(ctx, agent, "/plan off");
     if (pending === null) { cancelIntent.delete(key); return; }
     pending.then((outcome) => {
       bridgeStats.lastCommand = "/plan off:" + outcome;
       if (outcome !== "ok") cancelIntent.delete(key);
     });
-  });
+  };
+  if (immediate) dispatch();
+  else defer(dispatch);
 }
 
 // isSubagent / resolveCwd / hasPlanFile 已拆至 ./plan-paths.js（createSessionInspector）
@@ -987,7 +989,7 @@ async function handleState(req, res, ctx, peer) {
         nativeOpen.delete(key);
         assessEngaged.delete(key);
         capAdd(cancelIntent, key, STATE_MAP_CAP); // 明确"这是取消，不是批准"
-        defer(() => nativeLeave(ctx, agent, key));
+        defer(() => nativeLeave(ctx, agent, key, true));
         return sendJson(res, 200, { ok: true, native: false, session: requested });
       }
       if (patch.reset === true && requested === null) return sendJson(res, 400, { ok: false, message: "session required for reset" });
@@ -1068,7 +1070,7 @@ async function handleState(req, res, ctx, peer) {
               capAdd(cancelIntent, offKey, STATE_MAP_CAP); // 只有确实发起退出时才记取消，避免无 agent 时遗留脏意图（P1-R3）
               defer(() => {
                 if (settingsFor(offKey).tier !== "off") { cancelIntent.delete(offKey); return; }
-                nativeLeave(ctx, offAgent, offKey);
+                nativeLeave(ctx, offAgent, offKey, true);
               });
             }
           }
@@ -1086,7 +1088,7 @@ async function handleState(req, res, ctx, peer) {
             capAdd(cancelIntent, offKey, STATE_MAP_CAP);
             defer(() => {
               if (settingsFor(offKey).tier !== "off") { cancelIntent.delete(offKey); return; }
-              nativeLeave(ctx, offAgent, offKey);
+              nativeLeave(ctx, offAgent, offKey, true);
             });
           }
         }
