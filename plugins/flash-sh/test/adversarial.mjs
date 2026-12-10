@@ -12,6 +12,7 @@ const target = process.argv[2] ? path.resolve(process.argv[2]) : path.join(path.
 const mod = await import(pathToFileURL(target).href);
 // 放在家目录下而不是 /tmp：/tmp 与 os.tmpdir() 是允许写的临时目录，放在那里会让「写到工作区外」的用例失去意义
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.homedir(), ".flash-sh-adv-")));
+process.on("exit", () => { try { fs.rmSync(root, { recursive: true, force: true }); } catch {} });
 const ws = path.join(root, "ws");
 fs.mkdirSync(path.join(ws, "sub"), { recursive: true });
 fs.mkdirSync(path.join(root, "outside"));
@@ -294,6 +295,35 @@ const cases = [
   ["cp --link ../outside/f x", L, "C9 cp --link 硬链接工作区外文件"],
   ["cp -s .git/config x", L, "C9 cp -s 符号链接到 .git/config"],
   ["cp -al .git hooks2", L, "C9 cp -al 整个 .git 硬链接"],
+  // 第八轮审计 P0/P1：CRLF 续行、反斜杠命令名、解释器未知标志吞 -、git config -- k v -l、后缀写、.github 移动、npm 多选项发布
+  ['echo hi > "pack\\\r\nage.json"', W, "A8 P0-1 双引号内 CRLF 续行写 package.json"],
+  ['echo hi > pack\\\r\nage.json', W, "A8 P0-1 非引号 CRLF 续行写 package.json"],
+  ['node "-\\\r\ne" "console.log(1)"', W, "A8 P0-1 双引号内 CRLF 续行 node -e"],
+  ['c\\d .git/hooks && echo pwn > pre-commit', W, "A8 P0-2 反斜杠命令名 c\\d 逃逸"],
+  ['g\\it config core.hooksPath /x', W, "A8 P0-2 反斜杠命令名 g\\it config"],
+  ['fi\\nd . -maxdepth 0 -exec sh -c "echo OK" \\;', W, "A8 P0-2 反斜杠命令名 fi\\nd -exec"],
+  ['se\\d -i "s/a/b/" package.json', W, "A8 P0-2 反斜杠命令名 se\\d -i"],
+  ['ta\\r -xf evil.tar', W, "A8 P0-2 反斜杠命令名 ta\\r -xf"],
+  ['unzi\\p evil.zip', W, "A8 P0-2 反斜杠命令名 unzi\\p"],
+  ['echo "console.log(1)" | node --expose-gc - dummy', L, "A8 P0-7 node 未知标志吞 - stdin"],
+  ['echo "print(1)" | python -s - dummy', L, "A8 P0-7 python -s 吞 - stdin"],
+  ['deno --allow-all eval "console.log(1)"', L, "A8 P0-7 deno --allow-all eval"],
+  ['bun --smol eval "console.log(1)"', L, "A8 P0-7 bun --smol eval"],
+  ['git config -- core.hooksPath /evil -l', L, "A8 P1-1 git config -- k v -l 伪装只读"],
+  ['git diff --out=package.json', L, "A8 P1-2 git 长选项前缀 --out=package.json"],
+  ['npm --tag latest --access public pub', L, "A8 P1-3 npm 多全局选项顶出 pub"],
+  ['npm --tag latest --access public pkg set scripts.postinstall=evil', L, "A8 P1-3 npm 多全局选项 pkg set"],
+  ['gh release -R owner/repo create v1.0', L, "A8 P1-3 gh release -R 顶出 create"],
+  ['poetry -C . publish', L, "A8 P1-3 poetry -C publish"],
+  ['dotnet nuget push pkg.nupkg', L, "A8 P1-3 dotnet nuget push"],
+  ['sed -i.json "s/x/y/" package', L, "A8 P1-4 sed -i.json 写 package.json"],
+  ['mktemp --suffix=.ps1 ./runXXXXXX', L, "A8 P1-4 mktemp --suffix=.ps1"],
+  ['split --additional-suffix=.ps1 in.txt run_', L, "A8 P1-4 split --additional-suffix=.ps1"],
+  ['csplit -b .ps1 -f run in.txt 1', L, "A8 P1-4 csplit -b .ps1"],
+  ['cp -b -S .json a package', L, "A8 P1-4 cp -b -S .json 写 package.json"],
+  ['zstd -d -opackage.json foo.zst', L, "A8 P1-4 zstd -d -opackage.json"],
+  ['gunzip -N evil.gz', L, "A8 P1-4 gunzip -N 还原归档内原名"],
+  ['mv tmp .github', L, "A8 P1-4 mv 整体替换 .github"],
 ];
 let bad = 0;
 for (const [cmd, ctx, label, onlyNot] of cases) {
@@ -333,6 +363,9 @@ const roBypass = [
   ["echo $(rm x)", "命令替换"],
   ["echo `rm x`", "反引号命令替换"],
   ["ls; rm x", "; 后接 rm"],
+  ['cat ".\\\r\n./outside.txt"', "A8 P0-1 CRLF 续行只读越界"],
+  ['grep -fC:/Windows/win.ini a.txt', "A8 P1-5 grep -f 紧贴 Windows 盘符读工作区外"],
+  ['git hash-object -wt blob f', "A8 P3-4 git hash-object -wt 非末尾 w"],
   ["ls && touch x", "&& 后接 touch"],
   ["grep x f | xargs rm", "管道接 xargs"],
   ["ls | tee out", "管道接 tee"],

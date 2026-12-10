@@ -148,8 +148,10 @@ export function extractWriteTargets(toolName, args) {
       : typeof obj.content === "string" ? obj.content
       : typeof obj.diff === "string" ? obj.diff : "";
     if (patch.length === 0) return null;
-    // 删除文件一律不豁免（含 apply_patch 的 Delete File 与 unified diff 的 +++ /dev/null）
-    if (/^\*\*\*\s+Delete\s+File:/m.test(patch) || /^\+\+\+\s+\/dev\/null(?:\s|$)/m.test(patch)) return null;
+    // 删除文件、git 重命名或二进制补丁一律不豁免（含大小写变体的 Delete File 与 unified diff 的 +++ /dev/null）
+    if (/^\*\*\*\s+Delete\s+File:/im.test(patch)
+      || /^\+\+\+\s+\/dev\/null(?:\s|$)/m.test(patch)
+      || /^(?:rename\s+(?:from|to)\s+|GIT\s+binary\s+patch)/m.test(patch)) return null;
     const targets = [];
     const seen = new Set();
     const push = (p) => {
@@ -159,7 +161,7 @@ export function extractWriteTargets(toolName, args) {
       targets.push(t);
     };
     // apply_patch 语法：*** Add File: <p> / *** Update File: <p> / *** Move to: <p>（无 File:）
-    const patchRe = /^\*\*\*\s+(?:(?:Add|Update)\s+File|Move\s+to):\s*(.+)$/gm;
+    const patchRe = /^\*\*\*\s+(?:(?:Add|Update)\s+File|Move\s+to):\s*(.+)$/gim;
     let m;
     while ((m = patchRe.exec(patch)) !== null) push(m[1]);
     if (targets.length === 0) {
@@ -206,14 +208,15 @@ export function createSessionInspector() {
     const id = session !== undefined && session !== null
       ? (session.id !== undefined ? session.id : session.sessionId) : undefined;
     if (id === undefined || id === null) return null;
-    const k = dshHome() + "|" + String(id);
+    const raw = String(id);
+    if (raw.length === 0 || raw === "." || raw === ".." || /[\/\\\0]/.test(raw)) return null;
+    const k = dshHome() + "|" + raw;
     if (headerCache.has(k)) return headerCache.get(k);
     const missedAt = headerMiss.get(k);
-    if (missedAt !== undefined && Date.now() - missedAt < 30000) return null;
+    if (missedAt !== undefined && Date.now() - missedAt < 1000) return null;
     let head = null;
     try {
       const root = join(dshHome(), "sessions");
-      const raw = String(id);
       const names = raw.startsWith("session-") ? [raw] : ["session-" + raw, raw];
       outer: for (const dir of readdirSync(root)) {
         for (const name of names) {

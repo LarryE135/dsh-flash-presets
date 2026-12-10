@@ -1,7 +1,7 @@
 {
   "name": "dsh-plan-mode-ui",
   "version": "1.0.0",
-  "description": "Two-phase plan mode for DeepSeek Harness: a composer icon opens a panel (tier off/light/full, scope, Max mode); the host half intercepts the turn with a planning protocol, then resumes execution in the same turn and reports the measured acceptance numbers.",
+  "description": "Two-phase plan mode for DeepSeek Harness: a composer icon opens a panel (tier off/light/assess, scope, auto-approve); the host half bridges native plan mode and review cards, then hands off to execution on approval.",
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -34,7 +34,8 @@
     "lib",
     "cordis.patch.yml",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "NOTICE.md"
   ],
   "engines": {
     "node": ">=22.15",

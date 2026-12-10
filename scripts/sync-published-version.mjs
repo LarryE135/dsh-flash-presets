@@ -30,10 +30,11 @@ for (const rel of files) {
   }
   const before = t;
   t = t.replaceAll("dsh-flash-presets@" + prev, "dsh-flash-presets@" + pkg.version);
+  t = t.replaceAll("dsh-flash-presets#v" + prev, "dsh-flash-presets#v" + pkg.version);
   if (t !== before) {
     writeFileSync(p, t);
     touched += 1;
-    console.log("✓ " + rel + "：npm 安装引用 " + prev + " → " + pkg.version);
+    console.log("✓ " + rel + "：安装引用 " + prev + " → " + pkg.version);
   }
 }
 if (touched === 0) console.log("  （安装引用已经指向 " + pkg.version + "，未改动）");

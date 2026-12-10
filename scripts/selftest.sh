@@ -4,8 +4,9 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$HERE"
-PASS=0; FAIL=0
+PASS=0; FAIL=0; SKIP=0
 ok()   { PASS=$((PASS+1)); printf '  ok   %s\n' "$1"; }
+skip() { SKIP=$((SKIP+1)); printf '  SKIP %s\n' "$1"; }
 bad()  { FAIL=$((FAIL+1)); printf '  FAIL %s\n' "$1"; }
 step() { printf '\n[%s]\n' "$1"; }
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
@@ -27,7 +28,7 @@ DSH_HOME="$PRE" node scripts/verify-presets.mjs >"$TMP/vp.log" 2>&1 && ok "verif
 _vyrc=0; node scripts/verify-yaml.mjs >"$TMP/vy.log" 2>&1 || _vyrc=$?
 case "$_vyrc" in
   0) ok "verify-yaml 通过" ;;
-  2) ok "verify-yaml 跳过（未装 js-yaml，退出码 2）" ;;
+  2) if [ "${CI:-}" = "true" ]; then bad "CI 下 verify-yaml 不得因缺 js-yaml 跳过"; else skip "verify-yaml 跳过（未装 js-yaml，退出码 2）"; fi ;;
   *) bad "verify-yaml 失败"; tail -5 "$TMP/vy.log" ;;
 esac
 node scripts/check-ps1.mjs     >"$TMP/cp.log" 2>&1 && ok "check-ps1 通过"     || { bad "check-ps1 失败";     tail -5 "$TMP/cp.log"; }
@@ -45,13 +46,19 @@ roundtrip() { # $1=名字
   DSH_HOME="$home" bash scripts/install.sh --profile web >"$TMP/$1.install.log" 2>&1 \
     || { bad "${name}：安装退出码非 0"; return; }
   local h1; h1="$(hash_file "$home/profiles/web/cordis.patch.yml")"
-  DSH_HOME="$home" bash scripts/install.sh --profile web >/dev/null 2>&1
-  local h2; h2="$(hash_file "$home/profiles/web/cordis.patch.yml")"
-  [ "$h1" = "$h2" ] && ok "${name}：重复安装幂等" || bad "${name}：重复安装不幂等"
+  if DSH_HOME="$home" bash scripts/install.sh --profile web >/dev/null 2>&1; then
+    local h2; h2="$(hash_file "$home/profiles/web/cordis.patch.yml")"
+    [ "$h1" = "$h2" ] && ok "${name}：重复安装幂等" || bad "${name}：重复安装不幂等"
+  else
+    bad "${name}：重复安装退出码非 0"
+  fi
   DSH_HOME="$home" node scripts/verify-presets.mjs >"$TMP/$1.verify.log" 2>&1 \
     && ok "${name}：安装后校验通过" || { bad "${name}：安装后校验失败"; tail -4 "$TMP/$1.verify.log"; }
-  DSH_HOME="$home" bash scripts/install.sh --uninstall --profile web >/dev/null 2>&1
-  cmp -s "$TMP/$1.orig" "$home/profiles/web/cordis.patch.yml" && ok "${name}：卸载后逐字节还原" || bad "${name}：卸载后与原始不一致"
+  if DSH_HOME="$home" bash scripts/install.sh --uninstall --profile web >/dev/null 2>&1; then
+    cmp -s "$TMP/$1.orig" "$home/profiles/web/cordis.patch.yml" && ok "${name}：卸载后逐字节还原" || bad "${name}：卸载后与原始不一致"
+  else
+    bad "${name}：卸载退出码非 0"
+  fi
 }
 
 # --with-runtime → --uninstall 往返（第三轮审计 R1-2）：撤块时不能把末行 `[]` 一起带走，
@@ -102,10 +109,13 @@ step "边界：CRLF 配置 / 托管块残缺 / 流式空数组"
 CRLF="$TMP/crlf"; mkdir -p "$CRLF/profiles/web"
 printf -- "- id: keep\r\n  name: '@keep/me'\r\n" > "$CRLF/profiles/web/cordis.patch.yml"
 cp "$CRLF/profiles/web/cordis.patch.yml" "$TMP/crlf.orig"
-DSH_HOME="$CRLF" bash scripts/install.sh --profile web >/dev/null 2>&1
-DSH_HOME="$CRLF" bash scripts/install.sh --profile web --uninstall >/dev/null 2>&1
-cmp -s "$TMP/crlf.orig" "$CRLF/profiles/web/cordis.patch.yml" \
-  && ok "CRLF 配置：卸载后逐字节还原" || bad "CRLF 配置：卸载后与原始不一致"
+if DSH_HOME="$CRLF" bash scripts/install.sh --profile web >/dev/null 2>&1 \
+   && DSH_HOME="$CRLF" bash scripts/install.sh --profile web --uninstall >/dev/null 2>&1 \
+   && cmp -s "$TMP/crlf.orig" "$CRLF/profiles/web/cordis.patch.yml"; then
+  ok "CRLF 配置：安装→卸载后逐字节还原"
+else
+  bad "CRLF 配置：安装/卸载失败或还原后与原始不一致"
+fi
 
 BROKEN="$TMP/broken"; mkdir -p "$BROKEN/profiles/web"
 printf -- "- id: keep\r\n# >>> dsh-flash-presets: managed block (0.1.7+ plugin-row presets) >>>\r\n- insert:\r\n    - id: preset-x\r\n" > "$BROKEN/profiles/web/cordis.patch.yml"
@@ -179,14 +189,15 @@ printf -- "- insert:\n    - id: preset-flash-lean-ptc-v3b\n      name: '@deepsee
 _up1rc=0; node scripts/verify-yaml.mjs "$UP1/profiles/web/cordis.patch.yml" >"$TMP/up1.log" 2>&1 || _up1rc=$?
 case "$_up1rc" in
   0) ok "只有自加行的 profile 补丁通过 verify-yaml" ;;
-  2) ok "只有自加行的 profile 补丁跳过 verify-yaml（未装 js-yaml）" ;;
+  2) if [ "${CI:-}" = "true" ]; then bad "CI 下 verify-yaml 不得跳过"; else skip "只有自加行的 profile 补丁跳过 verify-yaml（未装 js-yaml）"; fi ;;
   *) bad "只有自加行的 profile 补丁被 verify-yaml 判失败"; tail -4 "$TMP/up1.log" ;;
 esac
 
 # (b) 旧托管块 / 旧裸行里有 -lite → 脚本安装要多写一行兼容行，且校验通过（T0-1）
 UP2="$TMP/up2"; mkdir -p "$UP2/profiles/web"
 printf -- "- insert:\n    - id: preset-flash-lean-ptc-v3-lite\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: flash-lean-ptc-v3-lite\n" > "$UP2/profiles/web/cordis.patch.yml"
-DSH_HOME="$UP2" bash scripts/install.sh --profile web >"$TMP/up2.log" 2>&1
+DSH_HOME="$UP2" bash scripts/install.sh --profile web >"$TMP/up2.log" 2>&1 \
+  || { bad "旧 -lite 补丁安装退出码非 0"; tail -4 "$TMP/up2.log"; }
 ROWS2="$(grep -c 'id: preset-' "$UP2/profiles/web/cordis.patch.yml" 2>/dev/null || echo 0)"
 [ "$ROWS2" = "3" ] && ok "旧 -lite 补丁升级后写入 3 行（含兼容行）" || bad "旧 -lite 补丁升级后是 $ROWS2 行（期望 3）"
 grep -q "id: flash-lean-ptc-v3-lite" "$UP2/profiles/web/cordis.patch.yml" \
@@ -196,13 +207,14 @@ grep -q "order: 99" "$UP2/profiles/web/cordis.patch.yml" \
 _up2rc=0; node scripts/verify-yaml.mjs "$UP2/profiles/web/cordis.patch.yml" >"$TMP/up2v.log" 2>&1 || _up2rc=$?
 case "$_up2rc" in
   0) ok "升级后补丁通过 verify-yaml（兼容行不被当成外来行）" ;;
-  2) ok "升级后补丁跳过 verify-yaml（未装 js-yaml）" ;;
+  2) if [ "${CI:-}" = "true" ]; then bad "CI 下 verify-yaml 不得跳过"; else skip "升级后补丁跳过 verify-yaml（未装 js-yaml）"; fi ;;
   *) bad "升级后补丁未通过 verify-yaml"; tail -4 "$TMP/up2v.log" ;;
 esac
 
 # (c) 全新安装不该多出兼容行
 UP3="$TMP/up3"; mkdir -p "$UP3/profiles/web"; printf '[]\n' > "$UP3/profiles/web/cordis.patch.yml"
-DSH_HOME="$UP3" bash scripts/install.sh --profile web >/dev/null 2>&1
+DSH_HOME="$UP3" bash scripts/install.sh --profile web >/dev/null 2>&1 \
+  || bad "全新安装退出码非 0"
 ROWS3="$(grep -c 'id: preset-' "$UP3/profiles/web/cordis.patch.yml" 2>/dev/null || echo 0)"
 [ "$ROWS3" = "2" ] && ok "全新安装只有 2 行（不带兼容行）" || bad "全新安装写出了 $ROWS3 行（期望 2）"
 
@@ -219,7 +231,8 @@ DSH_HOME="$UP4" bash scripts/install.sh --profile web --force >/dev/null 2>&1 \
 # (e) 使用者照 README 自己加回的 v1 行不能被安装器吞掉（第六轮 U1-2）
 UP5="$TMP/up5"; mkdir -p "$UP5/profiles/web"
 printf -- "- insert:\n    - id: preset-flash-lean-ptc-v1\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: flash-lean-ptc-v1\n        name: my-v1\n        order: 22\n" > "$UP5/profiles/web/cordis.patch.yml"
-DSH_HOME="$UP5" bash scripts/install.sh --profile web >"$TMP/up5.log" 2>&1
+DSH_HOME="$UP5" bash scripts/install.sh --profile web >"$TMP/up5.log" 2>&1 \
+  || { bad "自加 v1 行的升级安装退出码非 0"; tail -4 "$TMP/up5.log"; }
 grep -q "id: flash-lean-ptc-v1" "$UP5/profiles/web/cordis.patch.yml" \
   && ok "使用者自加的 v1 行被保留（U1-2）" \
   || bad "使用者自加的 v1 行被安装器删掉了（U1-2 回归）"
@@ -265,5 +278,5 @@ else
 fi
 grep -q 'sed -n' scripts/publish.sh && ok "publish.sh 从 README 解析版本" || bad "publish.sh 未从 README 解析版本"
 
-printf '\n自测结果：%d 项通过，%d 项失败（版本口径 %s）\n' "$PASS" "$FAIL" "$EXPECT"
+printf '\n自测结果：%d 项通过，%d 项跳过，%d 项失败（版本口径 %s）\n' "$PASS" "$SKIP" "$FAIL" "$EXPECT"
 [ "$FAIL" -eq 0 ] || exit 1

@@ -122,6 +122,13 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
   check(dgFalse.deliveryGate.enabled === false, "delivery-gate 旧行 disabled:false 不静默启用默认关闭的交付门", JSON.stringify(dgFalse.deliveryGate));
   const fsOffThenFalse = ro.collectRowOverrides([{ id: "flash-sh", config: { enabled: false } }, { id: "flash-sh", disabled: false }]);
   check(fsOffThenFalse.legacy.flashSh?.enabled === false, "flash-sh 先 config.enabled:false 再 disabled:false 保持关闭", JSON.stringify(fsOffThenFalse.legacy.flashSh));
+  // Audit 8：磁盘 !!js 占位节点不得覆盖 Cordis 已求值的 received 字段
+  const jsKeep = ro.effectiveConfig(
+    { deliveryGate: { enabled: true, maxRounds: 3 } },
+    ro.collectRowOverrides([{ id: "flash-presets", config: { deliveryGate: { enabled: { __jsExpr: "process.env.X === '1'" }, maxRounds: 3 } } }]),
+  );
+  check(jsKeep.deliveryGate.enabled === true && jsKeep.deliveryGate.maxRounds === 3,
+    "row-overrides：磁盘 !!js AST 占位节点不覆盖 Cordis 已求值布尔字段", JSON.stringify(jsKeep.deliveryGate));
 }
 {
   const bundle = await import("../lib/bundle.js");
@@ -145,6 +152,22 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
   for (const [k, v] of Object.entries(st.features)) {
     if (k === "planMode" || k === "deliveryGate") check(v === "mounted" || /^load-failed/.test(v), k + " 已挂载或明确记为 load-failed", v);
   }
+  // Audit 8：布尔 false 简写禁用子功能（如 planMode: false）不再崩溃或静默忽略；dispose 清理 lastState
+  const mountedFalse = [];
+  const cleanups = [];
+  const fakeCtxFalse = {
+    get: () => undefined,
+    effect: (fn) => { const d = fn(); if (typeof d === "function") cleanups.push(d); },
+    plugin: (p, cfg) => { mountedFalse.push({ name: p && p.name, cfg }); },
+  };
+  const saved2 = { info: console.info, warn: console.warn, error: console.error };
+  console.info = console.warn = console.error = () => {};
+  try { await bundle.apply(fakeCtxFalse, { ...ro.BUNDLE_DEFAULTS, planMode: false, alias: false }); } finally { Object.assign(console, saved2); }
+  const stFalse = bundle.bundleState();
+  check(stFalse.features.planMode === "off" && stFalse.features.alias === "off",
+    "bundle.js：布尔 false 子功能开关被安全识别为 off", JSON.stringify(stFalse.features));
+  for (const fn of cleanups) fn();
+  check(bundle.bundleState() === null, "bundle.js：dispose 后清空 lastState");
 }
 
 // ⑥b 自动压缩配置与包内完整性检查（Issue #99 / #101）
@@ -160,6 +183,13 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
   check(rEnvOver.auto === true && rEnvOver.thresholdRatio === 0.75 && rEnvOver.retainTokens === 15000 && rEnvOver.source === "env", "compaction 环境变量优先于 profile 配置");
   const rBad = cc.resolveCompactionConfig({ mode: "invalid", thresholdRatio: 2, retainTokens: -1 }, { DSH_FLASH_PRESETS_COMPACTION: "wat", DSH_FLASH_PRESETS_COMPACTION_RATIO: "0" });
   check(rBad.auto === true && rBad.thresholdRatio === 0.9 && rBad.retainTokens === 20000 && rBad.warnings.length >= 4, "compaction 非法配置安全回退并输出告警", JSON.stringify(rBad.warnings));
+  // Audit 8：非布尔 auto 显性告警、mode=off + auto=true 冲突告警、超大 retainTokens 拒收
+  const rAutoStr = cc.resolveCompactionConfig({ mode: "late", auto: "false" }, {});
+  check(rAutoStr.auto === true && rAutoStr.warnings.some((w) => /auto/.test(w)), "compaction 非布尔 auto 输出告警并回退", JSON.stringify(rAutoStr));
+  const rConflict = cc.resolveCompactionConfig({ mode: "off", auto: true }, {});
+  check(rConflict.auto === true && rConflict.warnings.some((w) => /auto=true/.test(w)), "compaction mode=off 与 auto=true 冲突输出告警", JSON.stringify(rConflict));
+  const rUnsafeInt = cc.resolveCompactionConfig({ retainTokens: 1e20 }, {});
+  check(rUnsafeInt.retainTokens === 20000 && rUnsafeInt.warnings.some((w) => /retainTokens/.test(w)), "compaction 超出安全整数的 retainTokens 拒收并回退", JSON.stringify(rUnsafeInt));
 
   const pi = await import("../lib/package-integrity.js");
   const os = await import("node:os");
@@ -178,6 +208,21 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
     check(dirty.ok === false && dirty.modified.length === 1 && dirty.modified[0] === "cordis.patch.yml", "package-integrity：手工改动包内文件被准确检出", JSON.stringify(dirty));
     const backed = pi.backupModifiedFiles(tmpPkg, dirty.modified, tmpBak);
     check(backed.length === 1 && fs.readFileSync(backed[0].dest, "utf8") === "user-edited\n", "package-integrity：backupModifiedFiles 准确备份改动文件");
+    // Audit 8：未登记的额外 lib/*.js 检出；损坏/空清单 fail-closed (ok=false)；路径穿越被拒
+    fs.writeFileSync(path.join(tmpPkg, "cordis.patch.yml"), "original\n");
+    fs.writeFileSync(path.join(tmpPkg, "lib", "injected.js"), "export const evil = 1;\n");
+    const withExtra = pi.checkPackageIntegrity(tmpPkg);
+    check(withExtra.ok === false && Array.isArray(withExtra.extra) && withExtra.extra.includes("lib/injected.js"),
+      "package-integrity：检出未登记的额外 lib/*.js 文件", JSON.stringify(withExtra));
+    fs.rmSync(path.join(tmpPkg, "lib", "injected.js"));
+    fs.writeFileSync(path.join(tmpPkg, pi.MANIFEST_FILE), "{bad-json");
+    const badManifest = pi.checkPackageIntegrity(tmpPkg);
+    check(badManifest.ok === false && badManifest.skipped === "invalid-manifest",
+      "package-integrity：清单 JSON 损坏时返回 ok=false", JSON.stringify(badManifest));
+    fs.writeFileSync(path.join(tmpPkg, pi.MANIFEST_FILE), JSON.stringify({ files: { "../escape.js": "0".repeat(64) } }));
+    const escapeManifest = pi.checkPackageIntegrity(tmpPkg);
+    check(escapeManifest.ok === false && escapeManifest.modified.includes("../escape.js"),
+      "package-integrity：清单含路径穿越条目时标记为异常", JSON.stringify(escapeManifest));
   } finally {
     fs.rmSync(tmpPkg, { recursive: true, force: true });
     fs.rmSync(tmpBak, { recursive: true, force: true });

@@ -97,9 +97,13 @@ function stripBlock(raw) {
       if (out.length && out[out.length - 1].trim() === '') out.pop();
       continue;
     }
-    const keep = !skip;
-    if (line.trim() === END) { skip = false; open = false; }
-    if (keep) out.push(line);
+    if (line.trim() === END) {
+      if (!open) throw new Error('托管块存在孤儿结束标记（' + END + '），已中止，请先检查补丁文件');
+      skip = false;
+      open = false;
+      continue;
+    }
+    if (!skip) out.push(line);
   }
   if (open) throw new Error('托管块缺少结束标记（' + END + '），已中止，避免误删文件其余内容');
   return out.join('');
@@ -148,9 +152,37 @@ function installerEntryMap() {
   return map;
 }
 
-// 两层判据：结构匹配 + 条目每行均属于安装器已知行集（允许更短的老版本条目，绝不删改过的行）
+// 两层判据：结构匹配 + 条目每行均属于安装器已知行集 + plugins 内每个 (id, disabled) 精确一致（防止改 disabled 布尔被误认领覆盖）
 function entryLineSet(text) {
   return new Set(normalizeEntry(text).split('\n').map((l) => l.replace(/\s+/g, ' ')));
+}
+
+function pluginDisabledMap(text) {
+  const map = new Map();
+  const lines = normalizeEntry(text).split('\n');
+  let curId = null;
+  let curIndent = -1;
+  for (const line of lines) {
+    const mId = /^(\s*)-\s*id:\s*(\S+)\s*(?:#.*)?$/.exec(line);
+    if (mId) {
+      if (mId[1].length > 0) {
+        curId = mId[2];
+        curIndent = mId[1].length;
+        if (!map.has(curId)) map.set(curId, null);
+      } else {
+        curId = null;
+        curIndent = -1;
+      }
+      continue;
+    }
+    if (curId !== null) {
+      const ind = (line.match(/^(\s*)/) || ['', ''])[1].length;
+      if (ind <= curIndent) { curId = null; curIndent = -1; continue; }
+      const mDis = /^\s*disabled:\s*(.+?)\s*(?:#.*)?$/.exec(line);
+      if (mDis) map.set(curId, mDis[1]);
+    }
+  }
+  return map;
 }
 
 function isInstallerEntry(id, text) {
@@ -163,6 +195,14 @@ function isInstallerEntry(id, text) {
   if (expect === undefined) return false;
   const theirs = entryLineSet(expect);
   for (const line of entryLineSet(body)) if (!theirs.has(line)) return false;
+  // 若条目含 plugins 段落，每个子插件的 disabled 状态必须与安装器一致（防手改某行 disabled: true/false 被误覆盖）
+  const bodyPlugins = pluginDisabledMap(body);
+  if (bodyPlugins.size > 0) {
+    const expectPlugins = pluginDisabledMap(expect);
+    for (const [pid, dis] of bodyPlugins) {
+      if (!expectPlugins.has(pid) || expectPlugins.get(pid) !== dis) return false;
+    }
+  }
   return true;
 }
 
@@ -213,8 +253,31 @@ function adoptForeignRows(text) {
     if (/^-\s*insert:\s*(?:#.*)?$/.test(line)) {
       let j = i + 1;
       const bodyIdx = [];
-      while (j < lines.length && !/^-\s/.test(bare(j))) { bodyIdx.push(j); j++; }
-      const starts = bodyIdx.filter((k) => /^\s*-\s*id:\s*\S+/.test(bare(k)));
+      // 仅收集属于当前顶层 - insert: 项的缩进行/空行/注释；遇顶层非注释非空行（含裸 `-`）停止
+      while (j < lines.length) {
+        const b = bare(j);
+        if (b.trim() !== '' && !isCommentLine(b) && lead(b) === 0) break;
+        bodyIdx.push(j);
+        j++;
+      }
+      // 分离属于 insert 序列的条目 vs 同级兄弟键（如 before: / after:，与 insert 同级缩进 = 2）
+      const insertIndent = lead(line.replace(/^-/, ' '));
+      const starts = [];
+      let hasSiblingKey = false;
+      let inInsertSeq = true;
+      const seqIdx = [];
+      for (const k of bodyIdx) {
+        const bk = bare(k);
+        if (bk.trim() !== '' && !isCommentLine(bk) && lead(bk) === insertIndent && !/^\s*-/.test(bk)) {
+          hasSiblingKey = true;
+          inInsertSeq = false;
+          continue;
+        }
+        if (inInsertSeq) {
+          seqIdx.push(k);
+          if (/^\s*-\s*id:\s*\S+/.test(bk)) starts.push(k);
+        }
+      }
       if (starts.length > 0) {
         const minIndent = Math.min(...starts.map((k) => lead(bare(k))));
         let touched = false;
@@ -223,12 +286,20 @@ function adoptForeignRows(text) {
           const m = bare(k).match(/^\s*-\s*id:\s*(\S+)\s*(?:#.*)?$/);
           if (m && adoptOne(k, minIndent, m[1])) touched = true;
         }
-        const survives = bodyIdx.filter((k) => !drop.has(k) && bare(k).trim() !== '');
-        if (touched && !survives.some((k) => /^\s*-\s/.test(bare(k)))) {
-          // 数组里只剩注释（或什么都不剩）：摘掉 - insert: 行本身；注释提到顶层，不连坐删除
-          drop.add(i);
-          for (const k of survives) {
-            if (isCommentLine(bare(k))) lines[k] = bare(k).trimStart() + eol;
+        const survives = seqIdx.filter((k) => !drop.has(k) && bare(k).trim() !== '');
+        if (touched && !survives.some((k) => /^\s*-(?:\s|$)/.test(bare(k)))) {
+          if (hasSiblingKey) {
+            // 若 - insert: 带 before:/after: 等同级键，仅在整块都无残留时一并删掉整个 wrapper，避免留下无 insert 的残缺对象
+            for (const k of [i, ...bodyIdx]) {
+              if (!isCommentLine(bare(k))) drop.add(k);
+              else lines[k] = bare(k).trimStart() + eol;
+            }
+          } else {
+            // 数组里只剩注释（或什么都不剩）：摘掉 - insert: 行本身；注释提到顶层，不连坐删除
+            drop.add(i);
+            for (const k of survives) {
+              if (isCommentLine(bare(k))) lines[k] = bare(k).trimStart() + eol;
+            }
           }
         }
       }
@@ -258,8 +329,8 @@ if (hadLegacyLite && !flag('--remove')) {
     ? '检测到旧安装写过 flash-lean-ptc-v3-lite：本次会额外写一行兼容行（脚本安装没有别名层，否则那些会话会打不开）'
     : '检测到旧安装写过 flash-lean-ptc-v3-lite，但已按 --no-legacy-lite 跳过兼容行');
 }
-const isEmptyArray = s => /^\[\s*\]$/.test(s.trim());
-// 写盘前的结构闸：顶层只能是块状数组（每个顶层行都以 "- " 开头）或 "[]"。
+const isEmptyArray = s => /^\[\s*\](?:\s*#.*)?$/.test(s.trim());
+// 写盘前的结构闸：顶层只能是块状数组（每个顶层行都以 "-" 开头）或 "[]"。
 // 卸载路径以前没有任何兜底 —— 半条残留会被静默写回，profile 直接起不来（第四轮审计 P0）。
 const looksLikeYamlArray = (s) => {
   const rows = s.split(/\r?\n/).filter((l) => l.trim() !== '' && !l.trimStart().startsWith('#'));
@@ -273,7 +344,7 @@ const looksLikeYamlArray = (s) => {
       if (i === 0) return false;
       continue;
     }
-    if (/^\[\s*\]$/.test(line.trim())) return false;     // "[]" 后面还跟着内容
+    if (isEmptyArray(line)) return false;                // "[]" 后面还跟着内容
     if (!/^-(?:\s|$)/.test(line)) return false;          // 顶层出现非数组行
   }
   return true;
@@ -307,7 +378,7 @@ try {
       const kept = raw.split(/\r?\n/).filter(l => !isEmptyArray(l)).join(eol).replace(/\s+$/, '');
       out = (kept.trim() ? kept + eol + eol : '') + block;
       if (out.trim() === '') out = '[]' + eol;   // 全被 skipIds 跳过时别写出空文件
-    } else if (body[0].trimStart().startsWith('- ')) {
+    } else if (/^-(?:\s|$)/.test(body[0].trimStart())) {
       out = block === '' ? raw.replace(/\s+$/, '') + eol : raw.replace(/\s+$/, '') + eol + eol + block;
     } else {
       console.error('✖ 该补丁文件不是「块状数组」形式（可能是 [{...}] 之类的流式写法）。');
@@ -345,8 +416,16 @@ if (flag('--check')) {
   console.log('将写入的预设行: ' + (rows.length ? rows.join(', ') : '（无）'));
   process.exit(0);
 }
-fs.mkdirSync(path.dirname(path.resolve(patchPath)), { recursive: true });
-fs.writeFileSync(patchPath, out, 'utf8');
+const absPatch = path.resolve(patchPath);
+fs.mkdirSync(path.dirname(absPatch), { recursive: true });
+const tmpPatch = absPatch + '.tmp.' + process.pid + '.' + Date.now();
+try {
+  fs.writeFileSync(tmpPatch, out, 'utf8');
+  fs.renameSync(tmpPatch, absPatch);
+} catch (err) {
+  try { fs.unlinkSync(tmpPatch); } catch {}
+  throw err;
+}
 console.log('预设行: ' + (rows.length ? rows.join(', ') : '（无）'));
 
 if (droppedLegacy.length > 0 && !flag('--remove')) {

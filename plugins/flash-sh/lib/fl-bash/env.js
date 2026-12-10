@@ -12,13 +12,16 @@ export function sha256File(file) {
   return crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 }
 
-// 凭据键名（不误伤 *_PATH / PWD / GIT_AUTHOR_*）、敏感前缀与带凭据 URL
-const SECRET_NAME = /KEY|PASSWORD|PASSWD|SECRET|TOKEN|CREDENTIAL|COOKIE|JWT|OAUTH|(^|_)PASS($|_)|_PWD($|_)|(^|_)PAT($|_)|(^|_)AUTH(?!OR(_|$))/i;
+// 凭据键名（不误伤 *_PATH / PWD / GIT_AUTHOR_*）、敏感前缀、执行劫持变量与带凭据 URL/连接串
+const SECRET_NAME = /KEY|PASSWORD|PASSWD|PASSPHRASE|SECRET|TOKEN|CREDENTIAL|COOKIE|JWT|OAUTH|WEBHOOK|CONN(?:ECTION)?_?STR|(^|_)PASS($|_)|_PWD($|_)|(^|_)PAT($|_)|(^|_)AUTH(?!OR(_|$))/i;
 const SECRET_PREFIX = /^(DSH_|AWS_|GITHUB_|GH_|NPM_CONFIG_|YARN_NPM_|AZURE_DEVOPS_)/i;
 const URL_WITH_CREDENTIALS = /[a-z][a-z0-9+.-]*:\/\/[^/\s@]+@/i;
+const CONN_STR_SECRET = /(?:^|;)\s*(?:AccountKey|SharedAccessSignature|Password|Pwd)\s*=/i;
+const EXEC_HIJACK_ENV = /^(NODE_OPTIONS|NODE_REPL_EXTERNAL_MODULE|BASH_ENV|ENV|PROMPT_COMMAND|PS4|SHELLOPTS|BASHOPTS|CDPATH|LD_PRELOAD|LD_AUDIT|DYLD_INSERT_LIBRARIES|PYTHONSTARTUP|PERL5OPT|RUBYOPT|GIT_CONFIG_PARAMETERS|GIT_SSH_COMMAND|GIT_SSH|GIT_EXTERNAL_DIFF|GIT_PAGER|GIT_EXEC_PATH|GIT_ASKPASS|DOTNET_STARTUP_HOOKS|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|BASH_FUNC_.*|RUSTC_WRAPPER)$/i;
 
 export function isSecretEnv(name, value = "") {
-  return SECRET_PREFIX.test(name) || SECRET_NAME.test(name) || URL_WITH_CREDENTIALS.test(String(value));
+  const val = String(value);
+  return SECRET_PREFIX.test(name) || SECRET_NAME.test(name) || URL_WITH_CREDENTIALS.test(val) || CONN_STR_SECRET.test(val);
 }
 
 // 剥离会改变 flash-sh 解析行为的 FLASH_SH_*（仅放行白名单与 FLASH_SH_JQ=builtin）
@@ -43,7 +46,7 @@ function withGitSafeConfig(out, env) {
       const key = get("GIT_CONFIG_KEY_" + i);
       const val = get("GIT_CONFIG_VALUE_" + i) ?? "";
       if (key === undefined || key === "") continue;
-      if (/extraheader|token|password|passwd|secret|cookie|credential/i.test(key) || URL_WITH_CREDENTIALS.test(val)) continue;
+      if (/extraheader|token|password|passwd|passphrase|secret|cookie|credential/i.test(key) || URL_WITH_CREDENTIALS.test(key) || URL_WITH_CREDENTIALS.test(val)) continue;
       pairs.push([key, val]);
     }
   }
@@ -61,6 +64,7 @@ export function childEnv(env = process.env) {
     if (v === undefined) continue;
     if (isSecretEnv(k, v)) continue;
     if (isShellControlEnv(k, v)) continue;
+    if (EXEC_HIJACK_ENV.test(k)) continue;
     if (GIT_CONFIG_ENV.test(k)) continue;
     out[k] = v;
   }

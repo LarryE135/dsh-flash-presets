@@ -94,26 +94,44 @@ require_node() {
 merge_patch()  { require_node; node "$HERE/scripts/merge-presets.mjs" --patch "$PATCH" --only "$(IFS=,; echo "${PRESETS[*]}")"; }
 strip_patch()  { require_node; node "$HERE/scripts/merge-presets.mjs" --patch "$PATCH" --remove >/dev/null; }
 
+# 生成不与同秒旧备份冲突的唯一备份路径
+make_backup_path() {
+  local base="$PATCH.bak-$STAMP"
+  if [ ! -e "$base" ]; then
+    echo "$base"
+    return
+  fi
+  local n=1
+  while [ -e "${base}-${n}" ]; do n=$((n + 1)); done
+  echo "${base}-${n}"
+}
+
 # 这个 profile 是不是已经用插件卡（dsh plugin add）装了本包？装了的话脚本再写托管块 = 同一个预设注册两次。
 bundle_installed() {
   _pkg="$DSH_DIR/profiles/$PROFILE/package.json"
   [ -f "$_pkg" ] || return 1
   command -v node >/dev/null 2>&1 || return 1
-  node -e 'const fs=require("fs");try{const p=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));const b=(p.dsh&&p.dsh.profile&&p.dsh.profile.bundles)||[];process.exit(b.indexOf("dsh-flash-presets")>=0?0:1)}catch(e){process.exit(1)}' "$_pkg"
+  node -e 'const fs=require("fs");try{const raw=fs.readFileSync(process.argv[1],"utf8").replace(/^\uFEFF/,"");const p=JSON.parse(raw);const b=p&&p.dsh&&p.dsh.profile&&p.dsh.profile.bundles;process.exit(Array.isArray(b)&&b.indexOf("dsh-flash-presets")>=0?0:1)}catch(e){process.exit(1)}' "$_pkg"
 }
 
 validate_patch() {
+  local bak_file="${1:-}"
   if command -v node >/dev/null 2>&1 && [ -f "$HERE/scripts/verify-yaml.mjs" ]; then
     _yrc=0
-    node "$HERE/scripts/verify-yaml.mjs" "$PATCH" >/dev/null 2>&1 || _yrc=$?
+    _yout=""
+    _yout="$(node "$HERE/scripts/verify-yaml.mjs" "$PATCH" 2>&1)" || _yrc=$?
     if [ "$_yrc" -eq 0 ]; then
       echo "YAML 校验通过。"
     elif [ "$_yrc" -eq 2 ]; then
       echo "⚠ YAML 校验已跳过（未安装 js-yaml）。安装后可用：node $HERE/scripts/verify-yaml.mjs $PATCH"
     else
-      echo "✖ YAML 校验未通过：已回滚到安装前的备份（$(basename "$PATCH").bak-${STAMP}），未完成安装。" >&2
-      echo "  复查：node $HERE/scripts/verify-yaml.mjs $PATCH" >&2
-      [ -f "$PATCH.bak-$STAMP" ] && cp "$PATCH.bak-$STAMP" "$PATCH"
+      echo "✖ YAML 校验未通过：" >&2
+      [ -n "$_yout" ] && printf '%s\n' "$_yout" >&2
+      if [ -n "$bak_file" ] && [ -f "$bak_file" ] && cp "$bak_file" "$PATCH"; then
+        echo "  已回滚到安装前的备份（$(basename "$bak_file")），未完成安装。" >&2
+      else
+        echo "  ⚠ 自动回滚失败，请手工从备份还原：$bak_file" >&2
+      fi
       exit 1
     fi
   fi
@@ -132,11 +150,13 @@ install_modern() {
     echo "  确实要叠加（不推荐）：bash scripts/install.sh --profile $PROFILE --force" >&2
     exit 4
   fi
-  cp "$PATCH" "$PATCH.bak-$STAMP"
-  echo "已备份 $PATCH → $(basename "$PATCH").bak-$STAMP"
+  local bak
+  bak="$(make_backup_path)"
+  cp "$PATCH" "$bak"
+  echo "已备份 $PATCH → $(basename "$bak")"
   merge_patch
   echo "已写入托管块：$PATCH"
-  validate_patch
+  validate_patch "$bak"
   echo
   echo "安装完成。web profile 是 live reload：无需重启，刷新 GUI 即可在预设列表看到"
   echo "「精简·PTC v3（lean-v3）」与「精简·PTC v3 balance」。"
@@ -195,34 +215,37 @@ install_legacy() {
 }
 
 # 我们自己的备份文件会随每次安装/卸载累积（.bak-<时间戳> 与 .bak-tune-<时间戳>）。
-# 只保留最近 10 个、且只动这两类命名，避免把用户自己的备份删掉。
+# 只保留最近 10 个普通文件、且用严格正则匹配命名，绝不碰目录或用户手工带后缀的备份。
 prune_backups() {
-  local dir keep=10 patterns=( "cordis.patch.yml.bak-[0-9]*-[0-9]*" "cordis.patch.yml.bak-tune-[0-9]*" )
+  local dir
   dir="$(dirname "$PATCH")"
-  local f list=()
-  for f in "$dir"/cordis.patch.yml.bak-[0-9]*-[0-9]* "$dir"/cordis.patch.yml.bak-tune-[0-9]*; do
-    [ -e "$f" ] || continue
-    list+=("$f")
-  done
-  [ "${#list[@]}" -le "$keep" ] && return 0
-  # 按修改时间从新到旧，删掉第 keep+1 个之后的
-  local i=0
-  while IFS= read -r f; do
-    i=$((i+1))
-    [ "$i" -gt "$keep" ] || continue
-    rm -f "$f"
-  done < <(ls -1t "${list[@]}" 2>/dev/null)
+  command -v node >/dev/null 2>&1 || return 0
+  node -e '
+    const fs = require("fs");
+    const path = require("path");
+    const dir = process.argv[1];
+    const re = /^cordis\.patch\.yml\.bak-(?:tune-)?\d{8}-\d{6}(?:-\d+)?$/;
+    try {
+      const files = fs.readdirSync(dir, { withFileTypes: true })
+        .filter((d) => d.isFile() && re.test(d.name))
+        .map((d) => { const p = path.join(dir, d.name); return { p, m: fs.statSync(p).mtimeMs }; })
+        .sort((a, b) => b.m - a.m);
+      for (const f of files.slice(10)) { try { fs.unlinkSync(f.p); } catch {} }
+    } catch {}
+  ' "$dir"
 }
 
 uninstall_modern() {
   [ -f "$PATCH" ] || { echo "缺少 ${PATCH}（无需卸载）" >&2; exit 0; }
-  cp "$PATCH" "$PATCH.bak-$STAMP"
+  local bak
+  bak="$(make_backup_path)"
+  cp "$PATCH" "$bak"
   # 顺序要紧：先撤 tune-runtime 块，再 strip 托管块。反过来的话，strip 看到文件里
   # 还有 tune 块、不会补回 `[]`，撤完块就只剩空行 → 整个 profile 起不来（R1-2）。
   local runtime_note=''
   if grep -q '# >>> tune-runtime' "$PATCH" 2>/dev/null; then
     if command -v node >/dev/null 2>&1 && [ -f "$HERE/scripts/tune-runtime.mjs" ]; then
-      # --no-backup：下面已经有整份 .bak-${STAMP}，不必再留一份 .bak-tune-*
+      # --no-backup：下面已经有整份备份，不必再留一份 .bak-tune-*
       node "$HERE/scripts/tune-runtime.mjs" --revert --profile "$PROFILE" --no-backup >/dev/null 2>&1 || true
     fi
     if grep -q '# >>> tune-runtime' "$PATCH" 2>/dev/null; then
@@ -231,8 +254,12 @@ uninstall_modern() {
       runtime_note='已一并撤掉 ptc-runtime 常驻运行时覆盖'
     fi
   fi
-  strip_patch
-  echo "已移除托管块（备份 $(basename "$PATCH").bak-${STAMP}）"
+  if ! strip_patch; then
+    echo "✖ 移除托管块失败，正在从 $(basename "$bak") 回滚..." >&2
+    cp "$bak" "$PATCH" || true
+    exit 1
+  fi
+  echo "已移除托管块（备份 $(basename "$bak")）"
   # 不能写成 `[ -n "$x" ] && echo`：$x 为空时这一行整体返回 1，set -e 会让卸载直接失败（CI 抓到过）。
   if [ -n "$runtime_note" ]; then echo "$runtime_note"; fi
   prune_backups

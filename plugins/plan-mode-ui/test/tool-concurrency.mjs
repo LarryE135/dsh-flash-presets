@@ -214,5 +214,43 @@ await check("启动无会话（根作用域无 glob/grep）→ active=false, mod
     "启动阶段应报告 standby / awaiting-session：" + JSON.stringify(last));
 });
 
+await check("Audit 8：Cordis Proxy 解包打补丁与 dispose 完整还原 + unmark 不误删宿主原生声明", async () => {
+  const nativeFn = () => true;
+  const globDef = { name: "glob" };
+  const grepDef = { name: "grep", isConcurrencySafe: nativeFn };
+  const proto = {
+    get(name) { return name === "glob" ? globDef : name === "grep" ? grepDef : undefined; },
+    executable(name) { return this.get(name); },
+  };
+  const realTools = Object.create(proto);
+  const origExec = realTools.executable;
+  const cordisOriginal = Symbol.for("cordis.original");
+  const proxiedTools = new Proxy(realTools, {
+    get(t, k, r) {
+      if (k === cordisOriginal) return t;
+      return Reflect.get(t, k, r);
+    },
+  });
+  let disposer = null;
+  await quiet(async () => {
+    const ctx = {
+      inject(_names, fn) { fn({ tools: proxiedTools, agents: { list: () => [] } }); },
+      effect(factory) { disposer = factory(); },
+    };
+    installToolConcurrency(ctx, { targets: ["glob", "grep"], sweepMs: 60000 });
+  });
+  assert.ok(Object.prototype.hasOwnProperty.call(realTools, "executable"), "补丁必须落在解包后的真实 tools 上");
+  assert.strictEqual(globDef.isConcurrencySafe(), true);
+  assert.strictEqual(grepDef.isConcurrencySafe, nativeFn, "宿主原生 isConcurrencySafe 不得被覆盖");
+  // 若下游在热重载后替掉了 glob 的 isConcurrencySafe，unmark 不得误删非本模块注入的函数
+  const foreignFn = () => false;
+  globDef.isConcurrencySafe = foreignFn;
+  if (disposer) disposer();
+  assert.strictEqual(globDef.isConcurrencySafe, foreignFn, "非本模块 MARK 的 isConcurrencySafe 不得被 dispose 删除");
+  assert.strictEqual(grepDef.isConcurrencySafe, nativeFn, "原生 isConcurrencySafe 仍保留");
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(realTools, "executable"), false, "原型上的 executable 在 dispose 后删掉自有属性恢复原型继承");
+  assert.strictEqual(realTools.executable, origExec, "executable 恢复原引用");
+});
+
 console.log("\ntool-concurrency: passed " + passed + ", failed " + failed);
 process.exit(failed === 0 ? 0 : 1);

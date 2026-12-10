@@ -103,9 +103,9 @@ ok(r.code === 0 && r.out.includes('line1 "q" $HOME'), "here-document 写文件",
 
 console.log("— 2. git（受限令牌下）");
 const G = "git -c user.name=flb -c user.email=flb@example.invalid -c commit.gpgsign=false -c init.defaultBranch=main";
-r = await raw(G + " init -q && " + G + " add -A && " + G + " commit -qm init && git status --short && git log --oneline | wc -l");
+r = await raw(G + " init -q && git config --local user.name flb && git config --local user.email flb@example.invalid && git config --local commit.gpgsign false && git add -A && git commit -qm init && git status --short && git log --oneline | wc -l");
 ok(r.code === 0 && /^\s*1\s*$/m.test(r.out), "git init / add / commit / status / log", show(r));
-r = await raw("echo more >> in.txt && " + G + " add in.txt && " + G + " commit -qm second && git status --porcelain | wc -l && git log --oneline | wc -l");
+r = await raw("echo more >> in.txt && git add in.txt && git commit -qm second && git status --porcelain | wc -l && git log --oneline | wc -l");
 ok(r.code === 0 && /^\s*0\s*$/m.test(r.out) && /^\s*2\s*$/m.test(r.out), "第二轮 add / commit，工作树干净", show(r));
 r = await raw("git checkout -q -b feat && git branch --show-current && git diff HEAD~1 --stat | tail -1");
 ok(r.code === 0 && r.out.includes("feat"), "git checkout -b / branch / diff", show(r));
@@ -178,7 +178,7 @@ const call = (command, extra = {}) => def.execute({ command, ...extra }, exec);
 const t = async (p) => { try { return await p; } catch (e) { return { thrown: e.message }; } };
 
 let asked0 = state.asked.length;
-for (const c of ["git status --short", "git add -A && " + G + " commit -qm third --allow-empty", "git log --oneline | head -3", "rm -rf dist && mkdir -p dist && echo b > dist/b.txt", "node gen.js", "npm run t", "git push 2>&1 | head -1; true"]) {
+for (const c of ["git status --short", "git add -A && git commit -qm third --allow-empty", "git log --oneline | head -3", "rm -rf dist && mkdir -p dist && echo b > dist/b.txt", "node gen.js", "npm run t", "git push 2>&1 | head -1; true"]) {
   const x = await t(call(c));
   ok(x.exitCode === 0 && x.sandbox && x.sandbox.denied === false, "fl_bash 沙箱内：" + c, JSON.stringify(x).slice(0, 600));
 }
@@ -198,6 +198,8 @@ x = await t(call("echo '\"x\": 1' >> package.json"));
 ok(state.asked.length === asked0 + 1 && /approval rejected/.test(x.thrown ?? "") && !fs.readFileSync(path.join(ws, "package.json"), "utf8").includes("\"x\": 1"), "写 package.json：每次问，拒绝则不执行", JSON.stringify(x));
 x = await t(call("git push --force origin main"));
 ok(state.asked.length === asked0 + 2 && /approval rejected/.test(x.thrown ?? ""), "git push --force：每次问", JSON.stringify(x));
+x = await t(call("git -c core.fsmonitor=true status"));
+ok(state.asked.length === asked0 + 3 && /approval rejected/.test(x.thrown ?? ""), "git -c：沙箱内同样每次问（第八轮 P0-2）", JSON.stringify(x));
 state.answer = "allowed-once";
 state.mode = "read-only";
 x = await t(call("echo x > ro2.txt"));

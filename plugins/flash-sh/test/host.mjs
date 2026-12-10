@@ -44,7 +44,7 @@ try {
   toolsVersion = JSON.parse(fs.readFileSync(hostRequire.resolve("@deepseek-ai/dsh-tools/package.json"), "utf8")).version;
 } catch (error) {
   console.log("host 自测：跳过（找不到 @deepseek-ai/cordis / dsh-tools / dsh-system-prompt：" + error.message + "）");
-  process.exit(0);
+  process.exit(process.env.CI === "true" || process.env.DSH_HOST_NM || process.env.FLASH_SH_REQUIRE_BIN === "1" ? 1 : 0);
 }
 console.log("host 自测（cordis + dsh-tools " + toolsVersion + "，flash-sh = " + bin + "）");
 

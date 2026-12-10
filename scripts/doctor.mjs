@@ -57,8 +57,21 @@ if (argv.includes('--help') || argv.includes('-h')) {
 }
 
 const home = process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
-const profile = opt('--profile', 'web');
-const patchPath = path.resolve(opt('--patch', path.join(home, 'profiles', profile, 'cordis.patch.yml')));
+const explicitProfile = opt('--profile', null);
+const explicitPatch = opt('--patch', null);
+const inferredProfile = (() => {
+  if (explicitProfile) return explicitProfile;
+  if (explicitPatch) {
+    const abs = path.resolve(explicitPatch);
+    const profilesDir = path.resolve(home, 'profiles');
+    const rel = path.relative(profilesDir, abs);
+    const parts = rel.split(path.sep);
+    if (parts.length === 2 && parts[0] && parts[0] !== '..' && parts[1] === 'cordis.patch.yml') return parts[0];
+  }
+  return 'web';
+})();
+const profile = inferredProfile;
+const patchPath = path.resolve(explicitPatch || path.join(home, 'profiles', profile, 'cordis.patch.yml'));
 
 const ok = m => console.log('  ✓ ' + m);
 const warn = m => console.log('  ⚠ ' + m);
@@ -170,8 +183,9 @@ if (blocks > 0 && bundleInstalled) {
 console.log('[3] 托管块外的残留行');
 const insideBlock = (() => {
   const i = rawNorm.indexOf(BEGIN);
-  const j = rawNorm.indexOf(END);
-  return i >= 0 && j > i ? rawNorm.slice(i, j + END.length) : '';
+  if (i < 0) return '';
+  const j = rawNorm.indexOf(END, i + BEGIN.length);
+  return j > i ? rawNorm.slice(i, j + END.length) : '';
 })();
 const outside = rawNorm.replace(insideBlock, '');
 const strayRows = PRESETS.filter(id => new RegExp('^\\s*-\\s*id:\\s*(?:preset-)?' + id + '(?![\\w-])\\s*(?:#.*)?$', 'm').test(outside));
@@ -203,9 +217,9 @@ if (strayRows.length > 0) problems.push('块外残留 ' + strayRows.length + ' �
 
 // ── 4. !!js ──────────────────────────────────────────────────────────────────
 console.log('[4] 非标准 YAML 标签 !!js');
-// 注释里出现 !!js 只是文档说明，不算标签
+// 注释与引号字面量里的 !!js 不算非标准标签（与 platform-tags.mjs 同一口径）
 const tagLines = rawNorm.split('\n').map((l, i) => [i + 1, l])
-  .filter(([, l]) => l.includes('!!js') && !l.trim().startsWith('#'));
+  .filter(([, l]) => hasPlatformTags(l));
 if (tagLines.length === 0) {
   ok('没有 !!js（普通 YAML 解析器可以直接读这个文件）');
 } else {
@@ -221,9 +235,24 @@ const require = createRequire(import.meta.url);
 const yamlCandidates = [
   ...(process.env.DSH_JS_YAML ? [process.env.DSH_JS_YAML] : []),
   path.join(here, '..', 'node_modules', 'js-yaml'),
+  path.join(home, 'profiles', profile, 'node_modules', 'js-yaml'),
   path.join(home, 'profiles', 'node_modules', 'js-yaml'),
   '/usr/lib/node_modules/@deepseek-ai/dsh/node_modules/js-yaml',
+  '/usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/js-yaml',
 ];
+try {
+  const dshResolved = resolveDsh().file;
+  if (dshResolved && dshResolved !== 'dsh') {
+    const realBin = fs.existsSync(dshResolved) ? fs.realpathSync(dshResolved) : dshResolved;
+    const binDir = path.dirname(realBin);
+    yamlCandidates.push(
+      path.join(binDir, '..', 'node_modules', 'js-yaml'),
+      path.join(binDir, '..', 'node_modules', '@deepseek-ai', 'dsh', 'node_modules', 'js-yaml'),
+      path.join(binDir, '..', '..', 'node_modules', 'js-yaml'),
+    );
+  }
+} catch {}
+if (process.env.LOCALAPPDATA) yamlCandidates.push(path.join(process.env.LOCALAPPDATA, 'dsh-alpha', 'node_modules', 'js-yaml'));
 if (process.env.APPDATA) yamlCandidates.push(path.join(process.env.APPDATA, 'npm', 'node_modules', '@deepseek-ai', 'dsh', 'node_modules', 'js-yaml'));
 let yaml = null;
 for (const c of yamlCandidates) { try { yaml = require(c); break; } catch {} }
@@ -504,17 +533,35 @@ if (flag('--fix')) {
   if (!hasPlatformTags(raw)) {
     ok('无需修改');
   } else {
-    const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
-    const backup = patchPath + '.bak-doctor-' + stamp;
-    fs.writeFileSync(backup, raw, 'utf8');
-    fs.writeFileSync(patchPath, resolvePlatformTags(raw), 'utf8');
-    // 已就地修复的 !!js 项移出 problems，避免 --fix 成功后仍返回退出码 1
-    for (let i = problems.length - 1; i >= 0; i--) {
-      if (problems[i].startsWith('含 !!js 标签')) problems.splice(i, 1);
+    let resolvedText;
+    try {
+      resolvedText = resolvePlatformTags(raw);
+    } catch (err) {
+      bad('解析 !!js 失败（未改动原文件也未生成空备份）：' + String(err && err.message || err));
+      problems.push('!!js 自动解析失败');
+      resolvedText = null;
     }
-    tagLines.length = 0;
-    ok('已解析并写回；原文件备份到 ' + path.basename(backup));
-    info('如需回滚：cp "' + backup + '" "' + patchPath + '"');
+    if (resolvedText !== null) {
+      const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+      let backup = patchPath + '.bak-doctor-' + stamp;
+      if (fs.existsSync(backup)) backup = patchPath + '.bak-doctor-' + stamp + '-' + process.pid;
+      fs.writeFileSync(backup, raw, 'utf8');
+      const tmp = patchPath + '.tmp.' + process.pid + '.' + Date.now();
+      try {
+        fs.writeFileSync(tmp, resolvedText, 'utf8');
+        fs.renameSync(tmp, patchPath);
+      } catch (wErr) {
+        try { fs.unlinkSync(tmp); } catch {}
+        throw wErr;
+      }
+      // 已就地修复的 !!js 项移出 problems，避免 --fix 成功后仍返回退出码 1
+      for (let i = problems.length - 1; i >= 0; i--) {
+        if (problems[i].startsWith('含 !!js 标签')) problems.splice(i, 1);
+      }
+      tagLines.length = 0;
+      ok('已解析并写回；原文件备份到 ' + path.basename(backup));
+      info('如需回滚：cp "' + backup + '" "' + patchPath + '"');
+    }
   }
 }
 
@@ -540,7 +587,7 @@ if (problems.length === 0) {
   if (tagLines.length > 0) {
     console.log('      就地解析 !!js：node scripts/doctor.mjs --profile ' + profile + ' --fix');
   }
-  console.log('      仍不对：cp "' + patchPath + '.bak-*" "' + patchPath + '"  回滚到安装前');
+  console.log('      仍不对：从同目录最近的 ' + path.basename(patchPath) + '.bak-<时间戳> 复制回 "' + patchPath + '" 回滚到安装前');
 }
 // 有 problems 时退出码 1：CI 与「体检」才能真正失败（第三轮审计 R3-8）。
 // --warn-only 保留旧的「只看输出、不影响退出码」用法。

@@ -19,7 +19,10 @@ function executableOnPosix(file) {
 }
 
 function pathDirs() {
-  return (process.env.PATH || process.env.Path || '').split(delimiter).filter(Boolean);
+  return (process.env.PATH || process.env.Path || '')
+    .split(delimiter)
+    .map((d) => d.trim().replace(/^"+|"+$/g, ''))
+    .filter(Boolean);
 }
 
 function isRegularFile(file) {
@@ -49,8 +52,10 @@ export function resolveDsh() {
 
 export const quoteWin = (value) => {
   const s = String(value);
+  if (/[\r\n]/.test(s)) throw new Error('quoteWin: argument cannot contain CR or LF');
+  if (s.length === 0) return '""';
   if (!/[\s"&|<>^()%]/.test(s)) return s;
-  return '"' + s.replace(/"/g, '""').replace(/%/g, '"^%"') + '"';
+  return '"' + s.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1').replace(/%/g, '"^%"') + '"';
 };
 
 // 与 execFileSync 同签名（第一个参数是参数数组，不是命令）。

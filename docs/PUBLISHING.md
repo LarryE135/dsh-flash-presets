@@ -4,7 +4,7 @@
 
 ## 发版前必跑：`npm run verify:full`
 
-`npm run verify` 是第一步（13 个检查串联：sync-lib / sync-fl-bash / 核心行 / 会话兼容 / YAML / 结构 / 文本审计 / 基准防泄漏 / 版本一致 / 兼容闸门 / 基准表 / bash 3.2 / ps1）。CI 还会跑 `selftest.sh`（断言 README 必须有 `### v<当前版本>` 小节）、`selftest-integration.sh`、装完再校验的 `verify-presets`、`alias-vs-config`、`verify-release-hygiene` 等
+`npm run verify` 是第一步（16 个检查串联：sync-lib / sync-fl-bash / compose-bundle-patch / verify-fl-bash-release / 核心行 / 会话兼容 / YAML / 结构 / 文本审计 / 基准防泄漏 / 版本一致 / 兼容闸门 / 基准表 / bash 3.2 / ps1 / 包完整性清单）。CI 还会跑 `selftest.sh`（断言 README 必须有 `### v<当前版本>` 小节）、`selftest-integration.sh`、装完再校验的 `verify-presets`、`alias-vs-config`、`verify-release-hygiene` 等
 —— 0.3.2 就因只跑 `verify` 而两次「本地绿、CI 红」。
 
 两步容易混：`lint-presets.mjs` 查的是**预设文本**（规则编号 / 缩进 / 自相矛盾 / 平台路径）加**代码块里的版本引用**与 `marketplace/plugin.json` 的版本；`package.json` / lock / 版本表 / 各文件 git tag 引用这类「版本真源」对账在 `verify-versions.mjs` 里。
@@ -22,7 +22,7 @@ Windows/macOS 专属步骤、plugin-tests 矩阵、装 DSH 后的 bundle-install
 
 - 仓库在 WSL 的 `~/Common/dsh-flash-presets`；**npm 发布只能在 WSL 做**（凭据在 `~/.npmrc`，profile 在 `~/.dsh`），
   **GitHub 推送 / Release 只能在 Windows 侧做**（凭据在 Windows 钥匙串，见下一条）。两半各在各的地方，别指望一条命令跑完。
-- Node ≥ 20、npm ≥ 10（当前实测 node 24.19 / npm 11.17）。
+- Node ≥ 22.15（与 `package.json#engines.node` 对齐）、npm ≥ 10（当前实测 node 24.x / npm 11.x）。
 - 推 GitHub / 建 Release 的**凭据只存在于 Windows 侧**：`C:\Users\<你>\.gitconfig` 里写着
   `credential.helper = !'C:\Program Files\GitHub CLI\gh.exe' auth git-credential`，走 Windows 钥匙串。
   **本机实测**：WSL 里没装 `gh`，git 也没有可用凭据 —— 在 WSL 内直接 `git push` 或跑 `scripts/publish.sh` 会卡在认证。
@@ -44,7 +44,7 @@ Windows/macOS 专属步骤、plugin-tests 矩阵、装 DSH 后的 bundle-install
 
 ## 0.5 历史发布状态（0.3.0 / 0.3.1 / 0.3.2 / 0.3.3）
 
-> **当前（2026-12-02 第七轮审计后）**：当前正式版是 **0.3.4**（2026-11-27 发布：npm `latest` = `0.3.4`，tag `v0.3.4`，GitHub Release `v0.3.4`；第六/七轮审计整改已合入 `main`，版本号暂留 `0.3.4` 待累计后统一发版）。
+> **当前（2026-12-09 第八轮审计后）**：当前已发布版本是 **0.3.5**（npm 已发布，以 `npm view dsh-flash-presets version` 为准；上一版正式版是 **0.3.4**，2026-11-27 发布；`main` 上累计的审计整改与 `flash-sh.exe` 1.0.3 升级将在下一版本统一发布）。
 >
 > 以下保留 0.3.2 / 0.3.3 历史发布记录以供核对（**0.3.3 是误发版本**：原计划按 0.3.2 发布，`package.json` 被写成 0.3.3 且已 `npm publish`，tag `v0.3.3` = `54fc895`。处置：0.3.2 追认为正式版，tag 移到 `ea8c3d8` 后重发，0.3.3 已 `npm deprecate` 并删除 GitHub Release `v0.3.3`）。
 > **残留在 npm 上的一个 dist-tag**：`restore032` → 0.3.2（2026-11-17 追认 0.3.2 时用它绕过「新版本号低于已发布最高版本」的限制）。granular token 删它返回 403（`Granular access tokens that bypass two-factor authentication may not perform this action`），要清理得换 classic automation token 或在网页上删；它不影响任何安装路径（`npm i` / `@latest` 只看 `latest`）。（下一版是 0.3.4 之类的更高号，别再写回 0.3.3 —— 它已 deprecate，registry 会以 E403 拒绝覆盖）。
@@ -118,7 +118,7 @@ npm run verify     # verify-yaml + verify-presets --repo-only
 bash scripts/selftest.sh
 ```
 
-上面几步全绿再往下走。`prepublishOnly` 会把整条链（`package.json` 里串联的 12 步，含 selftest）再跑一遍，**任何一步失败都会中止发布**。
+上面几步全绿再往下走。`prepublishOnly` 会把整条链（`npm run verify` 的 16 步 + `compose-bundle-patch --check` + `bench-release-checklist` + `verify-release-hygiene` + `selftest.sh`）再跑一遍，**任何一步失败都会中止发布**。
 
 另外**人工过一遍文档陈述**：README 与 `docs/` 都在包里，脚本查不出"这句话还与事实相反"。发布前对照实测核一遍安装渠道、版本号、依赖写法、已知限制——0.2.2 → 0.2.3 就是因为 `docs/版本与兼容性.md` 还写着"npm 未发布"才需要重发。
 
@@ -243,7 +243,7 @@ curl -s -X POST -H "Authorization: token $T" -H 'Accept: application/vnd.github+
 
 ### 插件（`dsh-plan-mode-ui`）不单独建 Release
 
-插件版本号（`dsh-plan-mode-ui` 当前 `1.0.0`，见 `plugins/plan-mode-ui/package.json`；与 fl-bash 插件 `plugins/flash-sh` 的 1.0.2 无关）独立演进，但**发布面跟着主版本走**：
+插件版本号（`dsh-plan-mode-ui` 当前 `1.0.0`，见 `plugins/plan-mode-ui/package.json`；与 fl-bash 插件 `plugins/flash-sh` 的 1.0.3 无关）独立演进，但**发布面跟着主版本走**：
 
 - **不打 `plan-mode-ui-*` tag**，也不单独建 Release。一旦打了，Releases 页会多出一条，
   而且按提交时间排序时它常常变成 `Latest`，把主版本顶下去（2026-10-31 实测踩过，已撤销）。
@@ -275,9 +275,9 @@ npm token revoke <id>                   # 实测 403：CLI 删不掉
 `dsh plugin add dsh-plan-mode-ui`（而不只是本地 tgz）：
 
 ```bash
-# 0) 打包插件 + 自检（11 个文件：lib/ 下 7 个 + cordis.patch.yml、README.md、LICENSE、package.json）
+# 0) 打包插件 + 自检（lib/ 下全部同步模块 + cordis.patch.yml、README.md、LICENSE、NOTICE.md、package.json）
 node scripts/pack-plugin.mjs            # → dist/dsh-plan-mode-ui-A.B.C.tgz
-npm test --prefix plugins/plan-mode-ui  # 34 个测试文件全跑（test/run.sh 遍历 test/*.mjs）
+npm test --prefix plugins/plan-mode-ui  # 41 个测试文件全跑（test/run.sh 遍历 test/*.mjs）
 
 # 1) 插件先上 npm（需要 OTP；两个包用同一个 OTP 窗口内连发）
 npm publish plugins/plan-mode-ui --otp <code> --access public
@@ -320,7 +320,7 @@ node scripts/sync-published-version.mjs      # publishedVersion 忘了跟进，l
 
 ```bash
 # c) npm 页面内容（README 只在 publish 时刷新，必须单独核对）
-curl -s https://registry.npmjs.org/dsh-flash-presets | python3 -c "import sys,json;r=json.load(sys.stdin)["readme"];print(len(r));print(\"含基准节:\" , \"DSH-Bench\" in r);print(\"含 bench:office:\", \"bench:office\" in r)"
+curl -s https://registry.npmjs.org/dsh-flash-presets | python3 -c 'import sys,json;r=json.load(sys.stdin)["readme"];print(len(r));print("含基准节:", "DSH-Bench" in r);print("含 bench:office:", "bench:office" in r)'
 ```
 
 README 是**发布那一刻的快照**：仓库改完不重新发布，npm 页面上就是旧内容（0.2.5 发布后仓库加了整节基准测试，npm 页面直到 0.2.6 才会变）。所以每次发版都要跑上面这条，确认 `含基准节: True`（README 有 `DSH-Bench` 那一节），否则说明发布的不是最新 README。

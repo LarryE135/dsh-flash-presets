@@ -79,11 +79,10 @@ if (!existsSync(pub) || !/插件（\x60dsh-plan-mode-ui\x60）不单独建 Relea
 }
 
 for (const u of unverified) console.log("  ! 未验证：" + u);
-// CI 里不允许「未验证」蒙混过关：没有 token 时这些检查等于没跑，绿勾是假的。
-// 只在「本来有能力验证」时把未验证当失败：CI 步骤会注入 GH_TOKEN；
-// 没有 token 的场合（如 npm pack 触发的 prepublishOnly）维持原来的只告警行为。
-if (process.env.CI === 'true' && process.env.GH_TOKEN && unverified.length > 0) {
-  console.log("✗ CI 环境下有 " + unverified.length + " 项未验证（缺 GH_TOKEN？）");
+// CI 里默认 fail-closed：任何未验证项（含缺 GH_TOKEN）一律失败；
+// 只有显式传 ALLOW_UNVERIFIED_HYGIENE=1（如无网络/无 token 的本地打包演练）才允许放行。
+if (process.env.CI === 'true' && process.env.ALLOW_UNVERIFIED_HYGIENE !== '1' && unverified.length > 0) {
+  console.log("✗ CI 环境下有 " + unverified.length + " 项未验证（缺 GH_TOKEN 或网络不可达）");
   process.exit(1);
 }
 if (problems.length === 0) {

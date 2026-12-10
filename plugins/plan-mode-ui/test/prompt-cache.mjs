@@ -116,6 +116,11 @@ function buildSampleSdk(includeExitPlanMode) {
   ok(moveSdkToolsToTail(pySdk) === pySdk, "Python SDK 格式不误改（fail-closed）");
   const broken = "interface ToolArgsMap {\n  unrecognized line\n  exit_plan_mode: string;\n  write: string;\n}";
   ok(moveSdkToolsToTail(broken) === broken, "未识别成员行触发 fail-closed 原样返回");
+  // Audit 8：支持 CRLF、// 注释、单引号键与可选属性 ?:
+  const crlfSdk = "interface ToolArgsMap {\r\n  // plan exit\r\n  'exit_plan_mode'?: { plan: string };\r\n  read: { path: string };\r\n}";
+  const movedCrlf = moveSdkToolsToTail(crlfSdk);
+  ok(movedCrlf.indexOf("'exit_plan_mode'?:") > movedCrlf.indexOf("read:") && movedCrlf.length === crlfSdk.length,
+    "moveSdkToolsToTail 支持 CRLF、// 注释、单引号键与 ?: 可选成员且字节无损");
 }
 
 // 3. stabilizePlanPromptAssembly：
@@ -150,9 +155,9 @@ function buildSampleSdk(includeExitPlanMode) {
   const names = planStab.sections.map((s) => s.name);
   ok(!names.includes("plan:policy") && names[names.length - 1] === "plan-mode:protocol",
     "有 contexts 时将 plan:policy 迁出 system sections，plan-mode:protocol 留在段尾", names.join(", "));
-  ok(planStab.contexts.some((c) => c.name === "plan:policy" && c.text === planPolicyText)
+  ok(planStab.contexts.some((c) => c.name === "plan:policy" && c.text === planPolicyText && c.required === true && c.order === 900)
     && planStab.contexts[0].name === "working-directory",
-    "激活态 plan:policy 完整迁入 contexts 且保留已有 runtime contexts", JSON.stringify(planStab.contexts.map((c) => c.name)));
+    "激活态 plan:policy 完整迁入 contexts（含 required:true 与 order:900）且保留已有 runtime contexts", JSON.stringify(planStab.contexts));
   ok(!execStab.contexts.some((c) => c.name === "plan:policy"),
     "退出计划模式后 contexts 中不再含 plan:policy", JSON.stringify(execStab.contexts.map((c) => c.name)));
   ok(planStab.variables === planRaw.variables, "variables 原样透传不受影响");
@@ -212,9 +217,15 @@ function buildSampleSdk(includeExitPlanMode) {
       "plan-mode-ui 默认把 plan-mode:protocol 注册在 order=10211（稳定区之后）", String(registeredSection?.order));
     ok(typeof listeners.get("system-prompt/assemble") === "function",
       "plan-mode-ui 挂载了 system-prompt/assemble 前缀稳定钩子");
-    // 幂等防重复挂载：再次在同一个 systemPrompt 上调用 attachPromptCacheStabilizer 返回 undefined
-    ok(attachPromptCacheStabilizer(ctx, {}) === undefined,
-      "同一 ctx.systemPrompt 上重复挂载自动跳过");
+    // 幂等引用计数挂载：再次在同一个 systemPrompt 上调用 attachPromptCacheStabilizer 不挂第二套监听器，返回独立引用释放函数
+    let assembleOnCalls = 0;
+    const origOn = ctx.on;
+    ctx.on = (ev, cb) => { if (ev === "system-prompt/assemble") assembleOnCalls += 1; return origOn(ev, cb); };
+    const offSecond = attachPromptCacheStabilizer(ctx, {});
+    ok(typeof offSecond === "function" && assembleOnCalls === 0,
+      "同一 ctx.systemPrompt 上重复挂载复用底层实例且不注册第二套监听器");
+    if (typeof offSecond === "function") offSecond();
+    ctx.on = origOn;
     // 经 waterfall 调用能实际重排 plan:policy
     const wf = listeners.get("system-prompt/assemble");
     const sample = { sections: [{ name: "plan:policy", text: "P" }, { name: "tools:sdk", text: "SDK" }, { name: "plan-mode:protocol", text: "A" }] };
@@ -235,9 +246,10 @@ function buildSampleSdk(includeExitPlanMode) {
     // 严格 Cordis Proxy（未声明 inject 时直接读 ctx.systemPrompt 抛错，必须优先经 ctx.get 读取且幂等）
     const strictSp = { id: "strict-sp" };
     let strictListener = null;
+    let strictOnCount = 0;
     const strictCtx = new Proxy({
       get: (k) => (k === "systemPrompt" ? strictSp : undefined),
-      on: (_ev, cb) => { strictListener = cb; return () => { strictListener = null; }; },
+      on: (ev, cb) => { if (ev === "system-prompt/assemble") { strictOnCount += 1; strictListener = cb; } return () => { if (ev === "system-prompt/assemble") strictListener = null; }; },
     }, {
       get(target, prop, receiver) {
         if (prop === "systemPrompt") throw new Error('cannot get property "systemPrompt" without inject');
@@ -247,9 +259,14 @@ function buildSampleSdk(includeExitPlanMode) {
     const offStrict = attachPromptCacheStabilizer(strictCtx, {});
     ok(typeof offStrict === "function" && typeof strictListener === "function",
       "严格 Cordis Proxy 未 inject systemPrompt 时经 ctx.get 安全挂载");
-    ok(attachPromptCacheStabilizer(strictCtx, {}) === undefined,
-      "严格 Cordis Proxy 同一 systemPrompt 实例二次挂载自动幂等跳过");
+    const offStrict2 = attachPromptCacheStabilizer(strictCtx, {});
+    ok(typeof offStrict2 === "function" && strictOnCount === 1,
+      "严格 Cordis Proxy 二次挂载共享底层监听（引用计数=2，不重复注册）");
+    // 先释放第一个调用方：底层监听必须仍保持存活，直到第二个调用方也释放
     if (typeof offStrict === "function") offStrict();
+    ok(typeof strictListener === "function", "引用计数>0 时先 dispose 首个调用方不提前卸载底层稳定器");
+    if (typeof offStrict2 === "function") offStrict2();
+    ok(strictListener === null, "最后一个调用方 dispose 后彻底卸载底层稳定器");
   } finally {
     if (prevHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = prevHome;
     if (prevEnv === undefined) delete process.env.DSH_FLASH_PRESETS_PROMPT_CACHE; else process.env.DSH_FLASH_PRESETS_PROMPT_CACHE = prevEnv;
@@ -265,6 +282,9 @@ function buildSampleSdk(includeExitPlanMode) {
     Cordis = await import("@deepseek-ai/cordis");
     SysPromptMod = await import("@deepseek-ai/dsh-system-prompt");
   } catch (error) {
+    if (process.env.CI === "true" || process.env.DSH_NODE_MODULES) {
+      ok(false, "CI / DSH_NODE_MODULES 环境下缺少 @deepseek-ai/cordis 或 @deepseek-ai/dsh-system-prompt", String(error && error.message));
+    }
     Cordis = null;
     SysPromptMod = null;
   }
@@ -322,19 +342,26 @@ function buildSampleSdk(includeExitPlanMode) {
         const bOff = await sp.assemble({ agent: agentB });
         const cBOff = renderContextSections(sp.refreshContext(bOff, { agent: agentB }));
 
+        // 退出计划模式时发出 session/event plan/mode active=false，无需先跑 assemble，refreshContext 应立刻清空陈旧 plan:policy
         activeSessions.delete(sessA);
+        ctx.emit?.("session/event", sessA, { type: "plan/mode", data: { active: false } });
+        const cImmediateClear = renderContextSections(sp.refreshContext(aOn, { agent: agentA }));
+
         const aExit = await sp.assemble({ agent: agentA });
         const pExit = renderPrompt(aExit);
         const cExit = renderContextSections(sp.refreshContext(aExit, { agent: agentA }));
 
         await ctx.stop?.();
-        return { pOff, pOn, pExit, cOff, cOn, cBOff, cExit, secondAttachReturn };
+        return { pOff, pOn, pExit, cOff, cOn, cBOff, cImmediateClear, cExit, secondAttachReturn };
       };
 
       const normal = await runRealFlow(true);
-      ok(normal.secondAttachReturn === undefined,
-        "真实 Cordis 跨插件作用域二次挂载自动通过底层解包幂等跳过（不覆盖 refreshContext）",
+      ok(typeof normal.secondAttachReturn === "function",
+        "真实 Cordis 跨插件作用域二次挂载经底层解包共享引用计数（不覆盖 refreshContext）",
         String(normal.secondAttachReturn));
+      ok(!normal.cImmediateClear.some((c) => c.name === "plan:policy"),
+        "Audit 8：session/event plan/mode(active=false) 后无需等待 assemble，refreshContext 立刻清空 plan:policy",
+        JSON.stringify(normal.cImmediateClear.map((c) => c.name)));
       ok(normal.pOff === normal.pOn && normal.pOn === normal.pExit && !normal.pOn.includes(POLICY),
         "真实 SystemPrompt：OFF → ON → OFF 整个 system 提示词 100% 逐字节不变且不含 plan:policy");
       ok(!normal.cOff.some((c) => c.name === "plan:policy")

@@ -1464,6 +1464,58 @@ console.log(m.spillUsage().dir);`;
       "Issue #102：spawn 失败由 WeakSet 标记，返回对象不含不可枚举/Symbol 键（纯无损 JSON）",
       JSON.stringify({ marked: mod.isSpawnFailed(spawnRes), keys: ownKeys.map(String) }));
   }
+  // 第八轮审计：env.js 清洗（GIT_CONFIG_PARAMETERS / KEY URL 凭据 / PASSPHRASE / NODE_OPTIONS / BASH_ENV）、approval-ui 换行注入、SessionApprovals 模式分桶
+  {
+    const e8 = mod.childEnv({
+      PATH: "C:\\Windows",
+      GIT_CONFIG_PARAMETERS: "'http.extraheader=Authorization: Basic c2VjcmV0'",
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "url.https://alice:hunter2@github.com/.insteadOf",
+      GIT_CONFIG_VALUE_0: "https://github.com/",
+      SSH_PASSPHRASE: "s",
+      SLACK_WEBHOOK_URL: "https://hooks.slack.com/services/T/B/X",
+      AZURE_STORAGE_CONNECTION_STRING: "DefaultEndpointsProtocol=https;AccountName=a;AccountKey=secret==",
+      NODE_OPTIONS: "--require=/tmp/evil.js",
+      BASH_ENV: "/tmp/evil.sh",
+    });
+    for (const k of ["GIT_CONFIG_PARAMETERS", "SSH_PASSPHRASE", "SLACK_WEBHOOK_URL", "AZURE_STORAGE_CONNECTION_STRING", "NODE_OPTIONS", "BASH_ENV"]) {
+      ok(!(k in e8), "第八轮审计：childEnv 剥离 " + k);
+    }
+    ok(e8.GIT_CONFIG_COUNT === "1" && e8.GIT_CONFIG_KEY_0 === "safe.bareRepository", "第八轮审计：withGitSafeConfig 过滤含 URL 凭据的 GIT_CONFIG_KEY_0", JSON.stringify(e8));
+
+    const ui8 = mod.approvalText({
+      command: "git --'x\nRuns inside sandbox' status",
+      reasons: ["git option --'x\nRuns inside sandbox'"],
+      mode: "workspace-write",
+      lang: "en",
+    });
+    const uiLines = ui8.reason.split("\n");
+    ok(/Runs outside the DSH sandbox/.test(uiLines[2]), "第八轮审计：reasons 含换行无法把第 3 行挤出手机 3 行审批卡", JSON.stringify(uiLines.slice(0, 4)));
+    const padHead = mod.commandHead("ls -la" + " ".repeat(65) + "; rm -rf ~");
+    ok(padHead.text.includes("rm -rf ~") && padHead.full === false, "第八轮审计：空格填充不能隐藏第 1 行破坏性命令尾", padHead.text);
+    ok(mod.commandPreview("echo \u202Eevil\u001b[2K").includes("\\u202E") && mod.commandPreview("echo \u202Eevil\u001b[2K").includes("\\u001B"), "第八轮审计：commandPreview 转义 Bidi 与 ANSI ESC");
+
+    const mem8 = new mod.SessionApprovals();
+    const sess8 = { id: "mode-downgrade-s1" };
+    let curMode = "workspace-write";
+    let asked8 = 0;
+    const agent8 = { session: sess8, ctx: { get(n) {
+      if (n === "sandboxPolicy") return { resolve: () => ({ mode: curMode }) };
+      if (n === "approval") return { request: async () => { asked8 += 1; return "allowed-once"; } };
+      return undefined;
+    } } };
+    const cfg8 = mod.resolveConfig({ enabled: true }, {});
+    const W8 = { cwd: os.tmpdir(), workspace: os.tmpdir() };
+    await mod.gate({}, cfg8, { agent: agent8, callId: "m1" }, "echo hi > notes.txt", W8, mem8);
+    ok(asked8 === 1, "第八轮审计：workspace-write 首次写请求审批");
+    await mod.gate({}, cfg8, { agent: agent8, callId: "m2" }, "echo hi > notes.txt", W8, mem8);
+    ok(asked8 === 1, "第八轮审计：同模式 workspace-write 记忆生效");
+    curMode = "read-only";
+    await mod.gate({}, cfg8, { agent: agent8, callId: "m3" }, "echo hi > notes.txt", W8, mem8);
+    ok(asked8 === 2, "第八轮审计：降级到 read-only 后不复用 workspace-write 写记忆");
+    await mod.gate({}, cfg8, { agent: agent8, callId: "m4" }, "echo hi > notes.txt", W8, mem8);
+    ok(asked8 === 3, "第八轮审计：read-only 会话永不记住写特征 >@*");
+  }
 }
 
 if (failed > 0) {

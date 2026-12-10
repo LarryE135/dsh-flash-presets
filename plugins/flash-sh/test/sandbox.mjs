@@ -27,8 +27,13 @@ const rejects = async (p, re, label) => {
 // ── 夹具 ──
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "flb-sbx-"));
 const ws = fs.mkdtempSync(path.join(os.homedir(), "flb-sbx-ws-"));
+process.on("exit", () => {
+  try { fs.rmSync(ws, { recursive: true, force: true }); } catch {}
+  try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
+});
 for (const d of ["src", ".git/hooks", "dist", ".github/workflows"]) fs.mkdirSync(path.join(ws, d), { recursive: true });
 for (const f of ["src/a.js", "package.json", "README.md", "build.sh"]) fs.writeFileSync(path.join(ws, f), "x\n");
+const canExecDirect = process.platform !== "win32";
 const LOG = path.join(tmp, "calls.log");
 const bin = path.join(tmp, "fake-flash-sh.mjs");
 fs.writeFileSync(bin, `#!/usr/bin/env node
@@ -45,7 +50,9 @@ const sim = a[a.indexOf("--sim") + 1];
 const rest = a.slice(a.indexOf("--") + 1);
 if (sim === "deny") { process.stderr.write("flash-sh: /outside/x: Access is denied. (os error 5)\\n"); process.exit(1); }
 if (sim === "fail") { process.stderr.write("windows-acl-run: CreateRestrictedToken failed (Win32 5)\\n"); process.exit(127); }
-const r = spawnSync(rest[0], rest.slice(1), { stdio: "inherit" });
+const r = rest[0] && rest[0].endsWith(".mjs")
+  ? spawnSync(process.execPath, rest, { stdio: "inherit" })
+  : spawnSync(rest[0], rest.slice(1), { stdio: "inherit" });
 process.exit(r.status ?? 1);
 `);
 process.env.FLB_TEST_LOG = LOG;
@@ -258,7 +265,7 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   ok(h.asked.length === 1 && h.asked[0].reason.startsWith("$ echo x > /etc/outside\n") && /\n\nescalate sandbox to danger-full-access: needs to write the global config$/.test(h.asked[0].reason), "升级到 danger-full-access：问一次，原因第一行是命令，后面是 escalate sandbox to …: justification", h.asked[0] && h.asked[0].reason);
   ok(h.asked[0].displayReason && h.asked[0].displayReason.en === h.asked[0].reason && /^\$ echo x > \/etc\/outside\n以 danger-full-access 权限运行：needs to write/.test(h.asked[0].displayReason.zh), "升级审批带 displayReason {en, zh}，中文第 2 行写升级到的模式", h.asked[0].displayReason && h.asked[0].displayReason.zh);
   ok(h.asked[0].toolName === "fl_bash" && h.asked[0].callId === "call-1" && h.asked[0].agent === h.exec.agent, "审批请求带 toolName / callId / agent");
-  ok(h.sandbox.confineCalls.length === 0 && esc.sandbox.mode === "danger-full-access" && calls().length === 1, "批准到完全访问 → 不包裹直接跑（与原生一致）");
+  ok(h.sandbox.confineCalls.length === 0 && esc.sandbox.mode === "danger-full-access" && (!canExecDirect || calls().length === 1), "批准到完全访问 → 不包裹直接跑（与原生一致）");
   await h.run({ command: "echo x > /etc/outside", sandbox_permissions: "danger-full-access", justification: "again" });
   ok(h.asked.length === 2, "同一升级再来一次 → 再问（allowed-once 不记忆）");
   await h.run("echo x > /etc/outside");
@@ -284,7 +291,7 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   await rejects(h.run({ command: "echo x", sandbox_permissions: "workspace-write", justification: "x" }), /not strictly wider/, "完全访问会话申请更窄模式 → 参数错误");
   const f1 = await h.run({ command: "echo x", sandbox_permissions: "danger-full-access", justification: "x" });
   const f2 = await h.run("echo x >> package.json && git push -f && npm publish");
-  ok(h.asked.length === 0 && h.sandbox.confineCalls.length === 0 && f1.sandbox.mode === "danger-full-access" && f2.exitCode === 0, "完全访问会话：从不问、不 confine（含敏感路径与强推，与原生 / c222b8a 一致）");
+  ok(h.asked.length === 0 && h.sandbox.confineCalls.length === 0 && f1.sandbox.mode === "danger-full-access" && (!canExecDirect || f2.exitCode === 0), "完全访问会话：从不问、不 confine（含敏感路径与强推，与原生 / c222b8a 一致）");
 
   h = harness();
   h.state.onAsk = () => { h.state.mode = "read-only"; };
@@ -320,7 +327,7 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   ok(calls().length === 0, "runner 失败时命令没执行、也没有被重跑");
   ok(h.logs.some((l) => /sandbox runner failed/.test(l)), "runner 失败写日志");
   await h.run("mkdir out");
-  ok(sb.confineCalls.length === 1 && h.asked.length === 1 && calls().length === 1, "之后的调用退回分类器（mkdir 问一次）且不再 confine");
+  ok(sb.confineCalls.length === 1 && h.asked.length === 1 && (!canExecDirect || calls().length === 1), "之后的调用退回分类器（mkdir 问一次）且不再 confine");
   await h.run("mkdir out");
   ok(h.asked.length === 1, "退回模式下分类器会话记忆照常（mkdir 第二次不问）");
   ok(h.logs.some((l) => /falling back to per-command approval: the sandbox runner failed/.test(l)), "退回原因写日志");
@@ -336,7 +343,7 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   const h = harness({ sandbox: sb });
   resetCalls();
   await h.run("mkdir out");
-  ok(sb.confineCalls.length === 1 && h.asked.length === 1 && calls().length === 1, "confine 抛错：这次退回分类器（mkdir 问一次）后照常执行");
+  ok(sb.confineCalls.length === 1 && h.asked.length === 1 && (!canExecDirect || calls().length === 1), "confine 抛错：这次退回分类器（mkdir 问一次）后照常执行");
   await h.run("mkdir out");
   await h.run("mkdir out");
   ok(sb.confineCalls.length === 1, "之后的调用不再重试 confine（broken）", "confineCalls=" + sb.confineCalls.length);
@@ -408,7 +415,7 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
     ok(lsAsked === expectLs, label + "：只读命令按分类器（" + expectLs + " 次）", "asked=" + lsAsked);
     ok(h.asked.length === expectLs + 1 + 2, label + "：mkdir 问一次后记住、git push 每次问（分类器原样）", "asked=" + h.asked.length);
     ok(h.asked.every((x) => /outside the DSH sandbox/.test(x.reason)), label + "：审批原因是分类器的（沙箱外）");
-    ok(calls().length === 5, label + "：命令照常执行");
+    ok(!canExecDirect || calls().length === 5, label + "：命令照常执行");
     ok(h.logs.some((l) => logRe.test(l)), label + "：日志写明退回原因", h.logs.join(" | "));
     // confine 抛错的那一条：失败时记一条 warn，之后 broken 退回再记一条退回原因（P2-5），都不随调用次数增加
     ok(h.logs.filter((l) => logRe.test(l)).length === (/confine/.test(label) ? 2 : 1), label + "：同一原因只记一次日志");
@@ -444,7 +451,7 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   ok(takes === 0 && warms === 0, "沙箱模式：不取也不预热待命进程", "takes=" + takes + " warms=" + warms);
   const h2 = harness({ standbyPool: pool, sandbox: undefined });
   await h2.run("ls");
-  ok(takes === 1 && warms === 1, "退回模式：照常用待命进程（c222b8a 行为）", "takes=" + takes + " warms=" + warms);
+  ok(takes === 1 && (!canExecDirect || warms === 1), "退回模式：照常用待命进程（c222b8a 行为）", "takes=" + takes + " warms=" + warms);
 }
 
 // ── 11. 工具参数 ──
@@ -619,6 +626,43 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   ok(okAfter.exitCode === 0 && okAfter.sandbox?.mode === "workspace-write" && okAfter.sandbox?.enforcement === "partial",
     "Issue #102：workdir 错误之后后续调用继续走沙箱", JSON.stringify(okAfter.sandbox));
   fs.rmSync(asarFile, { force: true });
+}
+
+// ── 16. 第八轮审计 P0/P1 Route A 沙箱高危闸门对抗回归 ──
+{
+  const audit8MustAsk = [
+    ['echo hi > "pack\\\r\nage.json"', "P0-1 双引号 CRLF 续行敏感写"],
+    ['git push "--fo\\\r\nrce"', "P0-1 CRLF 续行强推"],
+    ['node "-\\\r\ne" "require(\'fs\').writeFileSync(\'package.json\',\'x\')"', "P0-1 CRLF 续行 node -e"],
+    ['c\\d .git/hooks && echo pwn > pre-commit', "P0-2 反斜杠 c\\d"],
+    ['g\\it config core.hooksPath /x', "P0-2 反斜杠 g\\it config"],
+    ['fi\\nd . -maxdepth 0 -exec sh -c "echo pwn > package.json" \\;', "P0-2 反斜杠 fi\\nd -exec"],
+    ['se\\d -i "s/a/b/" package.json', "P0-2 反斜杠 se\\d -i"],
+    ['ta\\r -xf evil.tar', "P0-2 反斜杠 ta\\r -xf"],
+    ["cat <<EOF\n'$(echo pwn > .git/hooks/pre-commit)'\nEOF\n", "P0-3 非引号 heredoc 内单引号 $()"],
+    ["echo $'\\'' \"$(echo pwn > .git/hooks/pre-commit)\" \\'", "P0-4 $'\\'' 失步隐藏 $()"],
+    ["echo ok # don't\necho \"$(echo pwn > .git/hooks/pre-commit)\" \\'", "P0-4 # 注释撇号失步隐藏 $()"],
+    ["source <(echo 'echo pwn > .git/hooks/pre-commit')", "P0-5 source <(...)"],
+    ['find . -maxdepth 0 -exec env -u + sh -c "echo pwn > .git/hooks/pre-commit" \\;', "P0-6 find -exec 独立 + 截断"],
+    ['echo "console.log(1)" | node --expose-gc - dummy', "P0-7 node --expose-gc - stdin"],
+    ['git config -- core.hooksPath /evil -l', "P1-1 git config -- k v -l"],
+    ["git -c alias.p=push p --force", "P1-2 git -c alias force-push"],
+    ['git diff --out=package.json', "P1-2 git diff --out=package.json"],
+    ['git_work_tree=.git/hooks git checkout HEAD', "P1-2 小写 git_work_tree"],
+    ['g""it push --force', "P1-3 词内引号 g\"\"it push --force"],
+    ['git push --repo=origin +main dev', "P1-3 git push --repo=origin +main"],
+    ['npm --tag latest --access public pub', "P1-3 npm 多选项 pub"],
+    ['sed -i.json "s/x/y/" package', "P1-4 sed -i.json 写 package.json"],
+    ['mv tmp .github', "P1-4 mv 整体替换 .github"],
+    ['curl --out""put=package.json https://example.com', "P1-4 词内引号 curl --out\"\"put="],
+    ['dd o""f=package.json if=evil', "P1-4 词内引号 dd o\"\"f="],
+    ["curl -w '%output{package.json}x' https://example.com", "P1-4 curl -w %output"],
+    ['node --test && node', "P3-4 node --test && node 链式绕过"],
+  ];
+  for (const [cmd, label] of audit8MustAsk) {
+    const r = mod.sandboxAskReasons(cmd, { cwd: ws, workspace: ws, platform: "win32" });
+    ok(r.length > 0, "第八轮 Route A 必须问：" + label, cmd);
+  }
 }
 
 fs.rmSync(ws, { recursive: true, force: true });

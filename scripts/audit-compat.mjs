@@ -23,34 +23,25 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 
 import { runDsh, resolveDsh, tryDshVersion } from './lib/run-dsh.mjs';
+import { splitZstdFrames } from './lib/zstd-frames.mjs';
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const argv = process.argv.slice(2);
 const arg = (name, fallback) => { const i = argv.indexOf(name); return i >= 0 && argv[i + 1] !== undefined ? argv[i + 1] : fallback; };
 const HOME = arg('--dsh-home', process.env.DSH_HOME || path.join(os.homedir(), '.dsh'));
 const AS_JSON = argv.includes('--json');
 const LIMIT = Number(arg('--limit', '8')) || 8;
-const MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
 // 上游 web 组合包自带的常驻预设（dsh --profile web --dump-config 可核对）
 const BUILTIN = new Set(['standard', 'minimal', 'ptc', 'cordis']);
 
-function frameOffsets(buf) {
-  const out = [];
-  let i = buf.indexOf(MAGIC, 0);
-  while (i !== -1) { out.push(i); i = buf.indexOf(MAGIC, i + 4); }
-  return out;
-}
 function decodeFrames(buf) {
-  const offs = frameOffsets(buf);
-  const frames = [];
-  for (let k = 0; k < offs.length; k++) {
-    const end = k + 1 < offs.length ? offs[k + 1] : buf.length;
-    try { frames.push(zlib.zstdDecompressSync(buf.subarray(offs[k], end)).toString('utf8')); }
-    catch {
-      try { frames.push(zlib.zstdDecompressSync(buf.subarray(offs[k])).toString('utf8')); }
-      catch { frames.push(null); }
-    }
+  const { frames, truncated } = splitZstdFrames(buf);
+  if (truncated) return [null];
+  const out = [];
+  for (const slice of frames) {
+    try { out.push(zlib.zstdDecompressSync(slice).toString('utf8')); }
+    catch { out.push(null); }
   }
-  return frames;
+  return out;
 }
 
 function aliasMap() {
@@ -70,6 +61,7 @@ function rosterFromDump(text) {
   // 内建预设由上游 web 组合包提供，dump 里不一定逐条出现（精简 home、或只挂部分行时就没有）。
   // 它们的定义来自上游包本身，不可能「缺失」，所以先并进来 —— 否则内建预设的会话会被报成孤儿。
   const ids = new Set(BUILTIN);
+  let parsedCount = 0;
   const lines = text.replace(/\r\n/g, '\n').split('\n');
   let name = null;
   for (let i = 0; i < lines.length; i++) {
@@ -80,10 +72,10 @@ function rosterFromDump(text) {
     if (nameRow) { name = nameRow[1]; continue; }
     if (name === '@deepseek-ai/dsh-agent-preset') {
       const idRow = /^    id: (.+)$/.exec(line);
-      if (idRow && !/^(plugins|config):$/.test(line)) { ids.add(idRow[1].trim()); name = null; }
+      if (idRow && !/^(plugins|config):$/.test(line)) { ids.add(idRow[1].trim()); parsedCount++; name = null; }
     }
   }
-  return ids;
+  return { ids, parsedCount };
 }
 
 function rosterFromProfileDir(profileName) {
@@ -109,12 +101,12 @@ function rosterFromProfileDir(profileName) {
 
 function rosterIds() {
   const dumpFile = arg('--dump', null);
-  if (dumpFile !== null && fs.existsSync(dumpFile)) return { ids: rosterFromDump(fs.readFileSync(dumpFile, 'utf8')), source: 'dump:' + dumpFile };
+  if (dumpFile !== null && fs.existsSync(dumpFile)) return { ids: rosterFromDump(fs.readFileSync(dumpFile, 'utf8')).ids, source: 'dump:' + dumpFile };
   const profile = arg('--profile', 'web');
   try {
     const out = runDsh( ['--profile', profile, '--dump-config'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 180000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, DSH_HOME: HOME } });
-    const ids = rosterFromDump(out);
-    if (ids.size > 0) return { ids, source: 'dsh --profile ' + profile + ' --dump-config' };
+    const { ids, parsedCount } = rosterFromDump(out);
+    if (parsedCount > 0) return { ids, source: 'dsh --profile ' + profile + ' --dump-config' };
   } catch (error) { /* 退回目录扫描 */ }
   return { ids: rosterFromProfileDir(profile), source: 'profiles/' + profile + ' 目录扫描（best-effort）' };
 }
@@ -130,11 +122,14 @@ function aliasLayerInstalled() {
   if (argv.includes('--alias-layer')) return true;
   const prof = arg('--profile', 'web');
   const pj = path.join(HOME, 'profiles', prof, 'package.json');
-  try {
-    const j = JSON.parse(fs.readFileSync(pj, 'utf8'));
-    const bundles = (j.dsh && j.dsh.profile && j.dsh.profile.bundles) || [];
-    if (bundles.includes('dsh-flash-presets')) return true;
-  } catch { /* 没有 profile 清单就继续探 */ }
+  if (fs.existsSync(pj)) {
+    try {
+      const j = JSON.parse(fs.readFileSync(pj, 'utf8').replace(/^\uFEFF/, ''));
+      const bundles = j && j.dsh && j.dsh.profile && j.dsh.profile.bundles;
+      // package.json 明确列出 bundles 时以此为准，避免卸载后残留的 node_modules 误判为仍装有别名层
+      if (Array.isArray(bundles)) return bundles.includes('dsh-flash-presets');
+    } catch { /* 清单损坏时继续探测文件 */ }
+  }
   return fs.existsSync(path.join(HOME, 'profiles', prof, 'node_modules', 'dsh-flash-presets', 'lib', 'alias-plugin.js'));
 }
 const aliasLayer = aliasLayerInstalled();
@@ -251,7 +246,7 @@ if (AS_JSON) {
     for (const r of result.orphanSessions) {
       console.log('   ' + r.effective + ' | ' + r.events + 'ev | ' + r.kb + 'KB | ' + r.date + ' | ' + r.project + ' | ' + r.title);
     }
-    console.log('   修法：把 id 加进 presets/legacy-preset-map.json（不动会话文件），或跑 scripts/retarget-session-presets.mjs 一次性迁移。');
+    console.log('   修法：把 id 加进 presets/legacy-preset-map.json（不动会话文件），或在 GitHub 源码仓库中跑 scripts/retarget-session-presets.mjs 一次性迁移。');
   } else if (buckets.unresolved.length === 0) {
     console.log('✓ 没有孤儿 id：全部会话的 preset 都能解析');
   } else {

@@ -78,7 +78,7 @@ const VERSION = pkg.version;
 // 必须指向 npm 上真实可装的版本。publishedVersion 由维护者在发版时同步。
 const PUBLISHED = pkg.publishedVersion || VERSION;
 const ACCEPTED = new Set([VERSION, PUBLISHED]);
-const DOCS = ['README.md', ...fs.readdirSync(path.join(ROOT, 'docs')).filter((f) => f.endsWith('.md')).map((f) => 'docs/' + f)]
+const DOCS = ['README.md', 'README.en.md', ...fs.readdirSync(path.join(ROOT, 'docs')).filter((f) => f.endsWith('.md')).map((f) => 'docs/' + f)]
   .filter((f) => !/README-0\.\d+\.\d+\.md$/.test(f)); // 历史 README 保留旧版本号
 
 // 只判**代码块里的**版本号：那是可以直接照抄执行的安装命令，版本错了就踩空。
@@ -126,7 +126,7 @@ if (fs.existsSync(marketPath)) {
 }
 
 // ---- 2.5 随包文档陈述对账（排除 CHANGELOG 历史记录）-------------------------
-for (const doc of [...DOCS.filter((d) => d !== 'docs/CHANGELOG.md'), 'README.en.md']) {
+for (const doc of DOCS.filter((d) => d !== 'docs/CHANGELOG.md')) {
   const text = fs.readFileSync(path.join(ROOT, doc), 'utf8');
   text.split(/\r?\n/).forEach((line, i) => {
     const no = i + 1;

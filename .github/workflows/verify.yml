@@ -59,9 +59,7 @@ jobs:
           node plugins/flash-sh/test/unit.mjs
           node plugins/flash-sh/test/adversarial.mjs
           node plugins/flash-sh/test/sandbox-standby.mjs
-          if [ "${{ runner.os }}" = "Linux" ]; then
-            node plugins/flash-sh/test/sandbox.mjs
-          fi
+          node plugins/flash-sh/test/sandbox.mjs
 
       # dsh-flash-sh 0.1.0 的 P1 回归只在真 Windows 上出现（管道 / here-string / heredoc 里 read 只读到第一行）：
       # 直接跑 vendor 里随包发出的 flash-sh.exe，断言每条用例的输出完整（脚本文件与 -c 两种方式各跑一遍）。
@@ -163,6 +161,7 @@ jobs:
         timeout-minutes: 3
         run: |
           $exe = Resolve-Path plugins/flash-sh/vendor/win32-x64/flash-sh.exe
+          $env:FLASH_SH_REQUIRE_BIN = '1'
           node plugins/flash-sh/test/standby-output.mjs $exe
           if ($LASTEXITCODE -ne 0) { Write-Error "待命池大输出回归失败"; exit 1 }
 
@@ -265,9 +264,11 @@ jobs:
           # install.ps1 要求补丁文件已存在（它不负责建 profile），先按 0.1.7 布局铺一个。
           Set-Content -Path "$h/profiles/web/cordis.patch.yml" -Value "# ci profile patch`n[]" -Encoding utf8NoBOM
           pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1 -DshHome $h -WithRuntime
+          if ($LASTEXITCODE -ne 0) { Write-Error "install.ps1 -WithRuntime 失败 ($LASTEXITCODE)"; exit 1 }
           $p = "$h/profiles/web/cordis.patch.yml"
           if (-not (Select-String -Path $p -Pattern 'executionMode: persistent-in-memory' -Quiet)) { throw "-WithRuntime 没有写入 ptc-runtime" }
           pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1 -DshHome $h -Uninstall
+          if ($LASTEXITCODE -ne 0) { Write-Error "install.ps1 -Uninstall 失败 ($LASTEXITCODE)"; exit 1 }
           if (Select-String -Path $p -Pattern 'executionMode: persistent-in-memory' -Quiet) { throw "-Uninstall 没有撤掉 ptc-runtime" }
           if (-not (Select-String -Path $p -Pattern '^\[\]$' -Quiet)) { throw "卸载后补丁不是空数组" }
           Write-Host "  -WithRuntime 往返 ok"
@@ -674,7 +675,7 @@ jobs:
   dsh-real:
     name: real DSH ${{ matrix.dsh }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 40 || 20 }}
     continue-on-error: ${{ matrix.canary }}
     strategy:
       fail-fast: false
@@ -874,7 +875,7 @@ jobs:
           node -e 'console.log("dsh-sandbox-local", require(process.argv[1] + "/@deepseek-ai/dsh-sandbox-local/package.json").version)' "$T/dsh-host/node_modules"
           git --version; npm --version; node --version
 
-      - name: Linux：装 bubblewrap、放开非特权 user namespace，按 fl-bash e09b001 编 flash-sh
+      - name: Linux：装 bubblewrap、放开非特权 user namespace，按 fl-bash 0c31e19 (v1.0.3) 编 flash-sh
         if: runner.os == 'Linux'
         timeout-minutes: 10
         run: |
@@ -882,7 +883,7 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --ro-bind / / --dev /dev true && echo "bwrap ok"
           git clone -q https://github.com/LarryE135/fl-bash.git "$T/fl-bash"
-          git -C "$T/fl-bash" checkout -q e09b001c812a011b8bcf874c0cd8ebefe84a99a7
+          git -C "$T/fl-bash" checkout -q 0c31e19b5d5fade5610c0e7946c9a547830ee461
           (cd "$T/fl-bash" && cargo build --release --locked -q)
           echo "FLB_BIN=$T/fl-bash/target/release/flash-sh" >> "$GITHUB_ENV"
 

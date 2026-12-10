@@ -116,11 +116,13 @@ if (!exeAsset) fail(`上游 Release ${UPSTREAM_REPO}@${tag} 缺少附件 flash-s
 if (exeAsset.size !== rootExe.length) {
   fail(`flash-sh.exe 大小不一致：本地 ${rootExe.length} B vs Release ${exeAsset.size} B`);
 }
+let hashVerified = false;
 if (typeof exeAsset.digest === "string" && exeAsset.digest.startsWith("sha256:")) {
   const remoteDigest = exeAsset.digest.slice(7).toLowerCase();
   if (remoteDigest !== localSha) {
     fail(`GitHub Release digest 不一致：本地 ${localSha} vs Release ${remoteDigest}`);
   }
+  hashVerified = true;
   ok(`上游 Release ${UPSTREAM_REPO}@${tag} digest 校验一致（${exeAsset.size} B）`);
 }
 
@@ -131,6 +133,7 @@ if (shaAsset && typeof shaAsset.browser_download_url === "string") {
   if (!m || m[1].toLowerCase() !== localSha) {
     fail(`上游 flash-sh.exe.sha256 不一致：${txt}`);
   }
+  hashVerified = true;
   ok(`上游 Release ${UPSTREAM_REPO}@${tag} flash-sh.exe.sha256 校验一致`);
 }
 
@@ -144,7 +147,12 @@ if (downloadVerify) {
   if (buf.length !== rootExe.length || dlSha !== localSha) {
     fail(`下载校验失败：下载 ${buf.length} B (${dlSha}) vs 本地 ${rootExe.length} B (${localSha})`);
   }
+  hashVerified = true;
   ok(`已下载上游 Release flash-sh.exe 并逐字节核对一致（${buf.length} B，sha256=${dlSha}）`);
+}
+
+if (!hashVerified) {
+  fail(`上游 Release ${UPSTREAM_REPO}@${tag} 既无 digest 也无 flash-sh.exe.sha256，且未启用 --download-verify：拒绝仅凭字节数放行`);
 }
 
 console.log(`verify-fl-bash-release：通过（${UPSTREAM_REPO}@${tag}）`);

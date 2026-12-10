@@ -13,7 +13,12 @@ const problems = [];
 
 const git = (args, encoding = "utf8") => {
   try {
-    const out = execFileSync("git", args, { cwd: REPO, encoding: "buffer", stdio: ["ignore", "pipe", "ignore"] });
+    const out = execFileSync("git", args, {
+      cwd: REPO,
+      encoding: "buffer",
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
     return encoding === "binary" ? out.toString("binary") : out.toString("utf8");
   } catch { return null; }
 };
@@ -154,7 +159,9 @@ for (const file of files) {
 // ---- ⑦ 历史闸：扫描所有可达 git blob（指纹 / 交付表头 / truth.json 结构）----
 if (hasGit) {
   const objects = git(["rev-list", "--all", "--objects"]);
-  if (objects !== null) {
+  if (objects === null) {
+    problems.push("历史闸（git rev-list --all --objects）执行失败或超缓冲，无法扫描历史提交（fail-closed）");
+  } else {
     const paths = new Map();
     for (const line of objects.split("\n")) {
       const sp = line.indexOf(" ");

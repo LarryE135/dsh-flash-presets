@@ -16,7 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
-import { runDsh, resolveDsh, tryDshVersion } from './lib/run-dsh.mjs';
+import { runDshCapture, tryDshVersion } from './lib/run-dsh.mjs';
 const A = process.argv.slice(2);
 const APPLY = A.includes('--apply');
 const REVERT = A.includes('--revert');
@@ -70,76 +70,99 @@ function semverAtLeast(version, min) {
   return true;
 }
 const MARK = '# >>> tune-runtime: PTC 常驻运行时';
+const MARK_END = '# <<< tune-runtime <<<';
 const BLOCK = `
 ${MARK}
 # 每个 run_code program 只付一次启动成本；嵌套工具调用 44ms → 15ms。
 - id: ptc-runtime
   config:
     executionMode: persistent-in-memory
+${MARK_END}
 `;
+
+function writeAtomic(file, content) {
+  const tmp = file + '.tmp.' + process.pid + '.' + Date.now();
+  try {
+    fs.writeFileSync(tmp, content, 'utf8');
+    fs.renameSync(tmp, file);
+  } catch (err) {
+    try { fs.unlinkSync(tmp); } catch {}
+    throw err;
+  }
+}
 
 function backup(file) {
   if (NO_BACKUP) return null;
   // 目标不存在就别备份：多 profile 循环里一个没有 cordis.patch.yml 的 profile 会把整轮打断。
   if (!fs.existsSync(file)) return null;
   const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
-  const dst = `${file}.bak-tune-${stamp}`;
+  let dst = `${file}.bak-tune-${stamp}`;
+  if (fs.existsSync(dst)) dst = `${file}.bak-tune-${stamp}-${process.pid}`;
   fs.copyFileSync(file, dst);
   return dst;
 }
 
-/** 权威判据：dsh --dump-config 里 ptc-runtime 的实际取值（能看见 bundle 层）。 */
+/** 权威判据：dsh --dump-config 里 ptc-runtime 的实际取值（区分不可用 vs 报错）。 */
 function dumpSaysPersistent(profile) {
-  try {
-    const out = runDsh( ['--profile', profile, '--dump-config'], {
-      encoding: 'utf8', timeout: 120000, stdio: ['ignore', 'pipe', 'ignore'],
-    });
+  const r = runDshCapture(['--profile', profile, '--dump-config'], {
+    encoding: 'utf8', timeout: 120000, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (r.error && r.error.code === 'ENOENT') return { status: 'unavailable' };
+  if (r.status === 0) {
+    const out = String(r.stdout || '');
     const i = out.indexOf('id: ptc-runtime');
-    if (i < 0) return null;
+    if (i < 0) return { status: 'ok', persistent: false };
     const block = out.slice(i, i + 400);
-    return /executionMode:\s*persistent-in-memory/.test(block);
-  } catch {
-    return null;
+    return { status: 'ok', persistent: /executionMode:\s*persistent-in-memory/.test(block) };
   }
+  // 非 0 退出：若本机根本没有可用 dsh 视为 unavailable，否则视为配置解析/执行错误（必须回滚）
+  if (tryDshVersion() === null) return { status: 'unavailable' };
+  return { status: 'error', detail: String(r.stderr || r.stdout || ('exit ' + r.status)).trim().slice(0, 120) };
 }
 
 function checkB(dir, profile) {
   const via = dumpSaysPersistent(profile);
   const f = path.join(dir, 'cordis.patch.yml');
   const text = fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '';
-  if (via === true) return { ok: true, file: f, text, source: 'dump-config' };
-  if (via === false) return { ok: false, file: f, text, source: 'dump-config' };
+  if (via.status === 'ok') return { ok: via.persistent, file: f, text, source: 'dump-config' };
+  if (via.status === 'error') return { ok: false, file: f, text, source: 'dump-config 报错', error: via.detail };
   const ok = /executionMode:\s*persistent-in-memory/.test(text);
   return { ok, file: f, text, source: 'patch 文件（dump 不可用）' };
 }
 
 function applyB(dir, st, profile) {
   if (st.ok) return 'already';
+  const existed = fs.existsSync(st.file);
   const original = st.text ?? '';
   const eol = /\r\n/.test(original) ? '\r\n' : '\n';
   let body = original.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\s*$/, '');
   // 空补丁层常见写法是字面量 `[]` 或 `[ ]`（flow 数组，可能后面还跟着注释行）：
   // 直接追加 block sequence 会变成非法 YAML，若文件中没有其他实质条目则全部剥掉空数组行。
   const rawLines = body ? body.split('\n') : [];
-  const hasRealEntry = rawLines.some((l) => {
+  const realLines = rawLines.filter((l) => {
     const t = l.trim();
     return t.length > 0 && !t.startsWith('#') && !/^\[\s*\](?:\s*#.*)?$/.test(t);
   });
-  if (!hasRealEntry && rawLines.length > 0) {
+  if (realLines.length === 0 && rawLines.length > 0) {
     body = rawLines.filter((l) => !/^\s*\[\s*\](?:\s*#.*)?$/.test(l)).join('\n').replace(/\s*$/, '');
+  } else if (realLines.length > 0 && !/^-(?:\s|$)/.test(realLines[0])) {
+    return 'failed (非块状数组 YAML，例如流式 [{...}]，已拒绝写入)';
   }
   const nextLf = (body ? body + '\n' : '') + BLOCK + '\n';
   const next = eol === '\r\n' ? nextLf.replace(/\n/g, '\r\n') : nextLf;
   const bak = backup(st.file);
-  fs.writeFileSync(st.file, next);
-  // 写完立刻用 dump-config 验一遍；配置坏了就回滚，不留半成品。
-  const okNow = dumpSaysPersistent(profile);
-  if (okNow === false) {
-    // --no-backup 时没有备份文件，只能拿内存里的原始文本回滚；
-    // 以前这里无条件 copyFileSync('(未备份)') → ENOENT 抛出，把写了一半的文件留在原地。
-    if (typeof bak === 'string' && fs.existsSync(bak)) fs.copyFileSync(bak, st.file);
-    else fs.writeFileSync(st.file, original);
-    return 'failed (dump-config 未生效，已回滚)';
+  writeAtomic(st.file, next);
+  // 写完立刻用 dump-config 验一遍；配置坏了（含 dump-config 非 0 报错）一律回滚，不留半成品。
+  const checkNow = dumpSaysPersistent(profile);
+  if (checkNow.status === 'error' || (checkNow.status === 'ok' && !checkNow.persistent)) {
+    if (!existed) {
+      try { fs.unlinkSync(st.file); } catch {}
+    } else if (typeof bak === 'string' && fs.existsSync(bak)) {
+      fs.copyFileSync(bak, st.file);
+    } else {
+      writeAtomic(st.file, original);
+    }
+    return 'failed (' + (checkNow.status === 'error' ? 'dump-config 报错: ' + checkNow.detail : 'dump-config 未生效') + '，已回滚)';
   }
   return 'patched';
 }
@@ -151,10 +174,23 @@ function revertB(dir, st) {
   const text = original.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
   const start = text.indexOf(MARK);
   if (start < 0) return 'nothing';
-  const at = text.indexOf('executionMode: persistent-in-memory', start);
-  if (at < 0) return 'nothing';
-  const nl = text.indexOf('\n', at);
-  const end = nl < 0 ? text.length : nl + 1;
+  let end = -1;
+  const endMarkIdx = text.indexOf(MARK_END, start);
+  if (endMarkIdx >= 0) {
+    const nl = text.indexOf('\n', endMarkIdx);
+    end = nl < 0 ? text.length : nl + 1;
+  } else {
+    // 兼容旧版未写 MARK_END 的块：只允许在连续 6 行内匹配到 ptc-runtime 的 executionMode 行，避免误吞后续用户条目
+    const at = text.indexOf('executionMode: persistent-in-memory', start);
+    if (at < 0) return 'failed (找不到旧块结束位置，已中止以防误删)';
+    const between = text.slice(start, at);
+    const idCount = (between.match(/^- id:/gm) || []).length;
+    if (between.split('\n').length > 8 || idCount > 1) {
+      return 'failed (MARK 与 executionMode 之间存在其他条目，已中止以防误删)';
+    }
+    const nl = text.indexOf('\n', at);
+    end = nl < 0 ? text.length : nl + 1;
+  }
   let nextLf = text.slice(0, start) + text.slice(end);
   // 撤块之后如果只剩注释/空行，补回 `[]`：DSH 要求补丁文件是顶层数组，
   // 注释-only 会被解析成 undefined，整个 profile 起不来（第三轮审计 R1-2）。
@@ -162,7 +198,7 @@ function revertB(dir, st) {
   if (!hasEntry) nextLf = nextLf.replace(/\s+$/, '') + (nextLf.trim() ? '\n' : '') + '[]\n';
   const next = eol === '\r\n' ? nextLf.replace(/\n/g, '\r\n') : nextLf;
   const bak = backup(st.file);
-  fs.writeFileSync(st.file, next);
+  writeAtomic(st.file, next);
   const left = fs.readFileSync(st.file, 'utf8');
   return left.indexOf(MARK) >= 0 ? 'failed (残块未删净' + (bak ? '，备份 ' + path.basename(bak) : '') + ')' : 'reverted';
 }

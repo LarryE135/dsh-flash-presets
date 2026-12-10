@@ -49,10 +49,21 @@ const check = (cond, msg) => {
 };
 
 const sliceOf = (name) => {
-  const a = dump.indexOf('- id: preset-' + name + '\n');
-  if (a < 0) return '';
-  const b = dump.indexOf('- id: preset-', a + 1);
-  return dump.slice(a, b < 0 ? dump.length : b);
+  const m = new RegExp('^([ \\t]*)- id: preset-' + name + '[ \\t]*$', 'm').exec(dump);
+  if (!m) return '';
+  const indent = m[1].length;
+  const after = m.index + m[0].length;
+  const lines = dump.slice(after).split('\n');
+  let off = 0;
+  for (let i = 1; i < lines.length; i++) {
+    off += lines[i - 1].length + 1;
+    const line = lines[i];
+    const t = line.trim();
+    if (t === '' || t.startsWith('#')) continue;
+    const ind = line.length - line.trimStart().length;
+    if (ind <= indent) return dump.slice(m.index, after + off);
+  }
+  return dump.slice(m.index);
 };
 
 const fieldBlock = (text, key) => {

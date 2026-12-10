@@ -48,7 +48,7 @@ Push-Location $repo
 try {
   $remote = "https://github.com/$GhUser/$Repo.git"
   if (-not $Tag) {
-    $m = Select-String -Path (Join-Path $repo 'README.md') -Pattern '当前版本：(v[0-9.]+)' -Encoding UTF8 | Select-Object -First 1
+    $m = Select-String -LiteralPath (Join-Path $repo 'README.md') -Pattern '当前版本：(v[0-9][0-9A-Za-z.-]*)' -Encoding UTF8 | Select-Object -First 1
     if ($m) { $Tag = $m.Matches[0].Groups[1].Value }
   }
   if (-not $Tag) { throw '无法从 README 解析当前版本，请显式传 -Tag' }
@@ -120,10 +120,14 @@ try {
             $statuses = @($pending | ForEach-Object { [string]$_.status } | Select-Object -Unique)
             $ciRc = 4; $ciMsg = 'pending:' + ($statuses -join ',')
           } else {
-            $sorted = @($runs | Sort-Object @{ Expression = { if ($_.createdAt) { [DateTimeOffset]::Parse([string]$_.createdAt).ToUnixTimeMilliseconds() } else { 0 } }; Descending = $true }, @{ Expression = { [long]$_.databaseId }; Descending = $true })
+            $sorted = @($runs | Sort-Object @{ Expression = {
+              if ($_.createdAt -is [DateTime]) { ([DateTimeOffset]$_.createdAt).ToUnixTimeMilliseconds() }
+              elseif ($_.createdAt) { [DateTimeOffset]::Parse([string]$_.createdAt, [System.Globalization.CultureInfo]::InvariantCulture).ToUnixTimeMilliseconds() }
+              else { 0 }
+            }; Descending = $true }, @{ Expression = { [long]$_.databaseId }; Descending = $true })
             # [P2-3] 任何一个已完成的 run 红了都拦（与 publish.sh 同口径）：不能让后来一次更绿的 run 盖掉它；偶发的红 run 在 Actions 里 Re-run 变绿再发
             $red = $sorted | Where-Object { @('failure', 'timed_out', 'startup_failure', 'action_required', 'stale') -contains [string]$_.conclusion } | Select-Object -First 1
-            $decisive = $sorted | Where-Object { @('skipped', 'neutral') -notcontains [string]$_.conclusion } | Select-Object -First 1
+            $decisive = $sorted | Where-Object { @('skipped', 'neutral', 'cancelled') -notcontains [string]$_.conclusion } | Select-Object -First 1
             if ($null -ne $red) {
               $ciRc = 5; $ciMsg = 'bad:' + [string]$red.conclusion + ' (run ' + [string]$red.databaseId + ')'
             } elseif ($null -eq $decisive) {
@@ -244,24 +248,23 @@ try {
 
     New-Item -ItemType Directory -Force -Path dist | Out-Null
     # 每次重打并清理旧附件，避免旧 zip 混入 Release
-    Get-ChildItem -Path dist -Filter 'dsh-flash-presets-*.zip' -File -ErrorAction SilentlyContinue | Remove-Item -Force
+    Get-ChildItem -LiteralPath dist -Filter 'dsh-flash-presets-*.zip' -File -ErrorAction SilentlyContinue | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
     $zip = "dist\dsh-flash-presets-$Tag.zip"
     git archive --format=zip -o $zip $Tag
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $zip)) { throw "git archive 生成 $zip 失败" }
 
     $releaseTitle = if ($Title) { $Title } else { $Tag }
     if ($NotesFile) {
-      Invoke-Gh release create $Tag $zip --title $releaseTitle --notes-file $NotesFile
+      Invoke-Gh release create $Tag $zip -R "$GhUser/$Repo" --title $releaseTitle --notes-file $NotesFile
     } else {
       Write-Host '⚠ 没给 -NotesFile，Release 正文只写「见 README 版本历史」；发版后可在网页上补'
-      Invoke-Gh release create $Tag $zip --title $releaseTitle --notes '见 README 版本历史'
+      Invoke-Gh release create $Tag $zip -R "$GhUser/$Repo" --title $releaseTitle --notes '见 README 版本历史'
     }
     if ($LASTEXITCODE -ne 0) { throw 'gh release create 失败' }
     Write-Host "完成：https://github.com/$GhUser/$Repo"
   }
   else {
-    Write-Host ''
-    Write-Host '没有可用的 GitHub CLI。请安装并登录 gh（gh auth login）后重跑本脚本。'
+    throw '没有可用的 GitHub CLI（gh）。请安装并登录 gh（gh auth login）后重跑本脚本。'
   }
 }
 finally {

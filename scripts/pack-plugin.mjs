@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { quoteWin } from "./lib/run-dsh.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
@@ -14,7 +15,7 @@ const dist = path.join(root, "dist");
 const dry = process.argv.includes("--dry-run");
 
 const pkg = JSON.parse(fs.readFileSync(path.join(pluginDir, "package.json"), "utf8"));
-const expected = ["lib", "cordis.patch.yml", "README.md", "LICENSE"];
+const expected = ["lib", "cordis.patch.yml", "README.md", "LICENSE", "NOTICE.md"];
 const missing = expected.filter(f => !fs.existsSync(path.join(pluginDir, f)));
 if (missing.length) {
   console.error("✖ 插件缺文件：" + missing.join(", "));
@@ -25,7 +26,9 @@ fs.mkdirSync(dist, { recursive: true });
 const args = ["pack", "--ignore-scripts", "--pack-destination", dist];
 if (dry) args.push("--dry-run");
 const isWin = process.platform === "win32";
-const out = execFileSync(isWin ? "npm.cmd" : "npm", args, { cwd: pluginDir, encoding: "utf8", shell: isWin });
+const out = isWin
+  ? execFileSync(["npm.cmd", ...args.map(quoteWin)].join(" "), { cwd: pluginDir, encoding: "utf8", shell: true })
+  : execFileSync("npm", args, { cwd: pluginDir, encoding: "utf8" });
 process.stdout.write(out);
 
 if (!dry) {

@@ -28,19 +28,38 @@ export const PAIRS = [
   ['THIRD_PARTY_LICENSES.md', 'vendor/win32-x64/THIRD_PARTY_LICENSES.md'],
   ['THIRD_PARTY_LICENSE_TEXTS.txt', 'vendor/win32-x64/THIRD_PARTY_LICENSE_TEXTS.txt'],
 ];
-const checkOnly = process.argv.includes('--check');
-let bad = 0;
-for (const [from, to] of PAIRS) {
-  const a = path.join(src, from);
-  const b = path.join(root, to);
-  if (!fs.existsSync(a)) { console.error('✖ 缺源文件 plugins/flash-sh/' + from); bad++; continue; }
-  const buf = fs.readFileSync(a);
-  const same = fs.existsSync(b) && Buffer.compare(buf, fs.readFileSync(b)) === 0;
-  if (same) { if (checkOnly) console.log('✓ ' + to + ' 与 plugins/flash-sh/' + from + ' 一致'); continue; }
-  if (checkOnly) { console.error('✖ ' + to + ' 与 plugins/flash-sh/' + from + ' 不一致 —— 请运行: node scripts/sync-fl-bash.mjs'); bad++; continue; }
-  fs.mkdirSync(path.dirname(b), { recursive: true });
-  fs.writeFileSync(b, buf);
-  console.log('✓ 已同步 ' + to + '（' + buf.length + ' 字节）');
+export function syncFlBash({ checkOnly = false } = {}) {
+  let bad = 0;
+  // 校验 plugins/flash-sh/lib/fl-bash/ 下没有漏登记到 PAIRS 的 .js 源文件
+  const srcSub = path.join(src, 'lib', 'fl-bash');
+  if (fs.existsSync(srcSub)) {
+    const listed = new Set(PAIRS.map(([from]) => from));
+    for (const f of fs.readdirSync(srcSub)) {
+      if (!f.endsWith('.js')) continue;
+      const rel = 'lib/fl-bash/' + f;
+      if (!listed.has(rel)) {
+        console.error('✖ plugins/flash-sh/' + rel + ' 未登记到 scripts/sync-fl-bash.mjs 的 PAIRS');
+        bad++;
+      }
+    }
+  }
+  for (const [from, to] of PAIRS) {
+    const a = path.join(src, from);
+    const b = path.join(root, to);
+    if (!fs.existsSync(a)) { console.error('✖ 缺源文件 plugins/flash-sh/' + from); bad++; continue; }
+    const buf = fs.readFileSync(a);
+    const same = fs.existsSync(b) && Buffer.compare(buf, fs.readFileSync(b)) === 0;
+    if (same) { if (checkOnly) console.log('✓ ' + to + ' 与 plugins/flash-sh/' + from + ' 一致'); continue; }
+    if (checkOnly) { console.error('✖ ' + to + ' 与 plugins/flash-sh/' + from + ' 不一致 —— 请运行: node scripts/sync-fl-bash.mjs'); bad++; continue; }
+    fs.mkdirSync(path.dirname(b), { recursive: true });
+    fs.writeFileSync(b, buf);
+    console.log('✓ 已同步 ' + to + '（' + buf.length + ' 字节）');
+  }
+  if (bad) process.exit(1);
+  if (checkOnly) console.log('✓ fl-bash 随包副本与 plugins/flash-sh 一致');
 }
-if (bad) process.exit(1);
-if (checkOnly) console.log('✓ fl-bash 随包副本与 plugins/flash-sh 一致');
+
+const isDirect = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isDirect) {
+  syncFlBash({ checkOnly: process.argv.includes('--check') });
+}
