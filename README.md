@@ -14,9 +14,9 @@
 
 核心思路很直接：三档可配自动压缩（默认 `late` 90% 兜底，可按需切换 `off` / `eager`）、裁切冗长工具输出、停用低频工具、用 `run_code` 合并批量调用，并在 Windows 上用单文件原生解释器消除 `pwsh` / Git Bash 的冷启动瓶颈。本套件不提升模型能力上限，而是以明显更低的 token 与时间开销完成模型能力范围内的工程任务。
 
-> 当前版本：v0.3.5（npm 侧一律以 `npm view dsh-flash-presets version` 为准）· 上一版正式版 v0.3.4 · 误发版本 v0.3.3（已 `deprecate`，**不是正式版**）· 预设 `lean-v3` / `balance` · 计划模式 `plan-mode v1`（1.0.0）· 要求 DSH `>=0.2.1-rc.5 <0.2.3-0`（CI 实测 `0.2.1-rc.5`、`0.2.2-rc.1`、`0.2.2-rc.3` 与 `0.2.2-rc.5`，`rc.5` 含 Windows 真实宿主矩阵）
+> 当前版本：v0.4.0（npm 侧一律以 `npm view dsh-flash-presets version` 为准）· 上一版正式版 v0.3.5 · 误发版本 v0.3.3（已 `deprecate`，**不是正式版**）· 预设 `lean-v3` / `balance` · 计划模式 `plan-mode v1`（1.0.0）· 要求 DSH `>=0.2.1-rc.5 <0.2.3-0`（CI 实测 `0.2.1-rc.5`、`0.2.2-rc.1`、`0.2.2-rc.3` 与 `0.2.2-rc.5`，`rc.5` 含 Windows 真实宿主矩阵）
 >
-> **安装版本提示**：请**写死精确版本号**（`dsh-flash-presets@0.3.5` 或 `github:LarryE135/dsh-flash-presets#v0.3.5`）。不要用 `^0.3` 范围（可能解析到误发且已 `deprecate` 的 `0.3.3`）；也不要装 `0.2.5`（在 DSH `0.2.2-rc.1` 上无法新建会话，#19）。若新版本刚发布不足 24 小时，pnpm 11 默认的 `minimumReleaseAge` 冷却可能让裸包名回落到上一版，直接用 `@0.3.5` 或 `#v0.3.5` 即可。
+> **安装版本提示**：请**写死精确版本号**（`dsh-flash-presets@0.4.0` 或 `github:LarryE135/dsh-flash-presets#v0.4.0`）。不要用 `^0.3` 范围（可能解析到误发且已 `deprecate` 的 `0.3.3`）；也不要装 `0.2.5`（在 DSH `0.2.2-rc.1` 上无法新建会话，#19）。若新版本刚发布不足 24 小时，pnpm 11 默认的 `minimumReleaseAge` 冷却可能让裸包名回落到上一版，直接用 `@0.4.0` 或 `#v0.4.0` 即可。
 
 ---
 
@@ -57,14 +57,14 @@
 
 ```console
 # 从 npm 安装（锁定精确版本）
-dsh plugin --profile web add dsh-flash-presets@0.3.5
+dsh plugin --profile web add dsh-flash-presets@0.4.0
 
 # 或直接从 GitHub tag 安装同一份代码
-dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.3.5
+dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.0
 ```
 
 - `--profile` 通常为 `web` 或 `desktop`（在桌面端 GUI 的「插件 → 添加插件」输入相同包名或 GitHub 地址即可；`headless` 下预设不激活，`acp` 未验证）。
-- 想体验合入 `main` 但尚未切 tag 的最新修复，可把 `#v0.3.5` 替换为 `#main`。
+- 想体验合入 `main` 但尚未切 tag 的最新修复，可把 `#v0.4.0` 替换为 `#main`。
 - **生效方式**：`web` profile 刷新页面即生效；`desktop` profile 需**完全退出并重启桌面端**（补丁层仅在启动时读取）。
 
 ### 方式二：离线或脚本安装（仅预设行）
@@ -72,7 +72,7 @@ dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.3.5
 从 [Releases](https://github.com/LarryE135/dsh-flash-presets/releases) 下载压缩包或克隆 tag（DSH 0.1.7 起采用插件行补丁层；更早的 `< 0.1.7` 目录式布局已于 0.2.6 移除）：
 
 ```bash
-git clone --depth 1 -b v0.3.5 https://github.com/LarryE135/dsh-flash-presets.git
+git clone --depth 1 -b v0.4.0 https://github.com/LarryE135/dsh-flash-presets.git
 cd dsh-flash-presets
 bash scripts/install.sh --profile web            # Windows：scripts\install.ps1 -Profile web
 ```
@@ -229,7 +229,7 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
 - **`glob` / `grep` 只读并发**：`flash-presets` 行的 `toolConcurrency` 子功能在运行期为只读搜索工具补充并发标记，启动日志自检行如下：
 
 ```text
-[tool-concurrency] v0.3.5 生效｜targets=glob,grep｜sweep=500ms｜witness=glob=true grep=true｜scopes=1
+[tool-concurrency] v0.4.0 生效｜targets=glob,grep｜sweep=500ms｜witness=glob=true grep=true｜scopes=1
 ```
 
 > 设 `DSH_FLASH_PRESETS_CONCURRENCY=0` 仅关闭 `glob`/`grep` 只读并发，不影响 `ptc-runtime` 常驻运行时。
@@ -355,6 +355,14 @@ node scripts/verify-session-compat.mjs     # 10 类合成旧会话兼容守卫�
 
 完整变更记录见 [CHANGELOG](docs/CHANGELOG.md)，版本矩阵与升级细节见 [版本与兼容性](docs/版本与兼容性.md)。
 
+### v0.4.0（2026-12-10）
+
+- **自动压缩三档化，默认改 `late` 90% 兜底（#99 / PR #105）**：两个预设默认压缩阈值由 `0.25` 改为 `late`（`thresholdRatio: 0.9`、`retainTokens: 20000`，保留 `maxOverflowRetries` 溢出救援），避免超长会话过早摘要击穿前缀缓存；支持通过 profile `flash-presets.config.compaction` 或环境变量 `DSH_FLASH_PRESETS_COMPACTION`（`off` / `late` / `eager` 及 `_RATIO`/`_RETAIN`/`_AUTO`）自由切换。
+- **计划模式「研判模式（`assess`）」与前缀缓存零变动（#88 / #94 / #97 / #100 / #104）**：以 `assess` 替换原 `full` 档（旧配置自动迁移，移除冗余原生 `PHASE 2` 催办），`assess` 下 `autoApprove` 需先经实质提问或用户确认方自动放行；全新安装默认 `off + auto`；新增 `lib/prompt-cache.js`，进出计划模式及 todo 提醒保持 `system` 零字节变动；前端支持分屏多对话独立状态、四向自适应防遮挡浮层（#89 / #98）与设置页只读运行摘要（#93）。
+- **`fl-bash` 升级至 1.0.3 并新增沙箱内受限待命池（PR #84 / #86 / #105）**：随包 `flash-sh.exe` 升至 `fl-bash 1.0.3`（1,814,016 B，SHA-256 `95984c30…ba4916`）；新增 `SandboxedStandbyPool`，在完整 OS 沙箱边界内将 Windows 实机沙箱调用中位数由 **141 ms → 11–13 ms**（约 **10.8×** 提速）；修复 Electron ASAR 工作目录处理（#102）。
+- **包完整性检测、模块化与供应链 Provenance（#101 / PR #90 / #107）**：随包 `package-checksums.json` + `doctor --backup-local-edits` 防止升级覆写本地手改；模块化拆分 `plan-mode-ui` / `fl-bash` 并共享 `host-auth.js`；新增 OIDC `--provenance` 发版工作流与上游 exe 校验脚本；清理历史废弃资产与文档。
+- **第八轮全仓审计整改（PR #110）**：封堵 `fl-bash` 7 项 P0 + 7 项 P1 分类器/沙箱/环境/UI 绕过（含沙箱路线 `git -c` 必问与降级 `read-only` 记忆隔离）；加固 `delivery-gate`、`package-integrity`、`row-overrides`、`plan-mode-ui` 锁与状态机；新增 RFC 8878 多帧 zstd 解析器；CI 权威闸门扩至 16 项、Windows 接入 `sandbox.mjs`（547/547）与 `plan-mode-ui` 41/41 回归全绿。完整变更见 [CHANGELOG](docs/CHANGELOG.md)。
+
 ### v0.3.5（2026-12-05）
 
 - **安全修复（P0）：随包的 `flash-sh.exe` 升到 fl-bash 1.0.2。** npm 上的 0.3.4 随包带的是 **flash-sh 0.1.9**（`flash-sh --version` 显示 0.1.9，exe sha256 `04c44cee…a60cd1`），其中 `${!x}`（间接展开）会把变量的值当代码执行，例如 `x='a}$(touch /tmp/PWNED)${b'; echo "${!x}"` 会真的执行 `touch`。受影响的还有 fl-bash 1.0.0（0.3.4 发布后曾换进 `main`，未随 npm 发布）和 1.0.1；0.1.9 之前的版本没有实测，但很可能同样受影响 —— **看到 0.1.9 不代表安全**。1.0.2 只报 `invalid variable name`，不执行任何东西。用 fl-bash 的请升级到 0.3.5。
@@ -370,6 +378,6 @@ node scripts/verify-session-compat.mjs     # 10 类合成旧会话兼容守卫�
 - **稳定性与审计整改**：计划探测三态化、PTC 飞行计数按 `subCallId` 配对、`#45` 关档后目标模式不再空转、CI 新增真实 DSH `0.2.2-rc.5` 双平台宿主探针矩阵。
 - **后续合入 `main` 的第六轮全量审计整改与 `fl-bash` v1.0.0 对齐（待下版汇总发版）**：修复 Issue `#56` 多轮计划评审绕过、`fl-bash` 9 类 P0 审批绕过与 `StandbyPool`/Spill 加固、`delivery-gate` 与 `plan-mode-ui` 运行时锁/状态机/Windows 测试全绿、发版守卫/脚本/CI 闭环，并开源对齐 [`LarryE135/fl-bash`](https://github.com/LarryE135/fl-bash) `v1.0.0` 的 `flash-sh.exe`（详见 [CHANGELOG](docs/CHANGELOG.md)）。
 
-### v0.3.2（2026-11-17，上一版正式版）
+### v0.3.2（2026-11-17）
 
 - 自动批准按钮 v1.1 字形与触发动效、默认上下文瘦身、交付门回归默认关闭、`scope` 默认改为 `auto`、`#29` PTC 10 分钟评审超时守卫，以及第三、四轮审计整改。更早版本历史见 [CHANGELOG](docs/CHANGELOG.md)。

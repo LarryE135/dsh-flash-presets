@@ -1,6 +1,6 @@
 # 手动触发的安全发版流水线（OIDC + npm publish --provenance + 上游 fl-bash Release SHA-256 核对）。
 #
-# 触发方式：在 GitHub Actions 页面手动运行 Release (npm provenance)，传入已推送到 origin/main 的 tag（如 v0.3.6）。
+# 触发方式：在 GitHub Actions 页面手动运行 Release (npm provenance)，传入已推送到 origin/main 的 tag（如 v0.4.0）。
 # 默认 dry_run=true（执行全部门禁与试打包，不真正发 npm）；确认无误后再以 dry_run=false 执行正式发布。
 # 认证：优先支持 npm Trusted Publishing（GitHub OIDC，无需长期密钥；仓库需在 npmjs.com 配置 Trusted Publisher），
 # 若尚未配置 Trusted Publisher，可配置仓库 Secret `NPM_TOKEN` 作为回退（同样携带 --provenance 签发 SLSA 证明）。
@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "要发布的 git tag（须与 package.json 版本一致且在 origin/main 上，例：v0.3.6）"
+        description: "要发布的 git tag（须与 package.json 版本一致且在 origin/main 上，例：v0.4.0）"
         required: true
         type: string
       dry_run:

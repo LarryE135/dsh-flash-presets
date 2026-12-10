@@ -1,23 +1,44 @@
 # 变更日志
 
-> **版本口径（2026-11-07 发布整理）**：对外发布过 **0.2.6**（GitHub tag）、**0.2.7**（GitHub tag，npm 跳过）、
-> **0.2.8**（GitHub tag + npm）、**0.2.9**（GitHub tag + Release + npm，2026-11-07 02:23 CST 发布）、**0.3.0**（GitHub tag + Release + npm，2026-11-07 发布；原计划名为 0.2.10）、**0.3.1**（GitHub tag `04b889e` + Release + npm，2026-11-12 发布）、**0.3.2**（GitHub tag `ea8c3d8` + Release + npm，2026-11-17 发布，0.3.4 之前的正式版）、**0.3.3**（2026-11-17 **误发**：`npm publish` 已发出，现已 `npm deprecate`，不是正式版；**内容与 0.3.2 不同** —— 0.3.3 缺第四轮 6 项修复，详见下方 0.3.3 段）、**0.3.4**（GitHub tag + Release + npm，2026-11-27 发布，**当前正式版**）。0.2.6 定稿时并入的迭代号 0.2.7–0.2.14 从未单独发布，与 0.2.7
+> **版本口径（2026-12-10 发布整理）**：对外发布过 **0.2.6**（GitHub tag）、**0.2.7**（GitHub tag，npm 跳过）、
+> **0.2.8**（GitHub tag + npm）、**0.2.9**（GitHub tag + Release + npm，2026-11-07 02:23 CST 发布）、**0.3.0**（GitHub tag + Release + npm，2026-11-07 发布；原计划名为 0.2.10）、**0.3.1**（GitHub tag `04b889e` + Release + npm，2026-11-12 发布）、**0.3.2**（GitHub tag `ea8c3d8` + Release + npm，2026-11-17 发布）、**0.3.3**（2026-11-17 **误发**：`npm publish` 已发出，现已 `npm deprecate`，不是正式版；**内容与 0.3.2 不同** —— 0.3.3 缺第四轮 6 项修复，详见下方 0.3.3 段）、**0.3.4**（GitHub tag + Release + npm，2026-11-27 发布）、**0.3.5**（GitHub tag + Release + npm，2026-12-05 发布）、**0.4.0**（2026-12-10 发布，**当前正式版**）。0.2.6 定稿时并入的迭代号 0.2.7–0.2.14 从未单独发布，与 0.2.7
 > 这个正式版本号无关 —— 那批内容现已改名为 `0.2.6-iterN`，仍作为「同日迭代」下的四级标题保留。
 >
 > **日期口径**：本文件的日期是本机时区（UTC+8）的日期；npm registry 的 `time` 是 UTC，因此 0.2.1 / 0.2.3 / 0.2.4 三个版本在两边会差一天，属正常，不是笔误。
 
-## 0.3.6（开发中）：随包 flash-sh.exe 升到 fl-bash 1.0.3 · 沙箱待命池 · 投影迁移 · 分屏隔离 · 模块化与供应链 Provenance
+## 0.4.0（2026-12-10，正式版）：三档可配压缩（默认 late 0.9）· 研判模式 assess · 前缀缓存零变动 · 沙箱待命池 · fl-bash 1.0.3 · 第八轮全仓审计整改
 
-- **随包 `flash-sh.exe` 升到 fl-bash 1.0.3**（`vendor/win32-x64/`、`plugins/flash-sh/vendor/win32-x64/` 两份，1,814,016 B，sha256 `95984c3066da3270ffecd53b1cadfb6e661f2a9be411292477bec970cfba4916`，与 fl-bash v1.0.3 Release 附件为同一文件）；`plugins/flash-sh` 版本 1.0.2 → 1.0.3，`check-flash-sh.ps1` 期望值同步。1.0.3：子 shell（`( … )`、`$( … )`、管道、`&`）里的 `umask` 对新建文件和外部命令生效（Windows 上无影响）；`cp` 新文件权限去掉 umask、已存在目标保留原权限；未实现的 applet 选项改为报错；`grep` 字面量快约 30%。
-- **计划模式投影 API 迁移与权威顺序统一（P0）**：`plugins/plan-mode-ui/lib/index.js`（同步 `lib/index.js`）3 处已弃用的 `sessionProjections.stateOf()` 全部改为非弃用 `sessionProjections.snapshot(session, [key])`（仅在旧测试桩无 `snapshot` 时回退 `stateOf`）；移除模块级缓存 `planModeService`，改为动态 `planModeHandle(ctx, agent)`（优先通过 `agentPresets.serviceFor(agent, "planMode")` 解析独立预设的隔离计划模式服务，再退回 `ctx.get("planMode")`），热重载与隔离预设不再拿到过期句柄；统一 `planProjection` / `builtinPlanActive` / `nativeState` / `decidePlanning` / `releaseIfOff` 的权威读取顺序（`snapshot` 投影优先 → `planMode` 服务 → 本地簿记）。`test/native-consistency.mjs` 新增 `snapshot()` 零弃用与 `agentPresets.serviceFor` 回归断言。
-- **`fl_bash` 沙箱内受限待命池（`SandboxedStandbyPool`，P1-A）**：在不放松任何 OS 沙箱边界的前提下，在 `ctx.sandbox.confine([flash-sh, --standby], 会话策略)` 内部异步预热一次性待命进程（执行完单条命令即退出；每次取槽前重新调用 `confine` 并按完整 `argv + enforcement` 精确分桶，绝不跨模式 / 跨工作区 / 跨会话串用，单次升级不取槽也不预热；Windows ACL seam-managed 自动在 `FSH1` 帧里同步私有 `TEMP`/`TMP`，agentless 自动跳过待命；预热管道写入前失效时 fail-closed 重新 `confine` 直启，绝不降级无沙箱；后台预热异常不污染前台 `sandboxState.broken`；支持 `DSH_FL_BASH_SANDBOX_STANDBY=0` 单独关闭及 `agent/disposed` 立即回收）。实测（`dsh-sandbox-local 0.2.2-rc.5`）：Windows CI 15 次中位数由 **141 ms → 13 ms**（p90 147 → 14 ms，约 **10.8×** 加速，15/15 命中；本机 Windows 192 → 13 ms，Linux bwrap 5 → 2 ms），`mktemp` 私有临时目录与工作区外写拒绝 100% 等价。新增 `plugins/flash-sh/test/sandbox-standby.mjs`（29 项跨平台单测，已接入 CI 阻断）并扩展 `test/sandbox-real.mjs`（52 项双平台真机沙箱验证）。
-- **计划模式前端分屏多对话隔离与只读运行状态摘要（P1-B）**：`plugins/plan-mode-ui/lib/client.js`（同步 `lib/client.js`，`BUILD=v46`）将 `S.by[sid]` 升级为完整每会话实时视图（含 `phase` / `native` / `indicator` / `fire` / `fires`，有界 LRU ≤ 32）；每个 `Entry` 独立持有 DOM `ref` 并渲染各自 `data-conversation-session` 的图标状态，轮询同步刷新其余可见分屏，点击打开面板时将 `S.panelSid` 与定位锚点精确绑定到被点击对话，提交会话级改动绝不串写到焦点所在的其他对话；`PlanSettings` 打开时以 `credentials: "same-origin"` 只读请求 `GET /api/flash-presets/core`，在底部呈现简洁的只读运行状态徽标（独立安装 404 时静默隐藏）。新增 `plugins/plan-mode-ui/test/client-split-pane.mjs`（13 项回归断言）。
-- **架构模块化与共享 `host-auth.js`（P2）**：
-  - `plugins/plan-mode-ui/lib/index.js`（2,396 → 1,737 行）拆出 `host-auth.js`、`review-guard.js`、`fs-lock.js`、`plan-paths.js`（由 `scripts/sync-lib.mjs` 统一同步 11 个文件到 `lib/`）；`lib/core.js` 直接复用共享 `./host-auth.js`（消除重复鉴权实现）并同时兼容 `ctx.get("webServer")` 与直挂 `ctx.webServer` 属性。
-  - `plugins/flash-sh/lib/index.js`（5,207 → 3,653 行）拆出 `lib/fl-bash/{env,approval-ui,spill,standby,coordinator}.js`（由 `scripts/sync-fl-bash.mjs` 与 `verify-core.mjs` 逐字节同步与校验，独立包与组合包相对路径完全一致、全部导出零破坏性变更）。
-- **供应链 Provenance 与 P3 历史债务收尾（P3）**：
-  - 新增 `scripts/verify-fl-bash-release.mjs`（校验本地五处与上游 `LarryE135/fl-bash` GitHub Release `flash-sh.exe` 的 digest / `.sha256` 及 `--download-verify` 全量字节重算）与 `.github/workflows/release.yml`（手动触发、`id-token: write`、`npm publish --provenance`、CI 闸门与上游 exe 自动核对，默认 `dry_run=true`），同步更新 `docs/PUBLISHING.md`。
-  - 修复 `scripts/install.ps1` 文件 cmdlet 全部改用 `-LiteralPath`（防用户名/路径含 `[ ]` 被当成通配符，并接入 `scripts/check-ps1.mjs` 断言）；修复 `scripts/install.sh` 在 `set -u` 且未设 `HOME`/`DSH_HOME` 时报 unbound 及缺 `node` 时报 127 的问题；优化 `scripts/merge-presets.mjs` 流式 YAML 报错引导；`/api/plan-mode/state` `debug.gate` 初始即暴露 `phase2Sent` / `phase2Failed` / `phase2Dropped`。
+> **升级须知**：本版按 `docs/PUBLISHING.md` 语义规则升至 `0.4.0`（minor）——① 两个预设的默认自动压缩阈值由 `0.25` 改为 **`late`（`0.9` / `20k`）**，希望保留原 25% 早压可配置 `compaction: { mode: "eager" }` 或 `DSH_FLASH_PRESETS_COMPACTION=eager`；② 计划模式原 `full` 档重构为 **`assess`（研判模式）**（已有配置自动迁移），全新安装默认设置改为 **`off + auto`**；③ 沙箱路线 A 下 `git -c` / `--config-env` 改为每次必问（与回退路线对齐）。
+
+### 一、预设与压缩机制
+- **自动压缩三档可配与默认值调整（#99 / PR #105）**：新增 `lib/compaction-config.js`，支持 `off`（仅手动 `/compact`）/ `late`（默认：`auto: true`、`thresholdRatio: 0.9`、`retainTokens: 20000`，保留 `maxOverflowRetries` 溢出救援）/ `eager`（原 `0.25` 早压）三档以及 `thresholdRatio` / `retainTokens` / `auto` 细粒度覆写（profile `flash-presets.config.compaction` 与环境变量 `DSH_FLASH_PRESETS_COMPACTION*`）；解决超长开发会话在 25% 过早摘要导致大量未命中输入与前缀缓存重预填的问题。
+
+### 二、计划模式（`plan-mode v1`）与前缀缓存稳定化
+- **以「研判模式（`assess`）」彻底替换 `full` 档（#88 / PR #92）**：`assess` 桥接原生只读计划模式并叠加精简研判协议——先只读调研并直接回答可行性、实现难度、阻塞点与方案权衡，再通过原生 `ask_user_question` 澄清关键选择；纯探讨/评估回合不越过对话直接调 `exit_plan_mode` 开工，批准后由原生流程直接交接执行，移除冗余合成 `PHASE 2` 催办消息；旧配置与 POST 中的 `tier: "full"` 自动迁移为 `assess`。
+- **`assess` 模式下条件化 `autoApprove`（PR #94）**：仅在本轮研判周期内发生过实质提问作答或助手研判后的用户跟进确认时才自动批准 `exit_plan_mode`；模型首轮跳过提问直接提交的计划退回原生人工评审卡（`#29` 超时守卫同步生效）。
+- **全新安装默认改为 `off + auto`（PR #97）**：未落盘本地配置的新装 profile 默认关闭计划模式、按需切换 `light` / `assess`，避免干扰纯问答与常规短任务。
+- **前缀缓存零变动稳定化（#100 / #104 / PR #105、PR #106）**：新增 `lib/prompt-cache.js`（可经 `DSH_FLASH_PRESETS_PROMPT_CACHE=0` 或 `promptCache: { enabled: false }` 关闭）——将原生 `plan:policy` 从 `system` 迁出到追加式 `runtime-context`（`<system-reminder>`，兼容 `includeRuntimeContext: false`），将 `TODO SYNC` 与 `ASSESS_PROTOCOL` 统一为恒定单版本，把滞后提醒改由 `agent/pre-step` 追加投递，解包 Cordis `systemPrompt` 代理做幂等去重，并把 `plan-mode:protocol`（10211）与 PTC `tools:sdk` 中的 `exit_plan_mode` 后置，实现进出计划模式与提醒时 `system` 零字节变动。
+- **投影 API 迁移与动态句柄解析（PR #86）**：3 处已弃用的 `sessionProjections.stateOf()` 迁移为 `sessionProjections.snapshot(session, [key])`（兼容旧测试桩回退）；移除模块级 `planModeService` 缓存，改用动态 `planModeHandle(ctx, agent)`（优先经 `agentPresets.serviceFor(agent, "planMode")` 解析隔离预设服务），统一权威读取顺序。
+- **前端分屏多对话隔离、自适应浮层与运行状态摘要（PR #86 / #91 / #93 / #98）**：
+  - `client.js` 每会话独立实时视图（LRU ≤ 32）与分屏 DOM 锚点绑定，多栏切换/提交绝不串写；
+  - 修复设置浮层偶发漂移到左上角（#89），并实现缩放归一化与四向避让自适应展开，适配 `dsh-claude-style` 等第三方皮肤（#98）；
+  - 设置页只读请求 `GET /api/flash-presets/core` 展示作用域感知的 `tool-concurrency` 健康状态与可读文案（#93）；明确 `engines.dsh` `<0.2.3-0` 文档口径（#87）。
+
+### 三、`fl-bash`（Windows Bash 工具）升级与加速
+- **随包 `flash-sh.exe` 升到 `fl-bash 1.0.3`（PR #84）**：`vendor/win32-x64/` 与 `plugins/flash-sh/vendor/win32-x64/` 同步升级至 `1.0.3`（1,814,016 B，SHA-256 `95984c3066da3270ffecd53b1cadfb6e661f2a9be411292477bec970cfba4916`，与上游 `LarryE135/fl-bash` v1.0.3 Release 一致），`plugins/flash-sh` 1.0.2 → 1.0.3、`check-flash-sh.ps1` 期望值同步。1.0.3 修复子 shell `umask`、`cp` 权限与未实现选项报错，`grep` 字面量提速约 30%。
+- **沙箱内受限待命池 `SandboxedStandbyPool`（PR #86）**：在不放松任何 OS 沙箱边界的前提下，在 `ctx.sandbox.confine([flash-sh, --standby], 会话策略)` 内部异步预热一次性待命进程（按完整 `argv + enforcement` 精确分桶，绝不跨模式/跨工作区/跨会话串用，单次升级不取槽也不预热；Windows ACL 自动在 `FSH1` 帧透传私有 `TEMP`/`TMP`；失效 fail-closed 重新 `confine` 直启；支持 `DSH_FL_BASH_SANDBOX_STANDBY=0` 单独关闭及 `agent/disposed` 立即回收）。Windows CI 实测 15 次中位数由 **141 ms → 11–13 ms**（约 **10.8×** 加速，15/15 命中；Linux bwrap 5 → 1–2 ms）。
+- **Electron ASAR 工作目录与无损 JSON 修复（#102 / PR #105）**：通过 `process.noAsar` 拒绝 `.asar` 虚拟工作目录，避免 `confine` 期间 `cwd` 消失误将沙箱标记为 `broken`，并保证 spawn 结果无损序列化。
+
+### 四、升级防覆盖、模块化、供应链 Provenance 与仓库清理
+- **包内完整性校验与升级前备份（#101 / PR #105）**：新增 `package-checksums.json`、`lib/package-integrity.js` 与 `scripts/sync-checksums.mjs`，启动日志与 `doctor` 自动检测对 `node_modules/dsh-flash-presets/` 的手工改动，并提供 `node scripts/doctor.mjs --profile <名称> --backup-local-edits` 升级前备份。
+- **架构模块化与共享 `host-auth.js`（PR #90）**：`plan-mode-ui/lib/index.js` 拆出 `host-auth.js`、`review-guard.js`、`fs-lock.js`、`plan-paths.js`（与 `lib/core.js` 共享 `host-auth.js` 并加固 Cordis 代理读取）；`plugins/flash-sh/lib/index.js` 拆出 `lib/fl-bash/{env,approval-ui,spill,standby,coordinator}.js`。
+- **供应链 Provenance 与上游 exe 校验（PR #90 / PR #95）**：新增 `scripts/verify-fl-bash-release.mjs`（本地五处 + 上游 Release SHA-256 重算核对）与 `.github/workflows/release.yml`（OIDC `id-token: write`、`npm publish --provenance`、默认 `dry_run=true`）；更新 `actions/setup-node` 至 `7.2.0`。
+- **仓库瘦身与文档提炼（PR #107）**：清理废弃图片、实验插件与一次性脚本，将 29 篇历史审计/实验记录提炼为 `docs/审计索引.md` 与 `docs/研究与实验归档.md`，同步随包技术文档至最新默认配置。
+
+### 五、第八轮全仓审计整改（PR #110）
+- **`fl-bash` 安全加固**：封堵 7 项 P0 + 7 项 P1 分类器/沙箱/环境/UI 绕过——Route A 沙箱内 `git -c` / `--config-env` 改为每次必问，补齐 `curl -w %output`、函数/别名/点号间接执行、未知全局选项与跨工作区写检测；会话降级到 `read-only` 后立即隔离 `workspace-write` 写记忆且永不记忆写特征（`>@*`）；扩展 `env.js` 凭据与控制变量脱敏；加固 `standby` / `spill` / `approval-ui`。对抗回归扩至 **376 对抗 + 33 良性 + 64 只读/记忆绕过**，`sandbox.mjs` 扩至 **547 项**并接入 Windows CI 阻断。
+- **核心运行时与 `plan-mode-ui` 加固**：`delivery-gate.js` 按 DSH `sessionProjections.snapshot/stateOf` 判定只读/计划模式并复用 `fl-bash/env.js` 脱敏（新增 `test/delivery-gate.mjs` 19 项）；`package-integrity.js` 拦截越界与非法哈希；`row-overrides.js` 阻止磁盘 `!!js` AST 占位覆写 Cordis 布尔配置；`bundle.js` 清理 `dispose` 状态与布尔开关判定；加固 `review-guard` / `fs-lock` / `host-auth` / `plan-paths` / `prompt-cache` / `index.js`（移除空 `turn` 误放行、消除 `nativeLeave` 双层 `defer` 竞态）与 `client.js`；`plan-mode-ui` 回归扩至 **41/41**（Windows `run.sh` 改用 junction 提速至 ~14s）。
+- **工具脚本、CI 门禁与文档修正**：新增 RFC 8878 多帧 zstd 解析器 `scripts/lib/zstd-frames.mjs`（修复会话审计/迁移脚本按 4 字节魔数误切并拒绝静默丢弃 skippable 帧）；加固 `install.{sh,ps1}`（唯一备份、BOM、失败打印再回滚、卸载回滚、PS 5.1 安全调用 Node）、`merge-presets.mjs`、`tune-runtime.mjs`、`doctor.mjs`、`platform-tags.mjs`（忽略注释/引号并识别 `!!js/function`）、`ab-run.sh`（消除 `eval` 注入）；`npm run verify` 扩至 **16 项权威闸门**，`.github/workflows/release.yml` 补齐 5 项发版守卫，`.github/workflows/verify.yml` 对齐 `fl-bash` v1.0.3（`0c31e19b`）并补全 Windows `FLASH_SH_REQUIRE_BIN=1`；修复 4 处失效文档链接并统一清单与文档口径。
 
 ## 0.3.5（2026-12-05，正式版）：安全修复 · 随包 flash-sh.exe 升到 fl-bash 1.0.2 · fl_bash 默认进 DSH 沙箱
 
