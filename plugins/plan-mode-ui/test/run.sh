@@ -4,13 +4,15 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 
-# 依赖 @deepseek-ai/dsh-llm（peer）。优先用现成的 node_modules，否则软链（Windows 无权限时拷贝）到 DSH 的全局安装。
+# 依赖 @deepseek-ai/dsh-llm（peer）。优先用现成的 node_modules，否则用 Node 建符号链接（Windows 用 NTFS junction，免拷贝 80MB 且秒级清理）。
 LINKED=""
 LOG_DIR="$(mktemp -d)"
 cleanup() {
   rm -rf "$LOG_DIR"
-  if [ "$LINKED" = "link" ]; then rm -f node_modules
-  elif [ "$LINKED" = "copy" ]; then rm -rf node_modules
+  if [ "$LINKED" = "link" ]; then
+    node -e 'try{require("node:fs").unlinkSync("node_modules")}catch{}' 2>/dev/null || rm -f node_modules
+  elif [ "$LINKED" = "copy" ]; then
+    rm -rf node_modules
   fi
 }
 trap cleanup EXIT
@@ -18,7 +20,10 @@ trap cleanup EXIT
 if [ ! -e node_modules ]; then
   for cand in "${DSH_NODE_MODULES:-}" "$(npm root -g 2>/dev/null)/@deepseek-ai/dsh/node_modules" /usr/lib/node_modules/@deepseek-ai/dsh/node_modules; do
     if [ -n "$cand" ] && [ -d "$cand" ]; then
-      if ln -sfn "$cand" node_modules 2>/dev/null; then
+      if node -e 'const fs=require("node:fs");fs.symlinkSync(process.argv[1],"node_modules",process.platform==="win32"?"junction":"dir")' "$cand" 2>/dev/null; then
+        LINKED="link"
+        break
+      elif ln -sfn "$cand" node_modules 2>/dev/null; then
         LINKED="link"
         break
       elif cp -R "$cand" node_modules 2>/dev/null; then

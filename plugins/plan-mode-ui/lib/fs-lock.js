@@ -4,10 +4,11 @@
 
 import { readFileSync, writeSync, mkdirSync, renameSync, statSync, openSync, closeSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 export const HEADLESS_ENV = "DSH_PLAN_MODE_UI_HEADLESS";
 const HEADLESS_PROMPT_VALUES = new Set(["prompt", "prompt-only", "sections"]);
+const WIN_TRANSIENT_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
 
 export function dshHome() {
   const v = process.env.DSH_HOME;
@@ -28,23 +29,56 @@ export function sleepSync(ms) {
   try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch (error) {}
 }
 
+/** Windows 跨进程/杀毒瞬时占用重试的原子 rename；永久失败时清理 tmp 并向上抛错。 */
+export function renameAtomicSync(tmp, dest) {
+  const maxAttempts = process.platform === "win32" ? 8 : 1;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      renameSync(tmp, dest);
+      return;
+    } catch (error) {
+      if (process.platform === "win32" && error && WIN_TRANSIENT_CODES.has(error.code) && attempt + 1 < maxAttempts) {
+        sleepSync(10 * (attempt + 1));
+        continue;
+      }
+      try { unlinkSync(tmp); } catch (error2) {}
+      throw error;
+    }
+  }
+}
+
 /**
  * 跨进程写锁：同一 $DSH_HOME 上可能同时跑多个实例（桌面端 + CLI），
  * 单纯 rename 覆盖会让最后写入者把别人的改动抹掉。加锁 + 写前以磁盘为准重载；
  * 等锁超时绝不无锁硬写，陈旧锁先原子 rename 再 unlink（避免 TOCTOU 删掉别人刚拿到的新锁）。
  */
 export function withLock(lock, fn) {
-  const dir = join(dshHome(), "plan-mode-ui");
+  const dir = dirname(lock);
   const token = process.pid + ":" + Date.now() + ":" + Math.random().toString(36).slice(2);
   let fd = null;
+  let winTransient = 0;
   try { mkdirSync(dir, { recursive: true }); } catch (error) {}
   for (let i = 0; i < 120 && fd === null; i++) {
     try {
       fd = openSync(lock, "wx");
-      try { writeSync(fd, token); } catch (error) {}
+      try {
+        writeSync(fd, token);
+      } catch (writeErr) {
+        try { closeSync(fd); } catch (e2) {}
+        try { unlinkSync(lock); } catch (e3) {}
+        fd = null;
+        throw writeErr;
+      }
     } catch (error) {
-      // 非 EEXIST（如 EACCES/EROFS/ENOENT）：立刻抛出真实错误，避免同步阻塞事件循环 1.2s
-      if (error && error.code !== "EEXIST") throw error;
+      if (error && error.code !== "EEXIST") {
+        // Windows 上刚 unlink 的锁文件偶发短暂 EPERM/EBUSY/EACCES（delete-pending / 杀软句柄）：有界重试
+        if (process.platform === "win32" && WIN_TRANSIENT_CODES.has(error.code) && winTransient < 20) {
+          winTransient += 1;
+          sleepSync(10);
+          continue;
+        }
+        throw error;
+      }
       try {
         if (Date.now() - statSync(lock).mtimeMs > 3000) {
           const stale = lock + ".stale." + process.pid + "." + Date.now();
@@ -71,17 +105,16 @@ export function withLock(lock, fn) {
 }
 
 export function mergeSessionMap(diskMap, memMap, setPair, delKey, now, ttlMs, maxEntries) {
+  // 以磁盘最新快照为权威基线，仅叠加本次显式变更（setPair / delKey），避免陈旧内存表复活跨进程已删除条目
   const merged = new Map();
   for (const [k, ts] of diskMap) {
     if (typeof ts === "number" && now - ts < ttlMs) merged.set(k, ts);
   }
-  for (const [k, ts] of memMap) {
-    if (typeof ts === "number" && now - ts < ttlMs) {
-      const prev = merged.get(k);
-      if (prev === undefined || ts > prev) merged.set(k, ts);
-    }
+  if (setPair !== undefined) {
+    // 先删再插移到队尾，防止刚写入的热键在超出 maxEntries 时被首项淘汰
+    merged.delete(setPair[0]);
+    merged.set(setPair[0], setPair[1]);
   }
-  if (setPair !== undefined) merged.set(setPair[0], setPair[1]);
   if (delKey !== undefined) merged.delete(delKey);
   while (merged.size > maxEntries) merged.delete(merged.keys().next().value);
   memMap.clear();
