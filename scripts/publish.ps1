@@ -7,7 +7,7 @@
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1 -DryRun
 .EXAMPLE
-  .\scripts\publish.ps1 -NotesFile notes.md -Title '0.3.5（正式版）'
+  .\scripts\publish.ps1 -NotesFile notes.md -Title '0.4.0（正式版）'
 #>
 [CmdletBinding()]
 param(

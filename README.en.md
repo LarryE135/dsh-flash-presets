@@ -14,9 +14,9 @@ An efficiency bundle for [DeepSeek Harness](https://github.com/deepseek-ai/deeps
 
 The premise is straightforward: three-mode configurable auto-compaction (default `late` 90% safety net, with `off` / `eager` options), trim oversized tool output, disable rarely used tools, batch calls through `run_code`, and replace slow PowerShell / Git Bash cold starts on Windows with a single-binary native Bash interpreter. None of this raises the model's reasoning ceiling; it cuts the tokens and wall time spent on tasks the model can already solve.
 
-> Current version: 0.3.5 (for npm, always verify with `npm view dsh-flash-presets version`) · previous official release 0.3.4 · mis-published 0.3.3 (`deprecated` on npm, **not an official release**) · presets `lean-v3` / `balance` · plan mode `plan-mode v1` (1.0.0) · requires DSH `>=0.2.1-rc.5 <0.2.3-0` (CI-tested on `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.3`, and `0.2.2-rc.5` including Windows real-host runs)
+> Current version: 0.4.0 (for npm, always verify with `npm view dsh-flash-presets version`) · previous official release 0.3.5 · mis-published 0.3.3 (`deprecated` on npm, **not an official release**) · presets `lean-v3` / `balance` · plan mode `plan-mode v1` (1.0.0) · requires DSH `>=0.2.1-rc.5 <0.2.3-0` (CI-tested on `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.3`, and `0.2.2-rc.5` including Windows real-host runs)
 >
-> **Version pinning**: Always pin the exact version (`dsh-flash-presets@0.3.5` or `github:LarryE135/dsh-flash-presets#v0.3.5`). Do not use a `^0.3` range (it may resolve to the deprecated `0.3.3`), and do not install `0.2.5` (cannot create sessions on DSH `0.2.2-rc.1`, #19). On release day, pnpm 11's default 24-hour `minimumReleaseAge` cooldown can silently pull the previous release for bare package names — pinning `@0.3.5` or `#v0.3.5` avoids that.
+> **Version pinning**: Always pin the exact version (`dsh-flash-presets@0.4.0` or `github:LarryE135/dsh-flash-presets#v0.4.0`). Do not use a `^0.3` range (it may resolve to the deprecated `0.3.3`), and do not install `0.2.5` (cannot create sessions on DSH `0.2.2-rc.1`, #19). On release day, pnpm 11's default 24-hour `minimumReleaseAge` cooldown can silently pull the previous release for bare package names — pinning `@0.4.0` or `#v0.4.0` avoids that.
 
 ---
 
@@ -57,14 +57,14 @@ Installs the full bundle card (presets + plan mode + `run_code` speed-ups + lega
 
 ```console
 # From npm (pin exact version)
-dsh plugin --profile web add dsh-flash-presets@0.3.5
+dsh plugin --profile web add dsh-flash-presets@0.4.0
 
 # Or install the identical code from GitHub tag
-dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.3.5
+dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.0
 ```
 
 - `--profile` is typically `web` or `desktop` (entering the same spec in GUI **Plugins → Add plugin** is equivalent; presets do not activate under `headless`, and `acp` is untested).
-- To track unreleased fixes merged on `main`, replace `#v0.3.5` with `#main`.
+- To track unreleased fixes merged on `main`, replace `#v0.4.0` with `#main`.
 - **Applying changes**: reload the page for `web`; **fully quit and restart** the app for `desktop` (profile patches are read at startup only).
 
 ### Option 2: Offline / Install Script (Presets Only)
@@ -72,7 +72,7 @@ dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.3.5
 Download an archive from [Releases](https://github.com/LarryE135/dsh-flash-presets/releases) or clone the tag (uses the DSH 0.1.7+ plugin-row patch mechanism; the pre-0.1.7 directory layout was removed in 0.2.6):
 
 ```bash
-git clone --depth 1 -b v0.3.5 https://github.com/LarryE135/dsh-flash-presets.git
+git clone --depth 1 -b v0.4.0 https://github.com/LarryE135/dsh-flash-presets.git
 cd dsh-flash-presets
 bash scripts/install.sh --profile web            # Windows: scripts\install.ps1 -Profile web
 ```
@@ -230,7 +230,7 @@ Through the real DSH tool pipeline (`fl_bash` warm standby hits as low as **3 ms
 - **Read-only `glob` / `grep` concurrency**: the `toolConcurrency` sub-feature of `flash-presets` marks read-only search tools as concurrency-safe at runtime and prints a one-line startup self-check:
 
 ```text
-[tool-concurrency] v0.3.5 生效｜targets=glob,grep｜sweep=500ms｜witness=glob=true grep=true｜scopes=1
+[tool-concurrency] v0.4.0 生效｜targets=glob,grep｜sweep=500ms｜witness=glob=true grep=true｜scopes=1
 ```
 
 > Setting `DSH_FLASH_PRESETS_CONCURRENCY=0` disables only `glob`/`grep` concurrency; it does not disable the profile-wide persistent PTC runtime.
@@ -356,6 +356,14 @@ node scripts/verify-session-compat.mjs     # 10 synthetic legacy-session checks 
 
 Full changelog: [CHANGELOG](docs/CHANGELOG.md) (Chinese). Compatibility matrix: [versions & compatibility](docs/版本与兼容性.md) (Chinese).
 
+### v0.4.0 (2026-12-10)
+
+- **Three-mode auto-compaction, default switched to `late` (90% safety net) (#99 / PR #105)**: default compaction threshold changed from `0.25` to `late` (`thresholdRatio: 0.9`, `retainTokens: 20000`, keeping `maxOverflowRetries` overflow rescue) to prevent premature summaries from busting prompt prefix caches on long sessions. Switch between `off` / `late` / `eager` (`0.25`) or explicit ratio/retain overrides via profile `flash-presets.config.compaction` or `DSH_FLASH_PRESETS_COMPACTION*`.
+- **Plan Mode `assess` inquiry mode & zero-mutation prompt prefix caching (#88 / #94 / #97 / #100 / #104)**: replaced `full` tier with `assess` (legacy `full` auto-migrates; drops redundant synthetic `PHASE 2` steer), gated `autoApprove` in `assess` on prior substantive user inquiry/confirmation, changed fresh-install default to `off + auto`, added `lib/prompt-cache.js` for zero-byte `system` mutations across plan-mode transitions and todo nudges, and shipped split-pane session isolation, 4-way zoom-aware adaptive popover placement (#89 / #98), and scope-aware health status in settings (#93).
+- **`fl-bash` 1.0.3 & `SandboxedStandbyPool` (PR #84 / #86 / #105)**: updated bundled `flash-sh.exe` to `fl-bash 1.0.3` (1,814,016 B, SHA-256 `95984c30…ba4916`); added `SandboxedStandbyPool` pre-warming one-shot standby processes strictly inside `ctx.sandbox.confine`, cutting Windows sandboxed median latency from **141 ms → 11–13 ms** (~**10.8×** speedup); fixed Electron ASAR workdir handling (#102).
+- **Upgrade-safe edit detection, modularization & OIDC provenance (PR #90 / #105 / #107)**: added `package-checksums.json` + `doctor --backup-local-edits` (#101), modularized `plan-mode-ui` and `fl-bash` around shared `host-auth.js`, added `.github/workflows/release.yml` (`npm publish --provenance`) and `verify-fl-bash-release.mjs`, and pruned obsolete assets/docs.
+- **Round-8 full-repo audit remediation (PR #110)**: closed 7 P0 + 7 P1 `fl-bash` classifier/sandbox/env/UI bypasses (including always-confirm `git -c` in sandbox Route A and read-only memory isolation); hardened `delivery-gate`, `package-integrity`, `row-overrides`, and `plan-mode-ui` locking/state machine; added RFC 8878 multi-frame zstd parser; expanded `npm run verify` to 16 checks and enabled Windows `sandbox.mjs` (547/547) & `plan-mode-ui` (41/41) gates. See [CHANGELOG](docs/CHANGELOG.md) for details.
+
 ### v0.3.5 (2026-12-05)
 
 - **Security fix (P0): bundled `flash-sh.exe` updated to fl-bash 1.0.2.** The 0.3.4 package on npm shipped **flash-sh 0.1.9** (`flash-sh --version` prints 0.1.9; exe sha256 `04c44cee…a60cd1`), where `${!x}` (indirect expansion) parsed the variable's value as code — e.g. `x='a}$(touch /tmp/PWNED)${b'; echo "${!x}"` actually ran `touch`. fl-bash 1.0.0 (swapped into `main` after 0.3.4, never published to npm) and 1.0.1 are affected too; versions before 0.1.9 were not tested but are most likely affected — **seeing 0.1.9 does not mean you are safe**. 1.0.2 reports `invalid variable name` and runs nothing. fl-bash users should upgrade to 0.3.5.
@@ -371,6 +379,6 @@ Full changelog: [CHANGELOG](docs/CHANGELOG.md) (Chinese). Compatibility matrix: 
 - **Stability & CI**: three-state plan detection, `subCallId`-paired PTC in-flight tracking, `#45` clean goal-mode exit after switching plan mode off, and a real DSH `0.2.2-rc.5` dual-OS host-probe matrix in CI.
 - **Round-six full-repo audit remediation & `fl-bash` v1.0.0 alignment on `main` (queued for the next release)**: fixed Issue `#56` multi-turn plan-review bypass, closed all 9 P0 `fl-bash` classifier bypasses + `StandbyPool`/spill hardening, fixed `delivery-gate` / `plan-mode-ui` locking, state machine, and native Windows test pass (34/34), closed script/publish-guard/CI/docs gaps, and aligned the bundled `flash-sh.exe` with the open-sourced [`LarryE135/fl-bash`](https://github.com/LarryE135/fl-bash) `v1.0.0` release (see [CHANGELOG](docs/CHANGELOG.md)).
 
-### v0.3.2 (2026-11-17, previous official release)
+### v0.3.2 (2026-11-17)
 
 - Auto-approve button v1.1 glyph & trigger animation, default context trimming, delivery gate reverted to off by default, `scope` default `auto`, `#29` PTC 10-minute review timeout guard, plus round-three and round-four audit fixes. Earlier releases: [CHANGELOG](docs/CHANGELOG.md).
