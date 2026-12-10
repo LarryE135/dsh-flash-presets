@@ -6,12 +6,12 @@
 >
 > **日期口径**：本文件的日期是本机时区（UTC+8）的日期；npm registry 的 `time` 是 UTC，因此 0.2.1 / 0.2.3 / 0.2.4 三个版本在两边会差一天，属正常，不是笔误。
 
-## 0.4.0（2026-12-10，正式版）：三档可配压缩（默认 late 0.9）· 研判模式 assess · 前缀缓存零变动 · 沙箱待命池 · fl-bash 1.0.3 · 第八轮全仓审计整改
+## 0.4.0（2026-12-10，正式版）：自动压缩三档可配（默认保持 0.25，不覆盖手动配置）· 研判模式 assess · 前缀缓存零变动 · 沙箱待命池 · fl-bash 1.0.3 · 第八轮全仓审计整改
 
-> **升级须知**：本版按 `docs/PUBLISHING.md` 语义规则升至 `0.4.0`（minor）——① 两个预设的默认自动压缩阈值由 `0.25` 改为 **`late`（`0.9` / `20k`）**，希望保留原 25% 早压可配置 `compaction: { mode: "eager" }` 或 `DSH_FLASH_PRESETS_COMPACTION=eager`；② 计划模式原 `full` 档重构为 **`assess`（研判模式）**（已有配置自动迁移），全新安装默认设置改为 **`off + auto`**；③ 沙箱路线 A 下 `git -c` / `--config-env` 改为每次必问（与回退路线对齐）。
+> **升级须知**：本版按 `docs/PUBLISHING.md` 语义规则升至 `0.4.0`（minor）——① 计划模式原 `full` 档重构为 **`assess`（研判模式）**（已有配置自动迁移），全新安装默认设置改为 **`off + auto`**；② 自动压缩**默认保持 `0.25`（`eager` / 20k）不变**，新增 `eager`（0.25）/ `late`（0.9）/ `off` 三档与自定义覆写，按「环境变量 > `flash-presets.config.compaction` > 顶层手写 `compaction-basic` > 默认 0.25」生效，升级不覆盖用户手动配置；③ 沙箱路线 A 下 `git -c` / `--config-env` 改为每次必问（与回退路线对齐）。
 
 ### 一、预设与压缩机制
-- **自动压缩三档可配与默认值调整（#99 / PR #105）**：新增 `lib/compaction-config.js`，支持 `off`（仅手动 `/compact`）/ `late`（默认：`auto: true`、`thresholdRatio: 0.9`、`retainTokens: 20000`，保留 `maxOverflowRetries` 溢出救援）/ `eager`（原 `0.25` 早压）三档以及 `thresholdRatio` / `retainTokens` / `auto` 细粒度覆写（profile `flash-presets.config.compaction` 与环境变量 `DSH_FLASH_PRESETS_COMPACTION*`）；解决超长开发会话在 25% 过早摘要导致大量未命中输入与前缀缓存重预填的问题。
+- **自动压缩三档可配且保留用户手动配置（#99 / PR #105）**：新增 `lib/compaction-config.js`，**默认保持 `eager`（`auto: true`、`thresholdRatio: 0.25`、`retainTokens: 20000`）不变**，同时支持按需切换 `late`（`thresholdRatio: 0.9`，保留 `maxOverflowRetries` 溢出救援，适合超长会话保前缀缓存）与 `off`（仅手动 `/compact`），以及 `thresholdRatio` / `retainTokens` / `auto` 细粒度覆写；bundle 默认留空 `compaction: {}`，确保优先级严格遵循 `DSH_FLASH_PRESETS_COMPACTION*` 环境变量 > profile `flash-presets.config.compaction` > profile 顶层手动配置的 `compaction-basic` > 预设默认 `0.25`，不再覆盖用户配置。
 
 ### 二、计划模式（`plan-mode v1`）与前缀缓存稳定化
 - **以「研判模式（`assess`）」彻底替换 `full` 档（#88 / PR #92）**：`assess` 桥接原生只读计划模式并叠加精简研判协议——先只读调研并直接回答可行性、实现难度、阻塞点与方案权衡，再通过原生 `ask_user_question` 澄清关键选择；纯探讨/评估回合不越过对话直接调 `exit_plan_mode` 开工，批准后由原生流程直接交接执行，移除冗余合成 `PHASE 2` 催办消息；旧配置与 POST 中的 `tier: "full"` 自动迁移为 `assess`。
@@ -38,7 +38,7 @@
 ### 五、第八轮全仓审计整改（PR #110）
 - **`fl-bash` 安全加固**：封堵 7 项 P0 + 7 项 P1 分类器/沙箱/环境/UI 绕过——Route A 沙箱内 `git -c` / `--config-env` 改为每次必问，补齐 `curl -w %output`、函数/别名/点号间接执行、未知全局选项与跨工作区写检测；会话降级到 `read-only` 后立即隔离 `workspace-write` 写记忆且永不记忆写特征（`>@*`）；扩展 `env.js` 凭据与控制变量脱敏；加固 `standby` / `spill` / `approval-ui`。对抗回归扩至 **376 对抗 + 33 良性 + 64 只读/记忆绕过**，`sandbox.mjs` 扩至 **547 项**并接入 Windows CI 阻断。
 - **核心运行时与 `plan-mode-ui` 加固**：`delivery-gate.js` 按 DSH `sessionProjections.snapshot/stateOf` 判定只读/计划模式并复用 `fl-bash/env.js` 脱敏（新增 `test/delivery-gate.mjs` 19 项）；`package-integrity.js` 拦截越界与非法哈希；`row-overrides.js` 阻止磁盘 `!!js` AST 占位覆写 Cordis 布尔配置；`bundle.js` 清理 `dispose` 状态与布尔开关判定；加固 `review-guard` / `fs-lock` / `host-auth` / `plan-paths` / `prompt-cache` / `index.js`（移除空 `turn` 误放行、消除 `nativeLeave` 双层 `defer` 竞态）与 `client.js`；`plan-mode-ui` 回归扩至 **41/41**（Windows `run.sh` 改用 junction 提速至 ~14s）。
-- **工具脚本、CI 门禁与文档修正**：新增 RFC 8878 多帧 zstd 解析器 `scripts/lib/zstd-frames.mjs`（修复会话审计/迁移脚本按 4 字节魔数误切并拒绝静默丢弃 skippable 帧）；加固 `install.{sh,ps1}`（唯一备份、BOM、失败打印再回滚、卸载回滚、PS 5.1 安全调用 Node）、`merge-presets.mjs`、`tune-runtime.mjs`、`doctor.mjs`、`platform-tags.mjs`（忽略注释/引号并识别 `!!js/function`）、`ab-run.sh`（消除 `eval` 注入）；`npm run verify` 扩至 **16 项权威闸门**，`.github/workflows/release.yml` 补齐 5 项发版守卫，`.github/workflows/verify.yml` 对齐 `fl-bash` v1.0.3（`0c31e19b`）并补全 Windows `FLASH_SH_REQUIRE_BIN=1`；修复 4 处失效文档链接并统一清单与文档口径。
+- **工具脚本、CI 门禁与文档修正**：新增 RFC 8878 多帧 zstd 解析器 `scripts/lib/zstd-frames.mjs`（修复会话审计/迁移脚本按 4 字节魔数误切并拒绝静默丢弃 skippable 帧）；加固 `install.{sh,ps1}`（唯一备份、BOM、失败打印再回滚、卸载回滚、PS 5.1 安全调用 Node）、修复 `publish.ps1` 中 PowerShell 大小写不敏感导致局部 `$repo` 覆写参数 `$Repo` 的缺陷并在 `check-ps1.mjs` 增加静态防重名门禁、加固 `merge-presets.mjs`、`tune-runtime.mjs`、`doctor.mjs`、`platform-tags.mjs`（忽略注释/引号并识别 `!!js/function`）、`ab-run.sh`（消除 `eval` 注入）；`npm run verify` 扩至 **16 项权威闸门**，`.github/workflows/release.yml` 补齐 5 项发版守卫，`.github/workflows/verify.yml` 对齐 `fl-bash` v1.0.3（`0c31e19b`）并补全 Windows `FLASH_SH_REQUIRE_BIN=1`；修复 4 处失效文档链接并统一清单与文档口径。
 
 ## 0.3.5（2026-12-05，正式版）：安全修复 · 随包 flash-sh.exe 升到 fl-bash 1.0.2 · fl_bash 默认进 DSH 沙箱
 

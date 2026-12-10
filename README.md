@@ -12,7 +12,7 @@
 
 面向 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）与 DeepSeek V4.1 Flash 的效率套件：以单个 DSH 组合包（`dsh.bundle`）交付**精简 PTC 预设**、**两阶段计划模式**、**`run_code` 运行时加速**与**内置 Windows Bash 工具 `fl_bash`**，不改动宿主源码。
 
-核心思路很直接：三档可配自动压缩（默认 `late` 90% 兜底，可按需切换 `off` / `eager`）、裁切冗长工具输出、停用低频工具、用 `run_code` 合并批量调用，并在 Windows 上用单文件原生解释器消除 `pwsh` / Git Bash 的冷启动瓶颈。本套件不提升模型能力上限，而是以明显更低的 token 与时间开销完成模型能力范围内的工程任务。
+核心思路很直接：默认 25% 早期自动压缩（支持三档切换与自定义覆写，不覆盖用户手动配置）、裁切冗长工具输出、停用低频工具、用 `run_code` 合并批量调用，并在 Windows 上用单文件原生解释器消除 `pwsh` / Git Bash 的冷启动瓶颈。本套件不提升模型能力上限，而是以明显更低的 token 与时间开销完成模型能力范围内的工程任务。
 
 > 当前版本：v0.4.0（npm 侧一律以 `npm view dsh-flash-presets version` 为准）· 上一版正式版 v0.3.5 · 误发版本 v0.3.3（已 `deprecate`，**不是正式版**）· 预设 `lean-v3` / `balance` · 计划模式 `plan-mode v1`（1.0.0）· 要求 DSH `>=0.2.1-rc.5 <0.2.3-0`（CI 实测 `0.2.1-rc.5`、`0.2.2-rc.1`、`0.2.2-rc.3` 与 `0.2.2-rc.5`，`rc.5` 含 Windows 真实宿主矩阵）
 >
@@ -40,7 +40,7 @@
 
 | 组件 | 行 ID | 默认状态 | 作用 |
 |---|---|---|---|
-| **精简·PTC v3（lean-v3）** | `preset-flash-lean-ptc-v3` | 开启（默认预设） | 13 条行为纪律 + 三档可配压缩（默认 `late` 90% 兜底） + 工具裁剪 + PTC 工具面 |
+| **精简·PTC v3（lean-v3）** | `preset-flash-lean-ptc-v3` | 开启（默认预设） | 13 条行为纪律 + 自动压缩（默认 `0.25`，支持 `late`/`off` 与自定义覆写） + 工具裁剪 + PTC 工具面 |
 | **精简·PTC v3 balance** | `preset-flash-lean-ptc-v3-balance` | 开启 | 与 `lean-v3` 共用同一套压缩/裁剪/PTC 框架，仅保留 3 条核心约束 |
 | **Flash 精简预设（运行时）** | `flash-presets` | 开启（交付门默认关） | 单行聚合 5 项运行时能力：`glob`/`grep` 只读并发、计划模式宿主、前缀缓存稳定器、旧预设 ID 内存兼容层、交付门 |
 | **fl-bash（Windows Bash）** | `fl-bash` | **Windows x64 默认开启** | 内置 `flash-sh.exe`（约 1.7 MB），为 Windows x64 提供无需 Git Bash/WSL 的 `fl_bash` 工具；其他平台优雅跳过 |
@@ -200,15 +200,15 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
 
 | 机制 | 作用时刻 | 设置 | 效果 |
 |---|---|---|---|
-| **轮次压缩** | 上下文存量过大时 | 默认 `late` 档（`thresholdRatio: 0.9`、`retainTokens: 20000`），支持 `off` / `late` / `eager`（`0.25`）三档及阈值覆写 | 长会话不在 25% 过早摘要丢上下文，同时保留 `maxOverflowRetries` 溢出救援 |
+| **轮次压缩** | 上下文存量过大时 | 默认 `eager` 档（`thresholdRatio: 0.25`、`retainTokens: 20000`），支持 `eager` / `late`（`0.9`） / `off` 三档及自定义覆写（优先保留用户手动配置） | 常规任务低峰值运行，超长会话可按需切 `late`（0.9）保前缀缓存与 `maxOverflowRetries` 溢出救援 |
 | **工具输出裁剪** | 工具结果进入上下文时 | 阈值 8192，保留头 4096 / 尾 1024 字符 | 防止单条大输出撑爆上下文 |
 | **停用低频插件** | 组装系统提示时 | 6 个低频插件 `disabled: true` | 减少固定 tool schema 提示开销 |
 | **行为纪律** | 模型每一步决策时 | `lean-v3` 13 条 / `balance` 3 条 | 引导廉价探测、批量调用、增量改写、一次验收即交付 |
 
 | 预设 | ID | 规则 | 压缩 | 定位 |
 |---|---|---:|---|---|
-| **精简·PTC v3（lean-v3）** | `flash-lean-ptc-v3` | 13 | `late` 0.9 / 20k（可配 `off`/`eager`） | **默认**。预算控制最强，适合绝大多数日常开发与脚本任务 |
-| **精简·PTC v3 balance** | `flash-lean-ptc-v3-balance` | 3 | `late` 0.9 / 20k（可配 `off`/`eager`） | 仅保留语言/范围、禁写密钥、连败两次换路子 3 条，适合攻坚与开放探索 |
+| **精简·PTC v3（lean-v3）** | `flash-lean-ptc-v3` | 13 | `0.25` / 20k（可配 `late` 0.9 / `off`） | **默认**。预算控制最强，适合绝大多数日常开发与脚本任务 |
+| **精简·PTC v3 balance** | `flash-lean-ptc-v3-balance` | 3 | `0.25` / 20k（可配 `late` 0.9 / `off`） | 仅保留语言/范围、禁写密钥、连败两次换路子 3 条，适合攻坚与开放探索 |
 
 > 逐项源码原理见 [技术文档 · 省 token 的四套机制](docs/技术文档-省token四机制.md)。相对官方 PTC 预设，本包默认移除了 `time-context`（无当前日期时间）与 `tool-schedule`（无定时任务），并将 6 个低频插件（`tool-plugin-manager` / `tool-workflow` / `tool-ralph` / `workflow-ptc` / `tool-subagent-codex` / `tool-subagent-claude-code`）设为 `disabled: true`。
 
@@ -267,8 +267,8 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
     alias:           { enabled: true }   # 历史 preset id 兼容（env: DSH_FLASH_PRESETS_ALIAS=0）
     planMode:        { enabled: true }   # 计划模式宿主；todoSync / lagTurns 亦写在此处
     promptCache:     { enabled: true }   # 计划模式前缀缓存稳定器（env: DSH_FLASH_PRESETS_PROMPT_CACHE=0）
-    compaction:                          # 自动压缩三档（env: DSH_FLASH_PRESETS_COMPACTION=off|late|eager、_RATIO、_RETAIN）
-      mode: late                         # off（仅 /compact）| late（默认 0.9，保溢出救援）| eager（0.25 早压）
+    compaction: {}                       # 自动压缩（默认 0.25/20k；留空优先尊重顶层 compaction-basic 手动配置；env: DSH_FLASH_PRESETS_COMPACTION=eager|late|off、_RATIO、_RETAIN）
+      # mode: eager                      # 可选：eager（默认 0.25）| late（0.9 兜底，保溢出救援）| off（仅 /compact）
       # thresholdRatio: 0.8              # 可选：显式覆盖压缩触发比例 (0, 1]
       # retainTokens: 20000              # 可选：显式覆盖保留尾预算
       # auto: false                      # 可选：显式开关自动压缩（会连带关闭 maxOverflowRetries 溢出救援）
@@ -357,7 +357,7 @@ node scripts/verify-session-compat.mjs     # 10 类合成旧会话兼容守卫�
 
 ### v0.4.0（2026-12-10）
 
-- **自动压缩三档化，默认改 `late` 90% 兜底（#99 / PR #105）**：两个预设默认压缩阈值由 `0.25` 改为 `late`（`thresholdRatio: 0.9`、`retainTokens: 20000`，保留 `maxOverflowRetries` 溢出救援），避免超长会话过早摘要击穿前缀缓存；支持通过 profile `flash-presets.config.compaction` 或环境变量 `DSH_FLASH_PRESETS_COMPACTION`（`off` / `late` / `eager` 及 `_RATIO`/`_RETAIN`/`_AUTO`）自由切换。
+- **自动压缩三档可配且不覆盖用户手动配置（#99 / PR #105）**：默认继续保留 **`0.25`（`eager`，`retainTokens: 20000`、`auto: true`）**，新增 `eager`（0.25）/ `late`（0.9，保留 `maxOverflowRetries` 溢出救援）/ `off`（仅手动 `/compact`）三档及细粒度覆写；严格按「环境变量 `DSH_FLASH_PRESETS_COMPACTION*` > profile `flash-presets.config.compaction` > profile 顶层手写 `compaction-basic` > 默认 `0.25`」生效，升级永不覆盖用户配置。
 - **计划模式「研判模式（`assess`）」与前缀缓存零变动（#88 / #94 / #97 / #100 / #104）**：以 `assess` 替换原 `full` 档（旧配置自动迁移，移除冗余原生 `PHASE 2` 催办），`assess` 下 `autoApprove` 需先经实质提问或用户确认方自动放行；全新安装默认 `off + auto`；新增 `lib/prompt-cache.js`，进出计划模式及 todo 提醒保持 `system` 零字节变动；前端支持分屏多对话独立状态、四向自适应防遮挡浮层（#89 / #98）与设置页只读运行摘要（#93）。
 - **`fl-bash` 升级至 1.0.3 并新增沙箱内受限待命池（PR #84 / #86 / #105）**：随包 `flash-sh.exe` 升至 `fl-bash 1.0.3`（1,814,016 B，SHA-256 `95984c30…ba4916`）；新增 `SandboxedStandbyPool`，在完整 OS 沙箱边界内将 Windows 实机沙箱调用中位数由 **141 ms → 11–13 ms**（约 **10.8×** 提速）；修复 Electron ASAR 工作目录处理（#102）。
 - **包完整性检测、模块化与供应链 Provenance（#101 / PR #90 / #107）**：随包 `package-checksums.json` + `doctor --backup-local-edits` 防止升级覆写本地手改；模块化拆分 `plan-mode-ui` / `fl-bash` 并共享 `host-auth.js`；新增 OIDC `--provenance` 发版工作流与上游 exe 校验脚本；清理历史废弃资产与文档。

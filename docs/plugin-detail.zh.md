@@ -1,4 +1,4 @@
-为 DeepSeek V4.1 Flash 调校的 DeepSeek Harness 预设：三档可配自动压缩（默认 `late` 90% 兜底）、裁切过长的工具输出、关掉低频工具、用 run_code 合并调用。它不改变模型能力上限，只让能力范围内的任务花更少的预算。
+为 DeepSeek V4.1 Flash 调校的 DeepSeek Harness 预设：默认 25% 自动压缩（支持 `eager`/`late`/`off` 三档切换且保留用户手动配置）、裁切过长的工具输出、关掉低频工具、用 run_code 合并调用。它不改变模型能力上限，只让能力范围内的任务花更少的预算。
 
 ### 两个预设
 
@@ -7,7 +7,7 @@
 | 精简·PTC v3（lean-v3） | `flash-lean-ptc-v3` | 13 条 | 默认，适合绝大多数日常工作 |
 | 精简·PTC v3 balance | `flash-lean-ptc-v3-balance` | 3 条 | 约束更弱，适合需要模型发挥的场景 |
 
-在新会话的预设选择里挑一个即可。两者共用同一套压缩 / 裁切参数（默认 `late` 档：阈值 90% 兜底、保留 20k，可通过 `DSH_FLASH_PRESETS_COMPACTION=off|late|eager` 或 `id: flash-presets` 的 `config.compaction` 切换，升级不丢失）。
+在新会话的预设选择里挑一个即可。两者共用同一套压缩 / 裁切参数（默认 `0.25` / 保留 20k，可通过 `DSH_FLASH_PRESETS_COMPACTION=eager|late|off`、`id: flash-presets` 的 `config.compaction` 或顶层 `compaction-basic` 手动覆写，升级不丢失）。
 
 ### 运行时组件（组件列表里的「Flash 精简预设」一行）
 

@@ -23,15 +23,15 @@
 
 ### 配置（`presets/flash-lean-ptc-v3.patch.yml`）
 
-两个预设的 `compaction-basic` 均使用 `!!js` 动态表达式读取 `flash-presets.config.compaction` 与环境变量（由 `lib/compaction-config.js` 定义规范口径并通过 `verify-yaml.mjs` 双向校验）：
+两个预设的 `compaction-basic` 均使用 `!!js` 动态表达式按「环境变量 > `flash-presets.config.compaction` > 顶层手写 `compaction-basic` > 默认 `0.25`」解析（由 `lib/compaction-config.js` 定义规范口径并通过 `verify-yaml.mjs` 双向校验），默认保留 `0.25` 且不覆盖用户手动配置：
 
 | 档位（`mode` / `DSH_FLASH_PRESETS_COMPACTION`） | `auto` | `thresholdRatio` | `retainTokens` | 适用场景 |
 |---|---:|---:|---:|---|
-| **`late`（默认）** | `true` | **`0.9`**（受窗口与 `headroomTokens` 封顶） | `20000` | 避免长会话在 25% 过早摘要丢上下文并打断缓存，同时保留 `maxOverflowRetries` 溢出救援 |
-| `eager` | `true` | `0.25`（1M 窗口约 250k） | `20000` | 早期版本口径：偏好主动早压、限制上下文绝对峰值 |
-| `off` | `false` | `0.9` | `20000` | 仅保留手动 `/compact`，关闭自动压缩与溢出救援 |
+| **`eager`（默认）** | `true` | **`0.25`**（1M 窗口约 250k） | `20000` | 默认口径：常规任务零触发、重任务尽早压低上下文峰值 |
+| `late` | `true` | `0.9`（受窗口与 `headroomTokens` 封顶） | `20000` | 超长开发会话：避免 25% 过早摘要打断缓存，同时保留 `maxOverflowRetries` 溢出救援 |
+| `off` | `false` | `0.25` | `20000` | 仅保留手动 `/compact`，关闭自动压缩与溢出救援 |
 
-支持通过 `DSH_FLASH_PRESETS_COMPACTION_RATIO`（`(0, 1]`）、`DSH_FLASH_PRESETS_COMPACTION_RETAIN`（`>= 0`）或 profile 中 `flash-presets.config.compaction` 覆盖。
+支持通过 `DSH_FLASH_PRESETS_COMPACTION_RATIO`（`(0, 1]`）、`DSH_FLASH_PRESETS_COMPACTION_RETAIN`（`>= 0`）、profile 中 `flash-presets.config.compaction` 或顶层 `- id: compaction-basic` 手动覆盖（升级不丢失）。
 
 ### 触发公式
 
@@ -44,9 +44,9 @@ if (retainTokens >= thresholdTokens) throw 配置错误
 ```
 
 - 到达阈值后，把较早轮次交给模型摘要，仅保留最近 `retainTokens`（默认 20,000）的近期轮次；`compactionRetries: 1` 表示摘要失败最多重试一次，避免卡死会话。
-- **为什么默认从早期 `0.25` 调整为 `late (0.9)`**：
-  - 在 109 次常规基准运行中，上下文峰值中位 20k、最大 126.5k（见 [实测证据](实测证据.md)），`0.25`（250k）在普通任务中几乎不触发；
-  - 而在超长开发会话（2,000+ 步）中，`0.25` 会每隔 ~195 步强制摘要并清零前缀缓存，摘要本身吃掉大量未命中输入并丢失关键路径/哈希细节。切为 `late (0.9)` 后，常规任务保持零误伤，超长会话不再被过早摘要，又保留了天花板附近的溢出救援。
+- **为什么默认保持 `0.25` 并提供 `late (0.9)` 档及手动覆写保留**：
+  - 在 109 次常规基准运行中，上下文峰值中位 20k、最大 126.5k（见 [实测证据](实测证据.md)），默认 `0.25`（250k）在普通任务中几乎不触发，同时能在普通重任务中守住上下文预算上限；
+  - 对于超长开发会话（2,000+ 步），若希望避免在 250k 摘要清零前缀缓存，可在 profile 中切为 `late (0.9)`、自定义 `thresholdRatio`，或直接保留顶层 `compaction-basic` 手动配置，升级不再覆盖。
 
 ### 代价与误伤
 
@@ -125,7 +125,7 @@ Prompt caching 采用严格前缀匹配（顺序：`tools -> system -> messages`
    ↓
 输入侧    工具结果进上下文前过 pruner（>8 KB 留头 4096 / 尾 1024）
    ↓      （规则 6/7 减少调用步数并把中间结果留在 run_code 内存里）
-存量侧    上下文逼近窗口上限时按三档策略触发 compaction（默认 late 0.9 / 保留 2 万 token）
+存量侧    上下文超阈值时按三档策略触发 compaction（默认 eager 0.25 / 保留 2 万 token，优先保留用户手动配置）
    ↓
 隔离侧    subagent / subagent_fork 使用独立上下文，主会话仅接收结论
 ```
@@ -146,6 +146,6 @@ dsh --profile web --dump-config | grep -A6 'compaction-basic'
 # 3. 体检安装状态、包内完整性与压缩生效档位
 node scripts/doctor.mjs --profile web --dump
 
-# 4. 跑全量校验（14 项闸门 + 自测）
+# 4. 跑全量校验（16 项闸门 + 自测）
 npm run verify && bash scripts/selftest.sh
 ```

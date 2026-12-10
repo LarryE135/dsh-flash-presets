@@ -74,9 +74,9 @@ function stripQuotedAndComment(line) {
   return out;
 }
 
-export function resolvePlatformTags(text, platform = process.platform, env = process.env) {
+export function resolvePlatformTags(text, platform = process.platform, env = process.env, userBasicCfg = null) {
   let out = text;
-  const compaction = resolveCompactionConfig(null, env);
+  const compaction = resolveCompactionConfig(null, env, userBasicCfg);
   for (const tag of TAGS) {
     out = out.replace(tag.re, (_m, indent) => indent + tag.key + ': ' + tag.want(platform, compaction));
   }
