@@ -1,4 +1,4 @@
-DeepSeek Harness presets tuned for DeepSeek V4.1 Flash: three-mode configurable compaction (default `late` 90% safety net), trimmed tool output, rarely used tools turned off, and calls folded into run_code. It does not raise the model's ceiling; it spends less budget on tasks the model can already do.
+DeepSeek Harness presets tuned for DeepSeek V4.1 Flash: default 25% auto-compaction (configurable `eager`/`late`/`off` modes while preserving manual user overrides), trimmed tool output, rarely used tools turned off, and calls folded into run_code. It does not raise the model's ceiling; it spends less budget on tasks the model can already do.
 
 ### Two presets
 
@@ -7,7 +7,7 @@ DeepSeek Harness presets tuned for DeepSeek V4.1 Flash: three-mode configurable 
 | Lean PTC v3 (lean-v3) | `flash-lean-ptc-v3` | 13 | Default, for most everyday work |
 | Lean PTC v3 balance | `flash-lean-ptc-v3-balance` | 3 | Fewer constraints, when the model needs room |
 
-Pick one in the preset selector of a new session. Both share the same compaction / pruning settings (default `late` mode: 90% ceiling safety net, retain 20k; configurable via `DSH_FLASH_PRESETS_COMPACTION=off|late|eager` or `config.compaction` on `id: flash-presets`, preserved across upgrades).
+Pick one in the preset selector of a new session. Both share the same compaction / pruning settings (default `0.25` / retain 20k; configurable via `DSH_FLASH_PRESETS_COMPACTION=eager|late|off`, `config.compaction` on `id: flash-presets`, or top-level `compaction-basic`, preserved across upgrades).
 
 ### Runtime component (the "Flash lean presets" row)
 

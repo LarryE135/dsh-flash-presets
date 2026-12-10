@@ -12,7 +12,7 @@
 
 An efficiency bundle for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) tuned for DeepSeek V4.1 Flash. Ships as a single DSH bundle (`dsh.bundle`) containing **lean PTC agent presets**, **two-phase plan mode**, **`run_code` runtime speed-ups**, and a **bundled Windows Bash tool (`fl_bash`)** — without modifying host source files.
 
-The premise is straightforward: three-mode configurable auto-compaction (default `late` 90% safety net, with `off` / `eager` options), trim oversized tool output, disable rarely used tools, batch calls through `run_code`, and replace slow PowerShell / Git Bash cold starts on Windows with a single-binary native Bash interpreter. None of this raises the model's reasoning ceiling; it cuts the tokens and wall time spent on tasks the model can already solve.
+The premise is straightforward: default 25% early auto-compaction (with configurable `eager` / `late` / `off` modes and user-override preservation), trim oversized tool output, disable rarely used tools, batch calls through `run_code`, and replace slow PowerShell / Git Bash cold starts on Windows with a single-binary native Bash interpreter. None of this raises the model's reasoning ceiling; it cuts the tokens and wall time spent on tasks the model can already solve.
 
 > Current version: 0.4.0 (for npm, always verify with `npm view dsh-flash-presets version`) · previous official release 0.3.5 · mis-published 0.3.3 (`deprecated` on npm, **not an official release**) · presets `lean-v3` / `balance` · plan mode `plan-mode v1` (1.0.0) · requires DSH `>=0.2.1-rc.5 <0.2.3-0` (CI-tested on `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.3`, and `0.2.2-rc.5` including Windows real-host runs)
 >
@@ -40,7 +40,7 @@ Installing this bundle adds **4 components** to the DSH Plugins page (streamline
 
 | Component | Row ID | Default | Role |
 |---|---|---|---|
-| **Lean PTC v3 (`lean-v3`)** | `preset-flash-lean-ptc-v3` | Enabled (default preset) | 13 behavioral rules + 3-mode compaction (default `late` 90% safety net) + output trimming + PTC tool surface |
+| **Lean PTC v3 (`lean-v3`)** | `preset-flash-lean-ptc-v3` | Enabled (default preset) | 13 behavioral rules + configurable compaction (default `0.25`, optional `late`/`off` & user overrides) + output trimming + PTC tool surface |
 | **Lean PTC v3 balance** | `preset-flash-lean-ptc-v3-balance` | Enabled | Same compaction/trimming/PTC framework, keeping only 3 core rules |
 | **Flash Lean Presets (runtime)** | `flash-presets` | Enabled (`deliveryGate` off) | Single row hosting 5 runtime features: `glob`/`grep` read-only concurrency, plan-mode host, prompt prefix-cache stabilizer, legacy preset-id alias layer, and opt-in delivery gate |
 | **fl-bash (Windows Bash)** | `fl-bash` | **On by default (Windows x64)** | Bundled `flash-sh.exe` (~1.7 MB) providing `fl_bash` with zero Git Bash / WSL dependency; gracefully skipped on other platforms |
@@ -200,15 +200,15 @@ Through the real DSH tool pipeline (`fl_bash` warm standby hits as low as **3 ms
 
 | Mechanism | When It Acts | Setting | Effect |
 |---|---|---|---|
-| **Turn compaction** | Stored context grows large | Default `late` mode (`thresholdRatio: 0.9`, `retainTokens: 20000`), configurable via `off` / `late` / `eager` (`0.25`) or explicit ratio | Avoids premature summaries on long sessions while keeping `maxOverflowRetries` overflow rescue active |
+| **Turn compaction** | Stored context grows large | Default `eager` mode (`thresholdRatio: 0.25`, `retainTokens: 20000`), configurable via `eager` / `late` (`0.9`) / `off` or explicit ratio (preserves manual user overrides) | Keeps context peaks low by default; switch to `late` (`0.9`) for ultra-long sessions to avoid premature summaries while keeping `maxOverflowRetries` overflow rescue |
 | **Output trimming** | Tool result enters context | Threshold 8192, keeps first 4096 / last 1024 chars | Prevents one huge tool output from blowing context |
 | **Disabled plugins** | System prompt assembly | 6 rarely used plugins set to `disabled: true` | Drops fixed tool schema overhead |
 | **Behavioral rules** | Every model step | `lean-v3` (13 rules) / `balance` (3 rules) | Encourages cheap probes, batched calls, incremental edits, single-pass delivery |
 
 | Preset | ID | Rules | Compaction | When to Use |
 |---|---|---:|---|---|
-| **Lean PTC v3 (`lean-v3`)** | `flash-lean-ptc-v3` | 13 | `late` 0.9 / 20k (`off`/`eager` optional) | **Default.** Best token efficiency for day-to-day coding and scripting |
-| **Lean PTC v3 balance** | `flash-lean-ptc-v3-balance` | 3 | `late` 0.9 / 20k (`off`/`eager` optional) | Minimal guardrails (scope/language, no secrets, switch after 2 failures) when the model needs more room |
+| **Lean PTC v3 (`lean-v3`)** | `flash-lean-ptc-v3` | 13 | `0.25` / 20k (`late` 0.9 / `off` optional) | **Default.** Best token efficiency for day-to-day coding and scripting |
+| **Lean PTC v3 balance** | `flash-lean-ptc-v3-balance` | 3 | `0.25` / 20k (`late` 0.9 / `off` optional) | Minimal guardrails (scope/language, no secrets, switch after 2 failures) when the model needs more room |
 
 > Implementation notes with source line references: [four mechanisms write-up](docs/技术文档-省token四机制.md) (Chinese). Compared to the official PTC preset, this bundle omits `time-context` (no current date/time) and `tool-schedule`, and sets 6 rarely used plugins (`tool-plugin-manager`, `tool-workflow`, `tool-ralph`, `workflow-ptc`, `tool-subagent-codex`, `tool-subagent-claude-code`) to `disabled: true`.
 
@@ -268,8 +268,8 @@ Override only the sections you need in `~/.dsh/profiles/<name>/cordis.patch.yml`
     alias:           { enabled: true }   # legacy preset IDs (env: DSH_FLASH_PRESETS_ALIAS=0)
     planMode:        { enabled: true }   # plan-mode host; todoSync / lagTurns go here too
     promptCache:     { enabled: true }   # plan-mode prefix-cache stabilizer (env: DSH_FLASH_PRESETS_PROMPT_CACHE=0)
-    compaction:                          # 3-mode auto-compaction (env: DSH_FLASH_PRESETS_COMPACTION=off|late|eager, _RATIO, _RETAIN)
-      mode: late                         # off (manual /compact only) | late (default 0.9, keeps overflow rescue) | eager (0.25)
+    compaction: {}                       # auto-compaction (default 0.25/20k; empty preserves top-level compaction-basic overrides; env: DSH_FLASH_PRESETS_COMPACTION=eager|late|off, _RATIO, _RETAIN)
+      # mode: eager                      # optional: eager (default 0.25) | late (0.9 safety net, keeps overflow rescue) | off (manual /compact only)
       # thresholdRatio: 0.8              # optional explicit threshold ratio in (0, 1]
       # retainTokens: 20000              # optional explicit retained-tail token budget
       # auto: false                      # optional explicit boolean (also disables maxOverflowRetries rescue)
@@ -358,7 +358,7 @@ Full changelog: [CHANGELOG](docs/CHANGELOG.md) (Chinese). Compatibility matrix: 
 
 ### v0.4.0 (2026-12-10)
 
-- **Three-mode auto-compaction, default switched to `late` (90% safety net) (#99 / PR #105)**: default compaction threshold changed from `0.25` to `late` (`thresholdRatio: 0.9`, `retainTokens: 20000`, keeping `maxOverflowRetries` overflow rescue) to prevent premature summaries from busting prompt prefix caches on long sessions. Switch between `off` / `late` / `eager` (`0.25`) or explicit ratio/retain overrides via profile `flash-presets.config.compaction` or `DSH_FLASH_PRESETS_COMPACTION*`.
+- **Three-mode auto-compaction preserving manual user overrides (#99 / PR #105)**: keeps the default compaction threshold at **`0.25` (`eager`, `retainTokens: 20000`, `auto: true`)** while adding `eager` (0.25) / `late` (0.9 safety net with `maxOverflowRetries` overflow rescue) / `off` (manual `/compact` only) and explicit ratio/retain overrides. Resolution strictly follows `DSH_FLASH_PRESETS_COMPACTION*` env > `flash-presets.config.compaction` > top-level user `compaction-basic` config > default `0.25`, so manual settings survive upgrades.
 - **Plan Mode `assess` inquiry mode & zero-mutation prompt prefix caching (#88 / #94 / #97 / #100 / #104)**: replaced `full` tier with `assess` (legacy `full` auto-migrates; drops redundant synthetic `PHASE 2` steer), gated `autoApprove` in `assess` on prior substantive user inquiry/confirmation, changed fresh-install default to `off + auto`, added `lib/prompt-cache.js` for zero-byte `system` mutations across plan-mode transitions and todo nudges, and shipped split-pane session isolation, 4-way zoom-aware adaptive popover placement (#89 / #98), and scope-aware health status in settings (#93).
 - **`fl-bash` 1.0.3 & `SandboxedStandbyPool` (PR #84 / #86 / #105)**: updated bundled `flash-sh.exe` to `fl-bash 1.0.3` (1,814,016 B, SHA-256 `95984c30…ba4916`); added `SandboxedStandbyPool` pre-warming one-shot standby processes strictly inside `ctx.sandbox.confine`, cutting Windows sandboxed median latency from **141 ms → 11–13 ms** (~**10.8×** speedup); fixed Electron ASAR workdir handling (#102).
 - **Upgrade-safe edit detection, modularization & OIDC provenance (PR #90 / #105 / #107)**: added `package-checksums.json` + `doctor --backup-local-edits` (#101), modularized `plan-mode-ui` and `fl-bash` around shared `host-auth.js`, added `.github/workflows/release.yml` (`npm publish --provenance`) and `verify-fl-bash-release.mjs`, and pruned obsolete assets/docs.

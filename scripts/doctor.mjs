@@ -130,7 +130,7 @@ function runPackageIntegrityCheck() {
     warn('检测到 ' + touched.length + ' 个包内文件被手工改动（' + pkgRoot + '）：');
     for (const f of touched.slice(0, 8)) info('  - ' + f);
     info('dsh plugin update 会整目录覆盖 node_modules/dsh-flash-presets/！');
-    info('建议把压缩/缓存调参迁到 ~/.dsh/profiles/' + profile + '/cordis.patch.yml 的 `- id: flash-presets`（config.compaction / config.promptCache）或环境变量 DSH_FLASH_PRESETS_COMPACTION*');
+    info('建议把压缩/缓存调参迁到 ~/.dsh/profiles/' + profile + '/cordis.patch.yml 的 `- id: flash-presets`（config.compaction / config.promptCache）、顶层 `- id: compaction-basic` 或环境变量 DSH_FLASH_PRESETS_COMPACTION*');
     if (flag('--backup-local-edits') && integ.modified.length > 0) {
       const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
       const backupDir = path.join(home, 'backups', 'dsh-flash-presets-' + stamp);

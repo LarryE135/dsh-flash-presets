@@ -65,6 +65,7 @@ check(!/tune-runtime\.mjs\s+--\w+\s+-Profile/.test(ps1 || ''),
       'install.ps1 没有把 PowerShell 的 -Profile 传给 tune-runtime');
 
 // Windows PowerShell 5.1 对无 BOM 的 .ps1 会按系统 ANSI(GBK) 解码 → 中文全乱码
+// 同时检查 PowerShell 变量大小写冲突（变量名不区分大小写，如 $Repo 与 $repo 会互相覆盖）
 for (const [label, p] of [
   ['install.ps1', path.join(here, 'install.ps1')],
   ['publish.ps1', path.join(here, 'publish.ps1')],
@@ -72,6 +73,18 @@ for (const [label, p] of [
 ]) {
   const buf = fs.readFileSync(p);
   check(buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf, label + ' 带 UTF-8 BOM（5.1 中文不乱码）');
+  const stripped = buf.toString('utf8')
+    .replace(/<#[\s\S]*?#>/g, '')
+    .replace(/^\s*#.*$/gm, '')
+    .replace(/'(?:[^']|'')*'/g, '');
+  const vars = new Map();
+  for (const m of stripped.matchAll(/\$([A-Za-z_][A-Za-z0-9_]*)\b(?!:)/g)) {
+    const lo = m[1].toLowerCase();
+    if (!vars.has(lo)) vars.set(lo, new Set());
+    vars.get(lo).add(m[1]);
+  }
+  const clashes = [...vars.entries()].filter(([, s]) => s.size > 1).map(([, s]) => [...s].join(' vs '));
+  check(clashes.length === 0, label + ' 无大小写冲突的 PowerShell 变量' + (clashes.length ? '（发现 ' + clashes.join(', ') + '）' : ''));
 }
 
 // 文案：不得再出现已删除的非 PTC 预设名

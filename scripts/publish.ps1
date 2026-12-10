@@ -43,12 +43,12 @@ function Invoke-NativeQuiet {
   }
 }
 
-$repo = Split-Path -Parent $PSScriptRoot
-Push-Location $repo
+$repoDir = Split-Path -Parent $PSScriptRoot
+Push-Location $repoDir
 try {
   $remote = "https://github.com/$GhUser/$Repo.git"
   if (-not $Tag) {
-    $m = Select-String -LiteralPath (Join-Path $repo 'README.md') -Pattern '当前版本：(v[0-9][0-9A-Za-z.-]*)' -Encoding UTF8 | Select-Object -First 1
+    $m = Select-String -LiteralPath (Join-Path $repoDir 'README.md') -Pattern '当前版本：(v[0-9][0-9A-Za-z.-]*)' -Encoding UTF8 | Select-Object -First 1
     if ($m) { $Tag = $m.Matches[0].Groups[1].Value }
   }
   if (-not $Tag) { throw '无法从 README 解析当前版本，请显式传 -Tag' }
@@ -66,7 +66,7 @@ try {
   }
 
   # ② package.json 的版本必须与标签一致
-  $pkgObj = Get-Content -LiteralPath (Join-Path $repo 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+  $pkgObj = Get-Content -LiteralPath (Join-Path $repoDir 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
   $pkgVer = [string]$pkgObj.version
   if ($pkgVer -ne ($Tag -replace '^v', '')) {
     throw "package.json 版本（$pkgVer）与标签（$Tag）不一致：改完后重新打标签"

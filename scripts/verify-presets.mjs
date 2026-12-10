@@ -19,8 +19,8 @@ const repoOnly = ARGV.includes('--repo-only');
 const requireAll = ARGV.includes('--all');
 
 const EXPECT = {
-  'flash-lean-ptc-v3': { rules: 13, ptc: true, order: 27, thr: '0.9', retain: '20000' },
-  'flash-lean-ptc-v3-balance': { rules: 3, ptc: true, order: 26, thr: '0.9', retain: '20000' },
+  'flash-lean-ptc-v3': { rules: 13, ptc: true, order: 27, thr: '0.25', retain: '20000' },
+  'flash-lean-ptc-v3-balance': { rules: 3, ptc: true, order: 26, thr: '0.25', retain: '20000' },
 };
 const BEGIN = '# >>> dsh-flash-presets: managed block (0.1.7+ plugin-row presets) >>>';
 const END = '# <<< dsh-flash-presets: managed block <<<';

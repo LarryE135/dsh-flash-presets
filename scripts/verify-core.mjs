@@ -94,7 +94,12 @@ for (const old of ["flash-presets-core", "flash-presets-alias", "plan-mode-ui", 
 }
 const ro = await import("../lib/row-overrides.js");
 const flashRow = rowOf("flash-presets") || "";
-const expectBlock = ["      config:", ...Object.entries(ro.BUNDLE_DEFAULTS).flatMap(([k, v]) => ["        " + k + ":", ...Object.entries(v).map(([k2, v2]) => "          " + k2 + ": " + v2)])].join("\n");
+const expectBlock = ["      config:", ...Object.entries(ro.BUNDLE_DEFAULTS).flatMap(([k, v]) => {
+  const entries = Object.entries(v);
+  return entries.length === 0
+    ? ["        " + k + ": {}"]
+    : ["        " + k + ":", ...entries.map(([k2, v2]) => "          " + k2 + ": " + v2)];
+})].join("\n");
 check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expectBlock), "flash-presets 行指向包根且默认值 = BUNDLE_DEFAULTS", flashRow.slice(0, 400));
 {
   const c = ro.collectRowOverrides([
@@ -127,8 +132,13 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
     { deliveryGate: { enabled: true, maxRounds: 3 } },
     ro.collectRowOverrides([{ id: "flash-presets", config: { deliveryGate: { enabled: { __jsExpr: "process.env.X === '1'" }, maxRounds: 3 } } }]),
   );
-  check(jsKeep.deliveryGate.enabled === true && jsKeep.deliveryGate.maxRounds === 3,
-    "row-overrides：磁盘 !!js AST 占位节点不覆盖 Cordis 已求值布尔字段", JSON.stringify(jsKeep.deliveryGate));
+  // 用户顶层 compaction-basic 手动配置采集（按 Cordis patch 语义后写覆写前写）
+  const cb = ro.collectRowOverrides([
+    { id: "compaction-basic", config: { thresholdRatio: 0.7, retainTokens: 30000 } },
+    { id: "compaction-basic", config: { thresholdRatio: 0.8, auto: false } },
+  ]);
+  check(cb.compactionBasic && cb.compactionBasic.thresholdRatio === 0.8 && cb.compactionBasic.auto === false && cb.compactionBasic.retainTokens === undefined,
+    "row-overrides：采集顶层 compaction-basic 手动配置（后写替换前写）", JSON.stringify(cb.compactionBasic));
 }
 {
   const bundle = await import("../lib/bundle.js");
@@ -141,7 +151,7 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
   try { await bundle.apply(fakeCtx, ro.BUNDLE_DEFAULTS); } finally { Object.assign(console, saved); }
   const st = bundle.bundleState();
   check(st.features.alias === "mounted" && st.features.core === "mounted" && st.features.promptCache === "mounted", "别名层、优化 A 与前缀缓存稳定器不受其他子模块加载失败影响", JSON.stringify(st.features));
-  check(st.compaction && st.compaction.mode === "late" && st.compaction.auto === true && st.compaction.thresholdRatio === 0.9 && st.compaction.retainTokens === 20000, "默认自动压缩配置为 late（auto=true, 0.9, 20000）", JSON.stringify(st.compaction));
+  check(st.compaction && st.compaction.mode === "eager" && st.compaction.auto === true && st.compaction.thresholdRatio === 0.25 && st.compaction.retainTokens === 20000 && st.compaction.source === "default", "默认自动压缩配置为 eager（auto=true, 0.25, 20000）", JSON.stringify(st.compaction));
   check(logs.some((l) => /没能读取 profile 补丁/.test(l)), "读不到 profile 补丁时显性告警（不静默跳过旧覆盖）");
   const aliasMount = mounted.find((m) => m.name === "dsh-flash-presets/alias");
   check(!!aliasMount && JSON.stringify(aliasMount.inject) === '["agentPresets"]', "别名层作为子插件只 inject agentPresets");
@@ -166,23 +176,38 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
   const stFalse = bundle.bundleState();
   check(stFalse.features.planMode === "off" && stFalse.features.alias === "off",
     "bundle.js：布尔 false 子功能开关被安全识别为 off", JSON.stringify(stFalse.features));
+  // loader.store 中存在用户手动 compaction-basic 配置时，bundle 启动状态保留用户手动配置而不被默认 0.25 覆盖
+  const fakeCtxBasic = {
+    get: (name) => (name === "loader" ? { store: { "compaction-basic": { disabled: true, options: { id: "compaction-basic", config: { thresholdRatio: 0.8, retainTokens: 35000 } } } } } : undefined),
+    plugin: () => {},
+  };
+  const saved3 = { info: console.info, warn: console.warn, error: console.error };
+  console.info = console.warn = console.error = () => {};
+  try { await bundle.apply(fakeCtxBasic, ro.BUNDLE_DEFAULTS); } finally { Object.assign(console, saved3); }
+  const stBasic = bundle.bundleState();
+  check(stBasic.compaction && stBasic.compaction.mode === "custom" && stBasic.compaction.thresholdRatio === 0.8 && stBasic.compaction.retainTokens === 35000 && stBasic.compaction.source === "compaction-basic",
+    "bundle.js：保留用户顶层 compaction-basic 手动配置（即使宿主行 disabled:true）", JSON.stringify(stBasic.compaction));
   for (const fn of cleanups) fn();
   check(bundle.bundleState() === null, "bundle.js：dispose 后清空 lastState");
 }
 
-// ⑥b 自动压缩配置与包内完整性检查（Issue #99 / #101）
+// ⑥b 自动压缩配置与包内完整性检查（默认 0.25，不覆盖用户手动配置）
 {
   const cc = await import("../lib/compaction-config.js");
   const rDef = cc.resolveCompactionConfig(undefined, {});
-  check(rDef.mode === "late" && rDef.auto === true && rDef.thresholdRatio === 0.9 && rDef.retainTokens === 20000 && rDef.warnings.length === 0, "compaction 默认值：late / auto=true / 0.9 / 20000");
+  check(rDef.mode === "eager" && rDef.auto === true && rDef.thresholdRatio === 0.25 && rDef.retainTokens === 20000 && rDef.source === "default" && rDef.warnings.length === 0, "compaction 默认值：eager / auto=true / 0.25 / 20000");
   const rOff = cc.resolveCompactionConfig(undefined, { DSH_FLASH_PRESETS_COMPACTION: "off" });
-  check(rOff.mode === "off" && rOff.auto === false && rOff.thresholdRatio === 0.9 && rOff.source === "env", "compaction env=off 关自动压缩");
-  const rEager = cc.resolveCompactionConfig({ mode: "eager" }, {});
-  check(rEager.mode === "eager" && rEager.auto === true && rEager.thresholdRatio === 0.25 && rEager.source === "profile", "compaction profile mode=eager → 0.25");
-  const rEnvOver = cc.resolveCompactionConfig({ mode: "off", thresholdRatio: 0.5 }, { DSH_FLASH_PRESETS_COMPACTION: "late", DSH_FLASH_PRESETS_COMPACTION_RATIO: "0.75", DSH_FLASH_PRESETS_COMPACTION_RETAIN: "15000" });
-  check(rEnvOver.auto === true && rEnvOver.thresholdRatio === 0.75 && rEnvOver.retainTokens === 15000 && rEnvOver.source === "env", "compaction 环境变量优先于 profile 配置");
-  const rBad = cc.resolveCompactionConfig({ mode: "invalid", thresholdRatio: 2, retainTokens: -1 }, { DSH_FLASH_PRESETS_COMPACTION: "wat", DSH_FLASH_PRESETS_COMPACTION_RATIO: "0" });
-  check(rBad.auto === true && rBad.thresholdRatio === 0.9 && rBad.retainTokens === 20000 && rBad.warnings.length >= 4, "compaction 非法配置安全回退并输出告警", JSON.stringify(rBad.warnings));
+  check(rOff.mode === "off" && rOff.auto === false && rOff.thresholdRatio === 0.25 && rOff.source === "env", "compaction env=off 关自动压缩");
+  const rLate = cc.resolveCompactionConfig({ mode: "late" }, {});
+  check(rLate.mode === "late" && rLate.auto === true && rLate.thresholdRatio === 0.9 && rLate.source === "profile", "compaction profile mode=late → 0.9");
+  const rUserBasic = cc.resolveCompactionConfig({}, {}, { thresholdRatio: 0.8, retainTokens: 32000, auto: false });
+  check(rUserBasic.mode === "off" && rUserBasic.auto === false && rUserBasic.thresholdRatio === 0.8 && rUserBasic.retainTokens === 32000 && rUserBasic.source === "compaction-basic", "compaction 保留顶层 compaction-basic 手动配置");
+  const rProfileOverBasic = cc.resolveCompactionConfig({ mode: "late" }, {}, { thresholdRatio: 0.6, retainTokens: 32000, auto: false });
+  check(rProfileOverBasic.mode === "late" && rProfileOverBasic.auto === true && rProfileOverBasic.thresholdRatio === 0.9 && rProfileOverBasic.retainTokens === 32000 && rProfileOverBasic.source === "profile+compaction-basic", "compaction flash-presets 优先于 compaction-basic，未写项继续沿用 compaction-basic");
+  const rEnvOver = cc.resolveCompactionConfig({ mode: "off", thresholdRatio: 0.5 }, { DSH_FLASH_PRESETS_COMPACTION: "late", DSH_FLASH_PRESETS_COMPACTION_RATIO: "0.75", DSH_FLASH_PRESETS_COMPACTION_RETAIN: "15000" }, { thresholdRatio: 0.8 });
+  check(rEnvOver.auto === true && rEnvOver.thresholdRatio === 0.75 && rEnvOver.retainTokens === 15000 && rEnvOver.source === "env", "compaction 环境变量优先于 profile 与 compaction-basic 配置");
+  const rBad = cc.resolveCompactionConfig({ mode: "invalid", thresholdRatio: 2, retainTokens: -1 }, { DSH_FLASH_PRESETS_COMPACTION: "wat", DSH_FLASH_PRESETS_COMPACTION_RATIO: "0" }, { thresholdRatio: -0.5, retainTokens: "abc", auto: "no" });
+  check(rBad.auto === true && rBad.thresholdRatio === 0.25 && rBad.retainTokens === 20000 && rBad.warnings.length >= 7, "compaction 非法配置安全回退至 0.25 并输出告警", JSON.stringify(rBad.warnings));
   // Audit 8：非布尔 auto 显性告警、mode=off + auto=true 冲突告警、超大 retainTokens 拒收
   const rAutoStr = cc.resolveCompactionConfig({ mode: "late", auto: "false" }, {});
   check(rAutoStr.auto === true && rAutoStr.warnings.some((w) => /auto/.test(w)), "compaction 非布尔 auto 输出告警并回退", JSON.stringify(rAutoStr));
