@@ -24,7 +24,7 @@
     "url": "https://github.com/LarryE135/dsh-flash-presets/issues"
   },
   "engines": {
-    "dsh": ">=0.2.1-rc.5 <0.2.3-0",
+    "dsh": ">=0.2.1-rc.5 <0.2.4-0",
     "node": ">=22.15"
   },
   "scripts": {
@@ -119,8 +119,8 @@
     "./fl-bash/locale/*.json": "./locale/fl-bash/*.json"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-llm": ">=0.2.1-rc.5 <0.2.2 || >=0.2.2-0 <0.2.3-0",
-    "@deepseek-ai/dsh-tools": ">=0.2.1-rc.5 <0.2.2 || >=0.2.2-0 <0.2.3-0",
+    "@deepseek-ai/dsh-llm": ">=0.2.1-rc.5 <0.2.4-0",
+    "@deepseek-ai/dsh-tools": ">=0.2.1-rc.5 <0.2.4-0",
     "zod": "*",
     "@deepseek-ai/schemastery": "*"
   },

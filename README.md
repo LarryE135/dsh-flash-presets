@@ -14,7 +14,7 @@
 
 核心思路很直接：默认 25% 早期自动压缩（支持三档切换与自定义覆写，不覆盖用户手动配置）、裁切冗长工具输出、停用低频工具、用 `run_code` 合并批量调用，并在 Windows 上用单文件原生解释器消除 `pwsh` / Git Bash 的冷启动瓶颈。本套件不提升模型能力上限，而是以明显更低的 token 与时间开销完成模型能力范围内的工程任务。
 
-> 当前版本：v0.4.0（npm 侧一律以 `npm view dsh-flash-presets version` 为准）· 上一版正式版 v0.3.5 · 误发版本 v0.3.3（已 `deprecate`，**不是正式版**）· 预设 `lean-v3` / `balance` · 计划模式 `plan-mode v1`（1.0.0）· 要求 DSH `>=0.2.1-rc.5 <0.2.3-0`（CI 实测 `0.2.1-rc.5`、`0.2.2-rc.1`、`0.2.2-rc.3` 与 `0.2.2-rc.5`，`rc.5` 含 Windows 真实宿主矩阵）
+> 当前版本：v0.4.0（npm 侧一律以 `npm view dsh-flash-presets version` 为准）· 上一版正式版 v0.3.5 · 误发版本 v0.3.3（已 `deprecate`，**不是正式版**）· 预设 `lean-v3` / `balance` · 计划模式 `plan-mode v1`（1.0.0）· 要求 DSH `>=0.2.1-rc.5 <0.2.4-0`（CI 实测 `0.2.1-rc.5`、`0.2.2-rc.1`、`0.2.2-rc.3`、`0.2.2-rc.5`，`rc.5` 含 Windows 真实宿主矩阵；`0.4.0` 起另在 `0.2.3-alpha.4` 上完成实机验证：零豁免安装、完整挂载、真实 Web 对话、压缩触发、研判档与预设作用域 PTC 全部通过）
 >
 > **安装版本提示**：请**写死精确版本号**（`dsh-flash-presets@0.4.0` 或 `github:LarryE135/dsh-flash-presets#v0.4.0`）。不要用 `^0.3` 范围（可能解析到误发且已 `deprecate` 的 `0.3.3`）；也不要装 `0.2.5`（在 DSH `0.2.2-rc.1` 上无法新建会话，#19）。若新版本刚发布不足 24 小时，pnpm 11 默认的 `minimumReleaseAge` 冷却可能让裸包名回落到上一版，直接用 `@0.4.0` 或 `#v0.4.0` 即可。
 
@@ -247,7 +247,7 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
   - **PTC 10 分钟评审守卫（#29）**：自动拦截 PTC 下调用 `exit_plan_mode` / `ask_user_question` 却未给 `timeoutMs >= 600000` 的 `run_code`（`DSH_FLASH_PRESETS_REVIEW_GUARD=0` 可关）。
   - **前缀缓存稳定化（#100 / #104）**：将原生 `plan:policy` 从 `system` 迁出到追加式 `runtime-context`（`<system-reminder>`，支持 `includeRuntimeContext=false`），将 `TODO SYNC` 与研判协议统一为恒定单版本、把滞后提醒改由 `agent/pre-step` 追加投递，并把 `plan-mode:protocol`（10211）与 PTC `tools:sdk` 中的 `exit_plan_mode` 后置到末尾，使长会话进出计划模式及 todo 提醒时 `system` 提示词零变动，保住工具目录与历史 `messages` 前缀缓存（`DSH_FLASH_PRESETS_PROMPT_CACHE=0` 或 `promptCache: { enabled: false }` 可关）。
   - **无头 / 自动化**：设 `DSH_PLAN_MODE_UI_HEADLESS=off` 完全静默禁用计划模式；设 `prompt` 仅注入文本不桥接评审卡。
-  - **宿主身份鉴权**：`/api/plan-mode/*` 与 `/api/flash-presets/core` 的读写均先经 DSH 宿主 `connection` 验证已授权 `owner` 身份（DSH `0.2.1-rc.5`–`0.2.2-rc.5` 走 `connection.admit` / `requestRejection`，并为未来 DSH `0.2.3+` 预留路由 `auth: "required"` + `owner` peer 校验；当前 `engines.dsh` 仅跟进 rc/正式版 `<0.2.3-0`，暂不含 `0.2.3-alpha.*` 预览版；未认证 401、非 owner 或跨源 403、缺少认证服务 503 fail-closed），再辅以 `Sec-Fetch-Site` / `Origin` 与写操作 `x-plan-mode-client: 1` 检查；局域网或自定义主机名访问请按 DSH 原生方式在 `client-connection` 的 `trustedHosts` 中配置。
+  - **宿主身份鉴权**：`/api/plan-mode/*` 与 `/api/flash-presets/core` 的读写均先经 DSH 宿主 `connection` 验证已授权 `owner` 身份（DSH `0.2.1-rc.5`–`0.2.2-rc.5` 走 `connection.admit` / `requestRejection`，并为未来 DSH `0.2.3+` 预留路由 `auth: "required"` + `owner` peer 校验；当前 `engines.dsh` 为 `>=0.2.1-rc.5 <0.2.4-0`，自 0.4.0 起纳入 `0.2.3-alpha.4` 并已实机验证；未认证 401、非 owner 或跨源 403、缺少认证服务 503 fail-closed），再辅以 `Sec-Fetch-Site` / `Origin` 与写操作 `x-plan-mode-client: 1` 检查；局域网或自定义主机名访问请按 DSH 原生方式在 `client-connection` 的 `trustedHosts` 中配置。
 
 ### 5. 旧预设 ID 兼容层与交付门
 
@@ -318,7 +318,7 @@ node scripts/diag-preset-load.mjs --profile desktop
 | 斜杠菜单消失 / `tool executor is unavailable` | 插件热重载后已开会话组合未重挂 | 重启 DSH，或设 `DSH_FLASH_PRESETS_SELFCHECK_HEAL=1` 自动重挂 |
 | 预设列表出现重复同名项 | 脚本托管块与旧裸行或插件卡叠加 | 重跑安装脚本认领旧行，或 `--uninstall` 后只保留插件卡 |
 | `js-yaml` 报 `unknown tag` | 手工复制了带 `!!js` 标签的源文件 | 运行 `node scripts/doctor.mjs --profile web --fix` |
-| 升级 DSH 后预设整体消失 | DSH 版本超出 `engines.dsh`（`<0.2.3-0`） | 升级本包，或用 `dsh plugin allow-version` 自担风险放行 |
+| 升级 DSH 后预设整体消失 | DSH 版本超出 `engines.dsh`（`>=0.2.1-rc.5 <0.2.4-0`） | 升级本包，或用 `dsh plugin allow-version` 自担风险放行 |
 | 工具（如 `glob`/`grep`）无报错静默缺失 | profile 内残留与本机 DSH 版本不匹配的 `@deepseek-ai/*` 副本 | 看 `doctor.mjs` 第 `[9]` 节提示按本机版本重装 |
 
 ### 已知限制

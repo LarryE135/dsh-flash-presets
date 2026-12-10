@@ -22,7 +22,8 @@
 - **前端分屏多对话隔离、自适应浮层与运行状态摘要（PR #86 / #91 / #93 / #98）**：
   - `client.js` 每会话独立实时视图（LRU ≤ 32）与分屏 DOM 锚点绑定，多栏切换/提交绝不串写；
   - 修复设置浮层偶发漂移到左上角（#89），并实现缩放归一化与四向避让自适应展开，适配 `dsh-claude-style` 等第三方皮肤（#98）；
-  - 设置页只读请求 `GET /api/flash-presets/core` 展示作用域感知的 `tool-concurrency` 健康状态与可读文案（#93）；明确 `engines.dsh` `<0.2.3-0` 文档口径（#87）。
+  - 设置页只读请求 `GET /api/flash-presets/core` 展示作用域感知的 `tool-concurrency` 健康状态与可读文案（#93）；
+  - **版本闸放宽到 `>=0.2.1-rc.5 <0.2.4-0`（原 `<0.2.3-0`）**，纳入 `0.2.3-alpha.4`。实机验证（Windows 11 / node 24.24）：零豁免安装通过、`core`/`promptCache`/`planMode`/`alias`/`deliveryGate`/`fl-bash` 全部 mount、真实浏览器对话完成 `fl_bash` 调用、`compaction/prune`+`start`+`end` 触发、研判档 `assess` 注入协议并动态挂载 `exit_plan_mode`、预设作用域挂 `tool-registry-ptc` 后 `run_code` 可用；与 `0.3.5` 在同一宿主上逐项交叉比对无差异。
 
 ### 三、`fl-bash`（Windows Bash 工具）升级与加速
 - **随包 `flash-sh.exe` 升到 `fl-bash 1.0.3`（PR #84）**：`vendor/win32-x64/` 与 `plugins/flash-sh/vendor/win32-x64/` 同步升级至 `1.0.3`（1,814,016 B，SHA-256 `95984c3066da3270ffecd53b1cadfb6e661f2a9be411292477bec970cfba4916`，与上游 `LarryE135/fl-bash` v1.0.3 Release 一致），`plugins/flash-sh` 1.0.2 → 1.0.3、`check-flash-sh.ps1` 期望值同步。1.0.3 修复子 shell `umask`、`cp` 权限与未实现选项报错，`grep` 字面量提速约 30%。
