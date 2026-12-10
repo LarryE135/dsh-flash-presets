@@ -101,6 +101,28 @@ for (const w of ruleWarnings) {
 await new Promise((resolve) => setTimeout(resolve, 30));
 assert.equal(status.selfCheck, 'ok', '自检必须把别名解析到 canonical（T2-1）');
 
+// ⑩ Audit 8：Cordis Proxy 解包安装与 dispose 完整恢复原方法并清除 STATUS
+{
+  const p = makeService();
+  const origResolve = p.service.resolve;
+  const cordisOriginal = Symbol.for('cordis.original');
+  const proxySvc = new Proxy(p.service, {
+    get(t, k, r) {
+      if (k === cordisOriginal) return t;
+      return Reflect.get(t, k, r);
+    },
+  });
+  let cleanup = null;
+  const st = installPresetAliases({ effect: (fn) => { cleanup = fn(); } }, proxySvc, map, { verbose: false });
+  assert.equal(p.service.resolve('flash-lean-ptc-v3-lite').id, 'flash-lean-ptc-v3');
+  assert.ok(typeof cleanup === 'function', 'installPresetAliases 必须返回 effect 清理函数');
+  cleanup();
+  assert.equal(p.service.resolve, origResolve, 'dispose 后真实服务上的 resolve 必须恢复原方法');
+  assert.throws(() => p.service.resolve('flash-lean-ptc-v3-lite'), (e) => e.code === 'agent-preset/not-found');
+  assert.equal(st.aliases, Object.keys(map.aliases).length);
+  assert.equal(p.service[Symbol.for('dsh-flash-presets.alias-status')], undefined, 'dispose 后清除 STATUS 标记');
+}
+
 console.warn = realWarn;
 console.info = realInfo;
-console.log('preset-alias: 10 组断言全部通过（含 Promise.reject 形态与 rulesDiffer 措辞）');
+console.log('preset-alias: 11 组断言全部通过（含 Promise.reject 形态、rulesDiffer 措辞与 Cordis Proxy 清理）');

@@ -274,5 +274,27 @@ eq("null id 安全", headerPresetOf(null), null);
   ok("启动日志写自适应", lines.some((l) => l.includes("自适应")) && !lines.some((l) => l.includes("期望命令 compact，")));
 }
 
+{
+  // Audit 8：自愈优先用 agentPresets.presetForSession(session)，遇 agent-preset/locked 时走 recompose 降级恢复
+  const st = state();
+  let recomposeCalls = [];
+  const ag = {
+    ...agentOf("s-locked-recompose"),
+    ctx: { id: "agent-ctx" },
+  };
+  const child = {
+    ...fakeChild({ agents: [ag], commands: () => GLOBALS, executorOk: () => false }),
+    agentPresets: {
+      presetForSession: () => "flash-lean-ptc-v3",
+      select: async () => { const e = new Error("locked"); e.code = "agent-preset/locked"; throw e; },
+      recompose: async (ctx, preset) => { recomposeCalls.push({ ctx, preset }); },
+    },
+  };
+  capture(() => __internals.scan(child, cfg({ expect: ["compact"], heal: true }), st));
+  await new Promise((r) => setTimeout(r, 20));
+  eq("Audit 8：select 报 agent-preset/locked 时走 recompose 重挂", recomposeCalls.length, 1);
+  eq("Audit 8：recompose 收到 presetForSession 返回的预设 id", recomposeCalls[0]?.preset, "flash-lean-ptc-v3");
+}
+
 if (failed > 0) { console.error("\n" + failed + " 项失败"); process.exit(1); }
 console.log("\ncomposition-check: 全部通过");

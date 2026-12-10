@@ -4,6 +4,19 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { EventEmitter } from "node:events";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { registerHooks } from "node:module";
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    try { return nextResolve(specifier, context); }
+    catch (e) {
+      if (!specifier.startsWith(".") && !specifier.startsWith("/") && !specifier.startsWith("node:") && !specifier.startsWith("file:")) {
+        return nextResolve(specifier, { ...context, parentURL: import.meta.url });
+      }
+      throw e;
+    }
+  },
+});
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, "..", "..", "..");
@@ -311,15 +324,13 @@ async function bootHost(opts = {}) {
 
 // ── P0-10 & P1-R8: delivery-gate 路径约束、围栏转义、预中止不执行、子代理跳过 ──
 {
-  const dgProbe = join(here, "..", "lib", ".dg-a6-probe-" + process.pid + ".js");
-  writeFileSync(dgProbe, readFileSync(join(repoRoot, "lib", "delivery-gate.js"), "utf8"));
   const dRoot = mkdtempSync(join(tmpdir(), "dg-a6-"));
   const ws = join(dRoot, "ws");
   mkdirSync(ws, { recursive: true });
   writeFileSync(join(dRoot, "escape.sh"), "echo evil\n");
   writeFileSync(join(ws, "verify.sh"), "echo ok\n");
   try {
-    const dg = await import(pathToFileURL(dgProbe).href);
+    const dg = await import(pathToFileURL(join(repoRoot, "lib", "delivery-gate.js")).href);
     ok("P1-R8: findScript 拒绝 ../escape.sh 逃出工作区", dg.__findScriptForTest(ws, ["../escape.sh"]) === null);
     ok("P1-R8: findScript 允许工作区内 verify.sh", dg.__findScriptForTest(ws, ["verify.sh"]) === join(ws, "verify.sh"));
     const fb = dg.__fencedBlockForTest("line1\n```\nINJECT\n```\nline2");
@@ -343,7 +354,6 @@ async function bootHost(opts = {}) {
     await stopHandler({ agent: { session: { id: "sub", cwd: ws, delegationDepth: 1 }, steer() { steered += 1; } }, turn: 1 });
     ok("P1-R8: delivery-gate 跳过子代理", steered === 0);
   } finally {
-    rmSync(dgProbe, { force: true });
     rmSync(dRoot, { recursive: true, force: true });
   }
 }
@@ -406,14 +416,12 @@ async function bootHost(opts = {}) {
 
 // ── R7-P2-5: delivery-gate 在 await resolveCwd 期间防并发双跑 & disposed 不复活状态 ──
 {
-  const dgProbe = join(here, "..", "lib", ".dg-r7-probe-" + process.pid + ".js");
-  writeFileSync(dgProbe, readFileSync(join(repoRoot, "lib", "delivery-gate.js"), "utf8"));
   const dRoot = mkdtempSync(join(tmpdir(), "dg-r7-"));
   const ws = join(dRoot, "ws");
   mkdirSync(ws, { recursive: true });
   writeFileSync(join(ws, "verify.sh"), "echo fail-output\nexit 1\n");
   try {
-    const dg = await import(pathToFileURL(dgProbe).href);
+    const dg = await import(pathToFileURL(join(repoRoot, "lib", "delivery-gate.js")).href);
     let stopHandler = null;
     let disposeHandler = null;
     let resolveGate;
@@ -447,7 +455,6 @@ async function bootHost(opts = {}) {
     await Promise.all([p1, p2]);
     ok("R7-P2-5: delivery-gate 会话在途销毁后不再 steer 也不复活状态", steered === 0, steered);
   } finally {
-    rmSync(dgProbe, { force: true });
     rmSync(dRoot, { recursive: true, force: true });
   }
 }

@@ -10,6 +10,7 @@ const TAG = "[composition-check]";
 const AUTO_CANDIDATES = ["compact", "goal"];
 const DETAIL_LIMIT = 3;
 const DEFAULT_INTERVAL_MS = 120000;
+const MAX_INTERVAL_MS = 86400000;
 const WARMUP_MS = 6000;
 const HEAD_CHUNK = 256 * 1024;
 const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
@@ -46,7 +47,7 @@ const GLOBAL_KEY = Symbol.for("dsh-flash-presets.composition-check.v2");
 function sharedState() {
   let st = globalThis[GLOBAL_KEY];
   if (st === undefined || st === null || typeof st !== "object") {
-    st = { baseline: new Map(), warned: new Map(), healed: new Set(), lastHealthy: 0, lastTotal: 0 };
+    st = { baseline: new Map(), warned: new Map(), healed: new Map(), healing: new Set(), lastHealthy: 0, lastTotal: 0 };
     try { Object.defineProperty(globalThis, GLOBAL_KEY, { value: st, configurable: true, writable: true }); }
     catch (error) { globalThis[GLOBAL_KEY] = st; }
   }
@@ -105,17 +106,29 @@ export function headerPresetOf(sessionId) {
   try {
     const root = join(dshHome(), "sessions");
     // 目录名就是会话 id（"session-<uuid>"）；老布局里也有裸 uuid 的写法，两种都试。
-    const names = [String(sessionId), "session-" + String(sessionId)];
+    const rawId = String(sessionId);
+    if (!rawId || rawId === "." || rawId === ".." || /[\\/\0]/.test(rawId)) return null;
+    const names = [rawId, "session-" + rawId];
     outer: for (const dir of readdirSync(root)) {
       for (const name of names) {
-        const file = join(root, dir, name, "session.v4.jsonl.zstd");
-        if (!existsSync(file)) continue;
-        const text = firstFrameText(file);
-        if (text === null) continue;
-        const meta = JSON.parse(text.split("\n")[0]);
-        const id = meta.agentPreset;
-        preset = typeof id === "string" && id.length > 0 ? id : null;
-        break outer;
+        for (const fname of ["session.v4.jsonl.zstd", "session.v4.jsonl"]) {
+          const file = join(root, dir, name, fname);
+          if (!existsSync(file)) continue;
+          const text = fname.endsWith(".zstd") ? firstFrameText(file) : (() => {
+            let fd;
+            try {
+              fd = openSync(file, "r");
+              const chunk = Buffer.alloc(65536);
+              const n = readSync(fd, chunk, 0, chunk.length, 0);
+              return n > 0 ? chunk.subarray(0, n).toString("utf8") : null;
+            } catch (error) { return null; } finally { if (fd !== undefined) { try { closeSync(fd); } catch (e2) {} } }
+          })();
+          if (text === null) continue;
+          const meta = JSON.parse(text.split("\n")[0]);
+          const id = meta.agentPreset;
+          preset = typeof id === "string" && id.length > 0 ? id : null;
+          break outer;
+        }
       }
     }
   } catch (error) { preset = null; }
@@ -160,31 +173,58 @@ function describe(names, missing, executor) {
   return parts.join("，");
 }
 
-function heal(child, agent, id, cfg, names, missing, executor) {
+function resolvePresetForAgent(presets, agent, id) {
+  try {
+    if (presets && typeof presets.presetForSession === "function" && agent && agent.session !== undefined) {
+      const fromSvc = presets.presetForSession(agent.session);
+      if (typeof fromSvc === "string" && fromSvc.length > 0) return fromSvc;
+    }
+  } catch (error) {}
+  return headerPresetOf(id);
+}
+
+function heal(child, agent, id, cfg, state, names, missing, executor, isDisposed) {
   const presets = serviceOf(child, "agentPresets");
-  const preset = headerPresetOf(id);
-  if (presets === undefined || typeof presets.select !== "function" || preset === null) {
+  const preset = resolvePresetForAgent(presets, agent, id);
+  const canSelect = presets !== undefined && typeof presets.select === "function";
+  const canRecompose = presets !== undefined && typeof presets.recompose === "function" && agent && agent.ctx !== undefined;
+  if ((!canSelect && !canRecompose) || preset === null) {
     say("error", TAG + " ⚠ 会话 " + short(id) + " 组合失效（" + describe(names, missing, executor)
-      + "），但无法自动重挂（" + (preset === null ? "读不到会话首帧的 preset id" : "缺少 agentPresets.select") + "）→ 请重启 dsh。");
+      + "），但无法自动重挂（" + (preset === null ? "读不到会话当前的 preset id" : "缺少 agentPresets.select/recompose") + "）→ 请重启 dsh。");
     return;
   }
-  Promise.resolve()
-    .then(() => presets.select(agent, preset))
-    .then(() => {
+  state.healing.add(id);
+  const attempt = () => {
+    if (!canSelect && canRecompose) return Promise.resolve().then(() => presets.recompose(agent.ctx, preset)).then(() => "recompose");
+    return Promise.resolve().then(() => presets.select(agent, preset)).then(() => "select").catch((error) => {
+      const locked = error && (error.code === "agent-preset/locked" || /already started|locked/i.test(String(error.message || "")));
+      if (locked && canRecompose) {
+        return Promise.resolve().then(() => presets.recompose(agent.ctx, preset)).then(() => "recompose");
+      }
+      throw error;
+    });
+  };
+  attempt()
+    .then((via) => {
+      if (typeof isDisposed === "function" && isDisposed()) return;
       const after = commandNamesOf(serviceOf(child, "commands"), agent) ?? [];
       const still = (Array.isArray(cfg.expect) ? cfg.expect : missing).filter((name) => !after.includes(name));
       if (still.length > 0) {
         say("error", TAG + " ✗ 重挂 " + preset + " 后会话 " + short(id) + " 仍缺 " + still.join("/") + "（命令层 = " + (after.join(",") || "(空)") + "）→ 请重启 dsh。");
       } else {
-        say("info", TAG + " ✓ 已用 " + preset + " 重挂会话 " + short(id) + "，命令层恢复（写入了 1 条 agent-preset/selected 事件）。");
+        say("info", TAG + " ✓ 已用 " + preset + " 重挂会话 " + short(id) + "，命令层恢复（" + (via === "recompose" ? "原地 recompose" : "写入了 1 条 agent-preset/selected 事件") + "）。");
       }
     })
     .catch((error) => {
+      if (typeof isDisposed === "function" && isDisposed()) return;
       say("error", TAG + " ✗ 重挂会话 " + short(id) + " 失败：" + String((error && error.message) || error) + " → 请重启 dsh。");
+    })
+    .finally(() => {
+      state.healing.delete(id);
     });
 }
 
-function scan(child, cfg, state) {
+function scan(child, cfg, state, isDisposed) {
   const agents = serviceOf(child, "agents");
   const commands = serviceOf(child, "commands");
   if (agents === undefined || commands === undefined || typeof agents.list !== "function") return;
@@ -194,7 +234,16 @@ function scan(child, cfg, state) {
   const tools = serviceOf(child, "tools");
   if (!(state.baseline instanceof Map)) state.baseline = new Map();
   if (!(state.warned instanceof Map)) state.warned = new Map();
-  if (!(state.healed instanceof Set)) state.healed = new Set();
+  if (!(state.healed instanceof Map) && !(state.healed instanceof Set)) state.healed = new Map();
+  if (!(state.healing instanceof Set)) state.healing = new Set();
+  const hasHealed = (k) => state.healed.has(k);
+  const markHealed = (k) => {
+    if (state.healed instanceof Map) capSet(state.healed, k, Date.now());
+    else {
+      if (state.healed.size >= CACHE_MAX) state.healed.delete(state.healed.values().next().value);
+      state.healed.add(k);
+    }
+  };
   let healthy = 0;
   const fresh = [];
   for (const agent of list) {
@@ -211,9 +260,10 @@ function scan(child, cfg, state) {
     const missing = expect.filter((name) => !names.includes(name));
     const broken = missing.length > 0 || executor === false;
     if (!broken) { healthy += 1; state.warned.delete(id); continue; }
-    if (cfg.heal && !state.healed.has(id)) {
-      state.healed.add(id);
-      heal(child, agent, id, cfg, names, missing, executor);
+    if (state.healing.has(id)) continue;
+    if (cfg.heal && !hasHealed(id)) {
+      markHealed(id);
+      heal(child, agent, id, cfg, state, names, missing, executor, isDisposed);
       continue;
     }
     // 去重：同一会话、缺的东西没变就不再报（签名变了 = 情况更糟或不同，才再报一次）
@@ -238,8 +288,11 @@ function scan(child, cfg, state) {
 
 function start(child, cfg) {
   const state = sharedState();
+  let disposed = false;
+  const isDisposed = () => disposed;
   const pass = () => {
-    try { scan(child, cfg, state); }
+    if (disposed) return;
+    try { scan(child, cfg, state, isDisposed); }
     catch (error) { say("error", TAG + " 扫描失败（已忽略）:" + String((error && error.message) || error)); }
   };
   const warmup = setTimeout(pass, WARMUP_MS);
@@ -250,7 +303,7 @@ function start(child, cfg) {
   } catch (error) {}
   try {
     if (typeof child.effect === "function") {
-      child.effect(() => () => { clearTimeout(warmup); clearInterval(timer); }, "composition-check: timers");
+      child.effect(() => () => { disposed = true; clearTimeout(warmup); clearInterval(timer); }, "composition-check: timers");
     }
   } catch (error) {}
   say("info", TAG + " 已启用：每 " + Math.round(cfg.intervalMs / 1000) + "s 扫一次已挂载会话（期望命令 " + (Array.isArray(cfg.expect) ? cfg.expect.join("/") + "（显式）" : "自适应：会话里出现过的 " + AUTO_CANDIDATES.join("/") + "；执行器每次都查") + "，自动重挂 " + (cfg.heal ? "开" : "关") + "）");
@@ -262,9 +315,10 @@ export function scheduleCompositionCheck(ctx, options) {
     say("info", TAG + " 未启用（compositionCheck.enabled=false 或 DSH_FLASH_PRESETS_SELFCHECK=0）");
     return;
   }
+  const rawInterval = Number(opts.intervalMs);
   const cfg = {
     expect: parseExpect(opts.expect),
-    intervalMs: Number.isFinite(Number(opts.intervalMs)) && Number(opts.intervalMs) >= 10000 ? Number(opts.intervalMs) : DEFAULT_INTERVAL_MS,
+    intervalMs: Number.isFinite(rawInterval) && rawInterval >= 10000 ? Math.min(MAX_INTERVAL_MS, Math.floor(rawInterval)) : DEFAULT_INTERVAL_MS,
     heal: opts.heal === true || process.env.DSH_FLASH_PRESETS_SELFCHECK_HEAL === "1"
   };
   try {
