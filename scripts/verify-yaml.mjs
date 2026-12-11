@@ -231,7 +231,7 @@ function checkPatchFile(file, exp) {
   const wf = flat.find(p => p.id === 'tool-workflow');
   check(!!wf && wf.disabled === true, 'tool-workflow 已停用');
   const ralph = flat.find(p => p.id === 'tool-ralph');
-  check(!!ralph && ralph.disabled === true, 'tool-ralph 已停用');
+  check(!!ralph && ralph.disabled === false, 'tool-ralph 已启用（fresh-agent 循环）');
 
   const present = flat.find(p => p.id === 'tool-presentation');
   if (exp.ptcRow) {
