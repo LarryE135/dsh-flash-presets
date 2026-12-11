@@ -14,9 +14,9 @@ An efficiency bundle for [DeepSeek Harness](https://github.com/deepseek-ai/deeps
 
 The premise is straightforward: default 25% early auto-compaction (with configurable `eager` / `late` / `off` modes and user-override preservation), trim oversized tool output, disable rarely used tools, batch calls through `run_code`, and replace slow PowerShell / Git Bash cold starts on Windows with a single-binary native Bash interpreter. None of this raises the model's reasoning ceiling; it cuts the tokens and wall time spent on tasks the model can already solve.
 
-> Current version: 0.4.0 (for npm, always verify with `npm view dsh-flash-presets version`) · previous official release 0.3.5 · mis-published 0.3.3 (`deprecated` on npm, **not an official release**) · presets `lean-v3` / `balance` · plan mode `plan-mode v1` (1.0.0) · requires DSH `>=0.2.1-rc.5 <0.2.4-0` (CI-tested on `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.3`, `0.2.2-rc.5` and `0.2.3-alpha.4`, with Windows real-host runs for `rc.5`; `0.2.3-alpha.4` additionally passed a Windows end-to-end run: zero-exemption install, full mount, live Web turn, compaction, assess tier and preset-scoped PTC)
+> Current version: 0.4.1 (for npm, always verify with `npm view dsh-flash-presets version`) · previous official release 0.4.0 · mis-published 0.3.3 (`deprecated` on npm, **not an official release**) · presets `lean-v3` / `balance` · plan mode `plan-mode v1` (1.0.0) · requires DSH `>=0.2.1-rc.5 <0.3.1-0` (CI-tested on `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.3`, `0.2.2-rc.5` and `0.2.3-alpha.4` and `0.3.0-alpha.1`, with Windows real-host runs for `rc.5`; `0.2.3-alpha.4` additionally passed a Windows end-to-end run: zero-exemption install, full mount, live Web turn, compaction, assess tier preset-scoped PTC, plus a live `run_code` turn and `/compact` on the new 0.3.0 preset plane with zero client console errors)
 >
-> **Version pinning**: Always pin the exact version (`dsh-flash-presets@0.4.0` or `github:LarryE135/dsh-flash-presets#v0.4.0`). Do not use a `^0.3` range (it may resolve to the deprecated `0.3.3`), and do not install `0.2.5` (cannot create sessions on DSH `0.2.2-rc.1`, #19). On release day, pnpm 11's default 24-hour `minimumReleaseAge` cooldown can silently pull the previous release for bare package names — pinning `@0.4.0` or `#v0.4.0` avoids that.
+> **Version pinning**: Always pin the exact version (`dsh-flash-presets@0.4.1` or `github:LarryE135/dsh-flash-presets#v0.4.1`). Do not use a `^0.3` range (it may resolve to the deprecated `0.3.3`), and do not install `0.2.5` (cannot create sessions on DSH `0.2.2-rc.1`, #19). On release day, pnpm 11's default 24-hour `minimumReleaseAge` cooldown can silently pull the previous release for bare package names — pinning `@0.4.0` or `#v0.4.1` avoids that.
 
 ---
 
@@ -57,14 +57,14 @@ Installs the full bundle card (presets + plan mode + `run_code` speed-ups + lega
 
 ```console
 # From npm (pin exact version)
-dsh plugin --profile web add dsh-flash-presets@0.4.0
+dsh plugin --profile web add dsh-flash-presets@0.4.1
 
 # Or install the identical code from GitHub tag
-dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.0
+dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.1
 ```
 
 - `--profile` is typically `web` or `desktop` (entering the same spec in GUI **Plugins → Add plugin** is equivalent; presets do not activate under `headless`, and `acp` is untested).
-- To track unreleased fixes merged on `main`, replace `#v0.4.0` with `#main`.
+- To track unreleased fixes merged on `main`, replace `#v0.4.1` with `#main`.
 - **Applying changes**: reload the page for `web`; **fully quit and restart** the app for `desktop` (profile patches are read at startup only).
 
 ### Option 2: Offline / Install Script (Presets Only)
@@ -248,7 +248,7 @@ Composer icon and upward panel to the left of the input box, independent of your
   - **PTC 10-minute review timeout guard (#29)**: blocks `run_code` calls invoking `exit_plan_mode` / `ask_user_question` without `timeoutMs >= 600000` (`DSH_FLASH_PRESETS_REVIEW_GUARD=0` disables).
   - **Prompt prefix-cache stabilization (#100 / #104)**: relocates DSH's native `plan:policy` out of `system` into append-only `runtime-context` (`<system-reminder>`, works even under `includeRuntimeContext: false`), keeps `TODO SYNC` and `assess` instructions invariant across states, delivers todo-lag nudges via `agent/pre-step` append-only messages, and places `plan-mode:protocol` (10211) and `exit_plan_mode` at the tail of `tools:sdk` so plan-mode transitions and todo nudges cause zero `system` mutations and preserve both tool-catalog and long-session `messages` prefix caching (`DSH_FLASH_PRESETS_PROMPT_CACHE=0` or `promptCache: { enabled: false }` disables).
   - **Headless / CI**: `DSH_PLAN_MODE_UI_HEADLESS=off` disables plan mode completely; `prompt` injects text without bridging review cards.
-  - **Host-identity authentication**: every GET/POST route under `/api/plan-mode/*` and `/api/flash-presets/core` authenticates the DSH host `owner` identity first (fail-closed: `ctx.connection.admit` / `requestRejection` on DSH `0.2.1-rc.5`–`0.2.2-rc.5`, with forward-compatible route `auth: "required"` + `owner` peer handling prepared for future DSH `0.2.3+`; `engines.dsh` is `>=0.2.1-rc.5 <0.2.4-0`; since 0.4.0 it includes `0.2.3-alpha.4`, verified on a real host; `401` unauthenticated, `403` untrusted/non-owner, `503` if host auth is unavailable), followed by supplemental `Sec-Fetch-Site`, `Origin`, and `x-plan-mode-client: 1` write checks. For LAN or reverse-proxy access, configure `trustedHosts` on DSH's `client-connection`.
+  - **Host-identity authentication**: every GET/POST route under `/api/plan-mode/*` and `/api/flash-presets/core` authenticates the DSH host `owner` identity first (fail-closed: `ctx.connection.admit` / `requestRejection` on DSH `0.2.1-rc.5`–`0.2.2-rc.5`, with forward-compatible route `auth: "required"` + `owner` peer handling prepared for future DSH `0.2.3+`; `engines.dsh` is `>=0.2.1-rc.5 <0.3.1-0`; since 0.4.0 it includes `0.2.3-alpha.4`, verified on a real host; `401` unauthenticated, `403` untrusted/non-owner, `503` if host auth is unavailable), followed by supplemental `Sec-Fetch-Site`, `Origin`, and `x-plan-mode-client: 1` write checks. For LAN or reverse-proxy access, configure `trustedHosts` on DSH's `client-connection`.
 
 ### 5. Legacy Preset-ID Alias Layer & Delivery Gate
 
@@ -319,7 +319,7 @@ node scripts/diag-preset-load.mjs --profile desktop
 | Slash commands vanish / `tool executor is unavailable` | Hot reload disposed an open session's composition | Restart DSH, or set `DSH_FLASH_PRESETS_SELFCHECK_HEAL=1` |
 | Duplicate presets in picker | Script managed block stacked with bare rows or plugin card | Re-run installer to adopt bare rows, or `--uninstall` before using plugin card |
 | `js-yaml` reports `unknown tag` | Raw preset source containing `!!js` copied manually | Run `node scripts/doctor.mjs --profile web --fix` |
-| Presets disappear after DSH upgrade | DSH version exceeded `engines.dsh` (`>=0.2.1-rc.5 <0.2.4-0`) | Upgrade this bundle, or override via `dsh plugin allow-version` |
+| Presets disappear after DSH upgrade | DSH version exceeded `engines.dsh` (`>=0.2.1-rc.5 <0.3.1-0`) | Upgrade this bundle, or override via `dsh plugin allow-version` |
 | Tools (`glob`/`grep`) silently missing | Stale local `@deepseek-ai/*` copy mismatched with host DSH version | Follow section `[9]` of `doctor.mjs` output |
 
 ### Known Limitations
@@ -328,6 +328,7 @@ node scripts/diag-preset-load.mjs --profile desktop
 - macOS has not been tested on physical hardware; scripts follow bash 3.2 rules and pass CI across Ubuntu, Windows, and macOS.
 - Plan-mode state is visible to other plugins watching `planMode`; if a third-party plugin prompts during plan mode on pure Q&A turns, switch plan mode to `off`.
 - Raise the model output token limit (≥ 120K, ideally 384K) and use one problem per session for long-thinking models.
+- **Since DSH 0.3.0**, compaction and plan mode are owned by presets: the web app disables the host-plane rows, so the `- id: compaction` group shipped in `cordis.patch.yml` no longer applies. The same group built into **this bundle's own presets still applies** (`/compact` verified live) — use a bundled preset to keep the 0.25 / 20000 tuning; sessions on the built-in `Standard` / `PTC` presets fall back to upstream defaults.
 
 ### Using It from DSH Go (Mobile App)
 
@@ -356,6 +357,11 @@ node scripts/verify-session-compat.mjs     # 10 synthetic legacy-session checks 
 
 Full changelog: [CHANGELOG](docs/CHANGELOG.md) (Chinese). Compatibility matrix: [versions & compatibility](docs/版本与兼容性.md) (Chinese).
 
+### v0.4.1 (2026-12-12)
+
+- **Version gate widened to `>=0.2.1-rc.5 <0.3.1-0` (was `<0.2.4-0`), covering DSH `0.3.0-alpha.1`.** Gate and docs only — `lib/`, `presets/` and `cordis.patch.yml` are byte-identical to 0.4.0.
+- **Verified live (Windows 11 / node 24.24.0)**: zero-exemption install (no `incompatible` rejection), `--dump-config` 78,625 B with both preset rows, all five sub-features mounted at boot, a real browser turn on `Lean PTC v3` calling `run_code` (`echo A030-C03` → `A030-C03`), `/compact` compacting 9 entries (~2046 tokens) and `/api/flash-presets/core` returning 200.
+- **Note the 0.3.0 preset-plane change**: the web app moved compaction and plan mode into the built-in presets, so the `- id: compaction` group shipped in this bundle's host-plane `cordis.patch.yml` no longer applies on 0.3.0 — the same group inside **this bundle's own presets still applies** (`/compact` verified). Sessions on the built-in `Standard` / `PTC` presets use upstream defaults.
 ### v0.4.0 (2026-12-10)
 
 - **Three-mode auto-compaction preserving manual user overrides (#99 / PR #105)**: keeps the default compaction threshold at **`0.25` (`eager`, `retainTokens: 20000`, `auto: true`)** while adding `eager` (0.25) / `late` (0.9 safety net with `maxOverflowRetries` overflow rescue) / `off` (manual `/compact` only) and explicit ratio/retain overrides. Resolution strictly follows `DSH_FLASH_PRESETS_COMPACTION*` env > `flash-presets.config.compaction` > top-level user `compaction-basic` config > default `0.25`, so manual settings survive upgrades.

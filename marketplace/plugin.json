@@ -1,7 +1,7 @@
 {
   "id": "dsh-flash-presets",
   "name": "DSH Flash 精简预设",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Two DSH agent presets tuned for token efficiency on flash-tier routes: PTC tool surface, configurable 3-mode compaction (default 0.25, preserves manual overrides), and tool output trimming. 精简·PTC v3 (lean-v3, flash-lean-ptc-v3) keeps 13 rules (default); 精简·PTC v3 balance (flash-lean-ptc-v3-balance) keeps only the 3 rules the harness cannot enforce.",
   "descriptionZh": "面向 flash 级路由的 token 效率预设，只发两个：精简·PTC v3（lean-v3，flash-lean-ptc-v3，13 条规则，默认）与 精简·PTC v3 balance（flash-lean-ptc-v3-balance，3 条规则）。旧 id 由运行时兼容层解析到 flash-lean-ptc-v3，不改写任何会话文件。",
   "author": {
@@ -20,7 +20,7 @@
     "lean"
   ],
   "compatibility": {
-    "dsh": ">=0.2.1-rc.5 <0.2.4-0",
+    "dsh": ">=0.2.1-rc.5 <0.3.1-0",
     "node": ">=22.15",
     "platforms": [
       "linux",

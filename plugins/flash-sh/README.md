@@ -22,7 +22,7 @@ coreutils / grep / sed / awk / diff / find / xargs 都编在 exe 里，与 GNU �
   装错了平台用 `dsh plugin --profile <p> remove fl-bash` 清理即可。
 - 包内无运行时依赖、无安装脚本（不会触发 pnpm 的 `allowBuilds` 拦截）。
 
-版本要求：DSH `>=0.2.1-rc.5 <0.2.4-0`（`engines.dsh`，与 dsh-flash-presets 相同）。
+版本要求：DSH `>=0.2.1-rc.5 <0.3.1-0`（`engines.dsh`，与 dsh-flash-presets 相同）。
 
 ## 安装
 

@@ -14,9 +14,9 @@
 
 核心思路很直接：默认 25% 早期自动压缩（支持三档切换与自定义覆写，不覆盖用户手动配置）、裁切冗长工具输出、停用低频工具、用 `run_code` 合并批量调用，并在 Windows 上用单文件原生解释器消除 `pwsh` / Git Bash 的冷启动瓶颈。本套件不提升模型能力上限，而是以明显更低的 token 与时间开销完成模型能力范围内的工程任务。
 
-> 当前版本：v0.4.0（npm 侧一律以 `npm view dsh-flash-presets version` 为准）· 上一版正式版 v0.3.5 · 误发版本 v0.3.3（已 `deprecate`，**不是正式版**）· 预设 `lean-v3` / `balance` · 计划模式 `plan-mode v1`（1.0.0）· 要求 DSH `>=0.2.1-rc.5 <0.2.4-0`（CI 实测 `0.2.1-rc.5`、`0.2.2-rc.1`、`0.2.2-rc.3`、`0.2.2-rc.5` 与 `0.2.3-alpha.4`，`rc.5` 含 Windows 真实宿主矩阵；`0.2.3-alpha.4` 另有 Windows 实机端到端验证：零豁免安装、完整挂载、真实 Web 对话、压缩触发、研判档与预设作用域 PTC 全部通过）
+> 当前版本：v0.4.1（npm 侧一律以 `npm view dsh-flash-presets version` 为准）· 上一版正式版 v0.4.0 · 误发版本 v0.3.3（已 `deprecate`，**不是正式版**）· 预设 `lean-v3` / `balance` · 计划模式 `plan-mode v1`（1.0.0）· 要求 DSH `>=0.2.1-rc.5 <0.3.1-0`（CI 实测 `0.2.1-rc.5`、`0.2.2-rc.1`、`0.2.2-rc.3`、`0.2.2-rc.5` 、`0.2.3-alpha.4` 与 `0.3.0-alpha.1`，`rc.5` 含 Windows 真实宿主矩阵；`0.2.3-alpha.4` 另有 Windows 实机端到端验证：零豁免安装、完整挂载、真实 Web 对话、压缩触发、研判档与预设作用域 PTC 全部通过；`0.3.0-alpha.1` 在 0.3.0 的新预设平面上完成 `run_code` 回合与 `/compact`，客户端零 console error）
 >
-> **安装版本提示**：请**写死精确版本号**（`dsh-flash-presets@0.4.0` 或 `github:LarryE135/dsh-flash-presets#v0.4.0`）。不要用 `^0.3` 范围（可能解析到误发且已 `deprecate` 的 `0.3.3`）；也不要装 `0.2.5`（在 DSH `0.2.2-rc.1` 上无法新建会话，#19）。若新版本刚发布不足 24 小时，pnpm 11 默认的 `minimumReleaseAge` 冷却可能让裸包名回落到上一版，直接用 `@0.4.0` 或 `#v0.4.0` 即可。
+> **安装版本提示**：请**写死精确版本号**（`dsh-flash-presets@0.4.1` 或 `github:LarryE135/dsh-flash-presets#v0.4.1`）。不要用 `^0.3` 范围（可能解析到误发且已 `deprecate` 的 `0.3.3`）；也不要装 `0.2.5`（在 DSH `0.2.2-rc.1` 上无法新建会话，#19）。若新版本刚发布不足 24 小时，pnpm 11 默认的 `minimumReleaseAge` 冷却可能让裸包名回落到上一版，直接用 `@0.4.0` 或 `#v0.4.1` 即可。
 
 ---
 
@@ -57,14 +57,14 @@
 
 ```console
 # 从 npm 安装（锁定精确版本）
-dsh plugin --profile web add dsh-flash-presets@0.4.0
+dsh plugin --profile web add dsh-flash-presets@0.4.1
 
 # 或直接从 GitHub tag 安装同一份代码
-dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.0
+dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.1
 ```
 
 - `--profile` 通常为 `web` 或 `desktop`（在桌面端 GUI 的「插件 → 添加插件」输入相同包名或 GitHub 地址即可；`headless` 下预设不激活，`acp` 未验证）。
-- 想体验合入 `main` 但尚未切 tag 的最新修复，可把 `#v0.4.0` 替换为 `#main`。
+- 想体验合入 `main` 但尚未切 tag 的最新修复，可把 `#v0.4.1` 替换为 `#main`。
 - **生效方式**：`web` profile 刷新页面即生效；`desktop` profile 需**完全退出并重启桌面端**（补丁层仅在启动时读取）。
 
 ### 方式二：离线或脚本安装（仅预设行）
@@ -247,7 +247,7 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
   - **PTC 10 分钟评审守卫（#29）**：自动拦截 PTC 下调用 `exit_plan_mode` / `ask_user_question` 却未给 `timeoutMs >= 600000` 的 `run_code`（`DSH_FLASH_PRESETS_REVIEW_GUARD=0` 可关）。
   - **前缀缓存稳定化（#100 / #104）**：将原生 `plan:policy` 从 `system` 迁出到追加式 `runtime-context`（`<system-reminder>`，支持 `includeRuntimeContext=false`），将 `TODO SYNC` 与研判协议统一为恒定单版本、把滞后提醒改由 `agent/pre-step` 追加投递，并把 `plan-mode:protocol`（10211）与 PTC `tools:sdk` 中的 `exit_plan_mode` 后置到末尾，使长会话进出计划模式及 todo 提醒时 `system` 提示词零变动，保住工具目录与历史 `messages` 前缀缓存（`DSH_FLASH_PRESETS_PROMPT_CACHE=0` 或 `promptCache: { enabled: false }` 可关）。
   - **无头 / 自动化**：设 `DSH_PLAN_MODE_UI_HEADLESS=off` 完全静默禁用计划模式；设 `prompt` 仅注入文本不桥接评审卡。
-  - **宿主身份鉴权**：`/api/plan-mode/*` 与 `/api/flash-presets/core` 的读写均先经 DSH 宿主 `connection` 验证已授权 `owner` 身份（DSH `0.2.1-rc.5`–`0.2.2-rc.5` 走 `connection.admit` / `requestRejection`，并为未来 DSH `0.2.3+` 预留路由 `auth: "required"` + `owner` peer 校验；当前 `engines.dsh` 为 `>=0.2.1-rc.5 <0.2.4-0`，自 0.4.0 起纳入 `0.2.3-alpha.4` 并已实机验证；未认证 401、非 owner 或跨源 403、缺少认证服务 503 fail-closed），再辅以 `Sec-Fetch-Site` / `Origin` 与写操作 `x-plan-mode-client: 1` 检查；局域网或自定义主机名访问请按 DSH 原生方式在 `client-connection` 的 `trustedHosts` 中配置。
+  - **宿主身份鉴权**：`/api/plan-mode/*` 与 `/api/flash-presets/core` 的读写均先经 DSH 宿主 `connection` 验证已授权 `owner` 身份（DSH `0.2.1-rc.5`–`0.2.2-rc.5` 走 `connection.admit` / `requestRejection`，并为未来 DSH `0.2.3+` 预留路由 `auth: "required"` + `owner` peer 校验；当前 `engines.dsh` 为 `>=0.2.1-rc.5 <0.3.1-0`，自 0.4.0 起纳入 `0.2.3-alpha.4` 并已实机验证；未认证 401、非 owner 或跨源 403、缺少认证服务 503 fail-closed），再辅以 `Sec-Fetch-Site` / `Origin` 与写操作 `x-plan-mode-client: 1` 检查；局域网或自定义主机名访问请按 DSH 原生方式在 `client-connection` 的 `trustedHosts` 中配置。
 
 ### 5. 旧预设 ID 兼容层与交付门
 
@@ -318,7 +318,7 @@ node scripts/diag-preset-load.mjs --profile desktop
 | 斜杠菜单消失 / `tool executor is unavailable` | 插件热重载后已开会话组合未重挂 | 重启 DSH，或设 `DSH_FLASH_PRESETS_SELFCHECK_HEAL=1` 自动重挂 |
 | 预设列表出现重复同名项 | 脚本托管块与旧裸行或插件卡叠加 | 重跑安装脚本认领旧行，或 `--uninstall` 后只保留插件卡 |
 | `js-yaml` 报 `unknown tag` | 手工复制了带 `!!js` 标签的源文件 | 运行 `node scripts/doctor.mjs --profile web --fix` |
-| 升级 DSH 后预设整体消失 | DSH 版本超出 `engines.dsh`（`>=0.2.1-rc.5 <0.2.4-0`） | 升级本包，或用 `dsh plugin allow-version` 自担风险放行 |
+| 升级 DSH 后预设整体消失 | DSH 版本超出 `engines.dsh`（`>=0.2.1-rc.5 <0.3.1-0`） | 升级本包，或用 `dsh plugin allow-version` 自担风险放行 |
 | 工具（如 `glob`/`grep`）无报错静默缺失 | profile 内残留与本机 DSH 版本不匹配的 `@deepseek-ai/*` 副本 | 看 `doctor.mjs` 第 `[9]` 节提示按本机版本重装 |
 
 ### 已知限制
@@ -327,6 +327,7 @@ node scripts/diag-preset-load.mjs --profile desktop
 - macOS 尚未在真机实测，脚本按 bash 3.2 兼容编写并在三平台 CI 持续验证。
 - 计划模式状态对其他监听 `planMode` 的插件可见；若同时启用在计划模式下自动催促的第三方插件，纯问答回合可先将档位切至 `off`。
 - 长思考模型建议提高输出上限（≥ 120K，条件允许 384K）并坚持一题一会话。
+- **DSH 0.3.0 起**压缩与计划模式改由「预设」持有：宿主平面那套行被 web-app 禁用，本包写在 `cordis.patch.yml` 的 `- id: compaction` 在 0.3.0 上不生效，但**本包两条预设自带的同名组仍生效**（`/compact` 实测可用）—— 想在 0.3.0 上保住 0.25 / 20000 的调参，就用本包的预设开会话；用内置 `标准模式` / `PTC 模式` 的会话走上游默认。
 
 ### 在 DSH Go（手机 App）中使用
 
@@ -355,6 +356,11 @@ node scripts/verify-session-compat.mjs     # 10 类合成旧会话兼容守卫�
 
 完整变更记录见 [CHANGELOG](docs/CHANGELOG.md)，版本矩阵与升级细节见 [版本与兼容性](docs/版本与兼容性.md)。
 
+### v0.4.1（2026-12-12）
+
+- **版本闸放宽到 `>=0.2.1-rc.5 <0.3.1-0`（原 `<0.2.4-0`），纳入 DSH `0.3.0-alpha.1`。** 本版只改闸与文档 —— `lib/`、`presets/`、`cordis.patch.yml` 与 0.4.0 逐字节相同。
+- **实机验证（Windows 11 / node 24.24.0）**：零豁免安装通过（`dsh plugin --profile w31 add dsh-flash-presets-0.4.1.tgz`，无 `incompatible` 拒绝）、`--dump-config` 78,625 B 且两条预设行齐全、启动日志五条子功能全部 mount、真实浏览器选 `精简·PTC v3` 完成 `run_code` 回合（`echo A030-C03` → `A030-C03`）、`/compact` 生效（9 条历史 / 约 2046 tokens）、`/api/flash-presets/core` 返回 200。
+- **注意 0.3.0 的预设平面变化**：web-app 把压缩与计划模式改由内置预设持有，本包写在宿主平面的 `- id: compaction` 组在 0.3.0 上不生效，但**本包预设自带的同名组仍生效**（`/compact` 实测可用）；用内置 `标准模式` / `PTC 模式` 的会话走上游默认。详见 [版本与兼容性](docs/版本与兼容性.md) 注意事项 6。
 ### v0.4.0（2026-12-10）
 
 - **自动压缩三档可配且不覆盖用户手动配置（#99 / PR #105）**：默认继续保留 **`0.25`（`eager`，`retainTokens: 20000`、`auto: true`）**，新增 `eager`（0.25）/ `late`（0.9，保留 `maxOverflowRetries` 溢出救援）/ `off`（仅手动 `/compact`）三档及细粒度覆写；严格按「环境变量 `DSH_FLASH_PRESETS_COMPACTION*` > profile `flash-presets.config.compaction` > profile 顶层手写 `compaction-basic` > 默认 `0.25`」生效，升级永不覆盖用户配置。
