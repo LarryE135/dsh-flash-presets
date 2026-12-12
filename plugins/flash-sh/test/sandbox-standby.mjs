@@ -41,7 +41,7 @@ const fakeRunner = path.join(tmp, "fake-standby-runner.mjs");
 fs.writeFileSync(fakeBin, `import { readFileSync } from "node:fs";
 const args = process.argv.slice(2);
 if (args[0] === "--version") {
-  process.stdout.write("flash-sh 1.0.3\\n");
+  process.stdout.write("flash-sh 1.0.4\\n");
   process.exit(0);
 }
 if (args[0] === "--standby") {

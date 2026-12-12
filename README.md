@@ -14,9 +14,9 @@
 
 核心思路很直接：默认 25% 早期自动压缩（支持三档切换与自定义覆写，不覆盖用户手动配置）、裁切冗长工具输出、停用低频工具、用 `run_code` 合并批量调用，并在 Windows 上用单文件原生解释器消除 `pwsh` / Git Bash 的冷启动瓶颈。本套件不提升模型能力上限，而是以明显更低的 token 与时间开销完成模型能力范围内的工程任务。
 
-> 当前版本：v0.4.1（仓库候选版，尚未发布）· 最新正式版 v0.4.0 · 预设 `lean-v3` / `balance` · 计划模式 `plan-mode v1`（1.0.0）· 候选版要求 DSH `>=0.2.1-rc.5 <0.3.1-0`。CI 覆盖 `0.2.1-rc.5`、`0.2.2-rc.1`、`0.2.2-rc.3`、`0.2.2-rc.5`、`0.2.3-alpha.4`、`0.3.0-alpha.1`；0.3.0 系列仅实测了 `alpha.1`。
+> 当前版本：v0.4.1（正式版） · 预设 `lean-v3` / `balance` · 计划模式 `plan-mode v1`（1.0.0）· 要求 DSH `>=0.2.1-rc.5`。CI 覆盖 `0.2.1-rc.5`、`0.2.2-rc.1`、`0.2.2-rc.3`、`0.2.2-rc.5`、`0.2.3-alpha.4`、`0.3.0-alpha.1`、`0.3.0-rc.1`。不设上限不代表所有版本都经过实测。
 >
-> **安装版本提示**：请**写死精确版本号**（`dsh-flash-presets@0.4.0` 或 `github:LarryE135/dsh-flash-presets#v0.4.0`）。不要用 `^0.3` 范围（可能解析到误发且已 `deprecate` 的 `0.3.3`）；也不要装 `0.2.5`（在 DSH `0.2.2-rc.1` 上无法新建会话，#19）。若新版本刚发布不足 24 小时，pnpm 11 默认的 `minimumReleaseAge` 冷却可能让裸包名回落到上一版，直接用 `@0.4.0` 或 `#v0.4.0` 即可。
+> **安装版本提示**：请**写死精确版本号**（`github:LarryE135/dsh-flash-presets#v0.4.1` 或 npm 上架后的 `dsh-flash-presets@0.4.1`）。不要用 `^0.3` 范围（可能解析到误发且已 `deprecate` 的 `0.3.3`）；也不要装 `0.2.5`（在 DSH `0.2.2-rc.1` 上无法新建会话，#19）。若新版本刚发布不足 24 小时，pnpm 11 默认的 `minimumReleaseAge` 冷却可能让裸包名回落到上一版，如遇到这种情况请用 GitHub 标签或 Release 附件。
 
 ---
 
@@ -56,15 +56,19 @@
 装上完整插件卡（预设 + 计划模式 + `run_code` 优化 + 旧 ID 兼容 + `fl-bash`）：
 
 ```console
-# 从 npm 安装（锁定精确版本）
-dsh plugin --profile web add dsh-flash-presets@0.4.0
+# 从 GitHub 标签安装（以下三种方式任选一种）
+dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.1
 
-# 或直接从 GitHub tag 安装同一份代码
-dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.0
+# 或下载 Release 的 .tgz，在文件所在目录运行，安装后请保留该文件
+dsh plugin --profile web add ./dsh-flash-presets-0.4.1.tgz
+
+# 或在 npm 上架 0.4.1 后，锁定精确版本安装
+dsh plugin --profile web add dsh-flash-presets@0.4.1
 ```
 
 - `--profile` 通常为 `web` 或 `desktop`（在桌面端 GUI 的「插件 → 添加插件」输入相同包名或 GitHub 地址即可；`headless` 下预设不激活，`acp` 未验证）。
-- **DSH `0.3.0-alpha.1`**：已发布的 0.4.0 不支持此宿主。测试未发布修复请改用 `dsh plugin --profile web add github:LarryE135/dsh-flash-presets#main`，并使用 Node `^24.22.3` 或 `>=26.13.1`。
+- **DSH `0.2.3-alpha.4`**：安装 0.4.0 请用 npm 包（`<0.2.4-0`），GitHub 标签 `v0.4.0` 仍要求 `<0.2.3-0`。
+- **DSH `0.3.0-alpha.1` / `0.3.0-rc.1`**：请安装 [0.4.1](https://github.com/LarryE135/dsh-flash-presets/releases/tag/v0.4.1) 或更高版本，无需 `allow-version`。这两个宿主版本要求 Node `^24.22.3` 或 `>=26.13.1`。
 - **生效方式**：`web` profile 刷新页面即生效；`desktop` profile 需**完全退出并重启桌面端**（补丁层仅在启动时读取）。
 
 ### 方式二：离线或脚本安装（仅预设行）
@@ -72,7 +76,7 @@ dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.0
 从 [Releases](https://github.com/LarryE135/dsh-flash-presets/releases) 下载压缩包或克隆 tag（DSH 0.1.7 起采用插件行补丁层；更早的 `< 0.1.7` 目录式布局已于 0.2.6 移除）：
 
 ```bash
-git clone --depth 1 -b v0.4.0 https://github.com/LarryE135/dsh-flash-presets.git
+git clone --depth 1 -b v0.4.1 https://github.com/LarryE135/dsh-flash-presets.git
 cd dsh-flash-presets
 bash scripts/install.sh --profile web            # Windows：scripts\install.ps1 -Profile web
 ```
@@ -247,7 +251,7 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
   - **PTC 10 分钟评审守卫（#29）**：自动拦截 PTC 下调用 `exit_plan_mode` / `ask_user_question` 却未给 `timeoutMs >= 600000` 的 `run_code`（`DSH_FLASH_PRESETS_REVIEW_GUARD=0` 可关）。
   - **前缀缓存稳定化（#100 / #104）**：将原生 `plan:policy` 从 `system` 迁出到追加式 `runtime-context`（`<system-reminder>`，支持 `includeRuntimeContext=false`），将 `TODO SYNC` 与研判协议统一为恒定单版本、把滞后提醒改由 `agent/pre-step` 追加投递，并把 `plan-mode:protocol`（10211）与 PTC `tools:sdk` 中的 `exit_plan_mode` 后置到末尾，使长会话进出计划模式及 todo 提醒时 `system` 提示词零变动，保住工具目录与历史 `messages` 前缀缓存（`DSH_FLASH_PRESETS_PROMPT_CACHE=0` 或 `promptCache: { enabled: false }` 可关）。
   - **无头 / 自动化**：设 `DSH_PLAN_MODE_UI_HEADLESS=off` 完全静默禁用计划模式；设 `prompt` 仅注入文本不桥接评审卡。
-  - **宿主身份鉴权**：`/api/plan-mode/*` 与 `/api/flash-presets/core` 的读写均先经 DSH 宿主 `connection` 验证已授权 `owner` 身份（DSH `0.2.1-rc.5`–`0.2.2-rc.5` 走 `connection.admit` / `requestRejection`，并为未来 DSH `0.2.3+` 预留路由 `auth: "required"` + `owner` peer 校验；当前 `engines.dsh` 为 `>=0.2.1-rc.5 <0.3.1-0`，自 0.4.0 起纳入 `0.2.3-alpha.4` 并已实机验证；未认证 401、非 owner 或跨源 403、缺少认证服务 503 fail-closed），再辅以 `Sec-Fetch-Site` / `Origin` 与写操作 `x-plan-mode-client: 1` 检查；局域网或自定义主机名访问请按 DSH 原生方式在 `client-connection` 的 `trustedHosts` 中配置。
+  - **宿主身份鉴权**：`/api/plan-mode/*` 与 `/api/flash-presets/core` 的读写均先经 DSH 宿主 `connection` 验证已授权 `owner` 身份（DSH `0.2.1-rc.5`–`0.2.2-rc.5` 走 `connection.admit` / `requestRejection`，对 DSH `0.2.3+` 提供路由 `auth: "required"` + `owner` peer 校验；未认证 401、非 owner 或跨源 403、缺少认证服务 503 fail-closed），再辅以 `Sec-Fetch-Site` / `Origin` 与写操作 `x-plan-mode-client: 1` 检查；局域网或自定义主机名访问请按 DSH 原生方式在 `client-connection` 的 `trustedHosts` 中配置。
 
 ### 5. 旧预设 ID 兼容层与交付门
 
@@ -318,7 +322,7 @@ node scripts/diag-preset-load.mjs --profile desktop
 | 斜杠菜单消失 / `tool executor is unavailable` | 插件热重载后已开会话组合未重挂 | 重启 DSH，或设 `DSH_FLASH_PRESETS_SELFCHECK_HEAL=1` 自动重挂 |
 | 预设列表出现重复同名项 | 脚本托管块与旧裸行或插件卡叠加 | 重跑安装脚本认领旧行，或 `--uninstall` 后只保留插件卡 |
 | `js-yaml` 报 `unknown tag` | 手工复制了带 `!!js` 标签的源文件 | 运行 `node scripts/doctor.mjs --profile web --fix` |
-| 升级 DSH 后预设整体消失 | DSH 版本超出 `engines.dsh`（`>=0.2.1-rc.5 <0.3.1-0`） | 升级本包，或用 `dsh plugin allow-version` 自担风险放行 |
+| 升级 DSH 后预设整体消失 | 旧版插件有 DSH 版本上限，或当前 profile 未加载插件 | 检查 `dsh --version` 和插件安装状态；0.4.1 起仅要求 DSH `>=0.2.1-rc.5`，新宿主如有异常请附版本与诊断信息 |
 | 工具（如 `glob`/`grep`）无报错静默缺失 | profile 内残留与本机 DSH 版本不匹配的 `@deepseek-ai/*` 副本 | 看 `doctor.mjs` 第 `[9]` 节提示按本机版本重装 |
 
 ### 已知限制
@@ -356,9 +360,11 @@ node scripts/verify-session-compat.mjs     # 10 类合成旧会话兼容守卫�
 
 完整变更记录见 [CHANGELOG](docs/CHANGELOG.md)，版本矩阵与升级细节见 [版本与兼容性](docs/版本与兼容性.md)。
 
-### v0.4.1（未发布）
+### v0.4.1（2026-12-12）
 
-- **DSH 兼容性**：版本上限从 `<0.2.4-0` 放宽至 `<0.3.1-0`。Windows Web 已实测 `0.3.0-alpha.1` 的两款精简预设、`run_code`、`/compact` 与计划审批。该版本按预设加载压缩和计划模式；内置预设沿用宿主默认值。
+- **Windows `fl-bash` 1.0.4**：内置[官方单文件](https://github.com/LarryE135/fl-bash/releases/tag/v1.0.4)（1,805,824 字节），修复中文按字符读取、`mapfile` 回调和 `sed` 零地址范围等问题。无需额外安装 Bash 或 MCP。
+- **DSH 兼容性**：取消版本上限，只要求 DSH `>=0.2.1-rc.5`。允许安装不代表今后的版本均已验证。
+- **Windows Web 实测**：`0.3.0-alpha.1` 与 `0.3.0-rc.1` 上，两款精简预设均通过 `run_code`、并发搜索和手动 `/compact` 测试。另在 alpha 上验证了计划审批，在 RC 上验证了 `fl_bash` 单次审批与计划模式开关。测试用本地固定应答代替模型推理，详见[兼容性记录](docs/版本与兼容性.md)。
 - **PTC（#118）**：默认沿用宿主或用户设置，不再强制常驻。修正仅有 PTC 会话时把原生 `glob` / `grep` 并发误报为待命的问题，未改动调度策略。
 - **计划模式（#109 / #119）**：提问、等待确认、已交付或本轮无计划时，不再自动催促进入执行阶段。自动提醒标记为插件通知，不代表用户批准。
 

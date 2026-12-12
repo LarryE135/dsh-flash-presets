@@ -434,10 +434,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 0.2.3-alpha.4（0.4.0 起）与 0.3.0-alpha.1（0.4.1 起）：engines.dsh 现为 >=0.2.1-rc.5 <0.3.1-0，这两项是零豁免安装的回归闸门——
-        # 若版本闸再被写窄，这里会以 "Plugin dsh-flash-presets@X is incompatible with dsh 0.2.3-alpha.4" 直接变红。
-        # 0.2.3-alpha.4 与 0.3.0-alpha.1 都要求 Node ^24.22.3 || >=26.13.1，下面 pin 的 24 会解析到最新 24.x，满足要求。
-        dsh: ["0.2.1-rc.5", "0.2.2-rc.1", "0.2.2-rc.3", "0.2.3-alpha.4", "0.3.0-alpha.1"]   # 声明的下限 + 历史 rc（rc.1；rc.3 是 #29 报告者的版本）+ 0.2.3 / 0.3.0 预览线；当前 npm latest/next（0.2.2-rc.5）见下面的 dsh-real（rc.1 起要求 Node ≥ 24.9，上面已 pin 24）
+        # 不使用 allow-version：覆盖声明下限、历史 RC，以及 0.2.3 和 0.3.0 预览线。
+        # 0.2.3-alpha.4 起要求 Node ^24.22.3 || >=26.13.1，由 setup-node 解析到最新 24.x。
+        dsh: ["0.2.1-rc.5", "0.2.2-rc.1", "0.2.2-rc.3", "0.2.3-alpha.4", "0.3.0-alpha.1", "0.3.0-rc.1"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -529,9 +528,9 @@ jobs:
       - name: 断言升级后旧会话仍能打开（A5 会话兼容守卫）
         run: node scripts/verify-session-compat.mjs
 
-      # 使用同一份真实 alpha 依赖，覆盖会话投影、PTC 注册表及计划模式（旧版矩阵不变）。
+      # 使用同一份真实 0.3.0 依赖，覆盖会话投影、PTC 注册表及计划模式（旧版矩阵不变）。
       - name: 运行计划模式全量测试（含真实 PTC 根注册表）
-        if: matrix.dsh == '0.3.0-alpha.1'
+        if: matrix.dsh == '0.3.0-alpha.1' || matrix.dsh == '0.3.0-rc.1'
         working-directory: plugins/plan-mode-ui
         env:
           DSH_TEST_PTC_REGISTRY: '1'
@@ -889,7 +888,7 @@ jobs:
           node -e 'console.log("dsh-sandbox-local", require(process.argv[1] + "/@deepseek-ai/dsh-sandbox-local/package.json").version)' "$T/dsh-host/node_modules"
           git --version; npm --version; node --version
 
-      - name: Linux：装 bubblewrap、放开非特权 user namespace，按 fl-bash 0c31e19 (v1.0.3) 编 flash-sh
+      - name: Linux：装 bubblewrap、放开非特权 user namespace，按 fl-bash cc269f8 (v1.0.4) 编 flash-sh
         if: runner.os == 'Linux'
         timeout-minutes: 10
         run: |
@@ -897,7 +896,7 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --ro-bind / / --dev /dev true && echo "bwrap ok"
           git clone -q https://github.com/LarryE135/fl-bash.git "$T/fl-bash"
-          git -C "$T/fl-bash" checkout -q 0c31e19b5d5fade5610c0e7946c9a547830ee461
+          git -C "$T/fl-bash" checkout -q cc269f8eb4a9ea31803d2e2ebfde60a37153bb53
           (cd "$T/fl-bash" && cargo build --release --locked -q)
           echo "FLB_BIN=$T/fl-bash/target/release/flash-sh" >> "$GITHUB_ENV"
 

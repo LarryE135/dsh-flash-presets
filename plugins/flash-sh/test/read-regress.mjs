@@ -17,6 +17,10 @@ if (!fs.existsSync(bin)) {
 }
 
 const CASES = [
+  // 1.0.4：旧二进制在这三项上与 UTF-8 环境下的 Bash 不一致。
+  ["UTF-8：read -n / -N 各取一个完整字符", "printf '中文abc\\n' | { read -r -n 1 a; read -r -N 1 b; read -r c; echo \"$a|$b|$c\"; }", "中|文|abc\n"],
+  ["mapfile：回调逐行触发，-n 后保留剩余输入", "printf 'z\\nx\\ny\\n' | { mapfile -t -C 'echo' -c 1 -n 2 a; echo \"${a[*]}\"; cat; }", "0 z\n1 x\nz x\ny\n"],
+  ["sed：0 地址范围可在首行结束", "printf 'first\\nsecond\\n' | sed '0,/first/d'", "second\n"],
   ["管道 | while read", `printf 'a\\nb\\n' | while read -r l; do echo "<$l>"; done; echo rc=$?`, "<a>\n<b>\nrc=0\n"],
   ["here-string <<< 循环", `while read -r l; do echo "$l"; done <<< $'x\\ny'; echo rc=$?`, "x\ny\nrc=0\n"],
   ["heredoc <<EOF 循环", `while read -r l; do echo "$l"; done <<EOF\nl1\nl2\nEOF\necho rc=$?`, "l1\nl2\nrc=0\n"],
