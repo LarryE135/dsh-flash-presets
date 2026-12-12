@@ -2,6 +2,8 @@
 
 日期：2026-11-04 ｜ 环境：WSL2 / dsh web 3081 / profile `web` / model `deepseek-v4.1-flash`（wb-proxy）
 
+> 历史压测只比较调用延迟，未计入模型因重复声明而重试的 token 成本，也未测归档后的进程占用。当前安装行为见第 10 节。
+
 ## 1. 被测的三个优化
 
 | 代号 | 改动 | 生效方式 |
@@ -100,27 +102,15 @@ await (async () => {
 
 B 把「每个 program 的固定成本」清零、把嵌套调用从 44 ms 压到 15 ms，收益随 program 内调用密度线性增长（K=50 时省 1.5 s）；A 在原生多调用场景给 2.4×。**两者对“单条命令的短任务”几乎无感，对“折叠几十次调用的大活”才是主要收益。**
 
-## 10. 落地方式（2026-11-04 起：随插件生效）
+## 10. 当前安装行为
 
-原先两项优化只写在 `~/.dsh/profiles/web/cordis.patch.yml`（profile 级，换预设不受影响，但重装 profile 会丢）。现已并入 `dsh-plan-mode-ui` 的补丁层与安装流程：
+- **只读并发（A）**：组合包通过 `flash-presets.toolConcurrency` 在运行期为 `glob` / `grep` 添加并发标记，不修改宿主文件。可用 `DSH_FLASH_PRESETS_CONCURRENCY=0` 关闭。
+- **常驻运行时（B）**：组合包和独立计划模式插件都不再覆盖 `ptc-runtime.executionMode`。DSH 0.2.2-rc.5 默认 `per-call`；0.2.3-alpha.4 默认使用常驻的 `scoped-repl`。旧版常驻 REPL 跨调用保留顶层声明，同名 `const` 可能报错；归档后进程也可能继续占用内存。
 
-| 项 | 落点 | 生效时机 |
-|---|---|---|
-| B 常驻运行时 | 主包 `cordis.patch.yml`（`compose-bundle-patch.mjs` 合成；插件补丁层也有同一段） | 装包 → 重启 dsh |
-| A 只读并发 | `scripts/tune-runtime.mjs --apply`（改 profile 内 vendored 的 `dsh-tool-fs-search`，先备份） | 同上，安装脚本自动调用 |
-
-自检（任一时刻一条命令）：
+如需主动启用 B，安装脚本支持 `--with-runtime`（PowerShell：`-WithRuntime`）。也可以针对单个 profile 使用以下命令，改动后重启 DSH：
 
 ```bash
-node scripts/tune-runtime.mjs                 # 只报告
-node scripts/tune-runtime.mjs --apply         # 缺什么补什么（幂等）
+node scripts/tune-runtime.mjs --check --profile web   # 仅检查，未选择常驻不是错误
+node scripts/tune-runtime.mjs --apply --profile web   # 显式选择常驻
+node scripts/tune-runtime.mjs --revert --profile web  # 只撤销脚本托管块
 ```
-
-输出示例：
-
-```
-profile     B 常驻运行时         A 只读并发        isConcurrencySafe
-web         ok              ok            2
-```
-
-**边界**：B 是配置项，运行时无法从别的插件热改（`executionMode` 在构造函数里读，`inMemory` 随之创建）；A 是文件级补丁，重装 `dsh-tool-fs-search` 会被覆盖——两者都由上面这条命令兜住。

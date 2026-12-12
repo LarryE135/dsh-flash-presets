@@ -10,13 +10,13 @@
 
 # dsh-flash-presets
 
-An efficiency bundle for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) tuned for DeepSeek V4.1 Flash. Ships as a single DSH bundle (`dsh.bundle`) containing **lean PTC agent presets**, **two-phase plan mode**, **`run_code` runtime speed-ups**, and a **bundled Windows Bash tool (`fl_bash`)** — without modifying host source files.
+An efficiency bundle for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) tuned for DeepSeek V4.1 Flash. Ships as a single DSH bundle (`dsh.bundle`) containing **lean PTC agent presets**, **two-phase plan mode**, **read-only `glob` / `grep` concurrency**, and a **bundled Windows Bash tool (`fl_bash`)** — without modifying host source files.
 
 The premise is straightforward: default 25% early auto-compaction (with configurable `eager` / `late` / `off` modes and user-override preservation), trim oversized tool output, disable rarely used tools, batch calls through `run_code`, and replace slow PowerShell / Git Bash cold starts on Windows with a single-binary native Bash interpreter. None of this raises the model's reasoning ceiling; it cuts the tokens and wall time spent on tasks the model can already solve.
 
-> Current version: 0.4.1 (for npm, always verify with `npm view dsh-flash-presets version`) · previous official release 0.4.0 · mis-published 0.3.3 (`deprecated` on npm, **not an official release**) · presets `lean-v3` / `balance` · plan mode `plan-mode v1` (1.0.0) · requires DSH `>=0.2.1-rc.5 <0.3.1-0` (CI-tested on `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.3`, `0.2.2-rc.5` and `0.2.3-alpha.4` and `0.3.0-alpha.1`, with Windows real-host runs for `rc.5`; `0.2.3-alpha.4` additionally passed a Windows end-to-end run: zero-exemption install, full mount, live Web turn, compaction, assess tier preset-scoped PTC, plus a live `run_code` turn and `/compact` on the new 0.3.0 preset plane with zero client console errors)
+> Current version: 0.4.1 (unreleased candidate) · latest release 0.4.0 · presets `lean-v3` / `balance` · `plan-mode v1` (1.0.0) · candidate requires DSH `>=0.2.1-rc.5 <0.3.1-0`. CI covers `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.3`, `0.2.2-rc.5`, `0.2.3-alpha.4` and `0.3.0-alpha.1`. Only `alpha.1` has been tested in the 0.3.0 series.
 >
-> **Version pinning**: Always pin the exact version (`dsh-flash-presets@0.4.1` or `github:LarryE135/dsh-flash-presets#v0.4.1`). Do not use a `^0.3` range (it may resolve to the deprecated `0.3.3`), and do not install `0.2.5` (cannot create sessions on DSH `0.2.2-rc.1`, #19). On release day, pnpm 11's default 24-hour `minimumReleaseAge` cooldown can silently pull the previous release for bare package names — pinning `@0.4.0` or `#v0.4.1` avoids that.
+> **Version pinning**: Always pin the exact version (`dsh-flash-presets@0.4.0` or `github:LarryE135/dsh-flash-presets#v0.4.0`). Do not use a `^0.3` range (it may resolve to the deprecated `0.3.3`), and do not install `0.2.5` (cannot create sessions on DSH `0.2.2-rc.1`, #19). On release day, pnpm 11's default 24-hour `minimumReleaseAge` cooldown can silently pull the previous release for bare package names — pinning `@0.4.0` or `#v0.4.0` avoids that.
 
 ---
 
@@ -36,7 +36,7 @@ The premise is straightforward: default 25% early auto-compaction (with configur
 
 ## What Ships in One Bundle Card
 
-Installing this bundle adds **4 components** to the DSH Plugins page (streamlined from 6 in 0.3.4), alongside profile-wide `ptc-runtime` persistence and lean context defaults:
+Installing this bundle adds **4 components** to the DSH Plugins page (streamlined from 6 in 0.3.4), alongside lean context defaults:
 
 | Component | Row ID | Default | Role |
 |---|---|---|---|
@@ -45,7 +45,7 @@ Installing this bundle adds **4 components** to the DSH Plugins page (streamline
 | **Flash Lean Presets (runtime)** | `flash-presets` | Enabled (`deliveryGate` off) | Single row hosting 5 runtime features: `glob`/`grep` read-only concurrency, plan-mode host, prompt prefix-cache stabilizer, legacy preset-id alias layer, and opt-in delivery gate |
 | **fl-bash (Windows Bash)** | `fl-bash` | **On by default (Windows x64)** | Bundled `flash-sh.exe` (~1.7 MB) providing `fl_bash` with zero Git Bash / WSL dependency; gracefully skipped on other platforms |
 
-> **Profile-wide runtime effects**: Three things apply across the target profile, not only to this package's presets — the resident PTC runtime (`ptc-runtime: persistent-in-memory`, removed only by removing the plugin card), `glob`/`grep` read-only concurrency (`DSH_FLASH_PRESETS_CONCURRENCY=0` disables it), and the in-memory legacy preset-id alias layer (`DSH_FLASH_PRESETS_ALIAS=0` disables it). Two input-side lean patches are also applied (`tool-skill.catalogDescriptionMaxLength: 60` and disabling two DeepSeek-specific upload rows).
+> **Profile-wide runtime effects**: Two features apply across the target profile, not only to this package's presets — `glob`/`grep` read-only concurrency (`DSH_FLASH_PRESETS_CONCURRENCY=0` disables it), and the in-memory legacy preset-id alias layer (`DSH_FLASH_PRESETS_ALIAS=0` disables it). Two input-side lean patches are also applied (`tool-skill.catalogDescriptionMaxLength: 60` and disabling two DeepSeek-specific upload rows).
 
 ---
 
@@ -57,14 +57,14 @@ Installs the full bundle card (presets + plan mode + `run_code` speed-ups + lega
 
 ```console
 # From npm (pin exact version)
-dsh plugin --profile web add dsh-flash-presets@0.4.1
+dsh plugin --profile web add dsh-flash-presets@0.4.0
 
 # Or install the identical code from GitHub tag
-dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.1
+dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.0
 ```
 
 - `--profile` is typically `web` or `desktop` (entering the same spec in GUI **Plugins → Add plugin** is equivalent; presets do not activate under `headless`, and `acp` is untested).
-- To track unreleased fixes merged on `main`, replace `#v0.4.1` with `#main`.
+- **DSH `0.3.0-alpha.1`**: the published 0.4.0 does not support this host. To test the unreleased fixes, use `dsh plugin --profile web add github:LarryE135/dsh-flash-presets#main` with Node `^24.22.3` or `>=26.13.1`.
 - **Applying changes**: reload the page for `web`; **fully quit and restart** the app for `desktop` (profile patches are read at startup only).
 
 ### Option 2: Offline / Install Script (Presets Only)
@@ -85,7 +85,6 @@ bash scripts/install.sh --profile web            # Windows: scripts\install.ps1 
 
 ```bash
 dsh --profile web --dump-config | grep -c 'id: preset-'           # Expect 6 (4 built-in + 2 from this bundle)
-dsh --profile web --dump-config | grep -c 'persistent-in-memory'  # Expect 1
 dsh --profile web --dump-config | grep -c '^- id: flash-presets$' # Expect 1
 dsh --profile web --dump-config | grep -c '^- id: fl-bash$'       # Expect 1
 node scripts/doctor.mjs --profile web                             # Version, duplicates, !!js, YAML & exe integrity check
@@ -226,14 +225,14 @@ Through the real DSH tool pipeline (`fl_bash` warm standby hits as low as **3 ms
 
 ### 3. `run_code` Runtime Speed-Ups
 
-- **Persistent PTC runtime**: `cordis.patch.yml` configures `ptc-runtime: persistent-in-memory`, cutting per-program startup cost from 108 ms to ~0 ms and nested tool calls from 44 ms to 15 ms ([benchmark notes](https://github.com/LarryE135/dsh-flash-presets/blob/main/docs/压测-run_code开销.md), Chinese).
-- **Read-only `glob` / `grep` concurrency**: the `toolConcurrency` sub-feature of `flash-presets` marks read-only search tools as concurrency-safe at runtime and prints a one-line startup self-check:
+- **PTC execution follows the host and user settings**: neither the bundle nor the standalone plan-mode plugin sets `ptc-runtime.executionMode`. DSH `0.2.2-rc.5` defaults to `per-call`; `0.2.3-alpha.4` and `0.3.0-alpha.1` default to persistent execution with cross-call redeclaration. Older persistent REPLs can reject reused top-level `const` names. Idle processes were observed after archival even on a clean `0.3.0-alpha.1` host. Set `per-call` explicitly if you do not need persistence.
+- **Read-only `glob` / `grep` concurrency**: keep native declarations and supply missing markers on older hosts. PTC-only bindings are inspected without modification. Example startup log:
 
 ```text
-[tool-concurrency] v0.4.0 生效｜targets=glob,grep｜sweep=500ms｜witness=glob=true grep=true｜scopes=1
+[tool-concurrency] v0.4.1 生效｜targets=glob,grep｜sweep=500ms｜witness=glob=true grep=true｜scopes=1
 ```
 
-> Setting `DSH_FLASH_PRESETS_CONCURRENCY=0` disables only `glob`/`grep` concurrency; it does not disable the profile-wide persistent PTC runtime.
+> **Upgrading**: restart DSH to drop the old bundle override. Handwritten settings and managed blocks from `--with-runtime` are left intact. To remove only the latter, run `node scripts/tune-runtime.mjs --revert --profile web` from the package root (substitute your profile), then restart. `DSH_FLASH_PRESETS_CONCURRENCY=0` only affects read-only search concurrency, not PTC process lifetime.
 
 ### 4. Plan Mode (`plan-mode v1`, 1.0.0)
 
@@ -243,7 +242,8 @@ Composer icon and upward panel to the left of the input box, independent of your
 - **`light`**: bridges DSH's native plan review card; after approval, execution follows the model's normal flow.
 - **`assess` (Assessment & Inquiry mode)**: bridges DSH's read-only native plan mode with a concise assessment-first protocol — evaluates feasibility, difficulty, blockers, and options directly first, and clarifies user-owned choices via `ask_user_question` before drafting a plan; evaluation-only turns stay in plan mode without rushing into `exit_plan_mode`, and once a direction is confirmed and approved, execution hands off directly via native `exit_plan_mode` with no redundant synthetic `PHASE 2` steer (legacy `tier: "full"` configs and POSTs auto-migrate to `assess`).
 - **Key capabilities**:
-  - **Scope (`scope`)**: `auto` (default: plans on turn 1 and re-plans when task scope shifts), `always`, or `first`; every turn gated for planning enters the native plan review card rather than silently skipping review on later turns.
+  - **Scope (`scope`)**: `auto` (default: plans on turn 1 and re-plans when task scope shifts), `always`, or `first`; turns that require planning use native review when available.
+  - **Fallback without a native bridge (#109)**: `light` and `assess` require a current plan artifact before automatically continuing to execution. A closing question, an explicit request for confirmation, or a detected final delivery stops the nudge. Plan notices identify their source as `plan-mode-ui`, not user approval.
   - **Auto-approve (`autoApprove`)**: optionally approves `exit_plan_mode` automatically (v1.1 animated glyph) without touching normal `ask_user_question` prompts; in **`assess`** mode, auto-approval is conditional and activates only after the user has substantively answered an `ask_user_question` inquiry or sent a follow-up reply after an assessment message in the active cycle — plans submitted on turn 1 without prior inquiry fall back to the native review card (with the `#29` timeout guard kept active).
   - **PTC 10-minute review timeout guard (#29)**: blocks `run_code` calls invoking `exit_plan_mode` / `ask_user_question` without `timeoutMs >= 600000` (`DSH_FLASH_PRESETS_REVIEW_GUARD=0` disables).
   - **Prompt prefix-cache stabilization (#100 / #104)**: relocates DSH's native `plan:policy` out of `system` into append-only `runtime-context` (`<system-reminder>`, works even under `includeRuntimeContext: false`), keeps `TODO SYNC` and `assess` instructions invariant across states, delivers todo-lag nudges via `agent/pre-step` append-only messages, and places `plan-mode:protocol` (10211) and `exit_plan_mode` at the tail of `tools:sdk` so plan-mode transitions and todo nudges cause zero `system` mutations and preserve both tool-catalog and long-session `messages` prefix caching (`DSH_FLASH_PRESETS_PROMPT_CACHE=0` or `promptCache: { enabled: false }` disables).
@@ -328,7 +328,7 @@ node scripts/diag-preset-load.mjs --profile desktop
 - macOS has not been tested on physical hardware; scripts follow bash 3.2 rules and pass CI across Ubuntu, Windows, and macOS.
 - Plan-mode state is visible to other plugins watching `planMode`; if a third-party plugin prompts during plan mode on pure Q&A turns, switch plan mode to `off`.
 - Raise the model output token limit (≥ 120K, ideally 384K) and use one problem per session for long-thinking models.
-- **Since DSH 0.3.0**, compaction and plan mode are owned by presets: the web app disables the host-plane rows, so the `- id: compaction` group shipped in `cordis.patch.yml` no longer applies. The same group built into **this bundle's own presets still applies** (`/compact` verified live) — use a bundled preset to keep the 0.25 / 20000 tuning; sessions on the built-in `Standard` / `PTC` presets fall back to upstream defaults.
+- **DSH `0.3.0-alpha.1`**: the two lean presets carry their own compaction and plan mode. They default to a `0.25` threshold and `20000` retained tokens and respect manual overrides. Built-in `Standard` / `PTC` sessions use host defaults.
 
 ### Using It from DSH Go (Mobile App)
 
@@ -357,11 +357,12 @@ node scripts/verify-session-compat.mjs     # 10 synthetic legacy-session checks 
 
 Full changelog: [CHANGELOG](docs/CHANGELOG.md) (Chinese). Compatibility matrix: [versions & compatibility](docs/版本与兼容性.md) (Chinese).
 
-### v0.4.1 (2026-12-12)
+### v0.4.1 (unreleased)
 
-- **Version gate widened to `>=0.2.1-rc.5 <0.3.1-0` (was `<0.2.4-0`), covering DSH `0.3.0-alpha.1`.** Gate and docs only — `lib/`, `presets/` and `cordis.patch.yml` are byte-identical to 0.4.0.
-- **Verified live (Windows 11 / node 24.24.0)**: zero-exemption install (no `incompatible` rejection), `--dump-config` 78,625 B with both preset rows, all five sub-features mounted at boot, a real browser turn on `Lean PTC v3` calling `run_code` (`echo A030-C03` → `A030-C03`), `/compact` compacting 9 entries (~2046 tokens) and `/api/flash-presets/core` returning 200.
-- **Note the 0.3.0 preset-plane change**: the web app moved compaction and plan mode into the built-in presets, so the `- id: compaction` group shipped in this bundle's host-plane `cordis.patch.yml` no longer applies on 0.3.0 — the same group inside **this bundle's own presets still applies** (`/compact` verified). Sessions on the built-in `Standard` / `PTC` presets use upstream defaults.
+- **DSH compatibility**: widened the upper bound from `<0.2.4-0` to `<0.3.1-0`. Both lean presets, `run_code`, `/compact` and plan approval were tested in the Windows Web UI on `0.3.0-alpha.1`. This build loads compaction and plan mode per preset. Built-in presets use host defaults.
+- **PTC (#118)**: respect the host or user setting instead of forcing a persistent runtime. Fixed a false standby report for native `glob` / `grep` concurrency in PTC-only sessions without changing scheduling.
+- **Plan mode (#109 / #119)**: do not prompt for execution after a question or delivery, while awaiting confirmation, or without a plan for the current turn. Automatic reminders are plugin notices, not user approvals.
+
 ### v0.4.0 (2026-12-10)
 
 - **Three-mode auto-compaction preserving manual user overrides (#99 / PR #105)**: keeps the default compaction threshold at **`0.25` (`eager`, `retainTokens: 20000`, `auto: true`)** while adding `eager` (0.25) / `late` (0.9 safety net with `maxOverflowRetries` overflow rescue) / `off` (manual `/compact` only) and explicit ratio/retain overrides. Resolution strictly follows `DSH_FLASH_PRESETS_COMPACTION*` env > `flash-presets.config.compaction` > top-level user `compaction-basic` config > default `0.25`, so manual settings survive upgrades.

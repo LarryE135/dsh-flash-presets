@@ -281,8 +281,7 @@ const pendingTurn = new Map();            // sessionKey → 这批飞行调用�
 const pendingSince = new Map();            // sessionKey → 最早一次飞行的时间（TTL 兜底用）
 const pendingPtc = new Map();              // sessionKey → Set<subCallId>：PTC 事件不带 turn，只能按 id 配对
 const ACTIVE_TURN_MAX_MS = 6 * 60 * 60 * 1000; // 回合进行中的兜底时限（崩溃未发 turn/end 时自动失效）
-// 本插件自己投递的 steer 消息一律以这些前缀开头：它们不是"真实用户输入"，
-// 不给下一个回合发放规划许可（漏掉一个前缀 => 这条 steer 会被当成用户发话）。
+// 兼容历史 source=user 的合成提示与 delivery-gate；新计划提示使用独立的 plan-mode-ui 来源。
 const STEER_PREFIX_RE = /^(PHASE 2|PHASE 1|PHASE APPROVAL|PLAN NOT FOUND|PLAN FIRST|\[delivery-gate\])/;
 const sectionStats = { evals: 0, hits: 0 }; // 自检：提示词装配是否看到当前阶段
 // 装配探针：最近一次算出的段落（键 → {tier, phase, planning, head}）。
@@ -465,7 +464,7 @@ function builtinPlanActive(ctx, session, agent) {
   return readNativePlan(ctx, session, agent).active === true;
 }
 
-// ── 原生计划模式桥接（light 纯桥接；assess 叠加研判协议；user/message 为回合决策点）──
+// ── 原生桥接成功时 light 不发 PHASE，assess 叠加研判协议；未桥接时两档共用停步守卫 ──
 const turnOpening = new Map();         // sessionKey → 本回合还没有助手输出/用户输入
 const decidedTurn = new Map();         // sessionKey → 已决策过的回合号（异步桥接期间的并发保护）
 function decidePlanning(ctx, session, key, evTurn, prompt) {
@@ -646,12 +645,30 @@ function runningAfterPlan(live) {
   return live.lastToolStartAt !== undefined && live.planSeenAt !== undefined && live.lastToolStartAt > live.planSeenAt;
 }
 
-// 计划产物路径判定与写入目标提取已拆至 ./plan-paths.js（isPlanArtifactWrite / isPlanArtifactPath / extractWriteTargets）
+// #109：兜底协议的自动续跑不是用户授权。只认末尾提问、明确等待或已交付，
+// 不能因为计划里有「确认输出」「计划已完成」或未勾选的步骤就吞掉正常交接。
+function yieldsToUser(visible) {
+  if (/[?？][\s"'”’」』）)\]】>*_~`。！!…]*$/u.test(visible)) return true;
+  const tail = visible.slice(-400).replace(/[*_`~]/g, "");
+  const waitingZh = /请[你您]?先?(?:确认|回复|选择|决定|告诉我)|(?:等待?|待)(?:你|您|用户)?的?(?:确认|回复|答复|回答|选择|批准|授权)|确认后再(?:继续|操作|执行)/;
+  const waitingEn = /\b(?:please (?:confirm|choose|reply|approve)|(?:await(?:ing)?|wait(?:ing)? for) (?:your )?(?:confirmation|reply|response|decision|approval)|let me know (?:if|whether|which))\b/i;
+  if (waitingZh.test(tail) || waitingEn.test(tail)) return true;
+  // 只识别明确的交付标题、完成汇报或全部勾选的清单；普通计划也会有项目符号。
+  if (/^[ \t#>*_`-]*(?:结论|交付清单|交付结果|执行结果|final results?|conclusion|deliverables)[*_` ]*(?:[:：]|$)/im.test(visible)) return true;
+  if (/^[ \t#>*_`-]*(?:任务已完成|全部完成|已完成(?:全部|所有|修复|实现|交付|[。！.!]|$)|已(?:修复|实现|交付)|(?:all )?tasks? completed?\b)/im.test(visible)) return true;
+  return /^[ \t]*[-*+] \[x\]/im.test(visible) && !/^[ \t]*[-*+] \[ \]/m.test(visible);
+}
+
+function shouldYieldPlan(key, rec) {
+  if (rec.yieldToUser === true) return true;
+  const track = todoTrack.get(key);
+  return rec.turn !== undefined && track?.lastWriteTurn === rec.turn && track.todos.length > 0
+    && track.todos.every((item) => item?.status === "completed");
+}
 
 // 统一工具开始处理（tool/call 与 ptc-dispatch-start）；PTC 子调用走 pendingPtc，countFlight=false
 function onToolStart(live, session, key, turn, name, countFlight = true, args = undefined) {
   if (live === undefined || isSubagent(session)) return;
-  live.sawToolCall = true;
   if (countFlight) noteToolFlight(key, 1, turn);
   if (live.phase !== "planning") {
     live.lastToolStartAt = Date.now();
@@ -680,7 +697,7 @@ function onToolStart(live, session, key, turn, name, countFlight = true, args = 
   if (!WRITE_TOOL_RE.test(toolName)) return;
   live.wroteDuringPlan = true;
   if (key !== undefined && bridgeTier.has(key)) return;   // 桥接中：原生政策负责"先计划后动手"
-  if (live.nudged === true) return;
+  if (live.nudged || live.nudgePending || live.corrected) return;
   const planned = seen === true ? true : hasPlanFile(session, live.startedAt);
   if (planned === true) {
     live.planSeen = true;
@@ -691,12 +708,17 @@ function onToolStart(live, session, key, turn, name, countFlight = true, args = 
   live.wroteBeforePlan = true;
   const agent = key === undefined ? undefined : agents.get(key);
   if (agent === undefined) return;
-  live.nudged = true;
+  live.nudgePending = true;
   // 立刻纠正：等到回合收尾往往已经晚了（实测有 32 分钟才收尾的回合）。
   // 不能在 session/event 里同步 steer（宿主 append 重入守卫），改到宏任务投递。
   defer(() => {
+    // 排队期间可能已提问、交付、切换回合或改由原生接管。
+    live.nudgePending = false;
+    if (phaseRecords.get(key) !== live || live.phase !== "planning" || agents.get(key) !== agent
+        || live.corrected || bridgeTier.has(key) || nativeOpen.has(key) || shouldYieldPlan(key, live)) return;
     try {
-      agent.steer(createUserMessage({ content: [{ type: "text", text: PHASE_PLAN_FIRST }], source: { kind: "user" } }));
+      agent.steer(planNotice(PHASE_PLAN_FIRST, "PLAN FIRST — write the plan before editing"));
+      live.nudged = true;
     } catch (error) {
       console.error("[plan-mode-ui] mid-turn steer failed:", error);
     }
@@ -854,6 +876,14 @@ function currentPhase() {
 
 const PLAN_REL = ".plan-mode/plan.md"; // 阶段 1 必须落地的计划文件（提示词固定用跨平台正斜杠，匹配 tests）
 
+// DSH 的 steer 接收 UserMessage，但 source.kind 应标明提示的实际生产者，不能冒充用户确认。
+function planNotice(text, summary) {
+  return createUserMessage({
+    content: [{ type: "text", text }],
+    source: { kind: "plan-mode-ui", form: "notice", summary }
+  });
+}
+
 const PHASE1 = [
   "PHASE 1 — PLAN ONLY (this phase spans as many read-only steps as you need; it ends when the plan is written and shown). Do not write implementation code in this phase.",
   "1) Investigate read-only (list files, read the inputs, confirm versions).",
@@ -880,18 +910,10 @@ const MAX_LINE = [
   "Budget is not a constraint in this session, so do not economise: never stop early to save tokens, never shrink scope to fit a budget, never replace doing with summarising or promising. Keep investigating, implementing and verifying until the task is genuinely finished."
 ].join("\n");
 
-// 没有计划产物时的执行邀请：不宣称「artifacts are accepted」（那会误导模型以为计划已过审）
-const PHASE2_LOOSE = [
-  "PHASE 2 — EXECUTE. No planning artifact exists for this turn, so proceed straight to implementation.",
-  "Verify what you change with real commands and report the measured numbers.",
-  "If a P0-EXEC.yml already covers this turn, fill its measured and result fields; if it does not, report the measured numbers in your reply instead.",
-  "Do not create planning files retroactively just to satisfy the protocol."
-].join("\n");
-
-// 非桥接兜底（宿主无原生 planMode 服务时）的执行段
+// 只有未桥接且本轮已落地计划产物，才可自动交接；不要把插件消息说成人工批准。
 const PHASE2 = [
-  "PHASE 2 — EXECUTE. The planning artifacts are accepted.",
-  "Implement the task now, run every P0 check, and report the measured numbers for each check.",
+  "PHASE 2 — EXECUTE. The plan is ready. This automated continuation is not user approval. If a decision or permission is pending, stop and ask the user.",
+  "Implement only the requested work, run every P0 check, and report the measured numbers for each check.",
   "When the work is done, write the measured values back into the acceptance artifacts (P0-EXEC.yml rows get their measured result) so the plan does not go stale."
 ].join("\n");
 
@@ -1250,7 +1272,6 @@ export default {
         const type = event?.type;
         touchSession(session);
         const key = sessionKey(session);
-        // 事件里的回合号：运行时给的是扁平对象，但日志里是 {type, data:{turn}}，两种都认
         // 宿主事件是 {type,seq,time,data}（dsh-acp 也按 event.data.* 读）；测试夹具与旧版是扁平对象。
         // user/message 自身不带 turn，只能取 turn/start 记下的当前回合 —— 否则 evTurn 恒为 undefined，
         // scope=first/auto 的门控（只在 evTurn !== undefined 时生效）会整段失效：
@@ -1258,6 +1279,9 @@ export default {
         const pd = event?.data !== undefined && event.data !== null && typeof event.data === "object" ? event.data : undefined;
         const evTurn = (event?.turn !== undefined ? event.turn : pd?.turn)
           ?? (key === undefined ? undefined : turnTrack.get(key));
+        const live = key === undefined ? undefined : phaseRecords.get(key);
+        // 迟到的上轮消息既不能覆盖本轮停步判断，也不能回拨 turnTrack。
+        if (type === "assistant/message" && live?.turn !== undefined && evTurn !== undefined && evTurn !== live.turn) return;
         // todo 同步：记写入轮次与整表；回合结束判定滞后，置一次性提醒
         if (key !== undefined) {
           if (evTurn !== undefined) capSet(turnTrack, key, evTurn);
@@ -1287,7 +1311,6 @@ export default {
           }
         }
         // 只要有事件就刷新记录时间：长任务（>15 分钟）不会中途被 TTL 清掉
-        const live = key === undefined ? undefined : phaseRecords.get(key);
         if (live !== undefined) live.planningAt = Date.now();
         if (type === "user/message") {
           // 记录“真实用户输入”：只有它开启的回合才允许规划；
@@ -1355,7 +1378,8 @@ export default {
           const msgText = Array.isArray(msgParts)
             ? msgParts.filter((p) => p?.type === "text").map((p) => String(p.text ?? "")).join("")
             : "";
-          const hasText = msgText.trim().length > 0;
+          const visible = msgText.replace(/[\u200b-\u200d\u2060\ufeff]/g, "").trim();
+          const hasText = visible.length > 0;
           // 3 / P1-R1：规划阶段（或原生计划模式激活中）的非空助手文本输出 = 计划文本确实写出来了，
           // 排除纯工具调用消息（无文本）误标为已产出。
           if (key !== undefined && hasText && ((live !== undefined && live.phase === "planning") || nativeState(ctx, session, key).active)) {
@@ -1364,10 +1388,8 @@ export default {
             capSet(planningProduced, key, pt, STATE_MAP_CAP);
             if (live !== undefined) live.produced = true;
           }
-          // 记住最后一段助手文本：模型在提问时不该被硬续到执行
-          if (live !== undefined && hasText) {
-            live.lastText = msgText.slice(-400);
-          }
+          // 只记最后一条可见回复的判断；空白、推理或纯工具消息不能冲掉提问。
+          if (live?.phase === "planning" && hasText) live.yieldToUser = yieldsToUser(visible);
         } else if (type === "tool/call") {
           const toolArgs = pd?.arguments !== undefined ? pd.arguments
             : event?.arguments !== undefined ? event.arguments
@@ -1393,12 +1415,12 @@ export default {
           if (!isSubagent(session)) noteToolFlight(key, -1, evTurn);
           rollbackPlanOnlyPtc(live);
         } else if (type === "plan/mode") {
-          // 原生计划模式的开关（含 exit_plan_mode 批准后自动关）：full 档批准即转入执行阶段
+          // 原生计划模式的开关（含 exit_plan_mode 批准后自动关）：执行交接由宿主负责
           const active = (event?.data?.active !== undefined ? event.data.active : event?.active) === true;
           const exitReason = pd?.reason !== undefined ? pd.reason : event?.reason;
           const explicitCancel = pd?.approved === false || event?.approved === false
             || exitReason === "cancel" || exitReason === "manual" || exitReason === "off" || exitReason === "command";
-          // 先记住"这次退出前是谁桥接的"，下面 full 分支还要用它判断要不要转执行阶段
+          // 先记住这次退出前的桥接档位，用于判断要不要转执行阶段
           const bridgedTier = key === undefined ? undefined : bridgeTier.get(key);
           if (key !== undefined) {
             if (active) {
@@ -1527,24 +1549,22 @@ export default {
       });
     }
 
-    // 规划阶段（若干只读步）跑完、回合即将关闭时投递“阶段 2”，让同一回合进入执行阶段
+    // 非桥接兜底：light / assess 共用。仅本轮计划落地且不在等待用户、尚未交付时推进阶段。
     if (typeof ctx.on === "function") {
       ctx.on("agent/turn-stopping", async (payload) => {
         const agent = payload?.agent;
         const key = sessionKey(agent === undefined ? undefined : agent.session);
         const rec = key === undefined ? undefined : phaseRecords.get(key);
         if (rec === undefined || rec.phase !== "planning" || agent === undefined) return;
+        if (rec.turn !== undefined && payload.turn !== undefined && rec.turn !== payload.turn) return;
         if (isSubagent(agent.session)) return;                  // 子代理不纠偏不续跑
         if (payload?.signal?.aborted === true) return;          // 用户取消：不续跑
-        if (builtinPlanActive(ctx, agent.session)) return;      // 内置 /plan 生效时交给它
-        if (key !== undefined && bridgeTier.has(key)) return;   // 0.5.0 桥接中：计划与批准由原生负责
+        if (nativeState(ctx, agent.session, key).active || bridgeTier.has(key)) return; // 原生接管时不投递兜底消息
         // 关档只影响“要不要开始规划”，不影响已经开始规划的回合：
         // 让它按原样跑完（否则别的会话一关档就会把这里的任务掐停在规划阶段）。
         touchSession(agent.session);
         rec.planningAt = Date.now();
-        // 模型在向用户提问（末句是问号）→ 不续跑，交还控制权
-        if (typeof rec.lastText === "string" && /[?？]\s*["'”’]?\s*$/.test(rec.lastText.trim())) return;
-        // 只有在规划阶段已经开写文件、却没有本次计划时才纠一次；普通问答不打扰
+        if (shouldYieldPlan(key, rec)) return;
         const planSeen = hasPlanFile(agent.session, rec.startedAt);
         const check = {
           at: new Date().toISOString(),
@@ -1556,8 +1576,6 @@ export default {
         };
         lastPlanCheck = check;
         if (key !== undefined) capSet(planChecks, key, check);
-        // 整步没有任何工具调用、也没有计划文件 → 大概是纯问答，不硬续一步
-        if (rec.sawToolCall !== true && planSeen !== true) return;
         // 计划交付后它没有停步、一直在跑工具：执行早就开始了，这里再注入 PHASE 2
         // 只会变成“事后催办”（实测会把同一份交付汇报两遍）。静默转入执行阶段即可。
         if (planSeen === true && runningAfterPlan(rec)) {
@@ -1570,20 +1588,21 @@ export default {
         if (planSeen === false && rec.wroteDuringPlan === true && rec.corrected !== true && rec.nudged !== true) {
           rec.corrected = true;
           try {
-            agent.steer(createUserMessage({ content: [{ type: "text", text: PHASE_PLAN_MISSING }], source: { kind: "user" } }));
+            agent.steer(planNotice(PHASE_PLAN_MISSING, "PLAN NOT FOUND — missing plan for this turn"));
           } catch (error) {
             console.error("[plan-mode-ui] steer failed:", error);
           }
           return;
         }
+        // 查过资料、执行过 run_code、甚至 cwd 未知，都不是默认授权执行的依据。
+        if (planSeen !== true) return;
         const turn = rec.turn !== undefined ? rec.turn : payload?.turn;
         if (rec.steeredTurn === turn) return;                    // 每回合只续跑一次
         rec.steeredTurn = turn;
         rec.phase = "executing";
         let steered = false;
         try {
-          const phase2Text = planSeen === true ? PHASE2 : PHASE2_LOOSE;
-        agent.steer(createUserMessage({ content: [{ type: "text", text: phase2Text }], source: { kind: "user" } }));
+          agent.steer(planNotice(PHASE2, "PHASE 2 — automatic plan continuation"));
           steered = true;
         } catch (error) {
           console.error("[plan-mode-ui] steer failed:", error);
@@ -1797,7 +1816,8 @@ export default {
             + " acceptance check in this same turn; do not wait for an approval step.";
           return merge([headlessBody, sameTurn].filter(Boolean).join("\n"));
         }
-        if (st.tier === "light") return merge(maxLine);       // 纯桥接档：只留 Max 行 + 恒定 todo 纪律（零动态文本）
+        // light 的系统段只留 Max + todo；未桥接时的停步消息与系统段是两条路径。
+        if (st.tier === "light") return merge(maxLine);
         // 研判模式（tier=assess）在原生桥接路径（规划 / 排队进入 / 批准执行 / 空闲）使用统一恒定 ASSESS_PROTOCOL，
         // 消除 idle ↔ planning ↔ executing 间 system 文本变化与 phase=xxx 抖动（Issue #104）。
         const isBridgedAssess = st.tier === "assess" && (
@@ -1819,7 +1839,7 @@ export default {
         if (st.tier === "assess" && phase === "idle") {
           return merge([head, scopeLine, maxLine, ASSESS_IDLE].filter(Boolean).join("\n"));
         }
-        // 非桥接兜底（宿主无原生 planMode 服务时）：沿用两阶段 PHASE 1 / PHASE 2
+        // 未桥接的 assess 保留两阶段系统段；light 已在上方返回。
         const phaseBlock = phase === "planning" ? PHASE1 : phase === "executing" ? PHASE2 : "";
         // 收尾句按阶段给：规划阶段不能出现“然后实现”，否则与 PHASE 1 自相矛盾
         const tail = phase === "planning"

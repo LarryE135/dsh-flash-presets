@@ -1,28 +1,23 @@
 # 变更日志
 
 > **版本口径（2026-12-10 发布整理）**：对外发布过 **0.2.6**（GitHub tag）、**0.2.7**（GitHub tag，npm 跳过）、
-> **0.2.8**（GitHub tag + npm）、**0.2.9**（GitHub tag + Release + npm，2026-11-07 02:23 CST 发布）、**0.3.0**（GitHub tag + Release + npm，2026-11-07 发布；原计划名为 0.2.10）、**0.3.1**（GitHub tag `04b889e` + Release + npm，2026-11-12 发布）、**0.3.2**（GitHub tag `ea8c3d8` + Release + npm，2026-11-17 发布）、**0.3.3**（2026-11-17 **误发**：`npm publish` 已发出，现已 `npm deprecate`，不是正式版；**内容与 0.3.2 不同** —— 0.3.3 缺第四轮 6 项修复，详见下方 0.3.3 段）、**0.3.4**（GitHub tag + Release + npm，2026-11-27 发布）、**0.3.5**（GitHub tag + Release + npm，2026-12-05 发布）、**0.4.0**（2026-12-10 发布）、**0.4.1**（2026-12-12 发布，**当前正式版**）。0.2.6 定稿时并入的迭代号 0.2.7–0.2.14 从未单独发布，与 0.2.7
+> **0.2.8**（GitHub tag + npm）、**0.2.9**（GitHub tag + Release + npm，2026-11-07 02:23 CST 发布）、**0.3.0**（GitHub tag + Release + npm，2026-11-07 发布；原计划名为 0.2.10）、**0.3.1**（GitHub tag `04b889e` + Release + npm，2026-11-12 发布）、**0.3.2**（GitHub tag `ea8c3d8` + Release + npm，2026-11-17 发布）、**0.3.3**（2026-11-17 **误发**：`npm publish` 已发出，现已 `npm deprecate`，不是正式版；**内容与 0.3.2 不同** —— 0.3.3 缺第四轮 6 项修复，详见下方 0.3.3 段）、**0.3.4**（GitHub tag + Release + npm，2026-11-27 发布）、**0.3.5**（GitHub tag + Release + npm，2026-12-05 发布）、**0.4.0**（2026-12-10 发布，**当前正式版**）。0.2.6 定稿时并入的迭代号 0.2.7–0.2.14 从未单独发布，与 0.2.7
 > 这个正式版本号无关 —— 那批内容现已改名为 `0.2.6-iterN`，仍作为「同日迭代」下的四级标题保留。
 >
 > **日期口径**：本文件的日期是本机时区（UTC+8）的日期；npm registry 的 `time` 是 UTC，因此 0.2.1 / 0.2.3 / 0.2.4 三个版本在两边会差一天，属正常，不是笔误。
 
-## 0.4.1（2026-12-12，正式版）：版本闸放宽到 `>=0.2.1-rc.5 <0.3.1-0`（纳入 DSH 0.3.0-alpha.1）
+## 0.4.1（未发布）：兼容 DSH 0.3.0-alpha.1，沿用宿主 PTC 模式，修正计划续跑与并发诊断
 
-> **升级须知**：本版只有版本闸与文档改动 —— `lib/`、`presets/`、`cordis.patch.yml` 与 0.4.0 逐字节相同，无功能改动。0.4.0 用户升级的唯一收益是「装得上 DSH 0.3.0-alpha.1」。
+### 升级变化
+- **兼容范围（#116）**：将 `engines.dsh` 从 `>=0.2.1-rc.5 <0.2.4-0` 放宽为 `>=0.2.1-rc.5 <0.3.1-0`，同步根包 peer、锁文件、市场清单及两个独立插件的声明。上界允许后续 0.3.0 版本，不含 0.3.1 预发布版；0.3.0 系列目前只验证了 `0.3.0-alpha.1`。
+- **PTC（#118）**：组合包和独立计划模式插件不再写入 `ptc-runtime.executionMode`。未指定时使用宿主默认值；不删除手写配置或脚本 `--with-runtime` 管理的既有覆盖。旧常驻 REPL 可能拒绝重复声明；如不需要常驻，可显式选择 `per-call`。
+- **计划模式（#109 / #119）**：未桥接时，只有本轮存在计划、没有提问或等待用户且尚未交付，才可能自动交接。提醒使用插件通知，不冒充用户授权；原生审批流程不变。
+- **并发自检**：仅有 PTC 会话时也按当前 Agent 检查 `glob` / `grep` 的原生并发判据。仅读取绑定，不为内部工具补标，也不改变调度。
 
-### 一、版本闸
-- `engines.dsh`：`>=0.2.1-rc.5 <0.2.4-0` → **`>=0.2.1-rc.5 <0.3.1-0`**，纳入 `0.3.0` 预览线的首个版本 `0.3.0-alpha.1`。
-- 同步放宽 `peerDependencies` 里 `@deepseek-ai/dsh-llm` / `@deepseek-ai/dsh-tools` 的同名区间，以及 `marketplace/plugin.json`、`plugins/flash-sh/package.json`、`plugins/plan-mode-ui/package.json` 的 `engines.dsh`（全仓共 18 处区间字符串）。
-
-### 二、0.3.0-alpha.1 实机验证（Windows 11 / node 24.24.0）
-- **零豁免安装**：闸放宽后 `dsh plugin add` 不再报 `Plugin dsh-flash-presets@0.4.1 is incompatible with dsh 0.3.0-alpha.1`；启动日志 `core=mounted promptCache=mounted planMode=mounted alias=mounted deliveryGate=mounted(默认关)`、`[fl-bash] mounted`、`[plan-mode-ui] host ready (two-phase)` 齐全，stderr 为空。
-- `--dump-config`：78,625 B / 256 行（0.2.3-alpha.4 上为 117 行）；两条预设行、`tool-skill.catalogDescriptionMaxLength: 60`、预设作用域的 `- id: compaction`（三处 `!!js` + `compactionRetries: 1` + 裁切 8192/4096/1024）都在位。
-- **浏览器端到端**（Chrome 159 headless + CDP）：预设菜单列出 `精简·PTC v3（lean-v3）` 与 `精简·PTC v3 balance`；选 `精简·PTC v3` 后单个 `run_code` 回合成功（`echo A030-C03` → stdout `A030-C03`，exit 0），`/compact` 返回「已压缩 9 条历史记录（约 2046 tokens）」，`/api/flash-presets/core` = `200 {"version":"0.4.0","active":true,"mode":"native","targets":["glob","grep"],"witness":"glob=true grep=true","scopes":1}`，客户端零 console error、零 exception。
-
-### 三、已知变化（0.3.0 的预设平面重构，不是本包缺陷）
-- 0.3.0 起 `@deepseek-ai/dsh-web-app` 在宿主平面禁用 `compaction-basic` / `command-compact` / `tool-result-pruner` / `plan-mode` / `tool-subagent*` / `workflow-ptc` / `agent-instructions` / `command-goal`，改由内置预设（`presets/{chat,minimal,ptc,standard,cordis}.patch.yml`）各自携带。
-- 结果：本包写在**宿主平面**（`cordis.patch.yml`）的 `- id: compaction` 组在 0.3.0 上不生效；**本包两条预设自带的同名组仍然生效**（`/compact` 实测可用）。只在用本包预设的会话里保留 0.25 / 20000 的调参，用内置 `标准模式` / `PTC 模式` 的会话走上游默认。
-- `tool-ralph` / `tool-subagent-codex` / `tool-subagent-claude-code` 已从上游移除，本包对应的禁用行变为无操作（无害）。
+### DSH 0.3.0-alpha.1 验证与限制
+- Windows Web、Node 24.24.0：无版本豁免安装；两款预设均能运行 `run_code`、执行并发搜索和手动 `/compact`。本地固定模型应答用于驱动真实宿主和工具，不代表真实模型的出错率或缓存命中率。CI 在该版本上增加安装、计划模式全量测试和真实 PTC 注册表回归。
+- 该 Web 版本在预设层加载压缩与计划模式。两款精简预设保持 `eager`、阈值 `0.25`、保留 `20000` tokens，尊重手动配置；内置 `标准模式` / `PTC 模式` 仍使用上游默认值。
+- 纯净宿主同样观察到归档后 PTC 进程在观察期内仍存活，不能据此断言永久泄漏。详见[上游讨论 #14401](https://github.com/deepseek-ai/deepseek-harness/discussions/14401)。
 
 ## 0.4.0（2026-12-10，正式版）：自动压缩三档可配（默认保持 0.25，不覆盖手动配置）· 研判模式 assess · 前缀缓存零变动 · 沙箱待命池 · fl-bash 1.0.3 · 第八轮全仓审计整改
 

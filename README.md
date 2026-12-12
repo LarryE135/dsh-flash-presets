@@ -10,13 +10,13 @@
 
 # dsh-flash-presets
 
-面向 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）与 DeepSeek V4.1 Flash 的效率套件：以单个 DSH 组合包（`dsh.bundle`）交付**精简 PTC 预设**、**两阶段计划模式**、**`run_code` 运行时加速**与**内置 Windows Bash 工具 `fl_bash`**，不改动宿主源码。
+面向 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）与 DeepSeek V4.1 Flash 的效率套件：以单个 DSH 组合包（`dsh.bundle`）交付**精简 PTC 预设**、**两阶段计划模式**、**`glob` / `grep` 只读并发**与**内置 Windows Bash 工具 `fl_bash`**，不改动宿主源码。
 
 核心思路很直接：默认 25% 早期自动压缩（支持三档切换与自定义覆写，不覆盖用户手动配置）、裁切冗长工具输出、停用低频工具、用 `run_code` 合并批量调用，并在 Windows 上用单文件原生解释器消除 `pwsh` / Git Bash 的冷启动瓶颈。本套件不提升模型能力上限，而是以明显更低的 token 与时间开销完成模型能力范围内的工程任务。
 
-> 当前版本：v0.4.1（npm 侧一律以 `npm view dsh-flash-presets version` 为准）· 上一版正式版 v0.4.0 · 误发版本 v0.3.3（已 `deprecate`，**不是正式版**）· 预设 `lean-v3` / `balance` · 计划模式 `plan-mode v1`（1.0.0）· 要求 DSH `>=0.2.1-rc.5 <0.3.1-0`（CI 实测 `0.2.1-rc.5`、`0.2.2-rc.1`、`0.2.2-rc.3`、`0.2.2-rc.5` 、`0.2.3-alpha.4` 与 `0.3.0-alpha.1`，`rc.5` 含 Windows 真实宿主矩阵；`0.2.3-alpha.4` 另有 Windows 实机端到端验证：零豁免安装、完整挂载、真实 Web 对话、压缩触发、研判档与预设作用域 PTC 全部通过；`0.3.0-alpha.1` 在 0.3.0 的新预设平面上完成 `run_code` 回合与 `/compact`，客户端零 console error）
+> 当前版本：v0.4.1（仓库候选版，尚未发布）· 最新正式版 v0.4.0 · 预设 `lean-v3` / `balance` · 计划模式 `plan-mode v1`（1.0.0）· 候选版要求 DSH `>=0.2.1-rc.5 <0.3.1-0`。CI 覆盖 `0.2.1-rc.5`、`0.2.2-rc.1`、`0.2.2-rc.3`、`0.2.2-rc.5`、`0.2.3-alpha.4`、`0.3.0-alpha.1`；0.3.0 系列仅实测了 `alpha.1`。
 >
-> **安装版本提示**：请**写死精确版本号**（`dsh-flash-presets@0.4.1` 或 `github:LarryE135/dsh-flash-presets#v0.4.1`）。不要用 `^0.3` 范围（可能解析到误发且已 `deprecate` 的 `0.3.3`）；也不要装 `0.2.5`（在 DSH `0.2.2-rc.1` 上无法新建会话，#19）。若新版本刚发布不足 24 小时，pnpm 11 默认的 `minimumReleaseAge` 冷却可能让裸包名回落到上一版，直接用 `@0.4.0` 或 `#v0.4.1` 即可。
+> **安装版本提示**：请**写死精确版本号**（`dsh-flash-presets@0.4.0` 或 `github:LarryE135/dsh-flash-presets#v0.4.0`）。不要用 `^0.3` 范围（可能解析到误发且已 `deprecate` 的 `0.3.3`）；也不要装 `0.2.5`（在 DSH `0.2.2-rc.1` 上无法新建会话，#19）。若新版本刚发布不足 24 小时，pnpm 11 默认的 `minimumReleaseAge` 冷却可能让裸包名回落到上一版，直接用 `@0.4.0` 或 `#v0.4.0` 即可。
 
 ---
 
@@ -36,7 +36,7 @@
 
 ## 一张插件卡里有什么
 
-安装本组合包后，DSH 插件页会呈现 **4 个组件**（0.3.4 起从 6 个简并而来），另附 profile 级 `ptc-runtime` 常驻运行时与默认上下文瘦身：
+安装本组合包后，DSH 插件页会呈现 **4 个组件**（0.3.4 起从 6 个简并而来），另附默认上下文瘦身：
 
 | 组件 | 行 ID | 默认状态 | 作用 |
 |---|---|---|---|
@@ -45,7 +45,7 @@
 | **Flash 精简预设（运行时）** | `flash-presets` | 开启（交付门默认关） | 单行聚合 5 项运行时能力：`glob`/`grep` 只读并发、计划模式宿主、前缀缓存稳定器、旧预设 ID 内存兼容层、交付门 |
 | **fl-bash（Windows Bash）** | `fl-bash` | **Windows x64 默认开启** | 内置 `flash-sh.exe`（约 1.7 MB），为 Windows x64 提供无需 Git Bash/WSL 的 `fl_bash` 工具；其他平台优雅跳过 |
 
-> **Profile 级运行时生效范围**：以下 3 项对目标 profile 生效，不仅限于本包预设——常驻 PTC 运行时（`ptc-runtime: persistent-in-memory`，仅移除本插件卡时撤销）、`glob`/`grep` 只读并发（`DSH_FLASH_PRESETS_CONCURRENCY=0` 可关）、旧预设 ID 内存兼容层（`DSH_FLASH_PRESETS_ALIAS=0` 可关）。另含两项低开销上下文瘦身（`tool-skill.catalogDescriptionMaxLength: 60` 与关闭两项 DeepSeek 专用上报）。
+> **Profile 级运行时生效范围**：以下两项对目标 profile 生效，不仅限于本包预设——`glob`/`grep` 只读并发（`DSH_FLASH_PRESETS_CONCURRENCY=0` 可关）、旧预设 ID 内存兼容层（`DSH_FLASH_PRESETS_ALIAS=0` 可关）。另含两项低开销上下文瘦身（`tool-skill.catalogDescriptionMaxLength: 60` 与关闭两项 DeepSeek 专用上报）。
 
 ---
 
@@ -57,14 +57,14 @@
 
 ```console
 # 从 npm 安装（锁定精确版本）
-dsh plugin --profile web add dsh-flash-presets@0.4.1
+dsh plugin --profile web add dsh-flash-presets@0.4.0
 
 # 或直接从 GitHub tag 安装同一份代码
-dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.1
+dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.0
 ```
 
 - `--profile` 通常为 `web` 或 `desktop`（在桌面端 GUI 的「插件 → 添加插件」输入相同包名或 GitHub 地址即可；`headless` 下预设不激活，`acp` 未验证）。
-- 想体验合入 `main` 但尚未切 tag 的最新修复，可把 `#v0.4.1` 替换为 `#main`。
+- **DSH `0.3.0-alpha.1`**：已发布的 0.4.0 不支持此宿主。测试未发布修复请改用 `dsh plugin --profile web add github:LarryE135/dsh-flash-presets#main`，并使用 Node `^24.22.3` 或 `>=26.13.1`。
 - **生效方式**：`web` profile 刷新页面即生效；`desktop` profile 需**完全退出并重启桌面端**（补丁层仅在启动时读取）。
 
 ### 方式二：离线或脚本安装（仅预设行）
@@ -85,7 +85,6 @@ bash scripts/install.sh --profile web            # Windows：scripts\install.ps1
 
 ```bash
 dsh --profile web --dump-config | grep -c 'id: preset-'           # 期望 6（内置 4 + 本包 2）
-dsh --profile web --dump-config | grep -c 'persistent-in-memory'  # 期望 1
 dsh --profile web --dump-config | grep -c '^- id: flash-presets$' # 期望 1
 dsh --profile web --dump-config | grep -c '^- id: fl-bash$'       # 期望 1
 node scripts/doctor.mjs --profile web                             # 版本 / 重复行 / !!js / YAML / 完整性一站式体检
@@ -225,14 +224,14 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
 
 ### 3. `run_code` 运行时优化
 
-- **常驻 PTC 运行时**：组合包补丁默认写入 `ptc-runtime: persistent-in-memory`，每个 `run_code` program 固定启动开销实测由 108 ms 降至约 0 ms，嵌套工具调用由 44 ms 降至 15 ms（[压测记录](https://github.com/LarryE135/dsh-flash-presets/blob/main/docs/压测-run_code开销.md)）。
-- **`glob` / `grep` 只读并发**：`flash-presets` 行的 `toolConcurrency` 子功能在运行期为只读搜索工具补充并发标记，启动日志自检行如下：
+- **PTC 执行模式跟随宿主和用户配置**：组合包和独立计划模式插件均不再设置 `ptc-runtime.executionMode`。DSH `0.2.2-rc.5` 默认 `per-call`；`0.2.3-alpha.4` 和 `0.3.0-alpha.1` 默认常驻，允许跨调用重声明。旧版常驻 REPL 可能因顶层 `const` 重名而重试。纯净 `0.3.0-alpha.1` 也观察到归档后进程仍在；不需要常驻时可手动设为 `per-call`。
+- **`glob` / `grep` 只读并发**：宿主已有并发声明时保留原值；旧版缺失时补标。仅通过 PTC 暴露的工具只读探测，不改写。启动日志示例：
 
 ```text
-[tool-concurrency] v0.4.0 生效｜targets=glob,grep｜sweep=500ms｜witness=glob=true grep=true｜scopes=1
+[tool-concurrency] v0.4.1 生效｜targets=glob,grep｜sweep=500ms｜witness=glob=true grep=true｜scopes=1
 ```
 
-> 设 `DSH_FLASH_PRESETS_CONCURRENCY=0` 仅关闭 `glob`/`grep` 只读并发，不影响 `ptc-runtime` 常驻运行时。
+> **从旧版升级**：重启 DSH 后，随包的强制常驻设置不再生效；用户手写配置和 `--with-runtime` 写入的托管块不会被删除。要撤销后者，在脚本目录的上一级运行 `node scripts/tune-runtime.mjs --revert --profile web`（按需替换 `web`），再重启。`DSH_FLASH_PRESETS_CONCURRENCY=0` 只关闭只读并发，与 PTC 进程是否常驻无关。
 
 ### 4. 计划模式（`plan-mode v1`，1.0.0）
 
@@ -242,7 +241,8 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
 - **`light`（轻量）**：桥接 DSH 原生计划评审卡，批准后按模型默认方式执行。
 - **`assess`（研判）**：桥接原生只读计划模式并叠加精简研判协议——先只读调研并直接回答可行性、实现难度、阻塞点与方案权衡，再通过原生 `ask_user_question` 提问卡澄清关键选择；纯探讨/可行性评估请求不会越过对话直接调 `exit_plan_mode` 开工，待用户确认推进方向并批准计划后由原生流程直接交接执行（不再额外插入合成 `PHASE 2` 催办消息；旧配置里的 `tier: "full"` 读取与提交时均自动迁移为 `assess`）。
 - **关键机制**：
-  - **生效范围（`scope`）**：`auto`（默认，首轮必规划，后续任务明显变化时重规划）/ `always`（每回合必规划）/ `first`（仅首轮）；凡经 `scope` 门控需要规划的回合均走原生计划评审卡，不再于后续回合静默跳过。
+  - **生效范围（`scope`）**：`auto`（默认，首轮必规划，后续任务明显变化时重规划）/ `always`（每回合必规划）/ `first`（仅首轮）；需要规划时优先使用原生计划评审卡。
+  - **未桥接时的兜底（#109）**：`light` / `assess` 只有检测到本轮计划产物才可能自动转执行。检测到末尾提问、等待确认或已交付时不再催办。计划提醒标记为 `plan-mode-ui`，不代表用户批准。
   - **自动批准（`autoApprove`）**：可选跳过人工点击批准，命中时图标播放触发动效（v1.1 字形），且不会误放行普通 `ask_user_question` 提问；在 **研判（`assess`）** 模式下采用条件自动批准——仅在本轮研判周期内发生过实质提问作答或助手研判后的用户跟进确认时才自动批准 `exit_plan_mode`，模型首轮跳过提问直接提交的计划仍退回人工评审卡（且 `#29` 超时守卫同步保持生效）。
   - **PTC 10 分钟评审守卫（#29）**：自动拦截 PTC 下调用 `exit_plan_mode` / `ask_user_question` 却未给 `timeoutMs >= 600000` 的 `run_code`（`DSH_FLASH_PRESETS_REVIEW_GUARD=0` 可关）。
   - **前缀缓存稳定化（#100 / #104）**：将原生 `plan:policy` 从 `system` 迁出到追加式 `runtime-context`（`<system-reminder>`，支持 `includeRuntimeContext=false`），将 `TODO SYNC` 与研判协议统一为恒定单版本、把滞后提醒改由 `agent/pre-step` 追加投递，并把 `plan-mode:protocol`（10211）与 PTC `tools:sdk` 中的 `exit_plan_mode` 后置到末尾，使长会话进出计划模式及 todo 提醒时 `system` 提示词零变动，保住工具目录与历史 `messages` 前缀缓存（`DSH_FLASH_PRESETS_PROMPT_CACHE=0` 或 `promptCache: { enabled: false }` 可关）。
@@ -327,7 +327,7 @@ node scripts/diag-preset-load.mjs --profile desktop
 - macOS 尚未在真机实测，脚本按 bash 3.2 兼容编写并在三平台 CI 持续验证。
 - 计划模式状态对其他监听 `planMode` 的插件可见；若同时启用在计划模式下自动催促的第三方插件，纯问答回合可先将档位切至 `off`。
 - 长思考模型建议提高输出上限（≥ 120K，条件允许 384K）并坚持一题一会话。
-- **DSH 0.3.0 起**压缩与计划模式改由「预设」持有：宿主平面那套行被 web-app 禁用，本包写在 `cordis.patch.yml` 的 `- id: compaction` 在 0.3.0 上不生效，但**本包两条预设自带的同名组仍生效**（`/compact` 实测可用）—— 想在 0.3.0 上保住 0.25 / 20000 的调参，就用本包的预设开会话；用内置 `标准模式` / `PTC 模式` 的会话走上游默认。
+- **DSH `0.3.0-alpha.1`**：两款精简预设自带压缩与计划模式。默认自动压缩阈值 `0.25`、保留 `20000` tokens，尊重手动配置；内置 `标准模式` / `PTC 模式` 使用宿主默认值。
 
 ### 在 DSH Go（手机 App）中使用
 
@@ -356,11 +356,12 @@ node scripts/verify-session-compat.mjs     # 10 类合成旧会话兼容守卫�
 
 完整变更记录见 [CHANGELOG](docs/CHANGELOG.md)，版本矩阵与升级细节见 [版本与兼容性](docs/版本与兼容性.md)。
 
-### v0.4.1（2026-12-12）
+### v0.4.1（未发布）
 
-- **版本闸放宽到 `>=0.2.1-rc.5 <0.3.1-0`（原 `<0.2.4-0`），纳入 DSH `0.3.0-alpha.1`。** 本版只改闸与文档 —— `lib/`、`presets/`、`cordis.patch.yml` 与 0.4.0 逐字节相同。
-- **实机验证（Windows 11 / node 24.24.0）**：零豁免安装通过（`dsh plugin --profile w31 add dsh-flash-presets-0.4.1.tgz`，无 `incompatible` 拒绝）、`--dump-config` 78,625 B 且两条预设行齐全、启动日志五条子功能全部 mount、真实浏览器选 `精简·PTC v3` 完成 `run_code` 回合（`echo A030-C03` → `A030-C03`）、`/compact` 生效（9 条历史 / 约 2046 tokens）、`/api/flash-presets/core` 返回 200。
-- **注意 0.3.0 的预设平面变化**：web-app 把压缩与计划模式改由内置预设持有，本包写在宿主平面的 `- id: compaction` 组在 0.3.0 上不生效，但**本包预设自带的同名组仍生效**（`/compact` 实测可用）；用内置 `标准模式` / `PTC 模式` 的会话走上游默认。详见 [版本与兼容性](docs/版本与兼容性.md) 注意事项 6。
+- **DSH 兼容性**：版本上限从 `<0.2.4-0` 放宽至 `<0.3.1-0`。Windows Web 已实测 `0.3.0-alpha.1` 的两款精简预设、`run_code`、`/compact` 与计划审批。该版本按预设加载压缩和计划模式；内置预设沿用宿主默认值。
+- **PTC（#118）**：默认沿用宿主或用户设置，不再强制常驻。修正仅有 PTC 会话时把原生 `glob` / `grep` 并发误报为待命的问题，未改动调度策略。
+- **计划模式（#109 / #119）**：提问、等待确认、已交付或本轮无计划时，不再自动催促进入执行阶段。自动提醒标记为插件通知，不代表用户批准。
+
 ### v0.4.0（2026-12-10）
 
 - **自动压缩三档可配且不覆盖用户手动配置（#99 / PR #105）**：默认继续保留 **`0.25`（`eager`，`retainTokens: 20000`、`auto: true`）**，新增 `eager`（0.25）/ `late`（0.9，保留 `maxOverflowRetries` 溢出救援）/ `off`（仅手动 `/compact`）三档及细粒度覆写；严格按「环境变量 `DSH_FLASH_PRESETS_COMPACTION*` > profile `flash-presets.config.compaction` > profile 顶层手写 `compaction-basic` > 默认 `0.25`」生效，升级永不覆盖用户配置。

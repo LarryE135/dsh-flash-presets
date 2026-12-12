@@ -1,7 +1,7 @@
 {
   "version": 1,
   "files": {
-    "cordis.patch.yml": "9bd86dd9c53538b0b1fb3e0024e52d33ae4c854f62b842050dc39e6c445cd907",
+    "cordis.patch.yml": "e93f9eaa814bf08f6bded6890edd0b29ec6639a20bf41819ef8e271451e339a3",
     "lib/alias-plugin.js": "82ee57d5db82410eb3ef8e7072b5a1861a69c74ac5e3fa5515a537ec62676ce7",
     "lib/bundle.js": "2f5d7168f30fec8ef88336da842593b00b72363631580672a27b4162f990ddcf",
     "lib/client.js": "8580f07f930911c96e771f16d9e126a879fcb4aefa89d6575d25bf6c9444e31b",
@@ -18,7 +18,7 @@
     "lib/fl-bash/standby.js": "61283b7c5849b63c772bd91b6b0a8d4b58fb141cd6760eeb626faafd1beb2b31",
     "lib/fs-lock.js": "672a1623bbb6cd6fe850b4f17f0203ab2b7b4a869d5597ecf6fb528d25a2b0b8",
     "lib/host-auth.js": "985484bdb7f4c682727a3cf0a47b57b7c898d50e64bb161b9349bb13f3df45af",
-    "lib/index.js": "b0ca43931fe6cd93fe33bba7b017adc02aa35fd0f0f90be70bb5f2b5a153abaf",
+    "lib/index.js": "9a4554b8f204b796252481c4d47a3d391be142786b7c889c80eac0e5ce54d7b6",
     "lib/package-integrity.js": "3f69c5b3a72f2f477a808ad9e96c33658b5c17540453d4f49d4353a92a3ebce6",
     "lib/plan-paths.js": "59fb6f2e709b464287b5c0a3bc706222c0b4509c56e312ba3aa4e5bca76e3639",
     "lib/preset-alias.js": "465d9dd78ac01077fd2343c00e9d13f790824f03ae444a7bc9f614305e44c848",
