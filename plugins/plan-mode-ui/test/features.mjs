@@ -41,10 +41,14 @@ function api(method, path, body, headers) {
 const state = (sid) => api("GET", "/api/plan-mode/state?session=" + sid);
 const mkSession = (id, extra) => Object.assign({ id: id, cwd: tmpCwd }, extra || {});
 const steers = [];
-// 纠偏与 PHASE 2 都是宏任务投递（宿主 session/event 里不能同步 append），断言前先让出一拍。
+const notices = [];
+// 中途 PLAN FIRST 是宏任务投递（宿主 session/event 里不能同步 append），断言前先让出一拍。
 const flush = () => new Promise((r) => setTimeout(r, 0));
 function mkAgent(session) {
-  return { session, steer(msg) { steers.push(msg && msg.content && msg.content[0] ? String(msg.content[0].text) : String(msg)); } };
+  return { session, steer(msg) {
+    notices.push(msg);
+    steers.push(msg?.content?.[0]?.text ?? String(msg));
+  } };
 }
 const STOP = handlers.get("agent/turn-stopping");
 function planFile(sid) {
@@ -182,6 +186,112 @@ function clearPlan() { rmSync(join(tmpCwd, ".plan-mode"), { recursive: true, for
   steers.length = 0;
   await STOP({ agent: mkAgent(light), turn: 1, signal: { aborted: false } });
   check("C7 计划后只做一步 → 仍然注入 PHASE 2", steers.length === 1 && steers[0].indexOf("PHASE 2") === 0, steers.length);
+}
+
+/* ---------- #109：非桥接收尾不能把提问、交付或单纯查资料当成执行许可 ---------- */
+{
+  // DSH 0.2.x 顺序：turn/start → user/message（无 turn）→ 若干步 → 停步钩子。
+  const sid = "stop-109";
+  const session = mkSession(sid);
+  const agent = mkAgent(session);
+  handlers.get("agent/created")({ agent });
+  const event = (type, data) => emit({ type, data }, session);
+  const reply = (turn, ...parts) => event("assistant/message", {
+    turn, step: 2, message: { role: "assistant", content: parts.map((text) => ({ type: "text", text })) }
+  });
+  const stop = (turn) => STOP({ agent, turn, signal: { aborted: false } });
+  let turn = 0;
+  for (const tier of ["light", "assess"]) {
+    await api("POST", "/api/plan-mode/state?session=" + sid, JSON.stringify({ tier, scope: "always", autoApprove: false }));
+    const start = (tool = "read") => {
+      clearPlan();
+      steers.length = 0;
+      event("turn/start", { turn: ++turn });
+      event("user/message", { source: { kind: "user" }, content: [{ type: "text", text: "检查并修改导出" }] });
+      event("tool/call", { turn, step: 1, name: tool });
+      event("tool/result", { turn, step: 1 });
+    };
+    for (const [label, text, plan] of [
+      ["裸问句", "要不要删除临时文件？", true],
+      ["Markdown 问句", "**「要不要删除临时文件？」**\u200b", true],
+      ["等待确认", "请确认后再继续。", true],
+      ["等待答复", "先到这里，等待你的回复。", true],
+      ["完成汇报", "已完成。", true],
+      ["等待授权", "I’ll wait for your approval before proceeding.", true],
+      ["交付结论", "**结论：** 导出已修复，测试通过。", true],
+      ["交付清单", "- [x] 修复导出\n- [x] 验收通过", true],
+      ["无计划的只读答复", "临时目录中有两个文件。", false],
+      ["无计划、无可见文本", "", false],
+    ]) {
+      start();
+      if (plan) planFile(sid);
+      reply(turn, text.slice(0, 3), text.slice(3));
+      reply(turn, "  \u200b"); // 不能冲掉最后一条可见回复
+      event("assistant/message", { turn, message: { content: [{ type: "tool-call", name: "read" }] } });
+      await stop(turn);
+      check(`#109 ${tier} ${label}：不催`, steers.length === 0, steers[0]);
+      event("turn/end", { turn });
+    }
+    start();
+    planFile(sid);
+    event("todo/write", { todos: [{ status: "completed", content: "导出" }] });
+    reply(turn, "可以在输出目录查看。");
+    await stop(turn);
+    check(`#109 ${tier} 本轮待办已全部完成：不催`, steers.length === 0, steers[0]);
+    event("turn/end", { turn });
+
+    start();
+    planFile(sid);
+    reply(turn, "是否可行？");
+    reply(turn, "计划已完成：\n- [x] 分析需求\n- [ ] 修改导出\n- [ ] 运行测试，确认输出格式。");
+    await stop(turn - 1);
+    check(`#109 ${tier} 迟到的上轮停步不推进本轮`, steers.length === 0, steers[0]);
+    reply(turn - 1, "上轮的问题？");
+    await stop(turn);
+    await stop(turn);
+    check(`#109 ${tier} 上轮问句和已完成待办不影响本轮计划，只续跑一次`,
+      steers.length === 1 && steers[0].startsWith("PHASE 2"), steers.join(" | "));
+    event("turn/end", { turn });
+
+    start("run_code");
+    reply(turn, "执行结果见上文。");
+    await stop(turn);
+    check(`#109 ${tier} 仅调用 run_code 不是执行许可`, steers.length === 0, steers[0]);
+    event("turn/end", { turn });
+
+    start();
+    const oldPlan = join(planFile(sid), "plan.md");
+    const past = new Date(Date.now() - 60_000);
+    utimesSync(oldPlan, past, past);
+    await stop(turn);
+    check(`#109 ${tier} 旧计划不能触发续跑`, steers.length === 0, steers[0]);
+    event("turn/end", { turn });
+
+    delete session.cwd;
+    start();
+    await stop(turn);
+    check(`#109 ${tier} 未知工作目录不续跑`, steers.length === 0, steers[0]);
+    event("turn/end", { turn });
+    session.cwd = tmpCwd;
+
+    start("write");
+    await stop(turn);
+    await flush();
+    await stop(turn);
+    check(`#109 ${tier} 缺计划时只纠偏一次，不升级成执行要求`,
+      steers.length === 1 && steers[0].startsWith("PLAN NOT FOUND"), steers.join(" | "));
+    event("turn/end", { turn });
+
+    start("write");
+    reply(turn, "**是否删除临时文件？**");
+    await stop(turn);
+    await flush();
+    check(`#109 ${tier} 问句后不补发延迟的 PLAN FIRST，也不进入执行`, steers.length === 0, steers.join(" | "));
+    event("turn/end", { turn });
+  }
+  check("#109 计划提醒都标记为插件通知而非真实用户输入", notices.every((msg) =>
+    msg.source?.kind === "plan-mode-ui" && msg.source.form === "notice" && msg.source.summary?.length <= 120));
+  clearPlan();
 }
 
 /* ---------- D. 阶段化提示词 ---------- */

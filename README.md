@@ -241,7 +241,8 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
 - **`light`（轻量）**：桥接 DSH 原生计划评审卡，批准后按模型默认方式执行。
 - **`assess`（研判）**：桥接原生只读计划模式并叠加精简研判协议——先只读调研并直接回答可行性、实现难度、阻塞点与方案权衡，再通过原生 `ask_user_question` 提问卡澄清关键选择；纯探讨/可行性评估请求不会越过对话直接调 `exit_plan_mode` 开工，待用户确认推进方向并批准计划后由原生流程直接交接执行（不再额外插入合成 `PHASE 2` 催办消息；旧配置里的 `tier: "full"` 读取与提交时均自动迁移为 `assess`）。
 - **关键机制**：
-  - **生效范围（`scope`）**：`auto`（默认，首轮必规划，后续任务明显变化时重规划）/ `always`（每回合必规划）/ `first`（仅首轮）；凡经 `scope` 门控需要规划的回合均走原生计划评审卡，不再于后续回合静默跳过。
+  - **生效范围（`scope`）**：`auto`（默认，首轮必规划，后续任务明显变化时重规划）/ `always`（每回合必规划）/ `first`（仅首轮）；需要规划时优先使用原生计划评审卡。
+  - **未桥接时的兜底（#109）**：`light` / `assess` 只有检测到本轮计划产物才可能自动转执行。检测到末尾提问、等待确认或已交付时不再催办。计划提醒标记为 `plan-mode-ui`，不代表用户批准。
   - **自动批准（`autoApprove`）**：可选跳过人工点击批准，命中时图标播放触发动效（v1.1 字形），且不会误放行普通 `ask_user_question` 提问；在 **研判（`assess`）** 模式下采用条件自动批准——仅在本轮研判周期内发生过实质提问作答或助手研判后的用户跟进确认时才自动批准 `exit_plan_mode`，模型首轮跳过提问直接提交的计划仍退回人工评审卡（且 `#29` 超时守卫同步保持生效）。
   - **PTC 10 分钟评审守卫（#29）**：自动拦截 PTC 下调用 `exit_plan_mode` / `ask_user_question` 却未给 `timeoutMs >= 600000` 的 `run_code`（`DSH_FLASH_PRESETS_REVIEW_GUARD=0` 可关）。
   - **前缀缓存稳定化（#100 / #104）**：将原生 `plan:policy` 从 `system` 迁出到追加式 `runtime-context`（`<system-reminder>`，支持 `includeRuntimeContext=false`），将 `TODO SYNC` 与研判协议统一为恒定单版本、把滞后提醒改由 `agent/pre-step` 追加投递，并把 `plan-mode:protocol`（10211）与 PTC `tools:sdk` 中的 `exit_plan_mode` 后置到末尾，使长会话进出计划模式及 todo 提醒时 `system` 提示词零变动，保住工具目录与历史 `messages` 前缀缓存（`DSH_FLASH_PRESETS_PROMPT_CACHE=0` 或 `promptCache: { enabled: false }` 可关）。
