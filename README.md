@@ -10,7 +10,7 @@
 
 # dsh-flash-presets
 
-面向 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）与 DeepSeek V4.1 Flash 的效率套件：以单个 DSH 组合包（`dsh.bundle`）交付**精简 PTC 预设**、**两阶段计划模式**、**`run_code` 运行时加速**与**内置 Windows Bash 工具 `fl_bash`**，不改动宿主源码。
+面向 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）与 DeepSeek V4.1 Flash 的效率套件：以单个 DSH 组合包（`dsh.bundle`）交付**精简 PTC 预设**、**两阶段计划模式**、**`glob` / `grep` 只读并发**与**内置 Windows Bash 工具 `fl_bash`**，不改动宿主源码。
 
 核心思路很直接：默认 25% 早期自动压缩（支持三档切换与自定义覆写，不覆盖用户手动配置）、裁切冗长工具输出、停用低频工具、用 `run_code` 合并批量调用，并在 Windows 上用单文件原生解释器消除 `pwsh` / Git Bash 的冷启动瓶颈。本套件不提升模型能力上限，而是以明显更低的 token 与时间开销完成模型能力范围内的工程任务。
 
@@ -36,7 +36,7 @@
 
 ## 一张插件卡里有什么
 
-安装本组合包后，DSH 插件页会呈现 **4 个组件**（0.3.4 起从 6 个简并而来），另附 profile 级 `ptc-runtime` 常驻运行时与默认上下文瘦身：
+安装本组合包后，DSH 插件页会呈现 **4 个组件**（0.3.4 起从 6 个简并而来），另附默认上下文瘦身：
 
 | 组件 | 行 ID | 默认状态 | 作用 |
 |---|---|---|---|
@@ -45,7 +45,7 @@
 | **Flash 精简预设（运行时）** | `flash-presets` | 开启（交付门默认关） | 单行聚合 5 项运行时能力：`glob`/`grep` 只读并发、计划模式宿主、前缀缓存稳定器、旧预设 ID 内存兼容层、交付门 |
 | **fl-bash（Windows Bash）** | `fl-bash` | **Windows x64 默认开启** | 内置 `flash-sh.exe`（约 1.7 MB），为 Windows x64 提供无需 Git Bash/WSL 的 `fl_bash` 工具；其他平台优雅跳过 |
 
-> **Profile 级运行时生效范围**：以下 3 项对目标 profile 生效，不仅限于本包预设——常驻 PTC 运行时（`ptc-runtime: persistent-in-memory`，仅移除本插件卡时撤销）、`glob`/`grep` 只读并发（`DSH_FLASH_PRESETS_CONCURRENCY=0` 可关）、旧预设 ID 内存兼容层（`DSH_FLASH_PRESETS_ALIAS=0` 可关）。另含两项低开销上下文瘦身（`tool-skill.catalogDescriptionMaxLength: 60` 与关闭两项 DeepSeek 专用上报）。
+> **Profile 级运行时生效范围**：以下两项对目标 profile 生效，不仅限于本包预设——`glob`/`grep` 只读并发（`DSH_FLASH_PRESETS_CONCURRENCY=0` 可关）、旧预设 ID 内存兼容层（`DSH_FLASH_PRESETS_ALIAS=0` 可关）。另含两项低开销上下文瘦身（`tool-skill.catalogDescriptionMaxLength: 60` 与关闭两项 DeepSeek 专用上报）。
 
 ---
 
@@ -85,7 +85,6 @@ bash scripts/install.sh --profile web            # Windows：scripts\install.ps1
 
 ```bash
 dsh --profile web --dump-config | grep -c 'id: preset-'           # 期望 6（内置 4 + 本包 2）
-dsh --profile web --dump-config | grep -c 'persistent-in-memory'  # 期望 1
 dsh --profile web --dump-config | grep -c '^- id: flash-presets$' # 期望 1
 dsh --profile web --dump-config | grep -c '^- id: fl-bash$'       # 期望 1
 node scripts/doctor.mjs --profile web                             # 版本 / 重复行 / !!js / YAML / 完整性一站式体检
@@ -225,14 +224,14 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
 
 ### 3. `run_code` 运行时优化
 
-- **常驻 PTC 运行时**：组合包补丁默认写入 `ptc-runtime: persistent-in-memory`，每个 `run_code` program 固定启动开销实测由 108 ms 降至约 0 ms，嵌套工具调用由 44 ms 降至 15 ms（[压测记录](https://github.com/LarryE135/dsh-flash-presets/blob/main/docs/压测-run_code开销.md)）。
+- **PTC 执行模式跟随宿主和用户配置**：组合包和独立计划模式插件均不再设置 `ptc-runtime.executionMode`。DSH `0.2.2-rc.5` 默认每次调用独立执行（`per-call`）；`0.2.3-alpha.4` 默认常驻且使用 `scoped-repl`，允许跨调用重声明。旧版常驻 REPL 可能因顶层 `const` 重名而重试，空闲进程也可能在归档后保留。
 - **`glob` / `grep` 只读并发**：`flash-presets` 行的 `toolConcurrency` 子功能在运行期为只读搜索工具补充并发标记，启动日志自检行如下：
 
 ```text
 [tool-concurrency] v0.4.0 生效｜targets=glob,grep｜sweep=500ms｜witness=glob=true grep=true｜scopes=1
 ```
 
-> 设 `DSH_FLASH_PRESETS_CONCURRENCY=0` 仅关闭 `glob`/`grep` 只读并发，不影响 `ptc-runtime` 常驻运行时。
+> **从旧版升级**：重启 DSH 后，随包的强制常驻设置不再生效；用户手写配置和 `--with-runtime` 写入的托管块不会被删除。要撤销后者，在脚本目录的上一级运行 `node scripts/tune-runtime.mjs --revert --profile web`（按需替换 `web`），再重启。`DSH_FLASH_PRESETS_CONCURRENCY=0` 只关闭只读并发，与 PTC 进程是否常驻无关。
 
 ### 4. 计划模式（`plan-mode v1`，1.0.0）
 

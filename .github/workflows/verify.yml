@@ -244,6 +244,7 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1 -DshHome $h
           if ($LASTEXITCODE -ne 0) { Write-Error "PowerShell 5.1 install.ps1 安装失败 ($LASTEXITCODE)"; exit 1 }
           if (-not (Select-String -Path "$h/profiles/web/cordis.patch.yml" -Pattern 'preset-flash-lean-ptc-v3' -Quiet)) { throw "PS 5.1 安装未写入预设" }
+          if (Select-String -Path "$h/profiles/web/cordis.patch.yml" -Pattern 'id: ptc-runtime' -Quiet) { throw "默认安装不应写入 ptc-runtime" }
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1 -DshHome $h -Uninstall
           if ($LASTEXITCODE -ne 0) { Write-Error "PowerShell 5.1 install.ps1 卸载失败 ($LASTEXITCODE)"; exit 1 }
           if (Select-String -Path "$h/profiles/web/cordis.patch.yml" -Pattern 'preset-flash-lean-ptc-v3' -Quiet) { throw "PS 5.1 卸载未清干净" }
@@ -657,6 +658,8 @@ jobs:
             echo "::error::有会话时 doctor 没有说明「本形态既没有别名层」"; sed -n '/\[7\]/,/\[8\]/p' /tmp/doctor3.out; exit 1
           fi
           rm -rf "$DSH_HOME/sessions"
+          # 未选择常驻并非故障，--check 不应提示用户去 --apply。
+          node "$P/tune-runtime.mjs" --check --profile web
           # 打包件里 tune-runtime 要能真写进去、再撤干净（R1-2 那道回归的防线）
           node "$P/tune-runtime.mjs" --apply --profile web
           if ! grep -q 'persistent-in-memory' "$DSH_HOME/profiles/web/cordis.patch.yml"; then

@@ -24,6 +24,11 @@ step "仓库层校验"
 PRE="$TMP/pre"; mkdir -p "$PRE/profiles/web"; printf '# selftest pre\n[]\n' > "$PRE/profiles/web/cordis.patch.yml"
 DSH_HOME="$PRE" bash scripts/install.sh --profile web >"$TMP/pre.install.log" 2>&1 \
   && ok "预安装（临时 DSH_HOME）" || { bad "预安装失败"; tail -4 "$TMP/pre.install.log"; }
+if grep -q 'ptc-runtime' "$PRE/profiles/web/cordis.patch.yml"; then
+  bad "默认安装不应写入 ptc-runtime"
+else
+  ok "默认安装不写入 ptc-runtime"
+fi
 DSH_HOME="$PRE" node scripts/verify-presets.mjs >"$TMP/vp.log" 2>&1 && ok "verify-presets 通过" || { bad "verify-presets 失败"; tail -5 "$TMP/vp.log"; }
 _vyrc=0; node scripts/verify-yaml.mjs >"$TMP/vy.log" 2>&1 || _vyrc=$?
 case "$_vyrc" in
@@ -45,6 +50,14 @@ roundtrip() { # $1=名字
   local name="$1" home="$TMP/$1"
   DSH_HOME="$home" bash scripts/install.sh --profile web >"$TMP/$1.install.log" 2>&1 \
     || { bad "${name}：安装退出码非 0"; return; }
+  if [ "$name" = manual-ptc ]; then
+    local patch="$home/profiles/web/cordis.patch.yml"
+    if [ "$(grep -c 'id: ptc-runtime' "$patch")" = 1 ] && grep -q 'executionMode: per-call' "$patch" && ! grep -q 'persistent-in-memory' "$patch"; then
+      ok "默认安装保留用户的 per-call 配置"
+    else
+      bad "默认安装改写了用户的 PTC 配置"
+    fi
+  fi
   local h1; h1="$(hash_file "$home/profiles/web/cordis.patch.yml")"
   if DSH_HOME="$home" bash scripts/install.sh --profile web >/dev/null 2>&1; then
     local h2; h2="$(hash_file "$home/profiles/web/cordis.patch.yml")"
@@ -100,10 +113,11 @@ else
   grep -q '找不到' "$TMP/absent.log" && ok "无 patch 层：报错并给出指引" || bad "无 patch 层：报错信息不清晰"
 fi
 
-step "现代安装（0.1.7+ 插件行）两种 profile 形态"
+step "现代安装（0.1.7+ 插件行）含手写 PTC 配置"
 shape empty "# ci profile patch\n[]\n"
 shape multi "# ci profile patch\n- insert:\n    - id: keep-me\n      name: '@keep/me'\n"
-for s in empty multi; do roundtrip "$s"; done
+shape manual-ptc "- id: ptc-runtime\n  config:\n    executionMode: per-call\n"
+for s in empty multi manual-ptc; do roundtrip "$s"; done
 
 step "边界：CRLF 配置 / 托管块残缺 / 流式空数组"
 CRLF="$TMP/crlf"; mkdir -p "$CRLF/profiles/web"

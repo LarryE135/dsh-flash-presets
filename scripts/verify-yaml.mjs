@@ -126,6 +126,13 @@ const flatten = rows => (rows || []).flatMap(r => {
   return [r, ...kids];
 });
 
+// 只约束随包补丁，不限制用户在 profile 里选择 per-call / 常驻 / vm-script。
+function checkRuntimePolicy(doc, label) {
+  const hasRuntime = value => value && typeof value === 'object'
+    && (value.id === 'ptc-runtime' || Object.values(value).some(hasRuntime));
+  check(Array.isArray(doc) && !hasRuntime(doc), label + '不插入或覆盖 ptc-runtime（跟随宿主与用户配置）');
+}
+
 function checkPatchFile(file, exp) {
   console.log('\n[' + path.relative(repo, file) + ']');
   let doc;
@@ -337,12 +344,13 @@ if (args.length) {
         const regId = (clientBundle.match(/__ModuleLoader__\.load\(\{\s*id:\s*["']([^"']+)["']/) || [])[1] || '';
         check(regId === 'dsh-flash-presets',
               'lib/client.js 的注册 id = 包名（实际: ' + (regId || '未找到') + '）');
-        const runtimeRows = (cdoc || []).filter(e => e && e.id === 'ptc-runtime' && e.insert === undefined);
-        check(runtimeRows.length === 1 && JSON.stringify(runtimeRows[0]).includes('persistent-in-memory'),
-              '运行时覆盖恰好一条 ptc-runtime → persistent-in-memory');
+        checkRuntimePolicy(cdoc, '组合包');
       }
     }
   }
+  // plugins/ 不随 npm 包和发行 ZIP 分发；在仓库里同时检查独立计划模式插件。
+  const planDir = path.join(repo, 'plugins', 'plan-mode-ui');
+  if (fs.existsSync(planDir)) checkRuntimePolicy(load(path.join(planDir, 'cordis.patch.yml')), '独立计划模式插件');
   check(!fs.existsSync(path.join(repo, 'presets', 'legacy-0.1.5')),
         '旧式目录 presets/legacy-0.1.5 已移除（0.2.6 起只保留 v3 与 v3 lite 两个插件行式预设）');
 }

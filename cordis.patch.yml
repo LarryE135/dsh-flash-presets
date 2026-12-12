@@ -372,12 +372,6 @@
             name: '@deepseek-ai/dsh-plugin-manager/tools'
             disabled: true
 
-# 运行时调优（随组合包生效；实测数据见仓库内 docs/压测-run_code开销.md，不随包发行）：PTC 运行时改为会话内常驻进程，
-# 每个 run_code program 只付一次启动成本，嵌套工具调用 44ms → 15ms。
-# 优化 A（glob/grep 只读并发）由下方 flash-presets 行的 toolConcurrency 子功能在运行期提供。
-- id: ptc-runtime
-  config:
-    executionMode: persistent-in-memory
 # 运行时功能（一行）：run_code 优化 A、计划模式宿主、前缀缓存稳定、历史 preset id 兼容、自动压缩调参、交付门，
 # 都挂在这一行下面，各自按需要的宿主服务启动，缺哪个服务只影响对应功能。0.3.2 及以前它们是 4 行
 # （flash-presets-core / plan-mode-ui / flash-presets-alias / delivery-gate），按旧 id 写的覆盖仍会被读回生效。
