@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 /**
- * 运行时调优开关：把两项 run_code 开销优化落到 profile 里（幂等、带备份）。
+ * 检查只读并发组件；仅在显式 --apply 时为 profile 选择常驻 PTC。
  *
- *   B  PTC 常驻运行时：cordis.patch.yml 里 ptc-runtime.executionMode = persistent-in-memory
- *   A  fs-search 只读并发：给 glob / grep 工具补 isConcurrencySafe（原生多调用可并行）
+ *   B  可选 PTC 常驻运行时：cordis.patch.yml 里 ptc-runtime.executionMode = persistent-in-memory
+ *   A  只读并发：检查插件提供的 glob / grep 并发标记模块，不改宿主
  *
  *   node scripts/tune-runtime.mjs                 # = --check，只报告，不改文件
- *   node scripts/tune-runtime.mjs --apply         # 缺什么补什么（先备份）
+ *   node scripts/tune-runtime.mjs --revert --profile web  # 撤销托管的常驻覆盖
  *   node scripts/tune-runtime.mjs --apply --profile web
  *
- * 退出码：0 全部就位；1 有缺失（--check 时）；2 环境问题（找不到 profiles）。
+ * 退出码：0 正常（常驻可选）；1 操作失败或已安装的并发组件不完整；2 参数或环境问题。
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -73,7 +73,7 @@ const MARK = '# >>> tune-runtime: PTC 常驻运行时';
 const MARK_END = '# <<< tune-runtime <<<';
 const BLOCK = `
 ${MARK}
-# 每个 run_code program 只付一次启动成本；嵌套工具调用 44ms → 15ms。
+# 显式启用常驻 PTC；旧版 REPL 跨调用保留顶层变量，同名声明可能报错。
 - id: ptc-runtime
   config:
     executionMode: persistent-in-memory
@@ -250,11 +250,14 @@ for (const dir of dirs) {
   const name = path.basename(dir);
   const b = checkB(dir, name);
   const a = checkA(dir);
-  const bAction = REVERT ? revertB(dir, b) : (APPLY ? applyB(dir, b, name) : (b.ok ? 'ok' : 'MISSING'));
+  // 未显式选择常驻不是故障，但不能吞掉真实的 dump-config 错误。
+  const bAction = REVERT ? revertB(dir, b)
+    : APPLY ? applyB(dir, b, name)
+    : b.error !== undefined ? 'failed (' + b.error + ')'
+    : b.ok ? '常驻' : '未显式常驻（可选）';
   const aAction = APPLY ? applyA(dir, a) : (a.ok ? 'ok（插件 ' + (a.version ?? '?') + '）' : (a.version === null ? 'n/a（未装插件）' : 'MISSING'));
   if (String(bAction).startsWith('failed')) failed++;
-  if (!b.ok) missing++;
-  if (!a.ok && a.version !== null) missing++;   // 该 profile 根本没装 fs-search 时不计入缺口
+  if (!a.ok && a.version !== null) missing++;
   rows.push({ name, B: bAction, A: aAction, aCount: a.ok ? 2 : 0 });
 }
 
@@ -266,7 +269,7 @@ if (failed > 0) {
   process.exit(1);
 }
 if (!APPLY && !REVERT && missing) {
-  console.log('\n有 ' + missing + ' 项未就位；加 --apply 落地（会先备份）。');
+  console.log('\n有 ' + missing + ' 个 profile 的只读并发组件不可用，请升级或重装组合包。');
   process.exit(1);
 }
 if (APPLY) console.log('\n完成。改过 cordis.patch.yml 的 profile 需要重启 dsh 才生效。');

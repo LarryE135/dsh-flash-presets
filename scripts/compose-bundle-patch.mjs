@@ -24,17 +24,7 @@ const HEADER = [
   '',
 ].join('\n');
 
-// 运行时调优（PTC 常驻进程，必须在配置层覆盖，构造后不可热改）
-const RUNTIME = [
-  '',
-  '# 运行时调优（随组合包生效；实测数据见仓库内 docs/压测-run_code开销.md，不随包发行）：PTC 运行时改为会话内常驻进程，',
-  '# 每个 run_code program 只付一次启动成本，嵌套工具调用 44ms → 15ms。',
-  '# 优化 A（glob/grep 只读并发）由下方 flash-presets 行的 toolConcurrency 子功能在运行期提供。',
-  '- id: ptc-runtime',
-  '  config:',
-  '    executionMode: persistent-in-memory',
-].join('\n');
-
+// PTC 求值器和进程生命周期由宿主及用户配置决定；组合包不覆盖 ptc-runtime。
 // 单一运行时行（默认值须与 lib/row-overrides.js BUNDLE_DEFAULTS 一致）
 const BUNDLE_ROW = [
   '',
@@ -100,7 +90,7 @@ function compose() {
     if (!fs.existsSync(abs)) throw new Error('缺少源预设文件: ' + rel);
     return fs.readFileSync(abs, 'utf8').replace(/\s+$/, '');
   });
-  const out = HEADER + parts.join('\n\n') + '\n' + RUNTIME + BUNDLE_ROW + FL_BASH_ROW + LEAN_ROWS + '\n';
+  const out = HEADER + parts.join('\n\n') + '\n' + BUNDLE_ROW + FL_BASH_ROW + LEAN_ROWS + '\n';
   const inserts = (out.match(/^-\s*insert:/gm) ?? []).length;
   if (inserts < SOURCES.length) throw new Error('合成结果里的 insert 条目数异常: ' + inserts);
   for (const rel of SOURCES) {

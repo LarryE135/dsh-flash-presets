@@ -10,7 +10,7 @@
 
 # dsh-flash-presets
 
-An efficiency bundle for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) tuned for DeepSeek V4.1 Flash. Ships as a single DSH bundle (`dsh.bundle`) containing **lean PTC agent presets**, **two-phase plan mode**, **`run_code` runtime speed-ups**, and a **bundled Windows Bash tool (`fl_bash`)** — without modifying host source files.
+An efficiency bundle for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) tuned for DeepSeek V4.1 Flash. Ships as a single DSH bundle (`dsh.bundle`) containing **lean PTC agent presets**, **two-phase plan mode**, **read-only `glob` / `grep` concurrency**, and a **bundled Windows Bash tool (`fl_bash`)** — without modifying host source files.
 
 The premise is straightforward: default 25% early auto-compaction (with configurable `eager` / `late` / `off` modes and user-override preservation), trim oversized tool output, disable rarely used tools, batch calls through `run_code`, and replace slow PowerShell / Git Bash cold starts on Windows with a single-binary native Bash interpreter. None of this raises the model's reasoning ceiling; it cuts the tokens and wall time spent on tasks the model can already solve.
 
@@ -36,7 +36,7 @@ The premise is straightforward: default 25% early auto-compaction (with configur
 
 ## What Ships in One Bundle Card
 
-Installing this bundle adds **4 components** to the DSH Plugins page (streamlined from 6 in 0.3.4), alongside profile-wide `ptc-runtime` persistence and lean context defaults:
+Installing this bundle adds **4 components** to the DSH Plugins page (streamlined from 6 in 0.3.4), alongside lean context defaults:
 
 | Component | Row ID | Default | Role |
 |---|---|---|---|
@@ -45,7 +45,7 @@ Installing this bundle adds **4 components** to the DSH Plugins page (streamline
 | **Flash Lean Presets (runtime)** | `flash-presets` | Enabled (`deliveryGate` off) | Single row hosting 5 runtime features: `glob`/`grep` read-only concurrency, plan-mode host, prompt prefix-cache stabilizer, legacy preset-id alias layer, and opt-in delivery gate |
 | **fl-bash (Windows Bash)** | `fl-bash` | **On by default (Windows x64)** | Bundled `flash-sh.exe` (~1.7 MB) providing `fl_bash` with zero Git Bash / WSL dependency; gracefully skipped on other platforms |
 
-> **Profile-wide runtime effects**: Three things apply across the target profile, not only to this package's presets — the resident PTC runtime (`ptc-runtime: persistent-in-memory`, removed only by removing the plugin card), `glob`/`grep` read-only concurrency (`DSH_FLASH_PRESETS_CONCURRENCY=0` disables it), and the in-memory legacy preset-id alias layer (`DSH_FLASH_PRESETS_ALIAS=0` disables it). Two input-side lean patches are also applied (`tool-skill.catalogDescriptionMaxLength: 60` and disabling two DeepSeek-specific upload rows).
+> **Profile-wide runtime effects**: Two features apply across the target profile, not only to this package's presets — `glob`/`grep` read-only concurrency (`DSH_FLASH_PRESETS_CONCURRENCY=0` disables it), and the in-memory legacy preset-id alias layer (`DSH_FLASH_PRESETS_ALIAS=0` disables it). Two input-side lean patches are also applied (`tool-skill.catalogDescriptionMaxLength: 60` and disabling two DeepSeek-specific upload rows).
 
 ---
 
@@ -85,7 +85,6 @@ bash scripts/install.sh --profile web            # Windows: scripts\install.ps1 
 
 ```bash
 dsh --profile web --dump-config | grep -c 'id: preset-'           # Expect 6 (4 built-in + 2 from this bundle)
-dsh --profile web --dump-config | grep -c 'persistent-in-memory'  # Expect 1
 dsh --profile web --dump-config | grep -c '^- id: flash-presets$' # Expect 1
 dsh --profile web --dump-config | grep -c '^- id: fl-bash$'       # Expect 1
 node scripts/doctor.mjs --profile web                             # Version, duplicates, !!js, YAML & exe integrity check
@@ -226,14 +225,14 @@ Through the real DSH tool pipeline (`fl_bash` warm standby hits as low as **3 ms
 
 ### 3. `run_code` Runtime Speed-Ups
 
-- **Persistent PTC runtime**: `cordis.patch.yml` configures `ptc-runtime: persistent-in-memory`, cutting per-program startup cost from 108 ms to ~0 ms and nested tool calls from 44 ms to 15 ms ([benchmark notes](https://github.com/LarryE135/dsh-flash-presets/blob/main/docs/压测-run_code开销.md), Chinese).
+- **PTC execution follows the host and user settings**: neither the bundle nor the standalone plan-mode plugin sets `ptc-runtime.executionMode`. DSH `0.2.2-rc.5` defaults to `per-call`; `0.2.3-alpha.4` defaults to a persistent `scoped-repl` that allows redeclaration across calls. Older persistent REPLs can reject reused top-level `const` names and retain idle processes after archival.
 - **Read-only `glob` / `grep` concurrency**: the `toolConcurrency` sub-feature of `flash-presets` marks read-only search tools as concurrency-safe at runtime and prints a one-line startup self-check:
 
 ```text
 [tool-concurrency] v0.4.0 生效｜targets=glob,grep｜sweep=500ms｜witness=glob=true grep=true｜scopes=1
 ```
 
-> Setting `DSH_FLASH_PRESETS_CONCURRENCY=0` disables only `glob`/`grep` concurrency; it does not disable the profile-wide persistent PTC runtime.
+> **Upgrading**: restart DSH to drop the old bundle override. Handwritten settings and managed blocks from `--with-runtime` are left intact. To remove only the latter, run `node scripts/tune-runtime.mjs --revert --profile web` from the package root (substitute your profile), then restart. `DSH_FLASH_PRESETS_CONCURRENCY=0` only affects read-only search concurrency, not PTC process lifetime.
 
 ### 4. Plan Mode (`plan-mode v1`, 1.0.0)
 
