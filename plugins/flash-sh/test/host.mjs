@@ -36,10 +36,10 @@ if (!bin || !fs.existsSync(bin)) {
 const hostNm = process.env.DSH_HOST_NM ? path.resolve(process.env.DSH_HOST_NM) : "";
 const hostRequire = createRequire(hostNm ? path.join(hostNm, "__host__.js") : import.meta.url);
 const importHost = (name) => import(pathToFileURL(hostRequire.resolve(name)).href);
-let cordis, Tools, SystemPrompt, toolsVersion;
+let cordis, Tools, SystemPrompt, toolsVersion, projectToolSchema;
 try {
   cordis = await importHost("@deepseek-ai/cordis");
-  Tools = (await importHost("@deepseek-ai/dsh-tools")).ToolRuntime;
+  ({ ToolRuntime: Tools, projectToolSchema } = await importHost("@deepseek-ai/dsh-tools"));
   SystemPrompt = (await importHost("@deepseek-ai/dsh-system-prompt")).SystemPrompt;
   toolsVersion = JSON.parse(fs.readFileSync(hostRequire.resolve("@deepseek-ai/dsh-tools/package.json"), "utf8")).version;
 } catch (error) {
@@ -82,13 +82,19 @@ async function newHost() {
       if (line.includes("[fl-bash]")) logs.push(line);
     },
   });
-  ctx.plugin(SystemPrompt);
-  ctx.plugin(Tools, {});
-  await tick();
+  if (SystemPrompt.inject?.includes("sessionProjections")) {
+    await ctx.plugin((await importHost("@deepseek-ai/dsh-session-data-persisted")).default);
+    await ctx.plugin((await importHost("@deepseek-ai/dsh-session-projection")).default);
+  }
+  await ctx.plugin(SystemPrompt);
+  await ctx.plugin(Tools, {});
   // DSH 0.2.2 起 dsh-tools 只做登记与分派，执行交给单独挂载的 executor（不挂就抛 TOOL_EXECUTOR_UNAVAILABLE）。
   // 有 setExecutor 就挂一个 native executor：优先用宿主自带的 @deepseek-ai/dsh-tool-executor-native，找不到就用
   // dsh-tools/pipeline 现场装一个等价的（与 native executor 源码相同：executeToolBatch + ToolExecutionPipeline）。
-  if (typeof ctx.tools.setExecutor === "function") {
+  if (typeof ctx.tools.setRoot === "function") {
+    executorSource = "@deepseek-ai/dsh-tool-registry-native";
+    await ctx.plugin(await importHost(executorSource));
+  } else if (typeof ctx.tools.setExecutor === "function") {
     ctx.plugin(await nativeExecutorPlugin());
     await tick();
   }
@@ -122,12 +128,17 @@ async function nativeExecutorPlugin() {
 let executorSource = "";
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "flash-sh-host-"));
 let callN = 0;
+// 新版使用 root registry，沿用批量执行接口；按宿主 SystemPrompt 的方式投影原生工具。
+function schemasOf(tools) {
+  if (typeof tools.schemas === "function") return tools.schemas();
+  return tools.getAll().map((def) => projectToolSchema(def, false));
+}
 // 两代调用接口：≤0.2.1 的 tools.execute(单次调用) 直接返回结果；0.2.2 起 tools.execute({ calls }) 交给 executor 跑一批，
 // 返回 { results: [{ callId, result }] }，参数是模型给的 JSON 字符串。
 async function call(ctx, args, signal) {
   const callId = "c" + ++callN;
   signal ??= new AbortController().signal;
-  if (typeof ctx.tools.setExecutor !== "function") return ctx.tools.execute({ callId, name: "fl_bash", arguments: args, signal });
+  if (typeof ctx.tools.setExecutor !== "function" && typeof ctx.tools.setRoot !== "function") return ctx.tools.execute({ callId, name: "fl_bash", arguments: args, signal });
   const batch = await ctx.tools.execute({ calls: [{ id: callId, name: "fl_bash", arguments: JSON.stringify(args) }], signal });
   return batch.results.find((r) => r.callId === callId)?.result;
 }
@@ -163,7 +174,7 @@ await fiber;
 await tick();
 ok(ctx.tools.get("fl_bash") !== undefined, "enabled:true + ANY_PLATFORM + binPath → 已注册");
 ok(sawLog(/\[fl-bash\] fl_bash registered \(/), "日志含 \"[fl-bash] fl_bash registered\"", logs.join(" | "));
-const schemas = ctx.tools.schemas();
+const schemas = schemasOf(ctx.tools);
 ok(schemas.some((s) => s.name === "fl_bash"), "出现在模型可见 schema（native 模式）");
 // PTC：SDK 投影里也有它（run_code 程序内可调）
 // ≤0.2.1 有 tools.sdkSchemas()；0.2.2 起 SDK 由 PTC executor 从定义生成，没有这个方法 → 改查定义本身带对象型输出 schema
@@ -365,7 +376,7 @@ ok(res.isError === true, "sandbox_permissions 不在枚举里 → 管线拒绝",
       await load("p", presetsPlugin, { enabled: true, binPath: bin, approval: "off" });
     }
     await tick();
-    const n = host.tools.schemas().filter((s) => s.name === "fl_bash").length;
+    const n = schemasOf(host.tools).filter((s) => s.name === "fl_bash").length;
     const active = mod.claimsSnapshot(host.tools).filter((c) => c.active).map((c) => c.owner);
     ok(n === 1 && errors === 0 && active.length === 1 && active[0] === "dsh-flash-presets", "同时启用（" + order + "）：fl_bash 恰好 1 个、归 presets、无插件失败", "n=" + n + " errors=" + errors + " active=" + active + " " + logs.join(" | "));
     ok(sawLog(/skips registering it/), "（" + order + "）独立行记日志让位", logs.join(" | "));
@@ -373,7 +384,7 @@ ok(res.isError === true, "sandbox_permissions 不在枚举里 → 管线拒绝",
     await fibers.p.dispose();
     await tick(50);
     const res2 = await call(host, { command: "echo after-handover", workdir: tmp });
-    ok(host.tools.schemas().filter((s) => s.name === "fl_bash").length === 1 && JSON.stringify(res2).includes("after-handover"), "（" + order + "）presets 卸载后独立行接管并能执行", JSON.stringify(res2).slice(0, 300));
+    ok(schemasOf(host.tools).filter((s) => s.name === "fl_bash").length === 1 && JSON.stringify(res2).includes("after-handover"), "（" + order + "）presets 卸载后独立行接管并能执行", JSON.stringify(res2).slice(0, 300));
     await fibers.s.dispose();
     await tick(20);
   }
@@ -392,7 +403,7 @@ ok(res.isError === true, "sandbox_permissions 不在枚举里 → 管线拒绝",
   const p = host.plugin(mod.createPlugin({ owner: "dsh-flash-presets" }), { enabled: true, binPath: bin, approval: "off" });
   await p;
   await tick();
-  ok(host.tools.schemas().filter((x) => x.name === "fl_bash").length === 1 && !sawLog(/handed over/) && mod.claimsSnapshot(host.tools).find((c) => c.active)?.owner === "dsh-flash-presets", "presets 在时限内到来：只注册它，独立行没注册过");
+  ok(schemasOf(host.tools).filter((x) => x.name === "fl_bash").length === 1 && !sawLog(/handed over/) && mod.claimsSnapshot(host.tools).find((c) => c.active)?.owner === "dsh-flash-presets", "presets 在时限内到来：只注册它，独立行没注册过");
   await p.dispose();
   await tick(50);
   ok(host.tools.get("fl_bash") !== undefined, "presets 卸载 → 独立行接管");

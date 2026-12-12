@@ -14,7 +14,7 @@ An efficiency bundle for [DeepSeek Harness](https://github.com/deepseek-ai/deeps
 
 The premise is straightforward: default 25% early auto-compaction (with configurable `eager` / `late` / `off` modes and user-override preservation), trim oversized tool output, disable rarely used tools, batch calls through `run_code`, and replace slow PowerShell / Git Bash cold starts on Windows with a single-binary native Bash interpreter. None of this raises the model's reasoning ceiling; it cuts the tokens and wall time spent on tasks the model can already solve.
 
-> Current version: 0.4.1 (unreleased candidate) · latest release 0.4.0 · presets `lean-v3` / `balance` · `plan-mode v1` (1.0.0) · candidate requires DSH `>=0.2.1-rc.5 <0.3.1-0`. CI covers `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.3`, `0.2.2-rc.5`, `0.2.3-alpha.4` and `0.3.0-alpha.1`. Only `alpha.1` has been tested in the 0.3.0 series.
+> Current version: 0.4.1 (unreleased candidate) · latest release 0.4.0 · presets `lean-v3` / `balance` · `plan-mode v1` (1.0.0) · candidate requires DSH `>=0.2.1-rc.5`. CI covers `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.3`, `0.2.2-rc.5`, `0.2.3-alpha.4`, `0.3.0-alpha.1` and `0.3.0-rc.1`. No upper bound; not every version has been tested.
 >
 > **Version pinning**: Always pin the exact version (`dsh-flash-presets@0.4.0` or `github:LarryE135/dsh-flash-presets#v0.4.0`). Do not use a `^0.3` range (it may resolve to the deprecated `0.3.3`), and do not install `0.2.5` (cannot create sessions on DSH `0.2.2-rc.1`, #19). On release day, pnpm 11's default 24-hour `minimumReleaseAge` cooldown can silently pull the previous release for bare package names — pinning `@0.4.0` or `#v0.4.0` avoids that.
 
@@ -59,12 +59,13 @@ Installs the full bundle card (presets + plan mode + `run_code` speed-ups + lega
 # From npm (pin exact version)
 dsh plugin --profile web add dsh-flash-presets@0.4.0
 
-# Or install the identical code from GitHub tag
+# Or use the GitHub tag (0.4.0 has a different DSH limit on npm)
 dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.0
 ```
 
 - `--profile` is typically `web` or `desktop` (entering the same spec in GUI **Plugins → Add plugin** is equivalent; presets do not activate under `headless`, and `acp` is untested).
-- **DSH `0.3.0-alpha.1`**: the published 0.4.0 does not support this host. To test the unreleased fixes, use `dsh plugin --profile web add github:LarryE135/dsh-flash-presets#main` with Node `^24.22.3` or `>=26.13.1`.
+- **DSH `0.2.3-alpha.4`**: for 0.4.0 use the npm package (`<0.2.4-0`); the GitHub tag `v0.4.0` still requires `<0.2.3-0`.
+- **DSH `0.3.0-alpha.1` / `0.3.0-rc.1`**: the published 0.4.0 does not support these hosts. To test the candidate, run `dsh plugin --profile web add ./dsh-flash-presets-0.4.1.tgz` from the tarball directory with Node `^24.22.3` or `>=26.13.1`.
 - **Applying changes**: reload the page for `web`; **fully quit and restart** the app for `desktop` (profile patches are read at startup only).
 
 ### Option 2: Offline / Install Script (Presets Only)
@@ -248,7 +249,7 @@ Composer icon and upward panel to the left of the input box, independent of your
   - **PTC 10-minute review timeout guard (#29)**: blocks `run_code` calls invoking `exit_plan_mode` / `ask_user_question` without `timeoutMs >= 600000` (`DSH_FLASH_PRESETS_REVIEW_GUARD=0` disables).
   - **Prompt prefix-cache stabilization (#100 / #104)**: relocates DSH's native `plan:policy` out of `system` into append-only `runtime-context` (`<system-reminder>`, works even under `includeRuntimeContext: false`), keeps `TODO SYNC` and `assess` instructions invariant across states, delivers todo-lag nudges via `agent/pre-step` append-only messages, and places `plan-mode:protocol` (10211) and `exit_plan_mode` at the tail of `tools:sdk` so plan-mode transitions and todo nudges cause zero `system` mutations and preserve both tool-catalog and long-session `messages` prefix caching (`DSH_FLASH_PRESETS_PROMPT_CACHE=0` or `promptCache: { enabled: false }` disables).
   - **Headless / CI**: `DSH_PLAN_MODE_UI_HEADLESS=off` disables plan mode completely; `prompt` injects text without bridging review cards.
-  - **Host-identity authentication**: every GET/POST route under `/api/plan-mode/*` and `/api/flash-presets/core` authenticates the DSH host `owner` identity first (fail-closed: `ctx.connection.admit` / `requestRejection` on DSH `0.2.1-rc.5`–`0.2.2-rc.5`, with forward-compatible route `auth: "required"` + `owner` peer handling prepared for future DSH `0.2.3+`; `engines.dsh` is `>=0.2.1-rc.5 <0.3.1-0`; since 0.4.0 it includes `0.2.3-alpha.4`, verified on a real host; `401` unauthenticated, `403` untrusted/non-owner, `503` if host auth is unavailable), followed by supplemental `Sec-Fetch-Site`, `Origin`, and `x-plan-mode-client: 1` write checks. For LAN or reverse-proxy access, configure `trustedHosts` on DSH's `client-connection`.
+  - **Host-identity authentication**: every GET/POST route under `/api/plan-mode/*` and `/api/flash-presets/core` authenticates the DSH host `owner` identity first (fail-closed: `ctx.connection.admit` / `requestRejection` on DSH `0.2.1-rc.5`–`0.2.2-rc.5`, with route `auth: "required"` + `owner` peer handling for DSH `0.2.3+`; `401` unauthenticated, `403` untrusted/non-owner, `503` if host auth is unavailable), followed by supplemental `Sec-Fetch-Site`, `Origin`, and `x-plan-mode-client: 1` write checks. For LAN or reverse-proxy access, configure `trustedHosts` on DSH's `client-connection`.
 
 ### 5. Legacy Preset-ID Alias Layer & Delivery Gate
 
@@ -319,7 +320,7 @@ node scripts/diag-preset-load.mjs --profile desktop
 | Slash commands vanish / `tool executor is unavailable` | Hot reload disposed an open session's composition | Restart DSH, or set `DSH_FLASH_PRESETS_SELFCHECK_HEAL=1` |
 | Duplicate presets in picker | Script managed block stacked with bare rows or plugin card | Re-run installer to adopt bare rows, or `--uninstall` before using plugin card |
 | `js-yaml` reports `unknown tag` | Raw preset source containing `!!js` copied manually | Run `node scripts/doctor.mjs --profile web --fix` |
-| Presets disappear after DSH upgrade | DSH version exceeded `engines.dsh` (`>=0.2.1-rc.5 <0.3.1-0`) | Upgrade this bundle, or override via `dsh plugin allow-version` |
+| Presets disappear after DSH upgrade | An older bundle has a DSH version ceiling, or the profile did not load the plugin | Check `dsh --version` and the active profile. From 0.4.1 only DSH `>=0.2.1-rc.5` is required. Include versions and diagnostics when reporting regressions. |
 | Tools (`glob`/`grep`) silently missing | Stale local `@deepseek-ai/*` copy mismatched with host DSH version | Follow section `[9]` of `doctor.mjs` output |
 
 ### Known Limitations
@@ -359,7 +360,9 @@ Full changelog: [CHANGELOG](docs/CHANGELOG.md) (Chinese). Compatibility matrix: 
 
 ### v0.4.1 (unreleased)
 
-- **DSH compatibility**: widened the upper bound from `<0.2.4-0` to `<0.3.1-0`. Both lean presets, `run_code`, `/compact` and plan approval were tested in the Windows Web UI on `0.3.0-alpha.1`. This build loads compaction and plan mode per preset. Built-in presets use host defaults.
+- **Windows `fl-bash` 1.0.4**: bundles the [official executable](https://github.com/LarryE135/fl-bash/releases/tag/v1.0.4) (1,805,824 bytes), fixing UTF-8 character reads, `mapfile` callbacks and `sed` ranges starting at zero. No separate Bash or MCP installation is needed.
+- **DSH compatibility**: removed the upper bound; only DSH `>=0.2.1-rc.5` is required. This does not guarantee compatibility with future releases.
+- **Windows Web tests**: both lean presets passed `run_code`, concurrent search and manual `/compact` on `0.3.0-alpha.1` and `0.3.0-rc.1`. We also verified plan approval on the alpha, and one-time `fl_bash` approval and the plan mode toggle on the RC. A local fixture supplied model responses; see the [compatibility notes](docs/版本与兼容性.md).
 - **PTC (#118)**: respect the host or user setting instead of forcing a persistent runtime. Fixed a false standby report for native `glob` / `grep` concurrency in PTC-only sessions without changing scheduling.
 - **Plan mode (#109 / #119)**: do not prompt for execution after a question or delivery, while awaiting confirmation, or without a plan for the current turn. Automatic reminders are plugin notices, not user approvals.
 

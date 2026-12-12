@@ -32,16 +32,34 @@ if (flBashVer !== null) {
 }
 console.log("  真源：主包 " + base + "（publishedVersion " + pub + "）· 插件 " + plugin + (flBashVer ? " · fl-bash " + flBashVer : ""));
 
+// DSH 只设最低版本。组件、市场和 lock 不得另加上限或使用不同下限。
+const dshRange = pkg.engines?.dsh;
+check(typeof dshRange === "string" && dshRange.startsWith(">=") && SEMVER.test(dshRange.slice(2)), "主包只声明 DSH 最低版本", dshRange);
+const checkRange = (field, value) => check(value === dshRange, field + " = " + dshRange, value);
+const checkPeers = (file, manifest) => {
+  for (const name of ["@deepseek-ai/dsh-llm", "@deepseek-ai/dsh-tools"]) {
+    checkRange(file + " peer " + name, manifest.peerDependencies?.[name]);
+  }
+};
+checkPeers("package.json", pkg);
+for (const dir of ["plan-mode-ui", "flash-sh"]) {
+  const file = "plugins/" + dir + "/package.json";
+  checkRange(file + " engines.dsh", json(file).engines?.dsh);
+}
+
 // ① lock 文件
 if (existsSync(join(REPO, "package-lock.json"))) {
   const lock = json("package-lock.json");
   check(lock.version === base, "package-lock.json 顶层 version = " + base, lock.version);
   const rootPkg = (lock.packages && lock.packages[""]) || {};
+  checkRange("package-lock.json engines.dsh", rootPkg.engines?.dsh);
+  checkPeers("package-lock.json", rootPkg);
   check(rootPkg.version === base, "package-lock.json 根包 version = " + base, rootPkg.version);
 }
 
 // ② marketplace
 const mp = json("marketplace/plugin.json");
+checkRange("marketplace/plugin.json compatibility.dsh", mp.compatibility?.dsh);
 check(mp.version === base, "marketplace/plugin.json version = " + base, mp.version);
 
 // ③ README 版本行（中英各一处，必须同时出现主包与插件版本）

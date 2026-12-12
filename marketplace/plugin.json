@@ -20,7 +20,7 @@
     "lean"
   ],
   "compatibility": {
-    "dsh": ">=0.2.1-rc.5 <0.3.1-0",
+    "dsh": ">=0.2.1-rc.5",
     "node": ">=22.15",
     "platforms": [
       "linux",
