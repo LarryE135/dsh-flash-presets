@@ -14,7 +14,7 @@
 
 核心思路很直接：默认 25% 早期自动压缩（支持三档切换与自定义覆写，不覆盖用户手动配置）、裁切冗长工具输出、停用低频工具、用 `run_code` 合并批量调用，并在 Windows 上用单文件原生解释器消除 `pwsh` / Git Bash 的冷启动瓶颈。本套件不提升模型能力上限，而是以明显更低的 token 与时间开销完成模型能力范围内的工程任务。
 
-> 当前版本：v0.4.0（npm 侧一律以 `npm view dsh-flash-presets version` 为准）· 上一版正式版 v0.3.5 · 误发版本 v0.3.3（已 `deprecate`，**不是正式版**）· 预设 `lean-v3` / `balance` · 计划模式 `plan-mode v1`（1.0.0）· 要求 DSH `>=0.2.1-rc.5 <0.2.4-0`（CI 实测 `0.2.1-rc.5`、`0.2.2-rc.1`、`0.2.2-rc.3`、`0.2.2-rc.5` 与 `0.2.3-alpha.4`，`rc.5` 含 Windows 真实宿主矩阵；`0.2.3-alpha.4` 另有 Windows 实机端到端验证：零豁免安装、完整挂载、真实 Web 对话、压缩触发、研判档与预设作用域 PTC 全部通过）
+> 当前版本：v0.4.1（仓库候选版，尚未发布）· 最新正式版 v0.4.0 · 预设 `lean-v3` / `balance` · 计划模式 `plan-mode v1`（1.0.0）· 候选版要求 DSH `>=0.2.1-rc.5 <0.3.1-0`。CI 覆盖 `0.2.1-rc.5`、`0.2.2-rc.1`、`0.2.2-rc.3`、`0.2.2-rc.5`、`0.2.3-alpha.4`、`0.3.0-alpha.1`；0.3.0 系列仅实测了 `alpha.1`。
 >
 > **安装版本提示**：请**写死精确版本号**（`dsh-flash-presets@0.4.0` 或 `github:LarryE135/dsh-flash-presets#v0.4.0`）。不要用 `^0.3` 范围（可能解析到误发且已 `deprecate` 的 `0.3.3`）；也不要装 `0.2.5`（在 DSH `0.2.2-rc.1` 上无法新建会话，#19）。若新版本刚发布不足 24 小时，pnpm 11 默认的 `minimumReleaseAge` 冷却可能让裸包名回落到上一版，直接用 `@0.4.0` 或 `#v0.4.0` 即可。
 
@@ -64,7 +64,7 @@ dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.0
 ```
 
 - `--profile` 通常为 `web` 或 `desktop`（在桌面端 GUI 的「插件 → 添加插件」输入相同包名或 GitHub 地址即可；`headless` 下预设不激活，`acp` 未验证）。
-- 想体验合入 `main` 但尚未切 tag 的最新修复，可把 `#v0.4.0` 替换为 `#main`。
+- **DSH `0.3.0-alpha.1`**：已发布的 0.4.0 不支持此宿主。测试未发布修复请改用 `dsh plugin --profile web add github:LarryE135/dsh-flash-presets#main`，并使用 Node `^24.22.3` 或 `>=26.13.1`。
 - **生效方式**：`web` profile 刷新页面即生效；`desktop` profile 需**完全退出并重启桌面端**（补丁层仅在启动时读取）。
 
 ### 方式二：离线或脚本安装（仅预设行）
@@ -224,11 +224,11 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
 
 ### 3. `run_code` 运行时优化
 
-- **PTC 执行模式跟随宿主和用户配置**：组合包和独立计划模式插件均不再设置 `ptc-runtime.executionMode`。DSH `0.2.2-rc.5` 默认每次调用独立执行（`per-call`）；`0.2.3-alpha.4` 默认常驻且使用 `scoped-repl`，允许跨调用重声明。旧版常驻 REPL 可能因顶层 `const` 重名而重试，空闲进程也可能在归档后保留。
-- **`glob` / `grep` 只读并发**：`flash-presets` 行的 `toolConcurrency` 子功能在运行期为只读搜索工具补充并发标记，启动日志自检行如下：
+- **PTC 执行模式跟随宿主和用户配置**：组合包和独立计划模式插件均不再设置 `ptc-runtime.executionMode`。DSH `0.2.2-rc.5` 默认 `per-call`；`0.2.3-alpha.4` 和 `0.3.0-alpha.1` 默认常驻，允许跨调用重声明。旧版常驻 REPL 可能因顶层 `const` 重名而重试。纯净 `0.3.0-alpha.1` 也观察到归档后进程仍在；不需要常驻时可手动设为 `per-call`。
+- **`glob` / `grep` 只读并发**：宿主已有并发声明时保留原值；旧版缺失时补标。仅通过 PTC 暴露的工具只读探测，不改写。启动日志示例：
 
 ```text
-[tool-concurrency] v0.4.0 生效｜targets=glob,grep｜sweep=500ms｜witness=glob=true grep=true｜scopes=1
+[tool-concurrency] v0.4.1 生效｜targets=glob,grep｜sweep=500ms｜witness=glob=true grep=true｜scopes=1
 ```
 
 > **从旧版升级**：重启 DSH 后，随包的强制常驻设置不再生效；用户手写配置和 `--with-runtime` 写入的托管块不会被删除。要撤销后者，在脚本目录的上一级运行 `node scripts/tune-runtime.mjs --revert --profile web`（按需替换 `web`），再重启。`DSH_FLASH_PRESETS_CONCURRENCY=0` 只关闭只读并发，与 PTC 进程是否常驻无关。
@@ -247,7 +247,7 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
   - **PTC 10 分钟评审守卫（#29）**：自动拦截 PTC 下调用 `exit_plan_mode` / `ask_user_question` 却未给 `timeoutMs >= 600000` 的 `run_code`（`DSH_FLASH_PRESETS_REVIEW_GUARD=0` 可关）。
   - **前缀缓存稳定化（#100 / #104）**：将原生 `plan:policy` 从 `system` 迁出到追加式 `runtime-context`（`<system-reminder>`，支持 `includeRuntimeContext=false`），将 `TODO SYNC` 与研判协议统一为恒定单版本、把滞后提醒改由 `agent/pre-step` 追加投递，并把 `plan-mode:protocol`（10211）与 PTC `tools:sdk` 中的 `exit_plan_mode` 后置到末尾，使长会话进出计划模式及 todo 提醒时 `system` 提示词零变动，保住工具目录与历史 `messages` 前缀缓存（`DSH_FLASH_PRESETS_PROMPT_CACHE=0` 或 `promptCache: { enabled: false }` 可关）。
   - **无头 / 自动化**：设 `DSH_PLAN_MODE_UI_HEADLESS=off` 完全静默禁用计划模式；设 `prompt` 仅注入文本不桥接评审卡。
-  - **宿主身份鉴权**：`/api/plan-mode/*` 与 `/api/flash-presets/core` 的读写均先经 DSH 宿主 `connection` 验证已授权 `owner` 身份（DSH `0.2.1-rc.5`–`0.2.2-rc.5` 走 `connection.admit` / `requestRejection`，并为未来 DSH `0.2.3+` 预留路由 `auth: "required"` + `owner` peer 校验；当前 `engines.dsh` 为 `>=0.2.1-rc.5 <0.2.4-0`，自 0.4.0 起纳入 `0.2.3-alpha.4` 并已实机验证；未认证 401、非 owner 或跨源 403、缺少认证服务 503 fail-closed），再辅以 `Sec-Fetch-Site` / `Origin` 与写操作 `x-plan-mode-client: 1` 检查；局域网或自定义主机名访问请按 DSH 原生方式在 `client-connection` 的 `trustedHosts` 中配置。
+  - **宿主身份鉴权**：`/api/plan-mode/*` 与 `/api/flash-presets/core` 的读写均先经 DSH 宿主 `connection` 验证已授权 `owner` 身份（DSH `0.2.1-rc.5`–`0.2.2-rc.5` 走 `connection.admit` / `requestRejection`，并为未来 DSH `0.2.3+` 预留路由 `auth: "required"` + `owner` peer 校验；当前 `engines.dsh` 为 `>=0.2.1-rc.5 <0.3.1-0`，自 0.4.0 起纳入 `0.2.3-alpha.4` 并已实机验证；未认证 401、非 owner 或跨源 403、缺少认证服务 503 fail-closed），再辅以 `Sec-Fetch-Site` / `Origin` 与写操作 `x-plan-mode-client: 1` 检查；局域网或自定义主机名访问请按 DSH 原生方式在 `client-connection` 的 `trustedHosts` 中配置。
 
 ### 5. 旧预设 ID 兼容层与交付门
 
@@ -318,7 +318,7 @@ node scripts/diag-preset-load.mjs --profile desktop
 | 斜杠菜单消失 / `tool executor is unavailable` | 插件热重载后已开会话组合未重挂 | 重启 DSH，或设 `DSH_FLASH_PRESETS_SELFCHECK_HEAL=1` 自动重挂 |
 | 预设列表出现重复同名项 | 脚本托管块与旧裸行或插件卡叠加 | 重跑安装脚本认领旧行，或 `--uninstall` 后只保留插件卡 |
 | `js-yaml` 报 `unknown tag` | 手工复制了带 `!!js` 标签的源文件 | 运行 `node scripts/doctor.mjs --profile web --fix` |
-| 升级 DSH 后预设整体消失 | DSH 版本超出 `engines.dsh`（`>=0.2.1-rc.5 <0.2.4-0`） | 升级本包，或用 `dsh plugin allow-version` 自担风险放行 |
+| 升级 DSH 后预设整体消失 | DSH 版本超出 `engines.dsh`（`>=0.2.1-rc.5 <0.3.1-0`） | 升级本包，或用 `dsh plugin allow-version` 自担风险放行 |
 | 工具（如 `glob`/`grep`）无报错静默缺失 | profile 内残留与本机 DSH 版本不匹配的 `@deepseek-ai/*` 副本 | 看 `doctor.mjs` 第 `[9]` 节提示按本机版本重装 |
 
 ### 已知限制
@@ -327,6 +327,7 @@ node scripts/diag-preset-load.mjs --profile desktop
 - macOS 尚未在真机实测，脚本按 bash 3.2 兼容编写并在三平台 CI 持续验证。
 - 计划模式状态对其他监听 `planMode` 的插件可见；若同时启用在计划模式下自动催促的第三方插件，纯问答回合可先将档位切至 `off`。
 - 长思考模型建议提高输出上限（≥ 120K，条件允许 384K）并坚持一题一会话。
+- **DSH `0.3.0-alpha.1`**：两款精简预设自带压缩与计划模式。默认自动压缩阈值 `0.25`、保留 `20000` tokens，尊重手动配置；内置 `标准模式` / `PTC 模式` 使用宿主默认值。
 
 ### 在 DSH Go（手机 App）中使用
 
@@ -354,6 +355,12 @@ node scripts/verify-session-compat.mjs     # 10 类合成旧会话兼容守卫�
 ## 版本历史
 
 完整变更记录见 [CHANGELOG](docs/CHANGELOG.md)，版本矩阵与升级细节见 [版本与兼容性](docs/版本与兼容性.md)。
+
+### v0.4.1（未发布）
+
+- **DSH 兼容性**：版本上限从 `<0.2.4-0` 放宽至 `<0.3.1-0`。Windows Web 已实测 `0.3.0-alpha.1` 的两款精简预设、`run_code`、`/compact` 与计划审批。该版本按预设加载压缩和计划模式；内置预设沿用宿主默认值。
+- **PTC（#118）**：默认沿用宿主或用户设置，不再强制常驻。修正仅有 PTC 会话时把原生 `glob` / `grep` 并发误报为待命的问题，未改动调度策略。
+- **计划模式（#109 / #119）**：提问、等待确认、已交付或本轮无计划时，不再自动催促进入执行阶段。自动提醒标记为插件通知，不代表用户批准。
 
 ### v0.4.0（2026-12-10）
 

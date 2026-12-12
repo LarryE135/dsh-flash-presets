@@ -299,7 +299,13 @@ function buildSampleSdk(includeExitPlanMode) {
 
       const runRealFlow = async (includeRuntimeContext) => {
         const ctx = new Context();
-        ctx.plugin(SystemPrompt, { includeRuntimeContext, personaPrefix: "PRE", personaSuffix: "SUF" });
+        // 新宿主的 SystemPrompt 通过会话投影读取已提交状态；旧版无此依赖。
+        const projected = SystemPrompt.inject?.includes("sessionProjections");
+        if (projected) {
+          await ctx.plugin((await import("@deepseek-ai/dsh-session-data-persisted")).default);
+          await ctx.plugin((await import("@deepseek-ai/dsh-session-projection")).default);
+        }
+        await ctx.plugin(SystemPrompt, { includeRuntimeContext, personaPrefix: "PRE", personaSuffix: "SUF" });
         ctx.plugin(promptCachePlugin, { enabled: true });
         // 模拟组合包同时加载 prompt-cache 子插件与 plan-mode-ui 子插件：
         // Cordis 对不同插件 fork 每次返回的 ctx.get("systemPrompt") 是不同 Traceable Proxy，
@@ -326,6 +332,15 @@ function buildSampleSdk(includeExitPlanMode) {
 
         const sessA = { id: "real-a" };
         const sessB = { id: "real-b" };
+        const offEvent = { seq: 0, type: "plan/mode", data: { active: false } };
+        if (projected) {
+          const { ReadonlyArraySessionData } = await import("@deepseek-ai/dsh-session-data");
+          const view = new ReadonlyArraySessionData({
+            header: { id: sessA.id }, events: [offEvent], inheritedEventCount: 0,
+          }, ctx.get("sessionData"));
+          sessA.readonlyView = () => view;
+          sessA.seq = view.seq;
+        }
         const agentA = { session: sessA };
         const agentB = { session: sessB };
 
@@ -344,7 +359,7 @@ function buildSampleSdk(includeExitPlanMode) {
 
         // 退出计划模式时发出 session/event plan/mode active=false，无需先跑 assemble，refreshContext 应立刻清空陈旧 plan:policy
         activeSessions.delete(sessA);
-        ctx.emit?.("session/event", sessA, { type: "plan/mode", data: { active: false } });
+        ctx.emit?.("session/event", sessA, offEvent);
         const cImmediateClear = renderContextSections(sp.refreshContext(aOn, { agent: agentA }));
 
         const aExit = await sp.assemble({ agent: agentA });

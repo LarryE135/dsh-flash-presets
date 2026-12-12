@@ -198,6 +198,88 @@ await check("DSH 0.2.2-rc.5 场景：根作用域无工具、会话自带原生�
     "应识别为宿主原生并发：" + JSON.stringify(last));
 });
 
+// 0.3.0-alpha.1: PTC 根只向 get 暴露 run_code；绑定不是可供插件补标的顶层工具。
+const probeStatus = async (tools, agents) => {
+  let status, dispose;
+  await quiet(async () => {
+    const ctx = {
+      inject(_, fn) { fn({ tools, agents: { list: () => agents } }); },
+      effect(factory) { dispose = factory(); },
+    };
+    installToolConcurrency(ctx, { onStatus: (next) => { status = next; } });
+    dispose();
+  });
+  return status;
+};
+
+await check("PTC-only：只读探测实际 Agent 的绑定，不补标、不过滤原生 false", async () => {
+  const agent = { id: "ptc" };
+  const glob = { name: "glob", isConcurrencySafe: () => false };
+  const grep = { name: "grep" };
+  const seen = [];
+  const tools = {
+    ...makeTools({}, { ptc: { run_code: {} } }),
+    selectBaseRoot(scope) {
+      return { bindings(...args) { seen.push([scope, ...args]); return [glob, grep]; } };
+    },
+  };
+  const status = await probeStatus(tools, [agent]);
+  assert.deepEqual(seen, [[agent, agent]], "每次扫描只查一次绑定，不绑定模型步骤");
+  assert.equal(status.mode, "inactive");
+  assert.equal(status.scopes, 0);
+  assert.equal(status.witness, "glob=false grep=false");
+  assert.equal(grep.isConcurrencySafe, undefined);
+  assert.equal(glob.isConcurrencySafe(), false);
+});
+
+await check("PTC 与普通会话分别计数；工具不可见、根卸载或绑定冲突时不得借用其它会话", async () => {
+  const [ptc, standard, empty, unloaded, conflict] = ["ptc", "standard", "empty", "unloaded", "conflict"].map(id => ({ id }));
+  const safe = { name: "grep", isConcurrencySafe: () => true };
+  const tools = {
+    ...makeTools({}, { ptc: { run_code: {} }, standard: { glob: { isConcurrencySafe: () => true } },
+      unloaded: { run_code: {} }, conflict: { run_code: {} } }),
+    selectRoot(scope) {
+      if (scope === unloaded) throw new Error("unloaded");
+      return { bindings(viewer) {
+        if (viewer === conflict) throw new Error("conflict");
+        return [safe];
+      } };
+    },
+  };
+  const mixed = await probeStatus(tools, [ptc, standard, empty, unloaded, conflict]);
+  assert.equal(mixed.witness, "glob=true grep=true");
+  assert.equal(mixed.scopes, 2);
+  assert.equal(mixed.mode, "native");
+  const missing = await probeStatus(tools, [empty, unloaded, conflict]);
+  assert.equal(missing.mode, "standby");
+  assert.equal(missing.scopes, 0);
+});
+
+// 只在具备新版注册表的宿主矩阵启用；入口或依赖消失必须让该 job 失败。
+if (process.env.DSH_TEST_PTC_REGISTRY === "1") {
+  await check("真实 ToolsService + PtcToolRegistry：仅 run_code 可见时识别原生 glob/grep", async () => {
+    const { Context } = await import("@deepseek-ai/cordis");
+    const { default: Tools } = await import("@deepseek-ai/dsh-tools");
+    const { PtcToolRegistry } = await import("@deepseek-ai/dsh-tool-registry-ptc");
+    const search = await import("@deepseek-ai/dsh-tool-fs-search");
+    const ctx = new Context();
+    ctx.provide("systemPrompt", { tools() {}, section() {}, getSectionOrder: () => 0 });
+    await ctx.plugin(Tools);
+    const tools = ctx.get("tools");
+    const agent = { id: "only" };
+    const remove = tools.setRoot(new PtcToolRegistry(ctx, { name: "run_code" }));
+    try {
+      await search.apply(ctx, search.Config({ sampleOverCapGlobResults: false }));
+      assert.deepEqual(tools.getAll(agent).map(t => t.name), ["run_code"]);
+      assert.equal(tools.get("glob", agent), undefined);
+      assert.deepEqual(await probeStatus(tools, [agent]), {
+        active: true, mode: "native", reason: null, witness: "glob=true grep=true", scopes: 1,
+      });
+    } finally { remove(); }
+    assert.equal((await probeStatus(tools, [agent])).mode, "standby");
+  });
+}
+
 await check("启动无会话（根作用域无 glob/grep）→ active=false, mode=standby, reason=awaiting-session", async () => {
   const statuses = [];
   await quiet(async () => {
