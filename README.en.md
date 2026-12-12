@@ -14,9 +14,9 @@ An efficiency bundle for [DeepSeek Harness](https://github.com/deepseek-ai/deeps
 
 The premise is straightforward: default 25% early auto-compaction (with configurable `eager` / `late` / `off` modes and user-override preservation), trim oversized tool output, disable rarely used tools, batch calls through `run_code`, and replace slow PowerShell / Git Bash cold starts on Windows with a single-binary native Bash interpreter. None of this raises the model's reasoning ceiling; it cuts the tokens and wall time spent on tasks the model can already solve.
 
-> Current version: 0.4.1 (unreleased candidate) · latest release 0.4.0 · presets `lean-v3` / `balance` · `plan-mode v1` (1.0.0) · candidate requires DSH `>=0.2.1-rc.5`. CI covers `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.3`, `0.2.2-rc.5`, `0.2.3-alpha.4`, `0.3.0-alpha.1` and `0.3.0-rc.1`. No upper bound; not every version has been tested.
+> Current version: 0.4.1 (stable) · presets `lean-v3` / `balance` · `plan-mode v1` (1.0.0) · requires DSH `>=0.2.1-rc.5`. CI covers `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.3`, `0.2.2-rc.5`, `0.2.3-alpha.4`, `0.3.0-alpha.1` and `0.3.0-rc.1`. No upper bound; not every version has been tested.
 >
-> **Version pinning**: Always pin the exact version (`dsh-flash-presets@0.4.0` or `github:LarryE135/dsh-flash-presets#v0.4.0`). Do not use a `^0.3` range (it may resolve to the deprecated `0.3.3`), and do not install `0.2.5` (cannot create sessions on DSH `0.2.2-rc.1`, #19). On release day, pnpm 11's default 24-hour `minimumReleaseAge` cooldown can silently pull the previous release for bare package names — pinning `@0.4.0` or `#v0.4.0` avoids that.
+> **Version pinning**: Always pin the exact version (`github:LarryE135/dsh-flash-presets#v0.4.1` or, once available on npm, `dsh-flash-presets@0.4.1`). Do not use a `^0.3` range (it may resolve to the deprecated `0.3.3`), and do not install `0.2.5` (cannot create sessions on DSH `0.2.2-rc.1`, #19). On release day, pnpm 11's default 24-hour `minimumReleaseAge` cooldown can silently pull the previous release for bare package names — use the GitHub tag or the release tarball if this happens.
 
 ---
 
@@ -56,16 +56,19 @@ Installing this bundle adds **4 components** to the DSH Plugins page (streamline
 Installs the full bundle card (presets + plan mode + `run_code` speed-ups + legacy-id layer + `fl-bash`):
 
 ```console
-# From npm (pin exact version)
-dsh plugin --profile web add dsh-flash-presets@0.4.0
+# Install from the GitHub tag (choose one of the three methods)
+dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.1
 
-# Or use the GitHub tag (0.4.0 has a different DSH limit on npm)
-dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.0
+# Or download the release tarball, run this in its directory and keep the file
+dsh plugin --profile web add ./dsh-flash-presets-0.4.1.tgz
+
+# Or pin the exact version once 0.4.1 is available on npm
+dsh plugin --profile web add dsh-flash-presets@0.4.1
 ```
 
 - `--profile` is typically `web` or `desktop` (entering the same spec in GUI **Plugins → Add plugin** is equivalent; presets do not activate under `headless`, and `acp` is untested).
 - **DSH `0.2.3-alpha.4`**: for 0.4.0 use the npm package (`<0.2.4-0`); the GitHub tag `v0.4.0` still requires `<0.2.3-0`.
-- **DSH `0.3.0-alpha.1` / `0.3.0-rc.1`**: the published 0.4.0 does not support these hosts. To test the candidate, run `dsh plugin --profile web add ./dsh-flash-presets-0.4.1.tgz` from the tarball directory with Node `^24.22.3` or `>=26.13.1`.
+- **DSH `0.3.0-alpha.1` / `0.3.0-rc.1`**: install [0.4.1](https://github.com/LarryE135/dsh-flash-presets/releases/tag/v0.4.1) or newer. No `allow-version` override is needed. Both host versions require Node `^24.22.3` or `>=26.13.1`.
 - **Applying changes**: reload the page for `web`; **fully quit and restart** the app for `desktop` (profile patches are read at startup only).
 
 ### Option 2: Offline / Install Script (Presets Only)
@@ -73,7 +76,7 @@ dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.0
 Download an archive from [Releases](https://github.com/LarryE135/dsh-flash-presets/releases) or clone the tag (uses the DSH 0.1.7+ plugin-row patch mechanism; the pre-0.1.7 directory layout was removed in 0.2.6):
 
 ```bash
-git clone --depth 1 -b v0.4.0 https://github.com/LarryE135/dsh-flash-presets.git
+git clone --depth 1 -b v0.4.1 https://github.com/LarryE135/dsh-flash-presets.git
 cd dsh-flash-presets
 bash scripts/install.sh --profile web            # Windows: scripts\install.ps1 -Profile web
 ```
@@ -358,7 +361,7 @@ node scripts/verify-session-compat.mjs     # 10 synthetic legacy-session checks 
 
 Full changelog: [CHANGELOG](docs/CHANGELOG.md) (Chinese). Compatibility matrix: [versions & compatibility](docs/版本与兼容性.md) (Chinese).
 
-### v0.4.1 (unreleased)
+### v0.4.1 (2026-12-12)
 
 - **Windows `fl-bash` 1.0.4**: bundles the [official executable](https://github.com/LarryE135/fl-bash/releases/tag/v1.0.4) (1,805,824 bytes), fixing UTF-8 character reads, `mapfile` callbacks and `sed` ranges starting at zero. No separate Bash or MCP installation is needed.
 - **DSH compatibility**: removed the upper bound; only DSH `>=0.2.1-rc.5` is required. This does not guarantee compatibility with future releases.

@@ -44,7 +44,7 @@ Windows/macOS 专属步骤、plugin-tests 矩阵、装 DSH 后的 bundle-install
 
 ## 0.5 历史发布状态（0.3.0 / 0.3.1 / 0.3.2 / 0.3.3）
 
-> **当前（2026-12-12 发版准备）**：仓库候选版为 **0.4.1**（内置 `fl-bash` 1.0.4），最新正式版为 **0.4.0**（2026-12-10 发布）。实际 npm 版本以 `npm view dsh-flash-presets version` 为准。
+> **0.4.1（2026-12-12）**：GitHub Release 提供 `.tgz` 和源码 `.zip`（内置 `fl-bash` 1.0.4）。npm 单独发布。实际 npm 版本以 `npm view dsh-flash-presets version` 为准。
 >
 > 以下保留 0.3.2 / 0.3.3 历史发布记录以供核对（**0.3.3 是误发版本**：原计划按 0.3.2 发布，`package.json` 被写成 0.3.3 且已 `npm publish`，tag `v0.3.3` = `54fc895`。处置：0.3.2 追认为正式版，tag 移到 `ea8c3d8` 后重发，0.3.3 已 `npm deprecate` 并删除 GitHub Release `v0.3.3`）。
 > **残留在 npm 上的一个 dist-tag**：`restore032` → 0.3.2（2026-11-17 追认 0.3.2 时用它绕过「新版本号低于已发布最高版本」的限制）。granular token 删它返回 403（`Granular access tokens that bypass two-factor authentication may not perform this action`），要清理得换 classic automation token 或在网页上删；它不影响任何安装路径（`npm i` / `@latest` 只看 `latest`）。（下一版是 0.3.4 之类的更高号，别再写回 0.3.3 —— 它已 deprecate，registry 会以 E403 拒绝覆盖）。
