@@ -181,6 +181,35 @@ async function boot({ tier = "assess", scope = "auto", autoApprove = false, plan
   } finally { h.cleanup(); }
 }
 
+// #120 人工评审超时不是退出事件。重试前继续遵从宿主，显式关闭后也不能因简短确认自动重开。
+{
+  const h = await boot({ tier: "assess", scope: "auto", planActive: true });
+  try {
+    const emit = (type, data) => h.fire("session/event", h.session, { type, data });
+    const followup = turn => {
+      emit("turn/start", { turn });
+      emit("user/message", { turn, source: { kind: "user" }, content: [{ type: "text", text: "同意" }] });
+    };
+    emit("turn/start", { turn: 1 });
+    emit("plan/mode", { active: true });
+    const review = { agent: h.agent, questions: [{ id: "plan-review", intent: { kind: "plan-review", approve: "Approve" } }] };
+    const timeout = Object.assign(new Error("timeout"), { code: "ASK_ABORTED" });
+    const err = await h.fire("user-questions/request", review, async () => { throw timeout; }).catch(e => e);
+    emit("turn/end", { turn: 1 });
+    followup(2);
+    const pending = (await h.callState("GET", h.session.id)).body;
+    ok("#120 超时原样交回宿主，后续确认仍按原生规划态处理", err === timeout && pending.native === true
+      && pending.phase !== "executing" && h.sets.length === 0 && h.steers.length === 0);
+    h.setActive(false);
+    emit("plan/mode", { active: false, reason: "command" });
+    emit("turn/end", { turn: 2 });
+    followup(3);
+    const closed = (await h.callState("GET", h.session.id)).body;
+    ok("#120 原生 /plan off 后不因简短确认重开或标记批准", !closed.native && closed.phase !== "executing"
+      && h.sets.length === 0 && h.steers.length === 0);
+  } finally { h.cleanup(); }
+}
+
 // 5. 研判模式 idle / planning / executing 三态系统提示逐字节完全一致（Issue #104 零前缀缓存失效）
 {
   const hIdle = await boot({ tier: "assess", scope: "first", planActive: false });
