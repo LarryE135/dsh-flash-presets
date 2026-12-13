@@ -276,9 +276,9 @@ async function bootHost(opts = {}) {
 // ── P1-R10: preset-alias 启动自检不误报 rulesDiffer，首次真实命中才报 ──
 {
   const { installPresetAliases } = await import(pathToFileURL(join(here, "..", "lib", "preset-alias.js")).href);
-  const warns = [];
-  const origWarn = console.warn;
-  console.warn = (...a) => warns.push(a.join(" "));
+  const notices = [];
+  const origInfo = console.info;
+  console.info = (...a) => notices.push(a.join(" "));
   try {
     const svc = {
       resolve(id) {
@@ -291,11 +291,11 @@ async function bootHost(opts = {}) {
     };
     installPresetAliases(null, svc, { canonical: "canon", aliases: { old1: { rulesDiffer: true, note: "13 rules" } } });
     await flush();
-    ok("P1-R10: 启动自检不误打 rulesDiffer 警告", warns.length === 0, JSON.stringify(warns));
+    ok("P1-R10: 启动自检不误打 rulesDiffer 提示", notices.length === 0, JSON.stringify(notices));
     svc.resolve("old1");
-    ok("P1-R10: 首次真实命中 old1 正常打出 rulesDiffer 警告", warns.length === 1 && warns[0].includes("old1"), JSON.stringify(warns));
+    ok("P1-R10: 首次真实命中 old1 正常打出 rulesDiffer 提示", notices.length === 1 && notices[0].includes("old1"), JSON.stringify(notices));
   } finally {
-    console.warn = origWarn;
+    console.info = origInfo;
   }
 }
 

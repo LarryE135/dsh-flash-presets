@@ -24,7 +24,7 @@
     "lib/insights.js": "3e21372494ef0e4a0e9c079afcfdafe6d8653589561ec74637c9ff532cb5464d",
     "lib/package-integrity.js": "3f69c5b3a72f2f477a808ad9e96c33658b5c17540453d4f49d4353a92a3ebce6",
     "lib/plan-paths.js": "59fb6f2e709b464287b5c0a3bc706222c0b4509c56e312ba3aa4e5bca76e3639",
-    "lib/preset-alias.js": "c8aae0ed10d8cfe309c8fad37b8ab2ee594fdb73e6f674d1babfca0ac072f4ae",
+    "lib/preset-alias.js": "9679c4fb38009c8610835a0adaebc5bf6638dc3bc8d02964c613be8cf6c6d595",
     "lib/progress.js": "94affb02779fb1bfb2a0d897f9cd21592b39f773e6f6c6094256f189e89abae6",
     "lib/prompt-cache.js": "57acb0da8ce45950c93dbaffbbe5b49b74ef83f928cf00db46114f5ce16fcffd",
     "lib/review-guard.js": "15a8511fc36189c4a655f858237afdec018c4615e3aa60220686143b779e6127",

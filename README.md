@@ -329,6 +329,12 @@ node scripts/diag-preset-load.mjs --profile desktop
 
 若错误指向 `cordis.patch.yml` 第一行第 4 列，先运行 `node scripts/doctor.mjs --profile desktop`。DSH 0.3.0-rc.1 解析以 UTF-8 BOM 紧接 `- id:` 开头的文件时会报此错。确认检测到 BOM 后，完全退出 DSH，再运行 `node scripts/doctor.mjs --profile desktop --fix-bom`。该命令会在同目录备份原文件，只去除开头的 BOM，保留注释、换行和自定义配置。已用插件卡安装时不需要再跑 `install.ps1`。安装失败回滚会按原样恢复备份，备份本身也可能带 BOM。
 
+**桌面版异常退出，日志最后出现 `[preset-alias]`（[#125](https://github.com/LarryE135/dsh-flash-presets/issues/125)）**
+
+[DSH Desktop 0.2.2-rc.2](https://github.com/deepseek-ai/deepseek-harness/blob/ddac96760b6edf8fa0fe17cbdcf0b512f4c12b2c/apps/desktop/src/host-process.ts#L226-L264) 会在非零退出码后附上最近的标准错误输出。旧版首次转换历史预设时会向该通道写入规则差异提示。该提示只能说明用到了兼容映射，不能定位进程退出原因。新版将正常提示改用 `info`，保留挂载失败警告。
+
+在应用日志目录对照同一时刻的 `crash-*-host.log`，查看 `--- host diagnostic` 段（若有）和 `--- error ---` 中的第一条实际异常。没有异常栈时，可对照 Windows 事件查看器的“Windows 日志 → 应用程序”，记录故障模块、异常码和发生时间。`diag-preset-load` 无法直接枚举 Electron 的 `app.asar`，标为“待核实”的包不要据此重装。反馈时请隐去本机路径、密钥及会话内容。
+
 | 症状 | 常见原因 | 处理方式 |
 |---|---|---|
 | 预设卡片显示「加载失败」 | 自定义预设仍引用上游 0.2.2-rc.1 已移除的 `.../dsh-tool-subagent-control/list-agents` | 跑 `diag-preset-load.mjs` 定位并删掉该行 |

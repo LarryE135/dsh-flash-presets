@@ -1,5 +1,5 @@
 // 历史 preset id 运行时别名层：读取 presets/legacy-preset-map.json，仅在解析失败或未定义时回落至 canonical，
-// 不修改会话文件；rulesDiffer=true 首次命中时打印警告；DSH_FLASH_PRESETS_ALIAS=0 可关闭。
+// 不修改会话文件；rulesDiffer=true 首次命中时打印提示；DSH_FLASH_PRESETS_ALIAS=0 可关闭。
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -116,25 +116,22 @@ export function installPresetAliases(ctx, service, map, options) {
   try { baseResolve = typeof raw.resolve === 'function' ? raw.resolve : null; } catch (e) { baseResolve = null; }
 
   const noted = new Set();
-  const warned = new Set();
   let disposed = false;
   const SILENT_TOKEN = Symbol('preset-alias-silent-probe');
   const note = (from, to) => {
-    if (!warned.has(from)) {
-      const entryW = map.aliases[from];
-      if (entryW !== undefined && entryW.rulesDiffer === true) {
-        warned.add(from);
-        try {
-          const why = entryW && typeof entryW.note === 'string' && entryW.note ? '（原规则：' + entryW.note + '）' : '';
-          console.warn('[preset-alias] 注意：' + from + ' 的规则与 ' + to + ' 不同' + why + '，该会话现在按 ' + to + ' 的规则运行；'
-            + '要保留原规则只有两条路：① 继续用 0.2.8 或更早的版本打开这段对话；'
-            + '② 照上面的参数用当前语法自建一条同规则的预设（v1/v2 的原始行在 DSH 0.2.2 上本身就加载不了，照抄一遍也不生效）。');
-        } catch (e) {}
-      }
-    }
-    if (!verbose || noted.has(from)) return;
+    if (noted.has(from)) return;
     noted.add(from);
-    try { console.info('[preset-alias] ' + from + ' -> ' + to + '（旧会话继续可用）'); } catch (e) {}
+    // #125 Desktop 会把 stderr 尾部拼到宿主退出错误中。兼容提示走与普通映射相同的 info 通道。
+    const entry = map.aliases[from];
+    try {
+      if (entry?.rulesDiffer === true) {
+        const why = typeof entry.note === 'string' && entry.note ? '（原规则：' + entry.note + '）' : '';
+        console.info('[preset-alias] ' + from + ' 的规则与 ' + to + ' 不同' + why + '，该会话现在按 ' + to + ' 的规则运行。'
+          + '如需原规则，可用 0.2.8 或更早版本打开旧会话，或按当前语法自建同规则的预设。');
+      } else if (verbose) {
+        console.info('[preset-alias] ' + from + ' -> ' + to + '（旧会话继续可用）');
+      }
+    } catch (e) {}
   };
   const restored = [];
   const patch = (name, build) => {
