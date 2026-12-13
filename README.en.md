@@ -254,6 +254,15 @@ Composer icon and upward panel to the left of the input box, independent of your
   - **Headless / CI**: `DSH_PLAN_MODE_UI_HEADLESS=off` disables plan mode completely; `prompt` injects text without bridging review cards.
   - **Host-identity authentication**: every GET/POST route under `/api/plan-mode/*` and `/api/flash-presets/core` authenticates the DSH host `owner` identity first (fail-closed: `ctx.connection.admit` / `requestRejection` on DSH `0.2.1-rc.5`–`0.2.2-rc.5`, with route `auth: "required"` + `owner` peer handling for DSH `0.2.3+`; `401` unauthenticated, `403` untrusted/non-owner, `503` if host auth is unavailable), followed by supplemental `Sec-Fetch-Site`, `Origin`, and `x-plan-mode-client: 1` write checks. For LAN or reverse-proxy access, configure `trustedHosts` on DSH's `client-connection`.
 
+#### Review a session in the Web UI (development build)
+
+Open the plan icon beside the composer in a loaded conversation. **效率** (efficiency) and **验收** (acceptance) share one snapshot, even with plan mode off. Use **刷新** to update it. Viewing the report sends no messages to the model and runs no commands.
+
+- **Efficiency** shows reported token usage, cache hits, tool time, PTC subcalls, consecutive failures, compactions and possible rereads after pruning. Expand the configuration section to check the PTC mode, concurrency declarations and the source of each compaction setting. The panel labels any fallback to preset values when live settings are unavailable.
+- **Acceptance** uses the current turn’s approved plan or, if it has no list, the current task list. For a command check, use a list item such as ``- Run `npm test` ``. A verified command needs an exact match and a successful foreground exit code from the host. Model checkmarks appear separately.
+
+The panel reads up to 20,000 events from the current branch on demand. It skips inherited history and archives and uploads nothing. Exit codes stay in memory. After a restart, the panel cannot infer success from command output.
+
 ### 5. Legacy Preset-ID Alias Layer & Delivery Gate
 
 - **Legacy preset-id compatibility (`alias`)**: all 5 historical preset IDs (`flash-lean-ptc-v3-lite`, `flash-lean-ptc-v1`, `flash-lean-ptc-v2`, `flash-lean-ptc`, `flash-lean`) resolve in memory to `flash-lean-ptc-v3` (all marked `rulesDiffer: true`, logging a notice on first hit — including `-v3-lite` since rule 7 changed in 0.3.2). **No code in this package ever scans or rewrites `sessions/`**. See [preset ID contract](docs/预设-id-契约与升级.md) (Chinese) and [`presets/legacy-preset-map.json`](presets/legacy-preset-map.json).

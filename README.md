@@ -253,6 +253,15 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
   - **无头 / 自动化**：设 `DSH_PLAN_MODE_UI_HEADLESS=off` 完全静默禁用计划模式；设 `prompt` 仅注入文本不桥接评审卡。
   - **宿主身份鉴权**：`/api/plan-mode/*` 与 `/api/flash-presets/core` 的读写均先经 DSH 宿主 `connection` 验证已授权 `owner` 身份（DSH `0.2.1-rc.5`–`0.2.2-rc.5` 走 `connection.admit` / `requestRejection`，对 DSH `0.2.3+` 提供路由 `auth: "required"` + `owner` peer 校验；未认证 401、非 owner 或跨源 403、缺少认证服务 503 fail-closed），再辅以 `Sec-Fetch-Site` / `Origin` 与写操作 `x-plan-mode-client: 1` 检查；局域网或自定义主机名访问请按 DSH 原生方式在 `client-connection` 的 `trustedHosts` 中配置。
 
+#### 在 Web 里查看效率与验收（开发版）
+
+在已加载的对话里点输入框旁的计划图标，选择「效率」或「验收」。即使计划档位是「关闭」也可以查看。两个页面共用一次快照，点「刷新」更新，不会给模型追加消息或重跑命令。
+
+- **效率**按当前会话汇总用量、缓存命中、工具耗时、PTC 子调用、连续失败、压缩和裁切后疑似重读。展开「运行配置与来源」可核对 PTC 模式、并发声明和各项压缩设置。优先显示宿主实际值，只能取得预设解析值时会注明。
+- **验收**优先展示本轮已批准计划的验收列表，缺少列表时显示本轮任务清单。把独立命令写成 ``- 运行 `npm test` ``。只有匹配到这条命令的本次前台执行且宿主报告正常退出码 0，才会标为「命令已验证」。模型勾选只表示「模型标记完成」。
+
+仅按需读取当前分支最近 20,000 条自有事件，不扫描归档或上传数据。退出码证据只保存在内存中，重启后不会根据输出猜测成功。
+
 ### 5. 旧预设 ID 兼容层与交付门
 
 - **旧会话兼容层（`alias`）**：历史版本发过的 5 个 ID（`flash-lean-ptc-v3-lite`、`flash-lean-ptc-v1`、`flash-lean-ptc-v2`、`flash-lean-ptc`、`flash-lean`）均在内存中映射到 `flash-lean-ptc-v3`（全部标 `rulesDiffer: true`，首次命中写提示日志），**绝不扫描或改写 `sessions/`**。原理见 [预设 ID 契约与升级](docs/预设-id-契约与升级.md) 与 [`presets/legacy-preset-map.json`](presets/legacy-preset-map.json)。

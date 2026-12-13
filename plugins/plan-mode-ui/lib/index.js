@@ -5,6 +5,8 @@ import { createUserMessage } from "@deepseek-ai/dsh-llm";
 import { join } from "node:path";
 
 import { deriveProgress, syncLine } from "./progress.js";
+import { createEvidence } from "./acceptance.js";
+import { createInsightsHandler } from "./insights-route.js";
 import { scheduleCompositionCheck } from "./composition-check.js";
 import { dshHome, headlessForced, headlessPromptOnly, withLock, mergeSessionMap, renameAtomicSync } from "./fs-lock.js";
 import { sendJson, readBody, admitHostRequest, sameOrigin } from "./host-auth.js";
@@ -1254,6 +1256,12 @@ export default {
     try { console.info("[plan-mode-ui] host ready (two-phase)"); } catch (e) {}
     // 别名层与并发优化由 lib/bundle.js 分别独立挂载（不依赖 webServer）；此处仅挂组合自检
     try { scheduleCompositionCheck(ctx, cfg.compositionCheck); } catch (error) { try { console.error("[composition-check] 调度失败（已忽略）:", error); } catch (e2) {} }
+    const evidence = createEvidence();
+    ctx.effect(() => {
+      const handler = createInsightsHandler(ctx, { config: cfg, evidence, agents, isSafeSessionId, settingsFor });
+      const dispose = ctx.webServer.register({ kind: "exact", auth: "required", path: API + "/insights", handler });
+      return () => { if (typeof dispose === "function") dispose(); };
+    }, "plan-mode-ui: session insights");
     ctx.effect(() => {
       const dispose = ctx.webServer.register({ kind: "exact", auth: "required", path: API + "/state", handler: (req, res, peer) => handleState(req, res, ctx, peer) });
       return () => { if (typeof dispose === "function") dispose(); };
@@ -1268,8 +1276,11 @@ export default {
     // 计划进行中：turn/start..turn/end 之间置位，客户端据此切换图标动画。
     // 注意签名是 (session, event)；只收一个参数拿到的是 session，planning 会永远是 false。
     if (typeof ctx.on === "function") {
+      // 结构化退出码只在执行时可见；仅记判据，不改变工具返回值。
+      ctx.on("tools/result", evidence.observe, { global: true });
       ctx.on("session/event", (session, event) => {
         const type = event?.type;
+        if (type === "tool/result" || type === "tool/ptc-dispatch") evidence.commit(session, event);
         touchSession(session);
         const key = sessionKey(session);
         // 宿主事件是 {type,seq,time,data}（dsh-acp 也按 event.data.* 读）；测试夹具与旧版是扁平对象。
@@ -1526,6 +1537,7 @@ export default {
       // agent 销毁后不再持有引用
       ctx.on("agent/disposed", (payload) => {
         const sess = payload?.agent === undefined ? undefined : payload.agent.session;
+        if (sess) evidence.forget(sess);
         if (sess) clearPromptCachePolicy(ctx, sess);
         const key = sessionKey(sess);
         if (key !== undefined) {

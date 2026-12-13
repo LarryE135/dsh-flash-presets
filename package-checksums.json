@@ -1,11 +1,12 @@
 {
   "version": 1,
   "files": {
-    "cordis.patch.yml": "e93f9eaa814bf08f6bded6890edd0b29ec6639a20bf41819ef8e271451e339a3",
+    "cordis.patch.yml": "45af4d0be06dd8c5c96fea21b52fd8571707a2cdc8e5031a89ab4e24b32cbeaf",
+    "lib/acceptance.js": "54185c9d275aeffa62602418fee0c54415b0d120cf9d1f15e663e57ffefeb1ea",
     "lib/alias-plugin.js": "82ee57d5db82410eb3ef8e7072b5a1861a69c74ac5e3fa5515a537ec62676ce7",
-    "lib/bundle.js": "2f5d7168f30fec8ef88336da842593b00b72363631580672a27b4162f990ddcf",
-    "lib/client.js": "8580f07f930911c96e771f16d9e126a879fcb4aefa89d6575d25bf6c9444e31b",
-    "lib/compaction-config.js": "2af9aaaa5c6df2086046bbe546aae6955c844ec7f6cc8963b96580658c77e676",
+    "lib/bundle.js": "1d0d0f0a94c11c782afaa6c50007416a1c383911f4d5c112fc974171ba3fa3fd",
+    "lib/client.js": "ba37074501ce99bd9280413bcbdf2d75e3dd64eff0dc1cf7f792bdfe95758bdc",
+    "lib/compaction-config.js": "d707c7d0472e0329aa7d356dbbd31ca512144b433f714507b7d22346afcae36d",
     "lib/composition-check.js": "f1d00415ac6216a7bf1f83dc94fde45202a01ea4841c6e79b656d33ca6253553",
     "lib/core.js": "4c7cf3429255129176da99a9488c97dccc93eb744a610d80bd0e9bbdc14aeb0f",
     "lib/delivery-gate.js": "aa2c54556ab9868696d65a76835cda3eb9f61dc70a1134ded9769767d4ebf413",
@@ -18,16 +19,18 @@
     "lib/fl-bash/standby.js": "61283b7c5849b63c772bd91b6b0a8d4b58fb141cd6760eeb626faafd1beb2b31",
     "lib/fs-lock.js": "672a1623bbb6cd6fe850b4f17f0203ab2b7b4a869d5597ecf6fb528d25a2b0b8",
     "lib/host-auth.js": "985484bdb7f4c682727a3cf0a47b57b7c898d50e64bb161b9349bb13f3df45af",
-    "lib/index.js": "9a4554b8f204b796252481c4d47a3d391be142786b7c889c80eac0e5ce54d7b6",
+    "lib/index.js": "e5b6d6b42b4b772323581af556649ad232f27802ae70c58b320d68ec9741502e",
+    "lib/insights-route.js": "4c857a28398d618aa31b25fbb651ecf0b6bf51dc99085eef38d583930fa6db5b",
+    "lib/insights.js": "3e21372494ef0e4a0e9c079afcfdafe6d8653589561ec74637c9ff532cb5464d",
     "lib/package-integrity.js": "3f69c5b3a72f2f477a808ad9e96c33658b5c17540453d4f49d4353a92a3ebce6",
     "lib/plan-paths.js": "59fb6f2e709b464287b5c0a3bc706222c0b4509c56e312ba3aa4e5bca76e3639",
-    "lib/preset-alias.js": "465d9dd78ac01077fd2343c00e9d13f790824f03ae444a7bc9f614305e44c848",
+    "lib/preset-alias.js": "c8aae0ed10d8cfe309c8fad37b8ab2ee594fdb73e6f674d1babfca0ac072f4ae",
     "lib/progress.js": "94affb02779fb1bfb2a0d897f9cd21592b39f773e6f6c6094256f189e89abae6",
-    "lib/prompt-cache.js": "4b3463570d8c5e3400ebff831aec4f8998958d4ee552997253e2b3b58593472f",
+    "lib/prompt-cache.js": "57acb0da8ce45950c93dbaffbbe5b49b74ef83f928cf00db46114f5ce16fcffd",
     "lib/review-guard.js": "15a8511fc36189c4a655f858237afdec018c4615e3aa60220686143b779e6127",
     "lib/row-overrides.js": "9f9ce2f303cea9080f31518f7098bea2caac057ff856ab875e7a2959b64cda8f",
-    "lib/tool-concurrency.js": "17d74dba33251ff34390304487df97e14d9b14afd9709c3a7ac4ccf942e30501",
-    "presets/flash-lean-ptc-v3-balance.patch.yml": "d5fb7ca9b6eba4b70779ec8a1acd7dc9fbcad4cfd353dfd2037dc63b17d9e7d7",
-    "presets/flash-lean-ptc-v3.patch.yml": "c052e01a92e5e8bff4f701e42b0510dc571256174140cfaf2f16031928f8d908"
+    "lib/tool-concurrency.js": "4df0db3f148ece339391bc6919d5d8fffa0cbaaceae0af1613fc85e088aec934",
+    "presets/flash-lean-ptc-v3-balance.patch.yml": "2582503da58949f34a8074f60ad62597b216290011204458f00a2e1704b46c98",
+    "presets/flash-lean-ptc-v3.patch.yml": "e00505e21e20306d5b03471e3448f6578fbc5e892cd8a00bb7dd206ea1157f56"
   }
 }

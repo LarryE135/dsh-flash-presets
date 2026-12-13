@@ -113,8 +113,13 @@ const makeLoaderCtx = (compaction, basicCfg = undefined, opts = {}) => {
   const loader = useStore
     ? { root: rootGroup, store, entries: () => [...Object.values(store), subtreeEntry] }
     : { root: rootGroup, entries: () => [...Object.values(store), subtreeEntry] };
+  // Web profile 可以由 include 挂载，根 store 不直接包含 profile 行。
+  if (opts.include) loader.store = { include: { subtree: { store } } };
   return {
-    root: { get: (name) => (name === 'loader' ? loader : undefined) },
+    get root() {
+      if (opts.include) throw new Error('cannot get property "root" without inject');
+      return { get: (name) => (name === 'loader' ? loader : undefined) };
+    },
     get: (name) => (name === 'loader' ? loader : undefined),
   };
 };
@@ -208,6 +213,9 @@ function checkPatchFile(file, exp) {
       { label: 'profile late', env: {}, cfg: { mode: 'late' }, basic: { thresholdRatio: 0.6, retainTokens: 28000, auto: false } },
       { label: 'profile auto:false', env: {}, cfg: { auto: false }, basic: { auto: true } },
       { label: '顶层 compaction-basic 手动配置（store 模式）', env: {}, cfg: {}, basic: { thresholdRatio: 0.8, retainTokens: 32000, auto: false } },
+      { label: 'Web include 内保留手动值', env: {}, cfg: {}, basic: { thresholdRatio: 0.45, retainTokens: 15432, auto: false }, opts: { include: true } },
+      { label: 'Web include 内逐项叠加插件覆盖', env: {}, cfg: { thresholdRatio: 0.56 }, basic: { thresholdRatio: 0.45, retainTokens: 12345 }, opts: { include: true } },
+      { label: 'Web include 未配置时不拾取其他预设的值', env: {}, cfg: {}, opts: { include: true } },
       { label: '顶层 compaction-basic 手动配置（entries 回退模式，不误读子树）', env: {}, cfg: {}, basic: { thresholdRatio: 0.72, retainTokens: 25000 }, opts: { useStore: false } },
       { label: '无顶层 compaction-basic 时 entries 回退不误读子树', env: {}, cfg: {}, basic: undefined, opts: { useStore: false } },
       { label: 'flash-presets disabled 时仍保留顶层 compaction-basic', env: {}, cfg: { mode: 'late' }, basic: { thresholdRatio: 0.78 }, opts: { disabled: true }, resolveCfg: undefined },
