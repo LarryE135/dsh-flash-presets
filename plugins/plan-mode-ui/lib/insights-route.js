@@ -1,0 +1,100 @@
+import { admitHostRequest, readService, sameOrigin, sendJson } from "./host-auth.js";
+import { sessionTools } from "./tool-concurrency.js";
+import { inspectSession } from "./insights.js";
+import { promptCacheAttached } from "./prompt-cache.js";
+import { presetAliasesAttached } from "./preset-alias.js";
+
+function optional(ctx, name) {
+  try { return readService(ctx, name); } catch { return undefined; }
+}
+
+function compactionView(live, preset) {
+  const settings = live ?? preset;
+  if (!settings) return null;
+  const view = { live: !!live, sources: {}, modelPolicies: !!live?.modelPolicies?.length };
+  for (const field of ["auto", "thresholdRatio", "retainTokens"]) {
+    const value = settings[field];
+    if (field === "auto" ? typeof value !== "boolean" : !Number.isFinite(value)) continue;
+    view[field] = value;
+    const source = preset?.sources?.[field];
+    view.sources[field] = value === preset?.[field] && ["default", "env", "profile", "compaction-basic"].includes(source)
+      ? source : "host";
+  }
+  return view;
+}
+
+function configuration(ctx, agent, config, settings) {
+  const scope = agent.ctx ?? ctx;
+  const registry = optional(ctx, "agentPresets");
+  function service(name) {
+    // RC 的预设私有服务（尤其 compaction）只能由挂载该预设的 registry 找到。
+    try {
+      const scoped = registry?.serviceFor?.(agent, name);
+      if (scoped != null) return scoped;
+    } catch {}
+    return optional(scope, name);
+  }
+  const ptc = service("ptcRuntime");
+  const format = ptc?.programFormat;
+  let preset = agent.session.header?.agentPreset;
+  if (typeof registry?.presetForSession === "function") {
+    try { preset = registry.presetForSession(agent.session); } catch {}
+  }
+  const flash = preset === "flash-lean-ptc-v3" || preset === "flash-lean-ptc-v3-balance";
+  return {
+    preset: typeof preset === "string" ? preset.slice(0, 100) : null,
+    plan: { tier: settings.tier, source: settings.source, autoApprove: settings.autoApprove },
+    components: {
+      promptCache: promptCacheAttached(optional(ctx, "systemPrompt")),
+      aliases: presetAliasesAttached(registry),
+      deliveryGateEnabled: typeof config.deliveryGateEnabled === "boolean" ? config.deliveryGateEnabled : null,
+    },
+    tools: sessionTools(service("tools") ?? optional(ctx, "tools"), agent),
+    ptcMode: format === "function-body" ? "per-call"
+      : format === "repl" || format === "scoped-repl" ? "persistent-in-memory"
+      : format === "script" ? "vm-script" : null,
+    compaction: compactionView(service("compaction")?.config, flash ? config.presetCompaction : null),
+  };
+}
+
+export function createInsightsHandler(ctx, { config, evidence, agents, isSafeSessionId, settingsFor }) {
+  // 不打开归档会话，不读由请求指定的路径，也不回退到“最后一个活跃会话”。
+  const inFlight = new WeakMap();
+  function find(id) {
+    const registry = optional(ctx, "agents");
+    const agent = registry?.get ? registry.get(id) : agents.get("id:" + id);
+    const s = agent?.session;
+    if (!s || s.id !== id || s.delegationDepth > 0 || s.header?.delegationDepth > 0 || s.header?.origin === "subagent") return null;
+    return agent;
+  }
+
+  return async (req, res, peer) => {
+    const reject = (status, message) => sendJson(res, status, { ok: false, message });
+    const auth = admitHostRequest(ctx, req, peer);
+    if (!auth.ok) return reject(auth.status, auth.message);
+    if (req.method !== "GET") return reject(405, "method not allowed");
+    if (!sameOrigin(req, "GET") || req.headers["x-plan-mode-client"] !== "1") return reject(403, "forbidden");
+    let ids;
+    try { ids = new URL(req.url, "http://localhost").searchParams.getAll("session"); }
+    catch { return reject(400, "invalid url"); }
+    const id = ids[0];
+    if (ids.length !== 1 || !isSafeSessionId(id)) return reject(400, "session required");
+    try {
+      const agent = find(id);
+      if (!agent) return reject(404, "session unavailable");
+      const session = agent.session;
+      let task = inFlight.get(session);
+      if (!task) {
+        task = inspectSession(session, evidence.forSession(session)).finally(() => inFlight.delete(session));
+        inFlight.set(session, task);
+      }
+      const snapshot = await task;
+      if (find(id)?.session !== session) return reject(404, "session unavailable");
+      if (!snapshot) return reject(503, "session events unavailable");
+      const runtime = configuration(ctx, agent, config, settingsFor("id:" + id));
+      return sendJson(res, 200, { ok: true, session: id, runtime, ...snapshot });
+    } catch {
+      return reject(503, "session insights unavailable");
+    }
+  };
+}

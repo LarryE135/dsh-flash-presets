@@ -204,6 +204,8 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
   check(rUserBasic.mode === "off" && rUserBasic.auto === false && rUserBasic.thresholdRatio === 0.8 && rUserBasic.retainTokens === 32000 && rUserBasic.source === "compaction-basic", "compaction 保留顶层 compaction-basic 手动配置");
   const rProfileOverBasic = cc.resolveCompactionConfig({ mode: "late" }, {}, { thresholdRatio: 0.6, retainTokens: 32000, auto: false });
   check(rProfileOverBasic.mode === "late" && rProfileOverBasic.auto === true && rProfileOverBasic.thresholdRatio === 0.9 && rProfileOverBasic.retainTokens === 32000 && rProfileOverBasic.source === "profile+compaction-basic", "compaction flash-presets 优先于 compaction-basic，未写项继续沿用 compaction-basic");
+  check(rProfileOverBasic.sources.auto === "profile" && rProfileOverBasic.sources.thresholdRatio === "profile"
+    && rProfileOverBasic.sources.retainTokens === "compaction-basic", "诊断逐项区分预设的压缩档位与用户自定义保留量");
   const rEnvOver = cc.resolveCompactionConfig({ mode: "off", thresholdRatio: 0.5 }, { DSH_FLASH_PRESETS_COMPACTION: "late", DSH_FLASH_PRESETS_COMPACTION_RATIO: "0.75", DSH_FLASH_PRESETS_COMPACTION_RETAIN: "15000" }, { thresholdRatio: 0.8 });
   check(rEnvOver.auto === true && rEnvOver.thresholdRatio === 0.75 && rEnvOver.retainTokens === 15000 && rEnvOver.source === "env", "compaction 环境变量优先于 profile 与 compaction-basic 配置");
   const rBad = cc.resolveCompactionConfig({ mode: "invalid", thresholdRatio: 2, retainTokens: -1 }, { DSH_FLASH_PRESETS_COMPACTION: "wat", DSH_FLASH_PRESETS_COMPACTION_RATIO: "0" }, { thresholdRatio: -0.5, retainTokens: "abc", auto: "no" });

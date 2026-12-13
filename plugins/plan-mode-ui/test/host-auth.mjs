@@ -191,6 +191,12 @@ async function bootCore(opts = {}) {
       JSON.stringify(h.mod.default.inject));
     ok("/api/plan-mode/state 声明 auth: 'required'", h.routeSpecs.get("/api/plan-mode/state")?.auth === "required");
     ok("/api/plan-mode/progress 声明 auth: 'required'", h.routeSpecs.get("/api/plan-mode/progress")?.auth === "required");
+    const url = "/api/plan-mode/insights?session=" + h.session.id;
+    ok("会话诊断需要身份验证", h.routeSpecs.get("/api/plan-mode/insights")?.auth === "required");
+    ok("会话诊断拒绝非 owner", (await h.call("GET", url, undefined, {}, GUEST_PEER)).status === 403);
+    ok("会话诊断拒绝跨站读取", (await h.call("GET", url, undefined, { "sec-fetch-site": "cross-site" }, OWNER_PEER)).status === 403);
+    ok("会话诊断只允许 GET", (await h.call("POST", url, {}, {}, OWNER_PEER)).status === 405);
+    ok("必须明确指定单个会话", (await h.call("GET", url + "&session=b", undefined, {}, OWNER_PEER)).status === 400);
   } finally { h.cleanup(); }
 }
 

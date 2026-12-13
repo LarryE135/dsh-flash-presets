@@ -12,6 +12,9 @@ const root = path.resolve(here, '..');
 const srcDir = path.join(root, 'plugins', 'plan-mode-ui', 'lib');
 const dstDir = path.join(root, 'lib');
 const FILES = [
+  'acceptance.js',
+  'insights.js',
+  'insights-route.js',
   'alias-plugin.js',
   'index.js',
   'client.js',

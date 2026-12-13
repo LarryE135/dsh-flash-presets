@@ -1,0 +1,153 @@
+// 只读验收。DSH 的 tool/result 日志不含执行期 value，不能从 stdout 猜测成功。
+// 只缓存短小的判据，按真实 Session 对象 + 结果事件序号关联；永远不保存命令或输出。
+const SHELL = new Set(["bash", "pwsh", "fl_bash"]);
+export const isShell = name => SHELL.has(name);
+const BLOCKED = new Set(["APPROVAL_REJECTED", "APPROVAL_CANCELLED", "APPROVAL_UNAVAILABLE"]);
+const MAX_ROWS = 24;
+const APPROVED = "Plan approved — plan mode exited; carry out the plan starting with your next step.";
+
+function outcome(name, result) {
+  if (isShell(name) && BLOCKED.has(result?.error?.info?.code)) return { status: "blocked" };
+  if (result?.isError !== false) return null;
+  const v = result.value;
+  if (name === "exit_plan_mode") return { approved: v?.approved === true };
+  if (!isShell(name) || !v || (v.kind && v.kind !== "foreground")) return null;
+  if (v.sandbox?.denied || v.sandbox?.runnerFailed || v.timedOut || v.aborted || v.stopped || v.signal || v.error) {
+    return { status: "blocked" };
+  }
+  if (!Number.isInteger(v.exitCode) || v.timedOut !== false) return null;
+  return { status: v.exitCode === 0 ? "verified" : "failed", exitCode: v.exitCode };
+}
+
+export function resultId(event) {
+  const d = event?.data ?? event;
+  return event?.type === "tool/ptc-dispatch" ? d?.subCallId
+    : d?.message?.source?.callId ?? d?.message?.toolCallId ?? d?.callId;
+}
+
+function remember(map, key, value) {
+  map.set(key, value);
+  if (map.size > 256) map.delete(map.keys().next().value);
+}
+
+export function createEvidence() {
+  const sessions = new WeakMap();
+  return {
+    observe(exec, result) {
+      const session = exec?.agent?.session;
+      if (!session || typeof session !== "object" || typeof exec.callId !== "string") return;
+      if (session.delegationDepth > 0 || session.header?.delegationDepth > 0 || session.header?.origin === "subagent") return;
+      const fact = outcome(exec.name, result);
+      if (!fact) return;
+      let state = sessions.get(session);
+      if (!state) {
+        state = { pending: new Map(), committed: new Map() };
+        sessions.set(session, state);
+      }
+      remember(state.pending, exec.callId, { name: exec.name, ...fact });
+    },
+    commit(session, event) {
+      const state = sessions.get(session);
+      if (!state || !Number.isSafeInteger(event.seq) || event.surfaceOp?.op === "replace") return;
+      const id = resultId(event);
+      const fact = state.pending.get(id);
+      if (!fact) return;
+      state.pending.delete(id);
+      remember(state.committed, event.seq, fact);
+    },
+    forSession: (session) => sessions.get(session)?.committed,
+    forget: (session) => sessions.delete(session),
+  };
+}
+
+// 优先使用明确的验收段，其次是 Markdown 任务框，最后才是计划的普通列表。
+// 代码块、正文和助手总结不能自动变成勾选项。
+function planRows(markdown) {
+  if (typeof markdown !== "string") return [];
+  const checks = [], boxes = [], steps = [];
+  let fence = "", acceptance = false;
+  for (const line of markdown.slice(0, 65536).split(/\r?\n/)) {
+    const delimiter = /^\s*(```|~~~)/.exec(line)?.[1];
+    if (delimiter) { if (!fence || fence === delimiter) fence = fence ? "" : delimiter; continue; }
+    if (fence) continue;
+    if (/^\s*#{1,6}\s/.test(line)) {
+      acceptance = /验收|验证|测试|acceptance|validation|verification|\btests?\b/i.test(line);
+      continue;
+    }
+    const match = /^\s*(?:[-*+]|\d+[.)、])\s+(?:\[([ xX])\]\s+)?(.+)/.exec(line);
+    if (!match) continue;
+    const list = acceptance ? checks : match[1] !== undefined ? boxes : steps;
+    if (list.length <= MAX_ROWS && match[2].trim()) list.push(match[2].trim());
+  }
+  return checks.length ? checks : boxes.length ? boxes : steps;
+}
+
+function commandFor(label) {
+  // 不把“测试通过且部署正常”中的单个成功命令当作整项验收。
+  return /^(?:(?:运行|执行|run)\s*[:：]?\s*)?`([^`\r\n]+)`[。.]?$/i.exec(label)?.[1]?.trim();
+}
+
+export function createChecklist() {
+  let plan = [], todos = [], truncated = false;
+  const commands = new Map();
+  function reset() {
+    plan = [];
+    todos = [];
+    truncated = false;
+    commands.clear();
+  }
+  function trackCommands() {
+    const current = new Set((plan.length ? plan : todos.map(t => t.content)).map(commandFor).filter(Boolean));
+    for (const key of commands.keys()) if (!current.has(key)) commands.delete(key);
+    for (const key of current) if (!commands.has(key)) commands.set(key, null);
+  }
+  return {
+    event(type, d) {
+      if (type === "turn/start" || (type === "plan/mode" && d.active === true)) reset();
+      if (type !== "todo/write" || !Array.isArray(d.todos)) return;
+      todos = d.todos.slice(0, MAX_ROWS).filter(t => typeof t?.content === "string" && t.content.trim());
+      if (!plan.length) truncated = d.todos.length > MAX_ROWS;
+      trackCommands();
+    },
+    start(call) {
+      if (!isShell(call.name) || !commands.size || typeof call.args?.command !== "string") return;
+      const command = call.args.command.trim();
+      if (!commands.has(command)) return;
+      // 只认清单建立后发起的最近一次调用。重跑时立即作废旧结论，迟到的结果不能覆盖新结论。
+      call.attempt = {};
+      commands.set(command, call.attempt);
+    },
+    result(call, result, fact, seq, code) {
+      if (call.name === "exit_plan_mode") {
+        // 历史回放只接受原生工具的完整批准回执，不根据 plan/mode 关闭或模型措辞推断。
+        const content = result.content;
+        const approved = fact ? fact.approved === true : content?.length === 1
+          && content[0]?.type === "text" && content[0].text === APPROVED;
+        if (result.isError === false && approved) {
+          reset();
+          const rows = planRows(call.args?.plan);
+          truncated = rows.length > MAX_ROWS;
+          plan = rows.slice(0, MAX_ROWS);
+          trackCommands();
+        }
+        return;
+      }
+      if (!call.attempt) return;
+      const record = BLOCKED.has(code) || fact?.status === "blocked" ? { status: "blocked" }
+        : result.isError === true ? { status: "failed" } : fact;
+      if (record?.status) {
+        call.attempt.evidence = { status: record.status, tool: call.name, seq, exitCode: record.exitCode };
+      }
+    },
+    view() {
+      const labels = plan.length ? plan : todos.map(t => t.content.trim());
+      const completed = new Set(todos.filter(t => t.status === "completed").map(t => t.content.trim()));
+      const rows = labels.map(label => {
+        const evidence = commands.get(commandFor(label))?.evidence;
+        const status = completed.has(label) ? "claimed" : "unchecked";
+        return { label: label.length > 180 ? label.slice(0, 179) + "…" : label, status, ...evidence };
+      });
+      return { source: plan.length ? "plan" : rows.length ? "todos" : "none", truncated, rows };
+    },
+  };
+}

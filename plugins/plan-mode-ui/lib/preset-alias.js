@@ -21,6 +21,12 @@ function unwrapCordis(obj) {
   return cur;
 }
 
+export function presetAliasesAttached(registry) {
+  if (!registry) return null;
+  try { return unwrapCordis(registry)?.[STATUS]?.installed === true; }
+  catch { return null; }
+}
+
 function packageRoots() {
   // 装成包时 lib/ 与 presets/ 同级（包根）；在仓库里跑（plugins/plan-mode-ui/lib/）时要往上两层。
   const here = dirname(fileURLToPath(import.meta.url));

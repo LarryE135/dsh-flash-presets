@@ -456,6 +456,60 @@ exp.dispose();
 exp2.dispose();
 exp3.dispose();
 
+// 每个组件各自维护 hooks，真实挂载入口仍由 slots.register 提供。
+{
+  const panel = makeReactMock(), pages = makeReactMock(), report = makeReactMock();
+  const hooks = { ...panel };
+  const mod = loadedMod.factory(() => hooks);
+  const { Panel } = captureComponents(mod);
+  const requests = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (url, opts) => new Promise(resolve => requests.push({ url, opts, resolve }));
+  function render(mock, component) {
+    Object.assign(hooks, mock);
+    mock.resetRender();
+    return component.type({ ...component.props, children: component.children });
+  }
+  Object.assign(mod.__debug, { open: true, panelSid: "first", openSeq: 1 });
+  const first = render(panel, { type: Panel }).children[0];
+  const initial = render(pages, first);
+  const buttons = initial.children[0].children[0];
+  ok("默认停留在计划页，不加载报告", buttons[0].props["aria-pressed"] && requests.length === 0);
+  buttons[1].props.onClick();
+  const metrics = render(pages, first).children[1];
+  const loading = render(report, metrics);
+  const [cancel] = report.runEffects();
+  ok("打开效率页才请求显式会话", loading.props["aria-busy"] && requests[0].url === "/api/plan-mode/insights?session=first");
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const snapshot = {
+    ok: true, session: "first", usage: { reported: 0 }, stats: { calls: 2, ptcRuns: 2, ptcActions: 3, repeatReads: 0, postCompactionReads: 0 },
+    runtime: { plan: { tier: "off" }, tools: {}, ptcMode: "per-call" },
+    acceptance: { source: "plan", rows: [{ status: "verified", label: "命令", tool: "bash", seq: 6, exitCode: 0 }] },
+  };
+  requests[0].resolve({ ok: true, json: async () => snapshot });
+  await tick();
+  const view = JSON.stringify(render(report, metrics));
+  ok("效率页显示每次程序平均调用次数与模式", view.includes("3 次 / 1.5") && view.includes("per-call"));
+  ok("旧宿主的 run_code 由执行器提供，可根据已发生的调用显示", view.includes("本会话已调用"));
+  buttons[2].props.onClick();
+  const checks = render(pages, first).children[1];
+  const approval = render(report, checks);
+  ok("验收复用快照并展示退出码", checks.type === metrics.type && JSON.stringify(approval).includes("bash #6 · exit 0"));
+  approval.children[0].children[1].props.onClick();
+  cancel();
+  render(report, checks);
+  const [stop] = report.runEffects();
+  requests[1].resolve({ ok: true, json: async () => ({ ...snapshot, session: "other" }) });
+  await tick();
+  ok("刷新时拒绝错会话回包", JSON.stringify(render(report, checks)).includes("暂时无法读取会话"));
+  stop();
+  mod.__debug.panelSid = "second";
+  const second = render(panel, { type: Panel }).children[0];
+  ok("切换分屏销毁旧快照和请求", first.props.key !== second.props.key && requests[1].opts.signal.aborted);
+  mod.dispose();
+  globalThis.fetch = originalFetch;
+}
+
 if (failed > 0) {
   console.error("panel-anchor: " + failed + " failed");
   process.exit(1);

@@ -1,0 +1,203 @@
+import assert from "node:assert/strict";
+import { boot } from "./helpers/progress.mjs";
+import { inspectSession } from "../lib/insights.js";
+import { createEvidence } from "../lib/acceptance.js";
+import { markConcurrencySafe } from "../lib/tool-concurrency.js";
+
+const path = "/api/plan-mode/insights";
+const presetCompaction = {
+  auto: true, thresholdRatio: 0.25, retainTokens: 12000, warnings: ["PRIVATE"],
+  sources: { auto: "default", thresholdRatio: "default", retainTokens: "compaction-basic" },
+};
+const services = {};
+const { session, call, fire } = await boot("off", { config: { presetCompaction }, services });
+const events = [];
+const defs = [{ name: "glob", isConcurrencySafe: () => true }, { name: "grep" }, { name: "fl_bash" }];
+const scoped = {
+  tools: { get: name => name === "run_code" ? { name } : null, selectRoot: () => ({ bindings: () => defs }) },
+  ptcRuntime: { programFormat: "scoped-repl" },
+  compaction: { config: { auto: true, thresholdRatio: 0.4, retainTokens: 12000, private: "PRIVATE" } },
+};
+markConcurrencySafe({ get: () => defs[1] }, ["grep"]);
+const agent = { session, ctx: { get: key => scoped[key] } };
+fire("agent/created", { agent });
+session.header = { agentPreset: "flash-lean-ptc-v3" };
+session.readEvents = async (lo, hi) => events.slice(lo, hi);
+session.snapshotEvents = () => assert.fail("must prefer readEvents");
+session.seq = 0;
+function emit(type, data, extra) {
+  const event = { type, data, seq: events.length, time: 10 * events.length, ...extra };
+  events.push(event);
+  session.seq++;
+  fire("session/event", session, event);
+  return event;
+}
+function invoke(name, args, value, root = null, isError = false) {
+  const id = "call-" + events.length;
+  const spec = { name, arguments: args, rootCallId: root, subCallId: id };
+  if (root) emit("tool/ptc-dispatch-start", spec);
+  else emit("tool/call", { callId: id, name, arguments: JSON.stringify(args) });
+  if (value) fire("tools/result", { agent, name, callId: id, arguments: args }, { isError, value });
+  const result = { isError, content: [{ type: "text", text: "PRIVATE output" }] };
+  return root ? emit("tool/ptc-dispatch", { ...spec, ...result })
+    : emit("tool/result", { message: { source: { callId: id }, ...result } });
+}
+async function read() {
+  const res = await call("GET", path, undefined, session.id);
+  assert.equal(res.status, 200);
+  assert.equal(res.body.session, session.id);
+  assert.doesNotMatch(JSON.stringify(res.body), /PRIVATE/);
+  return res.body;
+}
+assert.equal((await call("GET", path)).status, 400);
+assert.equal((await call("GET", path, null, "another")).status, 404);
+assert.equal((await call("GET", path, null, session.id, { client: false })).status, 403);
+const empty = await read();
+assert.equal(empty.usage.cacheRate, null);
+assert.equal(empty.runtime.ptcMode, "persistent-in-memory");
+assert.equal(empty.runtime.components.promptCache, true);
+assert.equal(empty.runtime.components.aliases, null);
+assert.equal(empty.runtime.components.deliveryGateEnabled, null);
+assert.deepEqual(empty.runtime.tools, { glob: "native", grep: "patched", runCode: true, flBash: true });
+assert.equal(empty.runtime.compaction.sources.retainTokens, "compaction-basic");
+assert.equal(empty.runtime.compaction.sources.thresholdRatio, "host");
+assert.equal(empty.runtime.compaction.thresholdRatio, 0.4);
+services.agentPresets = {
+  presetForSession: () => "flash-lean-ptc-v3-balance",
+  serviceFor: (a, key) => a === agent && key === "compaction" ? { config: presetCompaction } : undefined,
+};
+const isolated = await read();
+assert.equal(isolated.runtime.preset, "flash-lean-ptc-v3-balance");
+assert.equal(isolated.runtime.compaction.live, true);
+assert.equal(isolated.runtime.compaction.thresholdRatio, 0.25);
+assert.equal(isolated.runtime.compaction.sources.thresholdRatio, "default");
+delete services.agentPresets;
+
+emit("assistant/message", { usage: { inputTokens: 900, outputTokens: 900 } });
+session.inheritedEventCount = 1;
+emit("turn/start", { turn: 1 });
+const usage = { inputTokens: 10, cacheReadTokens: 80, cacheWriteTokens: 10, outputTokens: 20, reasoningTokens: 8 };
+emit("assistant/message", { usage: { ...usage, totalTokens: 120 }, stream: [{ usage }], message: { content: ["PRIVATE"] } });
+emit("assistant/attempt", { usage });
+emit("llm/retry", {});
+emit("step/end", { turn: 1, step: 1 });
+emit("compaction/start", { compactionId: "1" });
+emit("compaction/summary", { compactionId: "1", usage, summary: "PRIVATE" });
+emit("compaction/end", { compactionId: "1", usage });
+emit("compaction/end", { compactionId: "2", error: "PRIVATE" });
+emit("tool/call", { name: "run_code", callId: "a", arguments: '{"code":"PRIVATE"}' });
+invoke("read", { file_path: "PRIVATE" }, null, "a");
+invoke("grep", {}, null, "a", true);
+const outer = emit("tool/result", { message: { source: { callId: "a" }, isError: false } });
+emit("compaction/prune", { shadowedSeqs: [outer.seq] });
+emit("compaction/prune", { shadowedSeqs: [outer.seq] });
+emit("tool/result", outer.data, { surfaceOp: { op: "replace" } });
+invoke("read", { file_path: "PRIVATE", offset: 30 });
+assert.equal((await read()).stats.rereads, 0);
+invoke("read", { file_path: "PRIVATE", offset: 1 });
+const first = await read();
+assert.deepEqual(first.usage, { reported: 2, missing: 0, input: 20, output: 40, total: 240, cacheRead: 160, cacheWrite: 20, cacheRate: 0.8 });
+assert.deepEqual(first.stats, {
+  steps: 1, retries: 1, compactions: 1, compactionErrors: 1, prunes: 1, rereads: 1,
+  repeatReads: 1, postCompactionReads: 0,
+  calls: 3, timed: 3, toolMs: 70, failures: 0, ptcRuns: 1, ptcActions: 2,
+  ptcFailures: 1, repeatedFailures: 0, redeclarations: 0,
+});
+assert.deepEqual(await read(), first, "手动刷新不累加");
+for (const variable of ["x", "y"]) {
+  emit("tool/call", { name: "run_code", callId: variable, arguments: "{}" });
+  emit("tool/result", { message: { toolCallId: variable, isError: true,
+    content: [{ type: "text", text: "Identifier '" + variable + "' has already been declared" }] } });
+}
+emit("assistant/message", {});
+emit("assistant/message", { usage: { inputTokens: 0, outputTokens: 5 } });
+const second = await read();
+assert.equal(second.usage.cacheRate, null);
+assert.equal(second.usage.missing, 1);
+assert.equal(second.stats.redeclarations, 2);
+assert.equal(second.stats.repeatedFailures, 1);
+emit("compaction/summary", { compactionId: "3", usage });
+invoke("read", { file_path: "PRIVATE", offset: 30 });
+invoke("read", { file_path: "PRIVATE", offset: 30 });
+for (let i = 0; i < 3; i++) invoke("glob", {});
+invoke("read", { file_path: "PRIVATE" });
+assert.equal((await read()).stats.postCompactionReads, 1, "摘要后每个位置只计一次，超出四次操作窗口不计");
+
+emit("turn/start", { turn: 2 });
+invoke("exit_plan_mode", { plan: "# PRIVATE\n- PRIVATE" }, { approved: false });
+emit("plan/mode", { active: false });
+assert.equal((await read()).acceptance.source, "none");
+const plan = "# 一次发布\n1. 不作验收\n## 验收标准\n- [x] `npm test`\n- 核对页面\n- 运行 `npm run lint`\n- `pnpm build`\n- `npm test` 且发布成功\n```\n- PRIVATE\n```";
+emit("tool/call", { name: "run_code", callId: "plan" });
+invoke("exit_plan_mode", { plan }, { approved: true }, "plan");
+emit("tool/result", { message: { toolCallId: "plan", isError: false } });
+emit("plan/mode", { active: false });
+emit("todo/write", { todos: [{ content: "核对页面", status: "completed" }] });
+emit("tool/call", { name: "run_code", callId: "run" });
+invoke("fl_bash", { command: "npm test" }, { exitCode: 0, timedOut: false, stdout: "PRIVATE" }, "run");
+emit("tool/result", { message: { toolCallId: "run", isError: false } });
+invoke("bash", { command: "npm run lint" }, { exitCode: 1, timedOut: false });
+invoke("pwsh", { command: "pnpm build" }, { exitCode: 0, timedOut: true });
+const checks = (await read()).acceptance;
+assert.equal(checks.source, "plan");
+assert.deepEqual(checks.rows.map(r => r.status), ["verified", "claimed", "failed", "blocked", "unchecked"]);
+assert.equal(checks.rows[0].exitCode, 0);
+assert.equal(checks.rows[0].tool, "fl_bash");
+emit("tool/call", { name: "bash", callId: "old", arguments: { command: "npm test" } });
+assert.equal((await read()).acceptance.rows[0].status, "unchecked", "重新执行期间撤回旧结论");
+invoke("fl_bash", { command: "npm test" }, { exitCode: 2, timedOut: false });
+fire("tools/result", { agent, name: "bash", callId: "old" }, { isError: false, value: { exitCode: 0, timedOut: false } });
+emit("tool/result", { message: { toolCallId: "old", isError: false } });
+assert.equal((await read()).acceptance.rows[0].status, "failed", "旧调用晚返回不覆盖新结果");
+emit("tool/call", { name: "bash", callId: "denied", arguments: { command: "npm test" } });
+emit("tool/result", { message: { toolCallId: "denied", isError: true }, error: { code: "APPROVAL_REJECTED" } });
+assert.equal((await read()).acceptance.rows[0].status, "blocked");
+invoke("bash", { command: "npm test" }, null);
+assert.equal((await read()).acceptance.rows[0].status, "unchecked", "没有真实退出码时不得沿用上次通过");
+emit("turn/start", { turn: 3 });
+assert.equal((await read()).acceptance.source, "none");
+emit("todo/write", { todos: [{ content: "核对页面", status: "completed" }] });
+assert.equal((await read()).acceptance.source, "todos");
+assert.equal((await read()).acceptance.rows[0].status, "claimed");
+emit("tool/call", { name: "bash", callId: "premature", arguments: { command: "npm test" } });
+emit("tool/call", { name: "exit_plan_mode", callId: "review", arguments: { plan: "# 验收\n- `npm test`" } });
+emit("tool/result", { message: { toolCallId: "review", isError: false, content: [{
+  type: "text", text: "Plan approved — plan mode exited; carry out the plan starting with your next step.",
+}] } });
+fire("tools/result", { agent, name: "bash", callId: "premature" }, { isError: false, value: { exitCode: 0, timedOut: false } });
+emit("tool/result", { message: { toolCallId: "premature", isError: false } });
+assert.equal((await read()).acceptance.rows[0].status, "unchecked", "批准前发起的调用不算验收");
+invoke("bash", { command: "npm test" }, { exitCode: 0, timedOut: false });
+assert.equal((await read()).acceptance.rows[0].status, "verified");
+const cold = { seq: events.length, snapshotEvents: (lo, hi) => events.slice(lo, hi) };
+const replay = await inspectSession(cold);
+assert.equal(replay.stats.ptcActions, 4);
+assert.equal(replay.acceptance.source, "plan");
+assert.equal(replay.acceptance.rows[0].status, "unchecked", "宿主重启后不能从正文推断命令通过");
+let release;
+session.readEvents = () => new Promise(resolve => { release = resolve; });
+const pending = call("GET", path, null, session.id);
+fire("agent/disposed", { agent });
+release(events.slice(1));
+assert.equal((await pending).status, 404, "读取期间销毁会话，丢弃旧响应");
+assert.equal((await call("GET", path, null, session.id)).status, 404);
+const large = await inspectSession({
+  seq: 21000, readEvents(lo, hi) {
+    assert.ok(hi - lo <= 256 && lo >= 1000);
+    return Array.from({ length: hi - lo }, (_, i) => ({ seq: lo + i, type: "step/end" }));
+  },
+});
+assert.equal(large.partial, true);
+assert.equal(large.stats.steps, 20000);
+const facts = createEvidence();
+const other = { id: session.id };
+for (let seq = 1; seq <= 257; seq++) {
+  facts.observe({ name: "fl_bash", agent, callId: String(seq) }, { isError: false, value: { exitCode: 0, timedOut: false } });
+  facts.commit(session, { seq, type: "tool/result", data: { message: { toolCallId: String(seq) } } });
+}
+assert.equal(facts.forSession(other), undefined, "同名新会话不复用退出码");
+assert.equal(facts.forSession(session).size, 256);
+assert.equal(facts.forSession(session).has(1), false);
+facts.forget(session);
+assert.equal(facts.forSession(session), undefined);
+console.log("✓ 会话快照、运行来源、PTC/裁切去重、验收证据与跨会话隔离");
