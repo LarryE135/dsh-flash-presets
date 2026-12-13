@@ -326,6 +326,10 @@ node scripts/doctor.mjs --profile web --all
 node scripts/diag-preset-load.mjs --profile desktop
 ```
 
+**Desktop startup fails with `failed to parse overlay` ([#124](https://github.com/LarryE135/dsh-flash-presets/issues/124))**
+
+If the error points to line 1, column 4 of `cordis.patch.yml`, run `node scripts/doctor.mjs --profile desktop`. DSH 0.3.0-rc.1 fails to parse a UTF-8 BOM immediately followed by `- id:`. If the check finds a BOM, close DSH completely and run `node scripts/doctor.mjs --profile desktop --fix-bom`. It saves a byte-for-byte backup alongside the file and removes only leading BOMs. Plugin manager installs do not need `install.ps1`. An installer rollback restores the original bytes, including any BOM.
+
 | Symptom | Likely Cause | Fix |
 |---|---|---|
 | Preset card shows "failed to load" | Custom preset still references removed `.../dsh-tool-subagent-control/list-agents` subpath (0.2.2-rc.1+) | Locate with `diag-preset-load.mjs` and delete that row |

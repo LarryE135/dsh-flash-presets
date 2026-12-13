@@ -188,6 +188,7 @@ function Install-Modern {
       if (Test-Path -LiteralPath $bakPath) {
         Copy-Item -LiteralPath $bakPath -Destination $patch -Force
         Write-Warning "YAML 校验未通过：已回滚到安装前备份（$(Split-Path -Leaf $bakPath)）"
+        Write-Warning "回滚会保留原文件的编码。若 DSH 报 failed to parse overlay，请先运行 node scripts/doctor.mjs --profile $Profile 检查 BOM。"
       }
       throw "YAML 校验未通过，未完成安装。复查：node `"$verifyYaml`" `"$patch`""
     }

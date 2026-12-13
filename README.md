@@ -325,6 +325,10 @@ node scripts/doctor.mjs --profile web --all
 node scripts/diag-preset-load.mjs --profile desktop
 ```
 
+**桌面版启动报 `failed to parse overlay`（[#124](https://github.com/LarryE135/dsh-flash-presets/issues/124)）**
+
+若错误指向 `cordis.patch.yml` 第一行第 4 列，先运行 `node scripts/doctor.mjs --profile desktop`。DSH 0.3.0-rc.1 解析以 UTF-8 BOM 紧接 `- id:` 开头的文件时会报此错。确认检测到 BOM 后，完全退出 DSH，再运行 `node scripts/doctor.mjs --profile desktop --fix-bom`。该命令会在同目录备份原文件，只去除开头的 BOM，保留注释、换行和自定义配置。已用插件卡安装时不需要再跑 `install.ps1`。安装失败回滚会按原样恢复备份，备份本身也可能带 BOM。
+
 | 症状 | 常见原因 | 处理方式 |
 |---|---|---|
 | 预设卡片显示「加载失败」 | 自定义预设仍引用上游 0.2.2-rc.1 已移除的 `.../dsh-tool-subagent-control/list-agents` | 跑 `diag-preset-load.mjs` 定位并删掉该行 |
