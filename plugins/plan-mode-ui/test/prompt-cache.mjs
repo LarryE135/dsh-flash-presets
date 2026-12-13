@@ -184,6 +184,16 @@ function buildSampleSdk(includeExitPlanMode) {
   ok(noCtxNames[noCtxNames.length - 2] === "plan:policy" && noCtxNames[noCtxNames.length - 1] === "plan-mode:protocol",
     "无 contexts 时保守退回将 plan:policy 置稳定段尾（绝不丢弃）", noCtxNames.join(", "));
   ok(stabilizePlanPromptAssembly(noCtxStab) === noCtxStab, "无 contexts 降级路径同样幂等");
+
+  // DSH 0.3 在首次进入后保留 plan:policy，用单独的 plan:status 切换状态。
+  const inactive = { name: "plan:status", text: "Plan mode is inactive. The plan-mode instructions no longer apply." };
+  const retained = { sections: [...planRaw.sections, inactive], contexts: planStab.contexts };
+  const after = stabilizePlanPromptAssembly(retained);
+  ok(after.sections.includes(inactive) && !after.sections.some(s => s.name === "plan:policy")
+    && after.contexts.length === 1 && after.contexts[0] === retained.contexts[0] && retained.contexts.length === 2,
+    "#122 明确退出时保留原生状态，移除本次和上次的规则，不修改输入");
+  const unknown = stabilizePlanPromptAssembly({ ...retained, sections: [...planRaw.sections, { name: "plan:status", text: "Unknown" }] });
+  ok(unknown.contexts.some(c => c.name === "plan:policy"), "未知状态不丢弃计划规则");
 }
 
 // 4. 真实 plan-mode-ui 插件：验证注册的 plan-mode:protocol order >= 10200 且挂载 system-prompt/assemble 钩子
@@ -365,6 +375,24 @@ function buildSampleSdk(includeExitPlanMode) {
         const aExit = await sp.assemble({ agent: agentA });
         const pExit = renderPrompt(aExit);
         const cExit = renderContextSections(sp.refreshContext(aExit, { agent: agentA }));
+
+        // 模拟 0.3 的 entered=true，审批退出后策略段依然非空。覆盖不同 session 包装对象和无事件的下一次装配。
+        activeSessions.add(sessA);
+        let active = true;
+        sp.section({ name: "plan:status", order: sp.getSectionOrder("PLAN_POLICY") + 1,
+          text: () => active ? "Plan mode is active. Follow the plan-mode instructions." : "Plan mode is inactive. The plan-mode instructions no longer apply." });
+        const refresh = a => renderContextSections(sp.refreshContext(a, { agent: agentA })).some(c => c.name === "plan:policy");
+        const again = await sp.assemble({ agent: agentA });
+        ok(refresh(again), "#120 未收到退出时持续保留规划限制");
+        ctx.emit?.("session/event", { ...sessA }, offEvent);
+        ok(!refresh(again), "#122 同一会话的另一个包装对象退出时立即清空缓存");
+        await sp.assemble({ agent: agentA });
+        active = false;
+        const exited = await sp.assemble({ agent: agentA });
+        ok(renderPrompt(exited).includes("Plan mode is inactive.") && !exited.contexts.some(c => c.name === "plan:policy")
+          && !refresh(exited), "#122 退出后的装配和 refreshContext 都不重新注入规划规则");
+        active = true;
+        ok(refresh(await sp.assemble({ agent: agentA })), "#122 用户重新进入计划模式后恢复规则");
 
         await ctx.stop?.();
         return { pOff, pOn, pExit, cOff, cOn, cBOff, cImmediateClear, cExit, secondAttachReturn };

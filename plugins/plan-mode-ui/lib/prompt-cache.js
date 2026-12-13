@@ -168,12 +168,20 @@ export function moveSdkToolsToTail(text, tailToolNames = DEFAULT_TAIL_TOOLS) {
   return out;
 }
 
+// DSH 0.3 的 entered 在退出后仍为真，plan:policy 不再随开关清空。
+// 以本次装配的 plan:status 为准（含即将提交的切换），未知或旧版状态保留原生规则。
+function isInactivePlanStatus(sec) {
+  return sec?.name === "plan:status" && typeof sec.text === "string"
+    && /^\s*Plan mode is inactive\.(?:\s|$)/.test(sec.text);
+}
+
 // 稳定化 system-prompt/assemble：迁出 plan:policy 至 contexts（无 contexts 时置尾）、protocol 置尾、SDK 目标工具置尾
 export function stabilizePlanPromptAssembly(assembly, opts = {}) {
   if (!assembly || typeof assembly !== "object" || !Array.isArray(assembly.sections)) return assembly;
   const tailToolNames = opts.tailTools ?? DEFAULT_TAIL_TOOLS;
   const relocate = opts.relocatePlanPolicy !== false && Array.isArray(assembly.contexts);
   const sections = assembly.sections;
+  const inactive = sections.some(isInactivePlanStatus);
   let changed = false;
 
   const stable = [];
@@ -186,6 +194,7 @@ export function stabilizePlanPromptAssembly(assembly, opts = {}) {
       continue;
     }
     if (sec.name === "plan:policy") {
+      if (inactive) continue;
       planPolicy.push(sec);
       continue;
     }
@@ -206,7 +215,7 @@ export function stabilizePlanPromptAssembly(assembly, opts = {}) {
 
   let nextSections;
   let nextContexts = assembly.contexts;
-  if (relocate && planPolicy.length > 0) {
+  if (relocate && (planPolicy.length > 0 || (inactive && assembly.contexts.some(c => c?.name === "plan:policy")))) {
     nextSections = [...stable, ...planProtocol];
     changed = true;
     const baseContexts = assembly.contexts.filter((c) => !c || typeof c !== "object" || c.name !== "plan:policy");
@@ -251,6 +260,7 @@ function extractPlanPolicyText(assembly) {
   const parts = [];
   for (let i = 0; i < assembly.sections.length; i += 1) {
     const sec = assembly.sections[i];
+    if (isInactivePlanStatus(sec)) return "";
     if (sec && typeof sec === "object" && sec.name === "plan:policy") {
       found = true;
       if (typeof sec.text === "string" && sec.text.length > 0) parts.push(sec.text);
@@ -299,12 +309,14 @@ export function attachPromptCacheStabilizer(ctx, config, opts = {}) {
       if (entry.refs <= 0) entry.dispose();
     };
   }
-  const policyBySession = new WeakMap(); // 供 refreshContext 与 runtimeContextSuppressed 路径读取最新 plan:policy
-  const policyById = new Map();          // 按 session.id 兜底，防止 session/event 与 context.agent.session 对象引用不同
+  // 同一 ID 的事件与装配可能拿到不同的 session 包装对象。只存一份，避免退出后从旧对象取回规则。
+  const policyBySession = new WeakMap(); // 无 ID 的会话
+  const policyById = new Map();
   const setPolicy = (sess, text) => {
-    policyBySession.set(sess, text);
     const sid = sessionIdOf(sess);
-    if (sid !== undefined) {
+    if (sid === undefined) {
+      policyBySession.set(sess, text);
+    } else {
       policyById.delete(sid);
       while (policyById.size >= SESSION_POLICY_ID_CAP) policyById.delete(policyById.keys().next().value);
       policyById.set(sid, text);
@@ -317,10 +329,8 @@ export function attachPromptCacheStabilizer(ctx, config, opts = {}) {
   };
   const readPolicy = (sess) => {
     if (!sess || typeof sess !== "object") return "";
-    if (policyBySession.has(sess)) return policyBySession.get(sess) ?? "";
     const sid = sessionIdOf(sess);
-    if (sid !== undefined && policyById.has(sid)) return policyById.get(sid) ?? "";
-    return "";
+    return (sid === undefined ? policyBySession.get(sess) : policyById.get(sid)) ?? "";
   };
 
   let offContext;

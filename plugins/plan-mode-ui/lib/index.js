@@ -57,7 +57,7 @@ const ASSESS_PROTOCOL = [
   "- Before editing or planning: inspect read-only first, then answer feasibility, difficulty/cost, concrete blockers or risks, and 2–3 actionable options with trade-offs grounded in the codebase.",
   "- Clarify user-owned decisions via ask_user_question BEFORE drafting a plan or calling exit_plan_mode (scope, approach, constraints, or whether to proceed). Under PTC run_code, make ask_user_question the sole call and pass timeoutMs: 600000. Never ask facts you can inspect in code.",
   "- Evaluation/discussion turns: while in plan mode or when the user asks about feasibility, difficulty, or trade-offs without explicitly requesting implementation, stay read-only, deliver the assessment, and clarify via ask_user_question (or wait) — do NOT edit files and do NOT call exit_plan_mode yet.",
-  "- Call exit_plan_mode ONLY after key choices are confirmed and the user confirms moving to an executable plan (or explicitly says to skip discussion and plan directly).",
+  "- Call exit_plan_mode only while plan mode is active and after key choices are confirmed and the user confirms moving to an executable plan (or explicitly says to skip discussion and plan directly). Never repeat a review after approval or PLAN_NOT_ACTIVE.",
   "- Execution turns (after plan approval or for confirmed implementation work): execute the confirmed plan/decisions faithfully, verify every change with real commands, and report the measured numbers."
 ].join("\n");
 

@@ -209,8 +209,12 @@ DSH_PLAN_MODE_UI_HEADLESS=off dsh headless "把 1+1 写进 /tmp/x.txt"
 10. **PTC 预设下的评审超时（#29）**：lean-v3 预设只能通过 `run_code` 调工具，而 `run_code` 默认 120 秒截止，
    这 120 秒**包括你阅读计划的时间**。插件会在派发前拦下「调用了 `exit_plan_mode` / `ask_user_question`
    却没给 `timeoutMs ≥ 600000`」的 `run_code`，让模型带上超时重发（只多一个回合，不弹卡、不执行代码）。
-   自动批准开着时不拦；`DSH_FLASH_PRESETS_REVIEW_GUARD=0` 可关闭；宿主没有 `tools.guard` 时自动跳过并打一条 warn。
-   评审仍然只有 10 分钟上限（宿主 `maxTimeoutMs`），超时不等于拒绝，模型会提示你而不是自己重交。
+   只有本次计划符合自动批准条件时才豁免。`DSH_FLASH_PRESETS_REVIEW_GUARD=0` 可关闭守卫，宿主没有 `tools.guard` 时自动跳过并记录警告。
+   DSH 0.3.0-rc.1 的 `run_code` 只接受正数时限，Node 运行时的 `maxTimeoutMs` 默认是 10 分钟。关闭守卫不能取消宿主时限。
+
+   **评审超时或重复出现（#120、#122）** 先看宿主当前的计划开关。仍在规划时，超时或口头同意都不会直接批准计划，可要求重新提交评审。
+   已批准或已用 `/plan off` 退出时，无需再提交。手动退出本身不代表批准。DSH 0.3 明确标为 inactive 后，插件会移除运行时规划指令，直到重新进入。
+   PTC 显示 `completed with no output` 仅说明程序未打印结果，不能据此判断审批失败。
 
    实现细节与边界：
 
