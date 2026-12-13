@@ -5,7 +5,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { execFileSync } from 'node:child_process';
 
 import { runDshCapture, resolveDsh } from './lib/run-dsh.mjs';
 const args = process.argv.slice(2);
@@ -102,17 +101,22 @@ try {
   }
 } catch {}
 const baseName = (n) => n.split('/').slice(0, 2).join('/'); // 去掉 /tools 之类的子路径
-const inAsar = /app\.asar/.test(fs.realpathSync(pkgDir));
+// Desktop 的用户 profile 通常在 app.asar 外。扫描本机目录看不到归档内部的宿主依赖。
+const desktop = profile === 'desktop' || /(?:^|[\\/])app\.asar(?:[\\/]|$)/i.test(fs.realpathSync(pkgDir));
 const haveBase = new Set([...have].map(baseName));
 const missing = [...names].filter((n) => !haveBase.has(baseName(n)));
+const unverified = missing.filter(n => desktop && /^@deepseek-ai\/(?:dsh-|cordis(?:-|$))/.test(baseName(n)));
+const unresolved = missing.filter(n => !unverified.includes(n));
 if (missing.length === 0) {
-  ok('预设引用的插件包全部能解析到（profile 或 DSH 安装目录）');
-} else if (inAsar) {
-  say('  · 有 ' + missing.length + ' 个包在本机找不到，但本 profile 装在 app.asar 内，可能只是打包所致，不能据此判定');
-} else {
-  bad('有 ' + missing.length + ' 个插件包在 profile 里找不到（这就是「加载失败」的直接原因之一）：');
-  for (const n of missing.sort()) say('      - ' + n);
-  say('    处理：这些包在新版 DSH 里可能改名或内置到 app.asar；把本文件第 3 节的清单发出来即可定位。');
+  ok('在 profile 或 DSH 安装目录中找到了预设引用的包名');
+}
+if (unverified.length) {
+  say('  · ' + unverified.length + ' 个宿主包待核实。Desktop 可能从 app.asar 加载这些包，目录扫描无法确认是否缺失。');
+  for (const n of unverified.sort()) say('      - ' + n);
+}
+if (unresolved.length) {
+  bad('在扫描的目录中未找到 ' + unresolved.length + ' 个插件包，请结合宿主加载日志确认。');
+  for (const n of unresolved.sort()) say('      - ' + n);
 }
 
 // 4) 客户端注册 id 是否等于包名（旧版「Failed to load plugins」的经典原因）
@@ -142,7 +146,12 @@ if (fs.existsSync(client)) {
     if (warns.length) { bad('组合期有 ' + warns.length + ' 条告警：'); warns.slice(0, 10).forEach((w) => say('      ' + w.trim())); }
   } else {
     const msg = String(r.stderr || (r.error && r.error.message) || ('exit ' + r.status)).split('\n')[0];
-    say('  · dsh --dump-config 不可用（桌面版 profile 由 Electron 独占管理时会这样，属正常）：' + msg);
+    if (/failed to parse (?:overlay|config)|YAMLParseError/i.test(String(r.stderr))) {
+      bad('dsh --dump-config 报告配置解析失败。' + msg);
+      say('    运行 node scripts/doctor.mjs --profile ' + profile + ' 检查补丁文件和 UTF-8 BOM。');
+    } else {
+      say('  · dsh --dump-config 未完成，无法验证实际加载情况。' + msg);
+    }
   }
 }
 

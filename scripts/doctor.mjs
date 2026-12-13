@@ -37,7 +37,7 @@ const PRESETS = [...CURRENT, ...LEGACY_IDS];
 
 if (argv.includes('--help') || argv.includes('-h')) {
   console.log([
-    'dsh-flash-presets doctor —— 体检这套预设的安装状态（只读；除 --fix 外不改文件）',
+    'dsh-flash-presets doctor —— 体检这套预设的安装状态（默认只读）',
     '',
     '  node scripts/doctor.mjs [选项]',
     '',
@@ -47,6 +47,7 @@ if (argv.includes('--help') || argv.includes('-h')) {
     '  --dump             顺带跑 dsh --dump-config，确认合成配置认得这些预设',
     '  --sessions         检查旧会话的 preset id（只读扫描，不改写任何会话文件）',
     '  --fix              把 !!js 平台标签解析成普通值后写回（写前备份）',
+    '  --fix-bom          单独修复补丁文件头部的 UTF-8 BOM（请先退出 DSH，写前备份）',
     '  --backup-local-edits  将包内被手工改动过的文件按时间戳备份到 $DSH_HOME/backups/（升级前防覆盖）',
     '  --warn-only        发现问题也退出 0（默认退出码 1）',
     '  -h, --help         打印本帮助',
@@ -83,6 +84,40 @@ console.log('dsh-flash-presets doctor');
 console.log('  平台 ' + process.platform + ' / node ' + process.versions.node);
 console.log('  补丁 ' + patchPath);
 console.log('');
+
+// #124 宿主可能在解析 overlay 时就退出。此入口无需启动 dsh，也不解析或重排 YAML。
+if (flag('--fix-bom')) {
+  try {
+    if (flag('--fix') || flag('--backup-local-edits')) throw new Error('--fix-bom 请单独执行');
+    if (!explicitPatch && !explicitProfile) throw new Error('请用 --profile 或 --patch 指定修复目标');
+    const stat = fs.lstatSync(patchPath);
+    if (!stat.isFile()) throw new Error('请指定普通文件，不能直接替换链接或目录');
+    const bytes = fs.readFileSync(patchPath);
+    const bom = Buffer.from([0xef, 0xbb, 0xbf]);
+    let start = 0;
+    while (bytes.subarray(start, start + bom.length).equals(bom)) start += bom.length;
+    if (start === 0) {
+      ok('文件开头没有 UTF-8 BOM，未修改');
+    } else {
+      const backup = patchPath + '.bak-doctor-bom-' + Date.now() + '-' + process.pid;
+      const tmp = backup + '.tmp';
+      fs.writeFileSync(backup, bytes, { flag: 'wx', mode: 0o600 });
+      info('原文件备份到 ' + backup);
+      fs.writeFileSync(tmp, bytes.subarray(start), { flag: 'wx', mode: stat.mode });
+      try {
+        if (!fs.readFileSync(patchPath).equals(bytes)) throw new Error('原文件已变化，取消替换。请先退出 DSH');
+        fs.renameSync(tmp, patchPath);
+      } finally {
+        fs.rmSync(tmp, { force: true });
+      }
+      ok('已移除开头的 UTF-8 BOM，其余字节不变。请重新运行体检');
+    }
+  } catch (err) {
+    bad('BOM 修复失败，未替换原文件。' + err.message);
+    process.exitCode = 1;
+  }
+  process.exit(process.exitCode || 0);
+}
 
 // ── 1. DSH 版本 ──────────────────────────────────────────────────────────────
 console.log('[1] DSH 版本');
@@ -156,7 +191,12 @@ if (!fs.existsSync(patchPath)) {
   process.exit(flag('--warn-only') ? 0 : 1);
 }
 const raw = fs.readFileSync(patchPath, 'utf8');
-const rawNorm = raw.replace(/\r\n/g, '\n');
+if (raw.startsWith('\uFEFF')) {
+  bad('补丁以 UTF-8 BOM 开头，DSH 0.3.0-rc.1 可能在第 1 行报 failed to parse overlay');
+  problems.push('补丁开头含 UTF-8 BOM');
+  info('退出 DSH 后单独运行 node "' + fileURLToPath(import.meta.url) + '" --patch "' + patchPath + '" --fix-bom');
+}
+const rawNorm = raw.replace(/^\uFEFF+/, '').replace(/\r\n/g, '\n');
 // 0.2.6 起预设也可以完全由组合包提供（dsh plugin add dsh-flash-presets），此时没有托管块。
 const bundleInstalled = (() => {
   try {
@@ -587,7 +627,7 @@ if (problems.length === 0) {
   if (tagLines.length > 0) {
     console.log('      就地解析 !!js：node scripts/doctor.mjs --profile ' + profile + ' --fix');
   }
-  console.log('      仍不对：从同目录最近的 ' + path.basename(patchPath) + '.bak-<时间戳> 复制回 "' + patchPath + '" 回滚到安装前');
+  console.log('      如需回滚，请先确认同目录的 ' + path.basename(patchPath) + '.bak-* 备份可用且不含 BOM。');
 }
 // 有 problems 时退出码 1：CI 与「体检」才能真正失败（第三轮审计 R3-8）。
 // --warn-only 保留旧的「只看输出、不影响退出码」用法。

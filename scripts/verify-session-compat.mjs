@@ -138,6 +138,19 @@ check(sec7.length > 0, 'doctor 输出了 [7] 段（没有提前退出）', docOu
 check(/✓/.test(sec7), 'doctor 对这批会话给的是通过态', sec7.trim().split('\n').slice(0, 3).join(' / ').slice(0, 140));
 check(!/✗/.test(sec7), '[7] 段里没有 ✗', sec7.trim().split('\n').slice(0, 3).join(' / ').slice(0, 140));
 
+// #125 profile 在 app.asar 外也是正常桌面安装，不能把宿主内置包直接判成缺失。
+const desktop = path.join(home, 'profiles', 'desktop', 'node_modules', 'dsh-flash-presets');
+fs.mkdirSync(path.join(desktop, 'presets'), { recursive: true });
+fs.writeFileSync(path.join(desktop, 'package.json'), '{"version":"0.0.0-test"}');
+fs.writeFileSync(path.join(desktop, 'presets', 'test.yml'),
+  "- name: '@deepseek-ai/dsh-test-bundled-125'\n- name: '@deepseek-ai/test-external-125'\n");
+const diag = execFileSync(process.execPath, [path.join(repo, 'scripts/diag-preset-load.mjs'), '--profile', 'desktop'],
+  { encoding: 'utf8', env: { ...process.env, DSH_HOME: home, PATH: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
+check(diag.includes('1 个宿主包待核实') && diag.includes('app.asar') && !diag.includes('直接原因'),
+  '#125 Desktop 目录扫描不能断定宿主缺包');
+check(diag.includes('未找到 1 个插件包') && diag.includes('test-external-125'),
+  '#125 仍单独列出未找到的外部插件包');
+
 if (problems.length > 0) {
   console.error('✖ 升级后旧会话能否打开：' + problems.length + ' 处不通过');
   for (const p of problems) console.error('  - ' + p);

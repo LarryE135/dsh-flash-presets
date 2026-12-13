@@ -16,7 +16,7 @@
  *   ⑤ 两条都被用户改过 → 以前写一个空托管块（insert: null）。
  */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -174,6 +174,31 @@ const v3Bare = (v3 === null ? "" : v3[1]).replace(/^    /gm, "");
   check("UTF-8 BOM：exit 0", r.code === 0, "exit=" + r.code + " " + r.err.trim().slice(0, 60));
   check("UTF-8 BOM：写入 v3 预设", idCount(r.after.replace(/\r\n/g, "\n"), "flash-lean-ptc-v3") === 1, "");
   check("UTF-8 BOM：YAML 合法", verifyOk(r.verifyCode), "verify=" + r.verifyCode);
+  check("写入预设后不带 BOM", !r.after.startsWith("\uFEFF"));
+  const double = run("\uFEFF\uFEFF- id: ui-settings-account\r\n", [], "double-bom");
+  check("#124 重复 BOM 一并去除，保留首行", double.code === 0 && double.after.startsWith("- id: ui-settings-account\r\n"));
+}
+
+// #124 插件卡的 profile 无需安装脚本即可修复。原文件除头部字节外必须完全不变。
+{
+  const home = join(dir, "doctor-bom");
+  const dest = join(home, "profiles", "desktop");
+  mkdirSync(dest, { recursive: true });
+  const patch = join(dest, "cordis.patch.yml");
+  const body = Buffer.from("- id: ui-settings-account\r\n  # 中文与内嵌\uFEFF\r\n  config: !!js true");
+  const original = Buffer.concat([Buffer.from("\uFEFF"), body]);
+  writeFileSync(patch, original);
+  const doctor = (...args) => execFileSync(process.execPath, [join(here, "doctor.mjs"), "--profile", "desktop", ...args], {
+    encoding: "utf8", env: { ...process.env, DSH_HOME: home }, stdio: ["ignore", "pipe", "pipe"],
+  });
+  const backups = () => readdirSync(dest).filter(n => n.startsWith("cordis.patch.yml.bak-doctor-bom-"));
+  const details = doctor("--warn-only");
+  check("#124 默认只读并给出修复命令", details.includes("--fix-bom") && backups().length === 0 && readFileSync(patch).equals(original));
+  doctor("--fix-bom");
+  check("#124 仅移除开头的三个字节", readFileSync(patch).equals(body));
+  check("#124 备份逐字节保留原件", backups().length === 1 && readFileSync(join(dest, backups()[0])).equals(original));
+  doctor("--fix-bom");
+  check("#124 重复执行不改写或另作备份", backups().length === 1 && readFileSync(patch).equals(body));
 }
 
 /* ⑪ 第六轮审计 P2：--check 也必须走 looksLikeYamlArray 结构闸 */

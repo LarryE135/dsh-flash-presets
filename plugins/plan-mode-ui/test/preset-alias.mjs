@@ -6,7 +6,7 @@
 //   - mount/select 只有在 id **真的没定义**时才换成 canonical（T2-2：不许劫持用户自己建的同名预设）；
 //   - 完全陌生的 id 必须照原样抛 not-found；
 //   - 上游同步函数必须仍然同步返回（返回 Promise 会把调用方全打坏）；
-//   - rulesDiffer 的别名首次命中要打印警告（T0-2：规则变化必须可见），且措辞不能给走不通的办法（A7）。
+//   - rulesDiffer 的别名首次命中要打印提示（T0-2：规则变化必须可见），且措辞不能给走不通的办法（A7）。
 import assert from 'node:assert/strict';
 import { loadAliasMap, installPresetAliases } from '../lib/preset-alias.js';
 
@@ -38,11 +38,12 @@ function makeService() {
   return { service, mounted, definitions };
 }
 
-const captured = [];
+const notices = [];
+const warnings = [];
 const realWarn = console.warn;
 const realInfo = console.info;
-console.warn = (...a) => captured.push(a.join(' '));
-console.info = () => {};
+console.warn = (...a) => warnings.push(a.join(' '));
+console.info = (...a) => notices.push(a.join(' '));
 
 const { service, mounted, definitions } = makeService();
 const status = installPresetAliases({ effect: () => {} }, service, map, { verbose: true });
@@ -57,6 +58,8 @@ assert.equal(typeof r.then, 'undefined', '上游同步，包装后必须仍然�
 
 // ② 无参调用：默认 id 本身是历史 id（T1-2）
 assert.equal(service.resolve().id, 'flash-lean-ptc-v3');
+assert.equal(notices.filter(s => s.includes('flash-lean-ptc-v3-lite')).length, 1, '首次兼容提示仅一条');
+assert.equal(warnings.length, 0, '正常兼容提示不写入 stderr');
 
 // ③ 现役 id 原样
 assert.equal(service.resolve('flash-lean-ptc-v3-balance').id, 'flash-lean-ptc-v3-balance');
@@ -88,9 +91,12 @@ assert.throws(() => service.resolve('totally-unknown'), (e) => e.code === 'agent
   await assert.rejects(() => p.service.readDocument('totally-unknown'), (e) => e.code === 'agent-preset/not-found');
 }
 
-// ⑧ rulesDiffer 警告（flash-lean 命中过一次）
-const ruleWarnings = captured.filter((w) => w.includes('规则与'));
-assert.ok(ruleWarnings.length >= 1, 'rulesDiffer 的别名必须打印过警告');
+// ⑧ 规则变化使用 info，真实挂载故障仍使用 warn
+const ruleWarnings = notices.filter((w) => w.includes('规则与'));
+assert.ok(ruleWarnings.length >= 1, 'rulesDiffer 的别名必须打印过提示');
+assert.equal(warnings.length, 0);
+installPresetAliases(null, {}, map);
+assert.ok(warnings.some(s => s.includes('缺少必需入口')), '缺少实际入口仍应警告');
 // ⑨ 警告不能给一个走不通的办法（第七轮审计 A7）：v1/v2 的原行在 DSH 0.2.2 上加载不了，
 //    「加回那一行」等于空话；必须给出「留在 0.2.8 以前」这条真能走的路。
 for (const w of ruleWarnings) {

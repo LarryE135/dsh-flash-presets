@@ -319,7 +319,7 @@ function adoptForeignRows(text) {
 
 let raw = fs.existsSync(patchPath) ? fs.readFileSync(patchPath, 'utf8') : '[]\n';
 // 第六轮审计 P1-C10：Windows 记事本等编辑器可能写入 UTF-8 BOM（\uFEFF），/^\s/ 会把 BOM 当缩进误拒（exit 3）。
-if (raw.charCodeAt(0) === 0xFEFF) raw = raw.slice(1);
+raw = raw.replace(/^\uFEFF+/, '');
 const eol = detectEol(raw);
 // 旧托管块 / 旧裸行里出现过 -lite → 这次升级要带一行兼容行（除非显式 --no-legacy-lite 或 --remove）
 const hadLegacyLite = /preset-flash-lean-ptc-v3-lite/.test(raw);

@@ -326,6 +326,16 @@ node scripts/doctor.mjs --profile web --all
 node scripts/diag-preset-load.mjs --profile desktop
 ```
 
+**Desktop startup fails with `failed to parse overlay` ([#124](https://github.com/LarryE135/dsh-flash-presets/issues/124))**
+
+If the error points to line 1, column 4 of `cordis.patch.yml`, run `node scripts/doctor.mjs --profile desktop`. DSH 0.3.0-rc.1 fails to parse a UTF-8 BOM immediately followed by `- id:`. If the check finds a BOM, close DSH completely and run `node scripts/doctor.mjs --profile desktop --fix-bom`. It saves a byte-for-byte backup alongside the file and removes only leading BOMs. Plugin manager installs do not need `install.ps1`. An installer rollback restores the original bytes, including any BOM.
+
+**Desktop exits with `[preset-alias]` in the crash log ([#125](https://github.com/LarryE135/dsh-flash-presets/issues/125))**
+
+[DSH Desktop 0.2.2-rc.2](https://github.com/deepseek-ai/deepseek-harness/blob/ddac96760b6edf8fa0fe17cbdcf0b512f4c12b2c/apps/desktop/src/host-process.ts#L226-L264) appends recent stderr output to the nonzero exit code. Older versions sent a one-time notice about changed preset rules to stderr. That line confirms an alias was used. It cannot establish the reason for the exit. Normal notices now use `info` and actual load failures still emit warnings.
+
+Check `crash-*-host.log` in the app logs directory for the matching timestamp. Look for `--- host diagnostic` if present and the first exception in `--- error ---`. If no stack was captured, check Windows Event Viewer under Windows Logs → Application for the faulting module, exception code and timestamp. The local scan in `diag-preset-load` cannot enumerate Electron's `app.asar`. Avoid reinstalling packages solely because they remain unverified. Redact local paths, credentials and session content before sharing any excerpts.
+
 | Symptom | Likely Cause | Fix |
 |---|---|---|
 | Preset card shows "failed to load" | Custom preset still references removed `.../dsh-tool-subagent-control/list-agents` subpath (0.2.2-rc.1+) | Locate with `diag-preset-load.mjs` and delete that row |

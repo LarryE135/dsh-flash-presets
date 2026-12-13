@@ -129,6 +129,7 @@ validate_patch() {
       [ -n "$_yout" ] && printf '%s\n' "$_yout" >&2
       if [ -n "$bak_file" ] && [ -f "$bak_file" ] && cp "$bak_file" "$PATCH"; then
         echo "  已回滚到安装前的备份（$(basename "$bak_file")），未完成安装。" >&2
+        echo "  回滚会保留原文件的编码。若 DSH 报 failed to parse overlay，请先运行 node scripts/doctor.mjs --profile $PROFILE 检查 BOM。" >&2
       else
         echo "  ⚠ 自动回滚失败，请手工从备份还原：$bak_file" >&2
       fi
