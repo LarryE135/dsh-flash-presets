@@ -67,7 +67,7 @@ export function apply(ctx) {
     await step("resolveLegacy", async () => {
       const ap = ctx.get("agentPresets");
       const o = {};
-      for (const id of ["flash-lean-ptc-v3", "flash-lean-ptc-v3-balance", "flash-lean-ptc-v3-lite", "flash-lean-ptc-v2", "flash-lean"]) {
+      for (const id of ["flash-lean-ptc-v3", "flash-lean-ptc-v3-balance", "flash-lean-ptc-v3-lite", "flash-lean-ptc-v1", "flash-lean-ptc-v2", "flash-lean-ptc", "flash-lean"]) {
         try { o[id] = (await ap.resolve(id)).id; } catch (error) { o[id] = "ERR " + String((error && error.code) || "") + " " + text(error).slice(0, 120); }
       }
       return o;
@@ -138,9 +138,15 @@ export function apply(ctx) {
         }, { tier: "off" })).status,
         authCookieAvailable: false,
       };
-      if (conn && typeof conn.authenticatedUrl === "function") {
+      // DSH 0.3 的 Web 入口由宿主事件提供，旧版直接使用 connection 服务。
+      const entries = [];
+      const legacy = typeof conn?.authenticatedUrl === "function";
+      if (!legacy) ctx.emit(ws, "webserver/entry-url", base.href, entries);
+      const entry = legacy ? conn.authenticatedUrl(origin) : entries.find((e) => e.open)?.url;
+      if (entry) {
         out.hasAuthenticatedUrl = true;
-        const authUrl = new URL(conn.authenticatedUrl(origin));
+        const authUrl = new URL(entry);
+        if (authUrl.origin !== base.origin) throw new Error("Web entry origin mismatch");
         const login = await reqHttp(base, "GET", authUrl.pathname + authUrl.search, { host: base.host });
         const rawSetCookie = login.headers["set-cookie"];
         const cookieList = Array.isArray(rawSetCookie) ? rawSetCookie : (typeof rawSetCookie === "string" ? [rawSetCookie] : []);

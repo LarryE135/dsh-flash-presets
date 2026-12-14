@@ -1,7 +1,7 @@
-flash-sh.exe 第三方组件许可全文（THIRD_PARTY_LICENSES.md 的附件）
-Third-party license texts for vendor/win32-x64/flash-sh.exe
+flash-sh 第三方组件许可全文（THIRD_PARTY_LICENSES.md 的附件）
+Third-party license texts for flash-sh (Windows x64 + Unix Cargo.lock dependencies)
 
-共 18 个 crate；按许可全文去重为 12 份。多许可 crate 按 MIT（有时）> Apache-2.0 的顺序选用。
+共 19 个 crate（Windows x64 构建图 18 个 + Unix 专用 `libc` 1 个）；按许可全文去重为 13 份。多许可 crate 按 MIT（有时）> Apache-2.0 的顺序选用。
 
 ==============================================================================
 Used by: aho-corasick 1.1.5, memchr 2.8.3
@@ -87,7 +87,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-Used by: const-oid 0.10.3, cpufeatures 0.3.1
+Used by: cpufeatures 0.3.1
 ------------------------------------------------------------------------------
 Copyright (c) 2020-2026 The RustCrypto Project Developers
 
@@ -340,3 +340,32 @@ MIT License
     LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE
+
+==============================================================================
+Used by: libc 0.2.191 (Unix targets only)
+------------------------------------------------------------------------------
+Copyright (c) The Rust Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.

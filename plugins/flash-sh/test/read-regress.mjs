@@ -17,6 +17,10 @@ if (!fs.existsSync(bin)) {
 }
 
 const CASES = [
+  // 随包 1.0.6 覆盖的 1.0.5 和 1.0.6 修复。三个用例在 1.0.4 上均失败。
+  ["关联数组追加后保留后续键", "declare -A m=([k]=A); m+=([k]+=B [next]=C); echo \"${m[k]}|${m[next]}\"", "AB|C\n"],
+  ["lastpipe 在函数内传递 return", "shopt -s lastpipe; f(){ echo A | return 7; echo bad; }; f; echo $?", "7\n"],
+  ["管道内 head -c 后仍能读取剩余字节", "printf abcdef | { head -c 2; printf '|'; cat; }", "ab|cdef"],
   // 1.0.4：旧二进制在这三项上与 UTF-8 环境下的 Bash 不一致。
   ["UTF-8：read -n / -N 各取一个完整字符", "printf '中文abc\\n' | { read -r -n 1 a; read -r -N 1 b; read -r c; echo \"$a|$b|$c\"; }", "中|文|abc\n"],
   ["mapfile：回调逐行触发，-n 后保留剩余输入", "printf 'z\\nx\\ny\\n' | { mapfile -t -C 'echo' -c 1 -n 2 a; echo \"${a[*]}\"; cat; }", "0 z\n1 x\nz x\ny\n"],

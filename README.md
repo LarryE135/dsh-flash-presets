@@ -14,9 +14,9 @@
 
 核心思路很直接：默认 25% 早期自动压缩（支持三档切换与自定义覆写，不覆盖用户手动配置）、裁切冗长工具输出、停用低频工具、用 `run_code` 合并批量调用，并在 Windows 上用单文件原生解释器消除 `pwsh` / Git Bash 的冷启动瓶颈。本套件不提升模型能力上限，而是以明显更低的 token 与时间开销完成模型能力范围内的工程任务。
 
-> 当前版本：v0.4.1（正式版） · 预设 `lean-v3` / `balance` · 计划模式 `plan-mode v1`（1.0.0）· 要求 DSH `>=0.2.1-rc.5`。CI 覆盖 `0.2.1-rc.5`、`0.2.2-rc.1`、`0.2.2-rc.3`、`0.2.2-rc.5`、`0.2.3-alpha.4`、`0.3.0-alpha.1`、`0.3.0-rc.1`。不设上限不代表所有版本都经过实测。
+> 当前版本：v0.4.2（正式版） · 预设 `lean-v3` / `balance` · 计划模式 `plan-mode v1`（1.0.0）· 要求 DSH `>=0.2.1-rc.5`。CI 覆盖 `0.2.1-rc.5`、`0.2.2-rc.1`、`0.2.2-rc.3`、`0.2.2-rc.5`、`0.2.3-alpha.4`、`0.3.0-alpha.1`、`0.3.0-rc.1`、`0.3.0-rc.2`。不设上限不代表所有版本都经过实测。
 >
-> **安装版本提示**：请**写死精确版本号**（`github:LarryE135/dsh-flash-presets#v0.4.1` 或 npm 上架后的 `dsh-flash-presets@0.4.1`）。不要用 `^0.3` 范围（可能解析到误发且已 `deprecate` 的 `0.3.3`）；也不要装 `0.2.5`（在 DSH `0.2.2-rc.1` 上无法新建会话，#19）。若新版本刚发布不足 24 小时，pnpm 11 默认的 `minimumReleaseAge` 冷却可能让裸包名回落到上一版，如遇到这种情况请用 GitHub 标签或 Release 附件。
+> **安装版本提示**：请**写死精确版本号**（`github:LarryE135/dsh-flash-presets#v0.4.2` 或 npm 上架后的 `dsh-flash-presets@0.4.2`）。不要用 `^0.3` 范围（可能解析到误发且已 `deprecate` 的 `0.3.3`）；也不要装 `0.2.5`（在 DSH `0.2.2-rc.1` 上无法新建会话，#19）。若新版本刚发布不足 24 小时，pnpm 11 默认的 `minimumReleaseAge` 冷却可能让裸包名回落到上一版，如遇到这种情况请用 GitHub 标签或 Release 附件。
 
 ---
 
@@ -57,18 +57,18 @@
 
 ```console
 # 从 GitHub 标签安装（以下三种方式任选一种）
-dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.1
+dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.2
 
 # 或下载 Release 的 .tgz，在文件所在目录运行，安装后请保留该文件
-dsh plugin --profile web add ./dsh-flash-presets-0.4.1.tgz
+dsh plugin --profile web add ./dsh-flash-presets-0.4.2.tgz
 
-# 或在 npm 上架 0.4.1 后，锁定精确版本安装
-dsh plugin --profile web add dsh-flash-presets@0.4.1
+# 或在 npm 上架 0.4.2 后，锁定精确版本安装
+dsh plugin --profile web add dsh-flash-presets@0.4.2
 ```
 
 - `--profile` 通常为 `web` 或 `desktop`（在桌面端 GUI 的「插件 → 添加插件」输入相同包名或 GitHub 地址即可；`headless` 下预设不激活，`acp` 未验证）。
 - **DSH `0.2.3-alpha.4`**：安装 0.4.0 请用 npm 包（`<0.2.4-0`），GitHub 标签 `v0.4.0` 仍要求 `<0.2.3-0`。
-- **DSH `0.3.0-alpha.1` / `0.3.0-rc.1`**：请安装 [0.4.1](https://github.com/LarryE135/dsh-flash-presets/releases/tag/v0.4.1) 或更高版本，无需 `allow-version`。这两个宿主版本要求 Node `^24.22.3` 或 `>=26.13.1`。
+- **DSH `0.3.0-alpha.1` / `0.3.0-rc.1` / `0.3.0-rc.2`**：推荐安装 [0.4.2](https://github.com/LarryE135/dsh-flash-presets/releases/tag/v0.4.2) 或更高版本，无需 `allow-version`。这些宿主版本要求 Node `^24.22.3` 或 `>=26.13.1`。
 - **生效方式**：`web` profile 刷新页面即生效；`desktop` profile 需**完全退出并重启桌面端**（补丁层仅在启动时读取）。
 
 ### 方式二：离线或脚本安装（仅预设行）
@@ -76,7 +76,7 @@ dsh plugin --profile web add dsh-flash-presets@0.4.1
 从 [Releases](https://github.com/LarryE135/dsh-flash-presets/releases) 下载压缩包或克隆 tag（DSH 0.1.7 起采用插件行补丁层；更早的 `< 0.1.7` 目录式布局已于 0.2.6 移除）：
 
 ```bash
-git clone --depth 1 -b v0.4.1 https://github.com/LarryE135/dsh-flash-presets.git
+git clone --depth 1 -b v0.4.2 https://github.com/LarryE135/dsh-flash-presets.git
 cd dsh-flash-presets
 bash scripts/install.sh --profile web            # Windows：scripts\install.ps1 -Profile web
 ```
@@ -232,7 +232,7 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
 - **`glob` / `grep` 只读并发**：宿主已有并发声明时保留原值；旧版缺失时补标。仅通过 PTC 暴露的工具只读探测，不改写。启动日志示例：
 
 ```text
-[tool-concurrency] v0.4.1 生效｜targets=glob,grep｜sweep=500ms｜witness=glob=true grep=true｜scopes=1
+[tool-concurrency] v0.4.2 生效｜targets=glob,grep｜sweep=500ms｜witness=glob=true grep=true｜scopes=1
 ```
 
 > **从旧版升级**：重启 DSH 后，随包的强制常驻设置不再生效；用户手写配置和 `--with-runtime` 写入的托管块不会被删除。要撤销后者，在脚本目录的上一级运行 `node scripts/tune-runtime.mjs --revert --profile web`（按需替换 `web`），再重启。`DSH_FLASH_PRESETS_CONCURRENCY=0` 只关闭只读并发，与 PTC 进程是否常驻无关。
@@ -253,7 +253,7 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
   - **无头 / 自动化**：设 `DSH_PLAN_MODE_UI_HEADLESS=off` 完全静默禁用计划模式；设 `prompt` 仅注入文本不桥接评审卡。
   - **宿主身份鉴权**：`/api/plan-mode/*` 与 `/api/flash-presets/core` 的读写均先经 DSH 宿主 `connection` 验证已授权 `owner` 身份（DSH `0.2.1-rc.5`–`0.2.2-rc.5` 走 `connection.admit` / `requestRejection`，对 DSH `0.2.3+` 提供路由 `auth: "required"` + `owner` peer 校验；未认证 401、非 owner 或跨源 403、缺少认证服务 503 fail-closed），再辅以 `Sec-Fetch-Site` / `Origin` 与写操作 `x-plan-mode-client: 1` 检查；局域网或自定义主机名访问请按 DSH 原生方式在 `client-connection` 的 `trustedHosts` 中配置。
 
-#### 在 Web 里查看效率与验收（开发版）
+#### 在 Web 里查看效率与验收
 
 在已加载的对话里点输入框旁的计划图标，选择「效率」或「验收」。即使计划档位是「关闭」也可以查看。两个页面共用一次快照，点「刷新」更新，不会给模型追加消息或重跑命令。
 
@@ -386,6 +386,14 @@ node scripts/verify-session-compat.mjs     # 10 类合成旧会话兼容守卫�
 ## 版本历史
 
 完整变更记录见 [CHANGELOG](docs/CHANGELOG.md)，版本矩阵与升级细节见 [版本与兼容性](docs/版本与兼容性.md)。
+
+### v0.4.2（2026-12-15）
+
+- **效率与验收**。点 Web 输入框旁的计划图标，可查看 Token、缓存命中、工具耗时、失败和重读情况。验收页区分命令执行结果与模型勾选，计划模式关闭时也能用。
+- **计划模式**。修复退出后仍提示规划、评审超时后状态不同步的问题。用 `/plan off` 可保留当前档位并退出，手动退出不会记成批准。宿主等待时限不变。
+- **压缩和 Desktop**。修复 Web 预设未读取部分手动压缩设置的问题。增加补丁 BOM 备份修复、旧预设提示分流和离线崩溃日志摘要，详见上方故障排查。
+- **Windows**。随包升级至 [fl-bash 1.0.6](https://github.com/LarryE135/fl-bash/releases/tag/v1.0.6)，修复关联数组追加、管道分段读取、重定向等问题。取消命令时，若系统的 `taskkill` 卡住，插件会在 1.5 秒后尝试直接终止进程。
+- **兼容性**。DSH `0.3.0-rc.2` 的 Web profile 已实测全新安装和从 0.4.1 升级。两款预设保留原 ID、默认压缩参数 `0.25` / `20000` 和用户手动配置。
 
 ### v0.4.1（2026-12-12）
 

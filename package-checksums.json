@@ -14,7 +14,7 @@
     "lib/fl-bash.js": "0377881110845f24c3b8bd1eb809f1d14718d997b271cb31e46019c49ca50f0b",
     "lib/fl-bash/approval-ui.js": "53ddab2fabf644652a9ceeedd23eabae53b9b1ab66ca2c7276420363c1ee3b21",
     "lib/fl-bash/coordinator.js": "13ee8c35ba809dff53ae08eaaf33a37b55153a5f80ecdde479c110d46bebc898",
-    "lib/fl-bash/env.js": "9727972de35f6ba8d94f7fd43e22439f6369f963712c7b522b450d0551cfc271",
+    "lib/fl-bash/env.js": "18ad360cb4d25d24bbb1b9e1c81c2375af1d6da7da42f0747d4261254ca3001c",
     "lib/fl-bash/spill.js": "3337b5846e2c6c2df98220b8f5acbb4cb8062c9f0e94607414d1390bc33152ea",
     "lib/fl-bash/standby.js": "61283b7c5849b63c772bd91b6b0a8d4b58fb141cd6760eeb626faafd1beb2b31",
     "lib/fs-lock.js": "672a1623bbb6cd6fe850b4f17f0203ab2b7b4a869d5597ecf6fb528d25a2b0b8",

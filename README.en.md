@@ -14,9 +14,9 @@ An efficiency bundle for [DeepSeek Harness](https://github.com/deepseek-ai/deeps
 
 The premise is straightforward: default 25% early auto-compaction (with configurable `eager` / `late` / `off` modes and user-override preservation), trim oversized tool output, disable rarely used tools, batch calls through `run_code`, and replace slow PowerShell / Git Bash cold starts on Windows with a single-binary native Bash interpreter. None of this raises the model's reasoning ceiling; it cuts the tokens and wall time spent on tasks the model can already solve.
 
-> Current version: 0.4.1 (stable) · presets `lean-v3` / `balance` · `plan-mode v1` (1.0.0) · requires DSH `>=0.2.1-rc.5`. CI covers `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.3`, `0.2.2-rc.5`, `0.2.3-alpha.4`, `0.3.0-alpha.1` and `0.3.0-rc.1`. No upper bound; not every version has been tested.
+> Current version: 0.4.2 (stable) · presets `lean-v3` / `balance` · `plan-mode v1` (1.0.0) · requires DSH `>=0.2.1-rc.5`. CI covers `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.3`, `0.2.2-rc.5`, `0.2.3-alpha.4`, `0.3.0-alpha.1`, `0.3.0-rc.1` and `0.3.0-rc.2`. Compatibility with later releases depends on testing.
 >
-> **Version pinning**: Always pin the exact version (`github:LarryE135/dsh-flash-presets#v0.4.1` or, once available on npm, `dsh-flash-presets@0.4.1`). Do not use a `^0.3` range (it may resolve to the deprecated `0.3.3`), and do not install `0.2.5` (cannot create sessions on DSH `0.2.2-rc.1`, #19). On release day, pnpm 11's default 24-hour `minimumReleaseAge` cooldown can silently pull the previous release for bare package names — use the GitHub tag or the release tarball if this happens.
+> **Version pinning**: Always pin the exact version (`github:LarryE135/dsh-flash-presets#v0.4.2` or, once available on npm, `dsh-flash-presets@0.4.2`). Do not use a `^0.3` range (it may resolve to the deprecated `0.3.3`), and do not install `0.2.5` (cannot create sessions on DSH `0.2.2-rc.1`, #19). On release day, pnpm 11's default 24-hour `minimumReleaseAge` cooldown can silently pull the previous release for bare package names — use the GitHub tag or the release tarball if this happens.
 
 ---
 
@@ -57,18 +57,18 @@ Installs the full bundle card (presets + plan mode + `run_code` speed-ups + lega
 
 ```console
 # Install from the GitHub tag (choose one of the three methods)
-dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.1
+dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.2
 
 # Or download the release tarball, run this in its directory and keep the file
-dsh plugin --profile web add ./dsh-flash-presets-0.4.1.tgz
+dsh plugin --profile web add ./dsh-flash-presets-0.4.2.tgz
 
-# Or pin the exact version once 0.4.1 is available on npm
-dsh plugin --profile web add dsh-flash-presets@0.4.1
+# Or pin the exact version once 0.4.2 is available on npm
+dsh plugin --profile web add dsh-flash-presets@0.4.2
 ```
 
 - `--profile` is typically `web` or `desktop` (entering the same spec in GUI **Plugins → Add plugin** is equivalent; presets do not activate under `headless`, and `acp` is untested).
 - **DSH `0.2.3-alpha.4`**: for 0.4.0 use the npm package (`<0.2.4-0`); the GitHub tag `v0.4.0` still requires `<0.2.3-0`.
-- **DSH `0.3.0-alpha.1` / `0.3.0-rc.1`**: install [0.4.1](https://github.com/LarryE135/dsh-flash-presets/releases/tag/v0.4.1) or newer. No `allow-version` override is needed. Both host versions require Node `^24.22.3` or `>=26.13.1`.
+- **DSH `0.3.0-alpha.1` / `0.3.0-rc.1` / `0.3.0-rc.2`**: use [0.4.2](https://github.com/LarryE135/dsh-flash-presets/releases/tag/v0.4.2) or newer. No `allow-version` override is needed. These host versions require Node `^24.22.3` or `>=26.13.1`.
 - **Applying changes**: reload the page for `web`; **fully quit and restart** the app for `desktop` (profile patches are read at startup only).
 
 ### Option 2: Offline / Install Script (Presets Only)
@@ -76,7 +76,7 @@ dsh plugin --profile web add dsh-flash-presets@0.4.1
 Download an archive from [Releases](https://github.com/LarryE135/dsh-flash-presets/releases) or clone the tag (uses the DSH 0.1.7+ plugin-row patch mechanism; the pre-0.1.7 directory layout was removed in 0.2.6):
 
 ```bash
-git clone --depth 1 -b v0.4.1 https://github.com/LarryE135/dsh-flash-presets.git
+git clone --depth 1 -b v0.4.2 https://github.com/LarryE135/dsh-flash-presets.git
 cd dsh-flash-presets
 bash scripts/install.sh --profile web            # Windows: scripts\install.ps1 -Profile web
 ```
@@ -233,7 +233,7 @@ Through the real DSH tool pipeline (`fl_bash` warm standby hits as low as **3 ms
 - **Read-only `glob` / `grep` concurrency**: keep native declarations and supply missing markers on older hosts. PTC-only bindings are inspected without modification. Example startup log:
 
 ```text
-[tool-concurrency] v0.4.1 生效｜targets=glob,grep｜sweep=500ms｜witness=glob=true grep=true｜scopes=1
+[tool-concurrency] v0.4.2 生效｜targets=glob,grep｜sweep=500ms｜witness=glob=true grep=true｜scopes=1
 ```
 
 > **Upgrading**: restart DSH to drop the old bundle override. Handwritten settings and managed blocks from `--with-runtime` are left intact. To remove only the latter, run `node scripts/tune-runtime.mjs --revert --profile web` from the package root (substitute your profile), then restart. `DSH_FLASH_PRESETS_CONCURRENCY=0` only affects read-only search concurrency, not PTC process lifetime.
@@ -254,7 +254,7 @@ Composer icon and upward panel to the left of the input box, independent of your
   - **Headless / CI**: `DSH_PLAN_MODE_UI_HEADLESS=off` disables plan mode completely; `prompt` injects text without bridging review cards.
   - **Host-identity authentication**: every GET/POST route under `/api/plan-mode/*` and `/api/flash-presets/core` authenticates the DSH host `owner` identity first (fail-closed: `ctx.connection.admit` / `requestRejection` on DSH `0.2.1-rc.5`–`0.2.2-rc.5`, with route `auth: "required"` + `owner` peer handling for DSH `0.2.3+`; `401` unauthenticated, `403` untrusted/non-owner, `503` if host auth is unavailable), followed by supplemental `Sec-Fetch-Site`, `Origin`, and `x-plan-mode-client: 1` write checks. For LAN or reverse-proxy access, configure `trustedHosts` on DSH's `client-connection`.
 
-#### Review a session in the Web UI (development build)
+#### Review a session in the Web UI
 
 Open the plan icon beside the composer in a loaded conversation. **效率** (efficiency) and **验收** (acceptance) share one snapshot, even with plan mode off. Use **刷新** to update it. Viewing the report sends no messages to the model and runs no commands.
 
@@ -387,6 +387,14 @@ node scripts/verify-session-compat.mjs     # 10 synthetic legacy-session checks 
 ## Version History
 
 Full changelog: [CHANGELOG](docs/CHANGELOG.md) (Chinese). Compatibility matrix: [versions & compatibility](docs/版本与兼容性.md) (Chinese).
+
+### v0.4.2 (2026-12-15)
+
+- **Efficiency and acceptance**. Open the plan menu in Web to check token usage, cache hits, tool latency, failures and rereads. The checklist distinguishes verified commands from items the model marked complete. Both views work with plan mode off.
+- **Plan mode**. Fixed stale guidance after exit and status mismatches after a review timeout. `/plan off` preserves the selected tier. A manual exit no longer counts as approval. Host time limits are unchanged.
+- **Compaction and Desktop**. Web respects manual compaction settings in included profiles. Added patch BOM repair with backup and an offline crash summary. Routine alias notices now go to stdout.
+- **Windows**. Bundled [fl-bash 1.0.6](https://github.com/LarryE135/fl-bash/releases/tag/v1.0.6) fixes associative array appends, partial reads from pipes and redirection handling. If `taskkill` hangs during cancellation, the plugin tries to terminate the process directly after 1.5 seconds.
+- **Compatibility**. Tested a clean install and an upgrade from 0.4.1 in DSH `0.3.0-rc.2` Web. Both preset IDs, the default compaction settings (`0.25` / `20000`) and user overrides are preserved.
 
 ### v0.4.1 (2026-12-12)
 
