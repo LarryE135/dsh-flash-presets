@@ -334,7 +334,15 @@ If the error points to line 1, column 4 of `cordis.patch.yml`, run `node scripts
 
 [DSH Desktop 0.2.2-rc.2](https://github.com/deepseek-ai/deepseek-harness/blob/ddac96760b6edf8fa0fe17cbdcf0b512f4c12b2c/apps/desktop/src/host-process.ts#L226-L264) appends recent stderr output to the nonzero exit code. Older versions sent a one-time notice about changed preset rules to stderr. That line confirms an alias was used. It cannot establish the reason for the exit. Normal notices now use `info` and actual load failures still emit warnings.
 
-Check `crash-*-host.log` in the app logs directory for the matching timestamp. Look for `--- host diagnostic` if present and the first exception in `--- error ---`. If no stack was captured, check Windows Event Viewer under Windows Logs → Application for the faulting module, exception code and timestamp. The local scan in `diag-preset-load` cannot enumerate Electron's `app.asar`. Avoid reinstalling packages solely because they remain unverified. Redact local paths, credentials and session content before sharing any excerpts.
+Find the matching `crash-*-host.log` in the app logs directory and substitute its path below. Run this from the repository or an updated plugin directory. DSH can be offline.
+
+```bash
+node scripts/diag-preset-load.mjs --crash-log "C:/logs/crash-2026-01-01T00-00-00-000Z-host.log"
+```
+
+The command reads one file (up to 2 MiB). You can share just the JSON output. It omits paths, session IDs and log text. `exitCode` gives three representations of one 32-bit code, or `null` if no code was recognized. `markers` records text matches in the [host error and diagnostic sections](https://github.com/deepseek-ai/deepseek-harness/blob/ddac96760b6edf8fa0fe17cbdcf0b512f4c12b2c/apps/desktop/src/crash-report.ts#L106-L133) only. A `false` value cannot rule out a failure.
+
+If `hasHostDiagnostic` is `true`, inspect `--- host diagnostic` locally. Check the first exception in `--- error ---`. If no host stack was captured, check Windows Event Viewer under Windows Logs → Application for the faulting module, exception code and timestamp. The `--profile desktop` scan cannot enumerate Electron's `app.asar`. Avoid reinstalling packages solely because they remain unverified.
 
 | Symptom | Likely Cause | Fix |
 |---|---|---|
