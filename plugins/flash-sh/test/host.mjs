@@ -238,7 +238,7 @@ delete process.env.DSH_HOST_TEST;
   const p = call(ctx, { command: "sleep 30", workdir: tmp }, ac.signal);
   setTimeout(() => ac.abort(new Error("user cancelled")), 300);
   res = await p;
-  ok(Date.now() - t0 < 5000, "取消 → 及时返回（" + (Date.now() - t0) + "ms）", JSON.stringify(res).slice(0, 300));
+  ok(Date.now() - t0 < 5000 && !JSON.stringify(res).includes("did not exit within"), "取消 → 及时退出并关闭管道（" + (Date.now() - t0) + "ms）", JSON.stringify(res).slice(0, 300));
 }
 
 res = await call(ctx, { command: "echo hi", bogus: 1 });
@@ -431,7 +431,7 @@ ok(res.isError === true, "sandbox_permissions 不在枚举里 → 管线拒绝",
   ok(mod.decide(mod.resolveConfig({ enabled: true, binPath: path.join(tmp, "nope") })).register === false, "缺二进制 → 不注册");
 }
 
-fs.rmSync(tmp, { recursive: true, force: true });
+await fs.promises.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 for (const k of Object.keys(process.env)) if (!(k in savedEnv)) delete process.env[k];
 Object.assign(process.env, savedEnv);
 

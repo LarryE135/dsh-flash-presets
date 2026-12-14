@@ -1006,14 +1006,16 @@ if (process.platform === "win32" && fs.existsSync(mod.DEFAULT_BIN)) {
     const ac = new AbortController();
     setTimeout(() => ac.abort(), 120);
     const r4 = await mod.runFlashSh(mod.DEFAULT_BIN, { command: "sleep 10", cwd: d1, timeoutMs: 10000, maxOutputBytes: 4096, signal: ac.signal, env: mod.childEnv(process.env), standbyPool: pool });
-    ok(pool.hits === 4 && typeof r4.error === "string" && r4.error.includes("cancelled"), "StandbyPool 命中预热时 AbortSignal 正常取消", JSON.stringify(r4));
+    ok(pool.hits === 4 && r4.error === "cancelled", "StandbyPool 命中预热时 AbortSignal 正常取消，未触发管道强制收尾", JSON.stringify(r4));
     // 6) dispose 后清理空闲待命进程且不再预热
     pool.dispose();
     ok(pool.slot === null && pool.disposed === true, "StandbyPool dispose 立即清理待命槽");
   } finally {
     pool.dispose();
-    fs.rmSync(d1, { recursive: true, force: true });
-    fs.rmSync(d2, { recursive: true, force: true });
+    // Windows 可在进程退出后短暂占用工作目录，清理仍失败时让测试报错。
+    for (const dir of [d1, d2]) {
+      await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
   }
 }
 

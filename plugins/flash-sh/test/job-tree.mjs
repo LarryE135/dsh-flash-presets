@@ -34,25 +34,26 @@ fs.copyFileSync(srcBin, bin);
 if (!isWin) fs.chmodSync(bin, 0o755);
 function psExe() {
   for (const c of ["pwsh", path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe")]) {
-    const r = spawnSync(c, ["-NoProfile", "-NonInteractive", "-Command", "1"], { encoding: "utf8", windowsHide: true });
+    const r = spawnSync(c, ["-NoProfile", "-NonInteractive", "-Command", "1"], { encoding: "utf8", windowsHide: true, timeout: 10000 });
     if (r.status === 0) return c;
   }
   return null;
 }
 const ps = isWin ? psExe() : null;
 let scoped = !isWin || !!ps;
-// 只数 ExecutablePath 等于本次拷贝的进程
+// 只数本次拷贝的进程。直接读本机进程路径，避免 CIM 服务未响应时卡住整个测试。
 function leftovers() {
   if (!isWin) return 0;
   if (ps) {
     const q = "$p='" + bin.replace(/'/g, "''") + "';" +
-      "@(Get-CimInstance Win32_Process -Filter \"Name='" + path.basename(bin) + "'\" | Where-Object { $_.ExecutablePath -eq $p }).Count";
-    const r = spawnSync(ps, ["-NoProfile", "-NonInteractive", "-Command", q], { encoding: "utf8", windowsHide: true });
+      "@(Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($p)) -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $p }).Count";
+    const r = spawnSync(ps, ["-NoProfile", "-NonInteractive", "-Command", q], { encoding: "utf8", windowsHide: true, timeout: 10000 });
     const n = parseInt((r.stdout || "").trim(), 10);
     if (r.status === 0 && Number.isFinite(n)) return n;
     scoped = false;
   }
-  const r = spawnSync("tasklist", ["/FI", "IMAGENAME eq " + path.basename(bin), "/NH", "/FO", "CSV"], { encoding: "utf8" });
+  const r = spawnSync("tasklist", ["/FI", "IMAGENAME eq " + path.basename(bin), "/NH", "/FO", "CSV"], { encoding: "utf8", timeout: 10000 });
+  if (r.status !== 0) throw new Error("无法确认 flash-sh 进程残留", { cause: r.error });
   return (r.stdout || "").split(/\r?\n/).filter((l) => l.toLowerCase().includes(path.basename(bin).toLowerCase())).length;
 }
 const CASES = [
@@ -89,16 +90,16 @@ if (isWin) {
   const p = spawn(bin, ["-c", "sleep 30 & sleep 30; wait"], { cwd: work, windowsHide: true, stdio: "ignore" });
   await sleep(1500);
   const before = leftovers();
-  spawnSync(path.join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe"), ["/F", "/PID", String(p.pid)], { encoding: "utf8" });
+  const killed = p.kill("SIGKILL");
   await sleep(1500);
   const left = leftovers();
-  const good = before >= 2 && left === 0;
+  const good = killed && before >= 2 && left === 0;
   if (!good) failed++;
-  console.log((good ? "  ok  " : "  FAIL") + " 父进程被 taskkill /F（不带 /T）：杀前 " + before + " 个，杀后残留 " + left);
+  console.log((good ? "  ok  " : "  FAIL") + " 只强制终止父进程：杀前 " + before + " 个，杀后残留 " + left);
 }
 if (decoy) {
   console.log("  （并发诱饵进程 pid " + decoy.pid + " 全程在跑，未计入残留）");
-  spawnSync(path.join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe"), ["/F", "/T", "/PID", String(decoy.pid)], { encoding: "utf8" });
+  decoy.kill("SIGKILL");
 }
 if (isWin && !scoped) console.log("  ⚠ 本轮有计数退回了全局映像名统计；若同时有别的 flash-sh 在跑，残留数可能偏大");
 try {

@@ -436,7 +436,7 @@ jobs:
       matrix:
         # 不使用 allow-version：覆盖声明下限、历史 RC，以及 0.2.3 和 0.3.0 预览线。
         # 0.2.3-alpha.4 起要求 Node ^24.22.3 || >=26.13.1，由 setup-node 解析到最新 24.x。
-        dsh: ["0.2.1-rc.5", "0.2.2-rc.1", "0.2.2-rc.3", "0.2.3-alpha.4", "0.3.0-alpha.1", "0.3.0-rc.1"]
+        dsh: ["0.2.1-rc.5", "0.2.2-rc.1", "0.2.2-rc.3", "0.2.3-alpha.4", "0.3.0-alpha.1", "0.3.0-rc.1", "0.3.0-rc.2"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -528,9 +528,23 @@ jobs:
       - name: 断言升级后旧会话仍能打开（A5 会话兼容守卫）
         run: node scripts/verify-session-compat.mjs
 
+      # 0.3 的 Web 入口改由宿主事件提供。用独立 profile 实测打包安装和登录后的接口。
+      - name: 从 tgz 启动 DSH RC2 Web，验证预设与计划模式接口
+        if: matrix.dsh == '0.3.0-rc.2'
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          export DSH_HOME="$RUNNER_TEMP/rc2-web"
+          export DSH_HOST_PROBE_OUT="$RUNNER_TEMP/probe-rc2.json"
+          tgz=$(npm pack --silent --ignore-scripts --pack-destination "$RUNNER_TEMP")
+          (cd "$RUNNER_TEMP" && dsh plugin --profile web add "./$tgz")
+          dsh plugin --profile web add ./tools/probe/host-boot
+          timeout 150 dsh --profile web --port 0 --no-open < /dev/null > "$RUNNER_TEMP/rc2-boot.log" 2>&1
+          node tools/probe/host-boot-check.mjs "$DSH_HOST_PROBE_OUT"
+
       # 使用同一份真实 0.3.0 依赖，覆盖会话投影、PTC 注册表及计划模式（旧版矩阵不变）。
       - name: 运行计划模式全量测试（含真实 PTC 根注册表）
-        if: matrix.dsh == '0.3.0-alpha.1' || matrix.dsh == '0.3.0-rc.1'
+        if: matrix.dsh == '0.3.0-alpha.1' || matrix.dsh == '0.3.0-rc.1' || matrix.dsh == '0.3.0-rc.2'
         working-directory: plugins/plan-mode-ui
         env:
           DSH_TEST_PTC_REGISTRY: '1'
@@ -888,7 +902,7 @@ jobs:
           node -e 'console.log("dsh-sandbox-local", require(process.argv[1] + "/@deepseek-ai/dsh-sandbox-local/package.json").version)' "$T/dsh-host/node_modules"
           git --version; npm --version; node --version
 
-      - name: Linux：装 bubblewrap、放开非特权 user namespace，按 fl-bash cc269f8 (v1.0.4) 编 flash-sh
+      - name: Linux：装 bubblewrap、放开非特权 user namespace，按 fl-bash dbc4fa2 (v1.0.6) 编 flash-sh
         if: runner.os == 'Linux'
         timeout-minutes: 10
         run: |
@@ -896,7 +910,7 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --ro-bind / / --dev /dev true && echo "bwrap ok"
           git clone -q https://github.com/LarryE135/fl-bash.git "$T/fl-bash"
-          git -C "$T/fl-bash" checkout -q cc269f8eb4a9ea31803d2e2ebfde60a37153bb53
+          git -C "$T/fl-bash" checkout -q dbc4fa28d0ecd61943d80632c95ce7bc6d2003ff
           (cd "$T/fl-bash" && cargo build --release --locked -q)
           echo "FLB_BIN=$T/fl-bash/target/release/flash-sh" >> "$GITHUB_ENV"
 

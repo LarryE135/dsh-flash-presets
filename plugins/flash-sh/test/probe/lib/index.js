@@ -10,7 +10,8 @@ export function apply(ctx) {
     try {
       const def = ctx.tools.get("fl_bash");
       report.registered = def !== undefined;
-      report.globalTools = ctx.tools.schemas().map((s) => s.name).sort();
+      const tools = typeof ctx.tools.getAll === "function" ? ctx.tools.getAll() : ctx.tools.schemas();
+      report.globalTools = tools.map((s) => s.name).sort();
       report.flBashCount = report.globalTools.filter((n) => n === "fl_bash").length;
       report.legacyToolPresent = report.globalTools.includes("flash_sh");
       // 插件页读的清单（pluginInventory/list 的同一份投影）：每一行的模块名、启停、阶段与展示标题

@@ -85,7 +85,7 @@ dsh plugin --profile web add /absolute/path/to/dsh-plan-mode-ui
 
 原有的「仅本会话」勾选框已移除：面板天然只作用于当前对话，不再需要那枚开关。
 
-## 效率与验收（开发版）
+## 效率与验收
 
 打开任一报告页时读取一次当前会话，两个报告共用快照。点击「刷新」重新计算。报告不参与状态轮询，不向模型追加提示，不更改计划、工具审批、并发或压缩策略。切换分屏或关闭后丢弃快照。
 
@@ -211,7 +211,7 @@ DSH_PLAN_MODE_UI_HEADLESS=off dsh headless "把 1+1 写进 /tmp/x.txt"
    这 120 秒**包括你阅读计划的时间**。插件会在派发前拦下「调用了 `exit_plan_mode` / `ask_user_question`
    却没给 `timeoutMs ≥ 600000`」的 `run_code`，让模型带上超时重发（只多一个回合，不弹卡、不执行代码）。
    只有本次计划符合自动批准条件时才豁免。`DSH_FLASH_PRESETS_REVIEW_GUARD=0` 可关闭守卫，宿主没有 `tools.guard` 时自动跳过并记录警告。
-   DSH 0.3.0-rc.1 的 `run_code` 只接受正数时限，Node 运行时的 `maxTimeoutMs` 默认是 10 分钟。关闭守卫不能取消宿主时限。
+   DSH 0.3.0-rc.1 / rc.2 的 `run_code` 只接受正数时限，Node 运行时的 `maxTimeoutMs` 默认是 10 分钟。关闭守卫不能取消宿主时限。
 
    **评审超时或重复出现（#120、#122）** 先看宿主当前的计划开关。仍在规划时，超时或口头同意都不会直接批准计划，可要求重新提交评审。
    已批准或已用 `/plan off` 退出时，无需再提交。手动退出本身不代表批准。DSH 0.3 明确标为 inactive 后，插件会移除运行时规划指令，直到重新进入。

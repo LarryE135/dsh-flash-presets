@@ -37,7 +37,9 @@ for (const m of ["dsh-flash-presets", "dsh-flash-presets/fl-bash"]) {
 // 预设：两条都在且没有 broken；历史 id 经别名层解析到 lean-v3
 const presets = new Map((r.presets || []).map((p) => [p.id, p]));
 for (const id of ["flash-lean-ptc-v3", "flash-lean-ptc-v3-balance"]) check(presets.has(id) && presets.get(id).broken === undefined, "预设 " + id + " 已注册且未 broken", JSON.stringify(presets.get(id)));
-for (const [id, want] of Object.entries({ "flash-lean-ptc-v3-lite": "flash-lean-ptc-v3", "flash-lean-ptc-v2": "flash-lean-ptc-v3", "flash-lean": "flash-lean-ptc-v3" })) {
+const legacy = JSON.parse(fs.readFileSync(new URL("../../presets/legacy-preset-map.json", import.meta.url), "utf8"));
+for (const id of Object.keys(legacy.aliases)) {
+  const want = legacy.canonical;
   check(r.resolveLegacy?.[id] === want, "历史 id " + id + " → " + want, r.resolveLegacy?.[id]);
 }
 
@@ -60,9 +62,7 @@ check(ha.skipped === undefined, "真实宿主已暴露 webServer，完成 HTTP �
 check(ha.unauthGetState === 401 && ha.unauthPostState === 401, "无 Cookie 访问 /api/plan-mode/state GET/POST 均返回 401", JSON.stringify({ g: ha.unauthGetState, p: ha.unauthPostState }));
 check(ha.unauthPostProgress === 401 && ha.unauthGetCore === 401, "无 Cookie 访问 /progress 与 /core 均返回 401", JSON.stringify({ prog: ha.unauthPostProgress, core: ha.unauthGetCore }));
 check(ha.badHostPostState === 403, "伪造 Host 访问 POST /state 返回 403", ha.badHostPostState);
-if (ha.hasAuthenticatedUrl === true) {
-  check(ha.authCookieAvailable === true, "通过 connection.authenticatedUrl 成功换取宿主签名 Cookie");
-}
+check(ha.hasAuthenticatedUrl === true && ha.authCookieAvailable === true, "通过 Web 入口取得宿主签名 Cookie");
 if (ha.authCookieAvailable === true) {
   check(ha.authGetState === 200 && ha.authGetStateOk === true, "携带真实 DSH 签名 Cookie 读取 /state → 200", JSON.stringify({ st: ha.authGetState, ok: ha.authGetStateOk }));
   check(ha.authPostState === 200 && ha.authPostStateTier === "light", "携带真实 DSH 签名 Cookie 写入 /state → 200 且生效", JSON.stringify({ st: ha.authPostState, tier: ha.authPostStateTier }));
