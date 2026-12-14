@@ -35,9 +35,9 @@ dsh plugin --profile web add /absolute/path/to/dsh-plan-mode-ui
    >
    > `why()` 会把"设计上静止"（armed/planned/idle）、"系统开了减弱动态效果"（`prefers-reduced-motion: reduce`）、"CSS 没加载完整"三种情况分别说清楚。
    >
-   > 退出统一走「关闭」档：拖到关闭 = 立即退出原生计划模式（视为**取消**，不是批准）。所以面板里不再有第二个"退出"入口。
+   > 拖到「关闭」会请求退出插件开启的原生计划模式，按取消处理。若回合还在运行，宿主会等下一步才提交切换。
    >
-   > 档位与原生是两层：**档位=关闭**表示本插件不介入，并且会**立即**替你退出由本插件开启的原生计划模式（不用等下一个回合）；若要单独退出用户手动 `/plan` 开启的原生计划模式，直接在会话里执行 `/plan off` 即可（保留面板档位设置）。
+   > 若只想退出当前计划模式并保留面板档位，在会话里执行 `/plan off`。此命令也适用于手动开启的原生计划模式。
 2. **端点**：
 
    ```bash
@@ -157,7 +157,8 @@ checks:
 - `GET /api/plan-mode/insights?session=<id>` 需提供 `x-plan-mode-client: 1`，返回 `{ok, session, runtime, stats, usage, acceptance, events, partial}`。仅供当前宿主已加载的主会话使用。缺失或重复会话参数返回 400，会话不可用返回 404，无法读取事件返回 503。
 - `GET  /api/plan-mode/state?session=<id>` → `{ok, tier, scope, max, autoApprove, settings{source,overrides,default}, updatedAt, phase, session, phases[], planning, indicator, native, headless, debug{plan, auto{approved,skipped,failed}, …}}`
 - `POST /api/plan-mode/state?session=<id>` body `{tier?, scope?, max?, autoApprove?}` → 同上（带 `?session` 写会话覆盖，不带写全局默认；`{reset:true}` 删掉该会话行回到跟随全局）
-- `POST /api/plan-mode/state?session=<id>` body `{action:"plan-off"}` → 主动退出计划模式（等同取消，不记「已计划」）
+- `POST /api/plan-mode/state?session=<id>` body `{action:"plan-off"}` 请求退出。已退出返回 200，等待原生提交返回 202 和 `pending: true`，缺少可用通道返回 409。以 `native` 判断当前生效的状态。
+- `/state.native` 和 `/progress.plan.native` 都优先读取宿主投影，再读原生服务，两者均不可用时才根据会话事件判断。`planned` 记录是否已规划过，`approved` 表示本轮收到成功的 `exit_plan_mode` 批准回执且宿主已提交退出。超时、空输出、口头同意和手动关闭均不能替代这份回执。
 
 所有 GET/POST 路由均先验证 DSH 宿主 `owner` 身份（DSH `0.2.1-rc.5`–`0.2.2-rc.5` 走 `ctx.connection.admit` / `requestRejection`，DSH `0.2.3+` 走路由 `auth: "required"` + `owner` peer；未登录 401、非 owner 或不可信来源 403、缺少认证服务 503 fail-closed，绝不退回仅靠 Host/Origin/固定头放行）。
 

@@ -19,7 +19,7 @@
     "lib/fl-bash/standby.js": "61283b7c5849b63c772bd91b6b0a8d4b58fb141cd6760eeb626faafd1beb2b31",
     "lib/fs-lock.js": "672a1623bbb6cd6fe850b4f17f0203ab2b7b4a869d5597ecf6fb528d25a2b0b8",
     "lib/host-auth.js": "985484bdb7f4c682727a3cf0a47b57b7c898d50e64bb161b9349bb13f3df45af",
-    "lib/index.js": "5de3f831b1579ba887ace23ba3f60c9c1dececb5de508b4d4dcffdc4a5525c86",
+    "lib/index.js": "3acf3e52d63d5ca1aa19abaa39ce94ae69f7bdb883af9c2ef461682bcd11335d",
     "lib/insights-route.js": "4c857a28398d618aa31b25fbb651ecf0b6bf51dc99085eef38d583930fa6db5b",
     "lib/insights.js": "3e21372494ef0e4a0e9c079afcfdafe6d8653589561ec74637c9ff532cb5464d",
     "lib/package-integrity.js": "3f69c5b3a72f2f477a808ad9e96c33658b5c17540453d4f49d4353a92a3ebce6",

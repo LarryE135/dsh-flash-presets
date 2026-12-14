@@ -1,3 +1,4 @@
+import { approvedReview } from "./helpers/plan-review.mjs";
 // 0.5.0 审计修复 + #56 的回归测试：scope 记账 / 驳回后批准 / full 后续规划仍走评审卡
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -51,6 +52,7 @@ async function boot(tier, scope) {
   const c = await boot("assess", "always");
   c.fire("session/event", c.session, { type: "turn/start" });
   c.fire("session/event", c.session, { type: "turn/end" });          // 记录被清
+  approvedReview(c);
   c.fire("session/event", c.session, { type: "plan/mode", data: { active: false } }); // 之后才批准
   await new Promise((r) => setTimeout(r, 0));
   const hit = c.steers.filter((s) => s.includes("PHASE 2")).length;
@@ -62,6 +64,7 @@ async function boot(tier, scope) {
 {
   const c = await boot("full", "always");
   c.fire("session/event", c.session, { type: "turn/start" });
+  approvedReview(c);
   c.fire("session/event", c.session, { type: "plan/mode", data: { active: false } }); // 批准
   c.fire("session/event", c.session, { type: "turn/end" });
   const before = c.sets.filter((v) => v === true).length;
@@ -75,6 +78,7 @@ async function boot(tier, scope) {
 {
   const c = await boot("full", "first");
   c.fire("session/event", c.session, { type: "turn/start", turn: 1 });
+  approvedReview(c);
   c.fire("session/event", c.session, { type: "plan/mode", data: { active: false }, turn: 1 }); // 批准
   c.fire("session/event", c.session, { type: "turn/end", turn: 1 });
   const before = c.sets.filter((v) => v === true).length;

@@ -178,8 +178,9 @@ function settingsFor(key) {
 //   planning  — 规划阶段：若干只读步，止于「计划落地 + 聊天里可见的计划」
 //   executing — 执行阶段：按计划实现并逐条跑验收检查
 const phaseRecords = new Map();        // session → { phase, steeredTurn, planningAt }
-// 3：规划阶段到底有没有产出过助手文本。没有 → 这次 plan/mode 关闭不是"批准"，而是空跑一场。
-const planningProduced = new Map();    // sessionKey → turn（该回合规划阶段确实有助手输出）
+// 助手发过言只用于研判交互判定，不能作为计划获批的证据。
+const planningProduced = new Set();
+const pendingApproval = new Set();     // exit_plan_mode 已成功，等待宿主提交 plan/mode
 // scope=first 的“已规划”记忆：落盘，重启后仍然记得（键为 id 字符串）
 const SESSIONS_PATH = () => join(dshHome(), "plan-mode-ui", "sessions.json");
 const PLANNED_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -448,6 +449,13 @@ function readNativePlan(ctx, session, agent) {
   })();
   try {
     const svc = planModeHandle(ctx, ag);
+    if (ag && typeof svc?.get === "function") {
+      // 公共接口的 active 是工具校验的已提交值，pending 要到下一次 pre-step 才生效。
+      try {
+        const status = svc.get(ag);
+        if (typeof status?.active === "boolean") return { available: true, active: status.active, source: "service" };
+      } catch (error) { /* 旧宿主回退到 loggedActive */ }
+    }
     if (svc !== null && typeof svc.loggedActive === "function") {
       return { available: true, active: svc.loggedActive(session) === true, source: "service" };
     }
@@ -735,7 +743,7 @@ function planModeHandle(ctx, agent) {
       const ap = typeof ctx.get === "function" ? (ctx.get("agentPresets") ?? null) : (ctx.agentPresets ?? null);
       if (ap !== null && ap !== undefined && typeof ap.serviceFor === "function") {
         const scoped = ap.serviceFor(agent, "planMode");
-        if (scoped !== null && scoped !== undefined && (typeof scoped.set === "function" || typeof scoped.loggedActive === "function")) {
+        if (scoped !== null && scoped !== undefined && (typeof scoped.set === "function" || typeof scoped.loggedActive === "function" || typeof scoped.get === "function")) {
           return scoped;
         }
       }
@@ -743,7 +751,7 @@ function planModeHandle(ctx, agent) {
   }
   try {
     const svc = typeof ctx.get === "function" ? (ctx.get("planMode") ?? null) : (ctx.planMode ?? null);
-    if (svc !== null && svc !== undefined && (typeof svc.set === "function" || typeof svc.loggedActive === "function")) return svc;
+    if (svc !== null && svc !== undefined && (typeof svc.set === "function" || typeof svc.loggedActive === "function" || typeof svc.get === "function")) return svc;
   } catch (error) { /* 没有原生计划模式 → 回退旧的注入式行为 */ }
   return null;
 }
@@ -843,29 +851,34 @@ function releaseIfOff(ctx, key) {
 
 function nativeLeave(ctx, agent, key, immediate = false) {
   const svc = planModeHandle(ctx, agent);
-  bridgeTier.delete(key);
-  if (agent === undefined) { cancelIntent.delete(key); return; }
+  if (agent === undefined) { cancelIntent.delete(key); return "unavailable"; }
   if (svc !== null && typeof svc.set === "function") {
     try {
       // queued = 回合内只是排队，真正退出要等下一步；归属留到 plan/mode active=false 事件再清，
       // 否则进程在生效前退出就又回到 #45 的状态（0.3.4 审计 P3-3）。
       const res = svc.set(agent, false);
-      if (res !== "queued") unmarkOwned(key);
+      if (res !== "queued") {
+        bridgeTier.delete(key);
+        nativeOpen.delete(key);
+        unmarkOwned(key);
+      }
       // 宿主返回 noop/cancelled（本就没开或被忽略）：清掉残留 cancelIntent，避免毒化后续真正批准
       if (res === "noop" || res === "cancelled") cancelIntent.delete(key);
-      return;
+      return res ?? "committed";
     } catch (error) { console.error("[plan-mode-ui] native plan-mode leave failed:", error); }
   }
   const dispatch = () => {
     const pending = runPlanCommand(ctx, agent, "/plan off");
-    if (pending === null) { cancelIntent.delete(key); return; }
-    pending.then((outcome) => {
+    if (pending === null) { cancelIntent.delete(key); return "unavailable"; }
+    return pending.then((outcome) => {
       bridgeStats.lastCommand = "/plan off:" + outcome;
-      if (outcome !== "ok") cancelIntent.delete(key);
+      if (outcome !== "ok") { cancelIntent.delete(key); return "unavailable"; }
+      bridgeTier.delete(key);
+      return "ok";
     });
   };
-  if (immediate) dispatch();
-  else defer(dispatch);
+  if (immediate) return dispatch();
+  defer(dispatch);
 }
 
 // isSubagent / resolveCwd / hasPlanFile 已拆至 ./plan-paths.js（createSessionInspector）
@@ -1008,13 +1021,18 @@ async function handleState(req, res, ctx, peer) {
         const key = "id:" + requested;
         const agent = agents.get(key);
         if (agent === undefined) return sendJson(res, 409, { ok: false, message: "agent not attached (send a message in this session first)" });
-        // 复用 nativeLeave（含 svc.set 快路径、失败纠正、命令计数），并挪出 HTTP 派发栈：
-        // 它会写会话状态，同步调用有重入风险。nativeOpen 在这里清是符合用户显式意图的。
-        nativeOpen.delete(key);
+        // 脱离当前派发栈再发退出请求。queued 只代表宿主已接收，下一次 pre-step 才真正切换。
+        await new Promise(resolve => defer(resolve));
+        if (agents.get(key) !== agent) return sendJson(res, 409, { ok: false, message: "agent detached" });
+        capAdd(cancelIntent, key);
+        const outcome = await nativeLeave(ctx, agent, key, true);
+        const native = nativeOf(ctx, requested);
+        if (outcome === "unavailable") {
+          return sendJson(res, 409, { ok: false, native, session: requested, message: "native /plan off unavailable" });
+        }
         assessEngaged.delete(key);
-        capAdd(cancelIntent, key, STATE_MAP_CAP); // 明确"这是取消，不是批准"
-        defer(() => nativeLeave(ctx, agent, key, true));
-        return sendJson(res, 200, { ok: true, native: false, session: requested });
+        const pending = outcome === "queued" || native;
+        return sendJson(res, pending ? 202 : 200, { ok: true, native, pending, session: requested });
       }
       if (patch.reset === true && requested === null) return sendJson(res, 400, { ok: false, message: "session required for reset" });
       if (patch.reset === true && keys.length > 0) return sendJson(res, 400, { ok: false, message: "reset cannot be combined with tier/scope/max/autoApprove" });
@@ -1136,7 +1154,7 @@ async function handleState(req, res, ctx, peer) {
     sendJson(res, 200, { ok: true, tier: eff.tier, scope: eff.scope, max: eff.max, autoApprove: eff.autoApprove,
       autoFires: requested === null ? 0 : (autoFires.get("id:" + requested) ?? 0),   // 本会话累计命中次数
       native: nativeOf(ctx, requested),   // 原生计划模式是否开着（权威判据；胶囊隐藏/退出按钮用它）
-      indicator: indicatorOf(ctx, requested),   // 四态：off | armed | planning | executing（动画的唯一依据）
+      indicator: indicatorOf(ctx, requested),   // 原生接管时 phase 可以为空，图标仍反映真实开关
       settings: { source: eff.source, overrides: Object.keys(state.sessions).length, default: state.default },
       updatedAt: state.updatedAt, phase, session: sessionIdOut, phases,
       planning: phase === "planning",
@@ -1232,10 +1250,11 @@ async function handleProgress(req, res, ctx, peer) {
     if (key === undefined) { sendJson(res, 200, { ok: true, session: null, available: false, reason: "no-session", mode: todoSyncMode, lagThreshold: lagTurnsThreshold }); return; }
     const pr = progressOf(ctx, key);
     const agent = agents.get(key);
-    const proj = agent === undefined || agent === null ? { available: false, active: false } : planProjection(ctx, agent.session);
+    const native = nativeState(ctx, agent?.session, key).active;
+    const approvedAt = plannedAt.get(key);
     sendJson(res, 200, { ok: true, session: key.slice(3), mode: todoSyncMode, lagThreshold: lagTurnsThreshold,
-      ...pr, plan: { native: proj.available ? proj.active === true : false,
-        planned: plannedSessions.has(key), approved: plannedSessions.has(key) },
+      ...pr, plan: { native, planned: plannedSessions.has(key),
+        approved: !native && approvedAt !== undefined && Date.now() - approvedAt <= PLANNED_ICON_TTL_MS },
       debug: { tracked: todoTrack.size, turns: turnTrack.size, nudges: syncNudge.size, counters: nudgeCount.size } });
   } catch (error) {
     console.error("[plan-mode-ui] progress handler failed:", error);
@@ -1277,7 +1296,16 @@ export default {
     // 注意签名是 (session, event)；只收一个参数拿到的是 session，planning 会永远是 false。
     if (typeof ctx.on === "function") {
       // 结构化退出码只在执行时可见；仅记判据，不改变工具返回值。
-      ctx.on("tools/result", evidence.observe, { global: true });
+      ctx.on("tools/result", (exec, result) => {
+        evidence.observe(exec, result);
+        if (exec?.name !== "exit_plan_mode") return;
+        const session = exec.agent?.session;
+        const key = sessionKey(session);
+        if (key === undefined || isSubagent(session)) return;
+        // 同时覆盖直调和 PTC 子调用。空 stdout、助手文字、超时及取消均不能替代结构化批准。
+        if (result?.isError === false && result.value?.approved === true) capAdd(pendingApproval, key);
+        else pendingApproval.delete(key);
+      }, { global: true });
       ctx.on("session/event", (session, event) => {
         const type = event?.type;
         if (type === "tool/result" || type === "tool/ptc-dispatch") evidence.commit(session, event);
@@ -1394,10 +1422,7 @@ export default {
           // 3 / P1-R1：规划阶段（或原生计划模式激活中）的非空助手文本输出 = 计划文本确实写出来了，
           // 排除纯工具调用消息（无文本）误标为已产出。
           if (key !== undefined && hasText && ((live !== undefined && live.phase === "planning") || nativeState(ctx, session, key).active)) {
-            const pt = live !== undefined && live.phase === "planning" && live.turn !== undefined
-              ? live.turn : (evTurn !== undefined ? evTurn : null);
-            capSet(planningProduced, key, pt, STATE_MAP_CAP);
-            if (live !== undefined) live.produced = true;
+            capAdd(planningProduced, key);
           }
           // 只记最后一条可见回复的判断；空白、推理或纯工具消息不能冲掉提问。
           if (live?.phase === "planning" && hasText) live.yieldToUser = yieldsToUser(visible);
@@ -1427,21 +1452,22 @@ export default {
           rollbackPlanOnlyPtc(live);
         } else if (type === "plan/mode") {
           // 原生计划模式的开关（含 exit_plan_mode 批准后自动关）：执行交接由宿主负责
-          const active = (event?.data?.active !== undefined ? event.data.active : event?.active) === true;
+          const active = pd?.active ?? event?.active;
+          if (typeof active !== "boolean") return;
           const exitReason = pd?.reason !== undefined ? pd.reason : event?.reason;
           const explicitCancel = pd?.approved === false || event?.approved === false
             || exitReason === "cancel" || exitReason === "manual" || exitReason === "off" || exitReason === "command";
           // 先记住这次退出前的桥接档位，用于判断要不要转执行阶段
           const bridgedTier = key === undefined ? undefined : bridgeTier.get(key);
+          const approved = key !== undefined && pendingApproval.delete(key);
           if (key !== undefined) {
             if (active) {
               const wasNative = nativeOpen.has(key);
               capAdd(nativeOpen, key, STATE_MAP_CAP);
               if (!wasNative) assessEngaged.delete(key);
               cancelIntent.delete(key);
-              if (live !== undefined && live.phase === "executing" && evTurn !== undefined && live.turn !== undefined && evTurn !== live.turn) {
-                phaseRecords.delete(key);
-              }
+              plannedAt.delete(key);
+              if (live?.phase === "executing") phaseRecords.delete(key);
             } else {
               nativeOpen.delete(key);
               assessEngaged.delete(key);
@@ -1450,7 +1476,7 @@ export default {
           }
           if (!active && key !== undefined) { bridgeTier.delete(key); unmarkOwned(key); }   // 原生已退出：不再算"桥接中"（#45：也不再归本插件管）
           // 主动退出 ≠ 批准：真正的批准只来自 exit_plan_mode。
-          const wasCancelled = !active && key !== undefined && (cancelIntent.delete(key) || explicitCancel);
+          const wasCancelled = !active && key !== undefined && (cancelIntent.delete(key) || explicitCancel || !approved);
           if (wasCancelled) {
             planningProduced.delete(key);
             plannedAt.delete(key);
@@ -1464,18 +1490,6 @@ export default {
           })()) {
             const rec = phaseRecords.get(key);
             const turn = evTurn !== undefined ? evTurn : (rec !== undefined ? rec.turn : undefined);
-            const governingTier = bridgedTier !== undefined ? bridgedTier : settingsFor(key).tier;
-            // 只有规划阶段确实产出过非空助手文本才记为批准；空跑开关（含无 turn 字段的 /plan off）当作取消。
-            const producedVal = planningProduced.get(key);
-            const produced = (producedVal !== undefined && (producedVal === null || turn === undefined || producedVal <= turn))
-              || (rec !== undefined && rec.produced === true);
-            if (governingTier === "assess" && !produced) {
-              planningProduced.delete(key);
-              plannedAt.delete(key);
-              phaseRecords.delete(key);
-              forgetPlanned(key);
-              return;
-            }
             capSet(plannedAt, key, Date.now(), STATE_MAP_CAP);   // 计划落地：图标此后显示「已计划」（执行中则显示执行动画）
             if (rec !== undefined) {
               rec.phase = "executing";
@@ -1493,6 +1507,7 @@ export default {
             // 原生 exit_plan_mode 批准后 DSH 宿主自身会交接执行，不再额外投递合成 PHASE 2 用户消息。
           }
         } else if (type === "turn/end") {
+          pendingApproval.delete(key);
           // 原生计划模式仍开启时保留 planningProduced 与 assessEngaged，避免跨回合继续研判/审批时丢失上下文（第六轮审计 P1-R1）
           if (key !== undefined && !nativeState(ctx, session, key).active) {
             planningProduced.delete(key);
@@ -1545,6 +1560,7 @@ export default {
           bridgeTier.delete(key);      // 0.5.0：桥接簿记随会话回收，避免长跑进程里无界增长
           nativeOpen.delete(key);
           plannedAt.delete(key);
+          pendingApproval.delete(key);
           planningProduced.delete(key);
           phaseRecords.delete(key);
           activeTurns.delete(key);

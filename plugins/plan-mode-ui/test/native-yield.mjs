@@ -1,3 +1,4 @@
+import { approvedReview } from "./helpers/plan-review.mjs";
 // 接管官方胶囊：隐藏 [data-slot=conversation.input.plan]，本插件动画按状态驱动；
 // 退出原生计划模式改由面板提供（POST {action:"plan-off"} → /plan off）。
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
@@ -76,12 +77,13 @@ const bridged = async (c) => {
   console.log("PASS T2 off 档 native=false");
 }
 
-// T3：full 档批准（plan/mode active=false，且规划阶段确实写过计划文本）→ native=false 且 phase=executing
+// T3：full 档收到批准回执，原生再提交 plan/mode active=false → native=false 且 phase=executing
 {
   const c = await boot("full", true);
   if ((await bridged(c)).native !== true) throw new Error("T3 前置失败：full 没桥接");
-  // 0.3.2：先让规划阶段产出助手文本，才算"真的有计划被批准"
+  // 计划正文不能代替 exit_plan_mode 的批准回执。
   c.fire("session/event", c.session, { type: "assistant/message", message: { content: [{ type: "text", text: "计划：先读源码，再改交付门默认值。" }] } });
+  approvedReview(c);
   c.fire("session/event", c.session, { type: "plan/mode", data: { turn: 2, active: false } });
   const d = await c.get(c.session.id);
   if (d.native !== false || d.phase !== "executing") throw new Error("T3 期望 false/executing，实际 " + d.native + "/" + d.phase);
