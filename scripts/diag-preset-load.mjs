@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // diag-preset-load.mjs —— 定位 GUI 里「Agent 预设」卡片显示「加载失败」的原因
 // 用法：node scripts/diag-preset-load.mjs [--profile desktop] [--dsh-home <path>]
+// 离线：node scripts/diag-preset-load.mjs --crash-log <crash-*-host.log>
 // 它只读，不改任何文件。
 import fs from 'node:fs';
 import path from 'node:path';
@@ -8,6 +9,12 @@ import os from 'node:os';
 
 import { runDshCapture, resolveDsh } from './lib/run-dsh.mjs';
 const args = process.argv.slice(2);
+// 崩溃日志独立于当前安装环境。即使参数有误也不回退到会输出本机路径的 profile 扫描。
+if (args.some((arg) => arg === '--crash-log' || arg.startsWith('--crash-log='))) {
+  const { reportDesktopCrash } = await import('./lib/desktop-crash.mjs');
+  process.exit(reportDesktopCrash(args));
+}
+
 const opt = (name, def) => {
   const i = args.indexOf('--' + name);
   return i >= 0 && args[i + 1] ? args[i + 1] : def;

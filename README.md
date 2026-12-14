@@ -333,7 +333,15 @@ node scripts/diag-preset-load.mjs --profile desktop
 
 [DSH Desktop 0.2.2-rc.2](https://github.com/deepseek-ai/deepseek-harness/blob/ddac96760b6edf8fa0fe17cbdcf0b512f4c12b2c/apps/desktop/src/host-process.ts#L226-L264) 会在非零退出码后附上最近的标准错误输出。旧版首次转换历史预设时会向该通道写入规则差异提示。该提示只能说明用到了兼容映射，不能定位进程退出原因。新版将正常提示改用 `info`，保留挂载失败警告。
 
-在应用日志目录对照同一时刻的 `crash-*-host.log`，查看 `--- host diagnostic` 段（若有）和 `--- error ---` 中的第一条实际异常。没有异常栈时，可对照 Windows 事件查看器的“Windows 日志 → 应用程序”，记录故障模块、异常码和发生时间。`diag-preset-load` 无法直接枚举 Electron 的 `app.asar`，标为“待核实”的包不要据此重装。反馈时请隐去本机路径、密钥及会话内容。
+在应用日志目录找到同一时刻的 `crash-*-host.log`，将下面的示例路径换成实际文件。可在仓库或已安装的新版插件目录运行，DSH 无需启动。
+
+```bash
+node scripts/diag-preset-load.mjs --crash-log "C:/logs/crash-2026-01-01T00-00-00-000Z-host.log"
+```
+
+命令只读指定的一个文件（最多 2 MiB）。反馈时可只贴输出的 JSON，里面没有路径、会话 ID 或日志原文。`exitCode` 列出同一个 32 位退出码的三种写法，`null` 表示未识别到退出码。`markers` 只记录[宿主错误和诊断段](https://github.com/deepseek-ai/deepseek-harness/blob/ddac96760b6edf8fa0fe17cbdcf0b512f4c12b2c/apps/desktop/src/crash-report.ts#L106-L133)里出现的字样，`false` 不能排除相应故障。
+
+若 `hasHostDiagnostic` 为 `true`，先在本机查看 `--- host diagnostic` 段，再看 `--- error ---` 中的第一条实际异常。没有宿主异常栈时，可对照 Windows 事件查看器的“Windows 日志 → 应用程序”，记录故障模块、异常码和发生时间。`--profile desktop` 扫描无法直接枚举 Electron 的 `app.asar`，不要仅因宿主包标为“待核实”就重装。
 
 | 症状 | 常见原因 | 处理方式 |
 |---|---|---|
