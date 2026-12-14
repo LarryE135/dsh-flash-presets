@@ -1,3 +1,4 @@
+import { approvedReview } from "./helpers/plan-review.mjs";
 // 四态指示器：off / armed / planning / executing —— 动画的唯一依据
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -90,8 +91,9 @@ const userMsg = (turn) => ({ type: "user/message", data: { turn, content: [{ typ
   const c = await boot("full");
   c.fire("session/event", c.session, { type: "turn/start", data: { turn: 2 } });
   c.fire("session/event", c.session, userMsg(2));
-  // 0.3.2：批准前必须有计划产出（助手文本），否则关闭会被当作取消
+  // 助手文本与批准回执是两件事，只有后者能使退出变成执行交接。
   c.fire("session/event", c.session, { type: "assistant/message", message: { content: [{ type: "text", text: "计划：三条验收项。" }] } });
+  approvedReview(c);
   c.fire("session/event", c.session, { type: "plan/mode", data: { turn: 2, active: false } });
   const d = await c.state();
   if (d.native !== false || d.indicator !== "executing") throw new Error("I4 期望 false/executing，实际 " + d.native + "/" + d.indicator);
@@ -145,6 +147,7 @@ const userMsg = (turn) => ({ type: "user/message", data: { turn, content: [{ typ
   const c = await boot("light");
   c.fire("session/event", c.session, { type: "turn/start", data: { turn: 2 } });
   c.fire("session/event", c.session, userMsg(2));
+  approvedReview(c);
   c.fire("session/event", c.session, { type: "plan/mode", data: { turn: 2, active: false } });
   const during = await c.state();
   if (during.indicator !== "executing") throw new Error("I7 批准后回合内应为 executing，实际 " + during.indicator);
@@ -159,6 +162,7 @@ const userMsg = (turn) => ({ type: "user/message", data: { turn, content: [{ typ
   const c = await boot("light");
   c.fire("session/event", c.session, { type: "turn/start", data: { turn: 2 } });
   c.fire("session/event", c.session, userMsg(2));
+  approvedReview(c);
   c.fire("session/event", c.session, { type: "plan/mode", data: { turn: 2, active: false } });
   c.fire("session/event", c.session, { type: "turn/end", data: { turn: 2 } });
   if ((await c.state()).indicator !== "planned") throw new Error("I8 前置失败");
@@ -185,6 +189,7 @@ const userMsg = (turn) => ({ type: "user/message", data: { turn, content: [{ typ
   c.fire("session/event", c.session, { type: "turn/start", data: { turn: 2 } });
   c.fire("session/event", c.session, userMsg(2));
   planOn = false;
+  approvedReview(c);
   c.fire("session/event", c.session, { type: "plan/mode", data: { turn: 2, active: false } });
   const during = await c.state();
   if (during.indicator === "off") throw new Error("I14 批准后掉回 off（就是黑色默认图标那个 bug）");
@@ -202,6 +207,7 @@ const userMsg = (turn) => ({ type: "user/message", data: { turn, content: [{ typ
   c.fire("session/event", c.session, { type: "turn/start", data: { turn: 2 } });
   c.fire("session/event", c.session, userMsg(2));
   planOn = false;
+  approvedReview(c);
   c.fire("session/event", c.session, { type: "plan/mode", data: { turn: 2, active: false } });
   c.fire("session/event", c.session, { type: "turn/end", data: { turn: 2 } });
   planOn = true;   // 下一轮我们会重新断言 /plan，但那是"下一次"的事
@@ -217,6 +223,7 @@ const userMsg = (turn) => ({ type: "user/message", data: { turn, content: [{ typ
   c.fire("session/event", c.session, { type: "turn/start", data: { turn: 2 } });
   c.fire("session/event", c.session, userMsg(2));
   planOn = false;
+  approvedReview(c);
   c.fire("session/event", c.session, { type: "plan/mode", data: { turn: 2, active: false } });
   c.fire("session/event", c.session, { type: "turn/end", data: { turn: 2 } });
   planOn = true;

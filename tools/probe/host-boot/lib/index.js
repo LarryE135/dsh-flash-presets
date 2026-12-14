@@ -46,7 +46,11 @@ export function apply(ctx) {
   const r = { pid: process.pid, platform: process.platform, arch: process.arch, node: process.version };
   setTimeout(async () => {
     const step = async (key, fn) => { try { r[key] = await fn(); } catch (error) { r[key + "Error"] = text(error); } };
-    await step("tools", () => ctx.tools.schemas().map((s) => s.name).sort());
+    await step("tools", () => {
+      // DSH 0.3 通过 getAll 枚举工具，0.2 用 schemas。保留重复名称供检查器判定重复注册。
+      const tools = typeof ctx.tools.getAll === "function" ? ctx.tools.getAll() : ctx.tools.schemas();
+      return tools.map((tool) => tool.name).sort();
+    });
     await step("flBashRegistered", () => ctx.tools.get("fl_bash") !== undefined);
     await step("loaderRows", () => [...ctx.loader.entries()]
       .filter((e) => !e.options.group && /flash|fl-bash|ptc-runtime|delivery-gate|plan-mode-ui/.test(String(e.options.id)))

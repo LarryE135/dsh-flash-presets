@@ -1,3 +1,4 @@
+import { approvedReview } from "./helpers/plan-review.mjs";
 // 第四轮/第五轮审计的回归用例：PTC 事件与 tool/call 语义一致、PHASE 2 记账可回滚、补投不跨回合、
 // 「计划刚落盘就动手」不受 1 秒探测节流影响
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
@@ -110,6 +111,7 @@ const boot = (id, startedAtEvents) => {
 {
   const { session } = boot("pending-stale");
   emit({ type: "assistant/message", turn: 1, message: { content: [{ type: "text", text: "计划：先读再写" }] } }, session);
+  approvedReview({ session, fire: (name, ...args) => handlers.get(name)?.(...args) });
   emit({ type: "plan/mode", data: { active: false }, turn: 1 }, session);   // 暂无 agent 之外的障碍
   await tick();
   steers.length = 0;
@@ -131,10 +133,12 @@ const boot = (id, startedAtEvents) => {
   emit({ type: "turn/start", turn: 1 }, session);
   emit({ type: "assistant/message", turn: 1, message: { content: [{ type: "text", text: "计划：先读再写" }] } }, session);
   steers.length = 0;
+  approvedReview({ session, fire: (name, ...args) => handlers.get(name)?.(...args) });
   emit({ type: "plan/mode", data: { active: false }, turn: 1 }, session);
   await tick();
   const first = steers.length;
   emit({ type: "plan/mode", data: { active: true }, turn: 1 }, session);
+  approvedReview({ session, fire: (name, ...args) => handlers.get(name)?.(...args) });
   emit({ type: "plan/mode", data: { active: false }, turn: 1 }, session);
   await tick();
   check("4a 原生批准不再注入冗余合成 PHASE 2", first === 0, first);

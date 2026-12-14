@@ -1,3 +1,4 @@
+import { approvedReview } from "./helpers/plan-review.mjs";
 // Issue #88 回归测试：研判模式（tier="assess"，彻底替代旧 "full" 档，单向兼容老配置 "full" -> "assess"）
 // 验证：
 // 1. 原生计划模式激活时，tier="assess" 紧随 plan:policy 注入精简 ASSESS_POLICY（先研判、先 ask_user_question、纯探讨不提前调 exit_plan_mode，不含 P0-EXEC.yml）
@@ -165,6 +166,7 @@ async function boot({ tier = "assess", scope = "auto", autoApprove = false, plan
     h.fire("session/event", h.session, { type: "user/message", data: { turn: 1, source: { kind: "user" }, content: [{ type: "text", text: "帮我研判并改造缓存层" }] } });
     h.fire("session/event", h.session, { type: "assistant/message", data: { turn: 1, message: { content: [{ type: "text", text: "研判完成，已提交确认方案。" }] } } });
     h.setActive(false);
+    approvedReview(h);
     h.fire("session/event", h.session, { type: "plan/mode", data: { turn: 1, active: false } });
     await new Promise((r) => setTimeout(r, 10));
     const st = await h.callState("GET", h.session.id);
@@ -313,6 +315,7 @@ async function boot({ tier = "assess", scope = "auto", autoApprove = false, plan
 
     // 7c. 计划退出（plan/mode active=false）后复位，下一轮研判重新要求交互
     h.setActive(false);
+    approvedReview(h);
     h.fire("session/event", h.session, { type: "plan/mode", data: { turn: 1, active: false } });
     h.setActive(true);
     h.fire("session/event", h.session, { type: "plan/mode", data: { turn: 2, active: true } });
