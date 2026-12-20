@@ -1,0 +1,201 @@
+// Issue #133 回归测试：
+// 1. 计划/执行期间用户插话（mid-turn steering）不得借助残留 turnOpening 重进计划模式；
+// 2. exit_plan_mode 批准后若回合在 pre-step 提交前提前结束/打断，pendingApproval 保留，下次 pre-step 仍识别为批准而非取消；
+// 3. 上一回合漏发 turn/end 时，新回合 turn/start 清理陈旧 phaseRecords，指示器不卡在「计划中」；
+// 4. DSH 0.3.x 顺序下（turn/start -> pre-step(claimed) -> user/message），第 2 回合重规划在 step=1 pre-step 即同步提交，不延迟到执行中途；
+// 5. 原生计划模式明确未激活时，review-guard 不再对提及 exit_plan_mode 的 run_code 误拦；计划激活时重试提示提醒保留 code 与 description。
+import assert from "node:assert/strict";
+import { boot } from "./helpers/progress.mjs";
+import { approvedReview } from "./helpers/plan-review.mjs";
+
+const state = async (h) => (await h.call("GET", "/api/plan-mode/state", null, h.session.id)).body;
+const progress = async (h) => (await h.call("GET", "/api/plan-mode/progress", null, h.session.id)).body.plan;
+const emit = (h, type, data) => h.fire("session/event", h.session, { type, data });
+
+// ── 用例 1：builtinPlanActive 提前返回后退出计划模式，再插话绝不重进计划模式 ──
+{
+  let active = true;
+  const setCalls = [];
+  const planMode = {
+    get: () => ({ active }),
+    set: (_ag, v) => { setCalls.push(v); active = v; return "committed"; },
+  };
+  const h = await boot("light", {
+    scope: "always",
+    services: { planMode },
+    projections: { snapshot: (_s, keys) => ({ values: keys.includes("plan") ? { plan: { active } } : {} }) },
+  });
+  emit(h, "turn/start", { turn: 1 });
+  // builtinPlanActive=true 提前返回后，计划被批准并退出，尚未有助手消息时用户插话
+  approvedReview(h);
+  active = false;
+  emit(h, "plan/mode", { turn: 1, active: false });
+  assert.equal((await state(h)).indicator, "executing");
+  emit(h, "user/message", {
+    source: { kind: "user" },
+    content: [{ type: "text", text: "顺便把刚才说的日志格式也一起改一下并重新验证一遍" }],
+  });
+  assert.deepEqual(setCalls, [], "计划退出后同回合插话绝不能再次调用 planMode.set(true)");
+  assert.equal((await state(h)).indicator, "executing", "插话后仍保持执行中而非切回计划中");
+  emit(h, "turn/end", { turn: 1 });
+  assert.equal((await state(h)).indicator, "planned", "执行结束后应为已计划而非计划中");
+  console.log("PASS #133-1 计划退出后插话不重进计划模式，收尾保持 planned");
+}
+
+// ── 用例 2：批准后回合在 pre-step 提交前结束，下次 pre-step 提交 plan/mode{active:false} 仍识别为批准 ──
+{
+  let active = true;
+  const setCalls = [];
+  const planMode = {
+    get: () => ({ active, pending: false }),
+    set: (_ag, v) => { setCalls.push(v); active = v; return "committed"; },
+  };
+  const h = await boot("light", {
+    scope: "first",
+    services: { planMode },
+    projections: { snapshot: (_s, keys) => ({ values: keys.includes("plan") ? { plan: { active } } : {} }) },
+  });
+  emit(h, "turn/start", { turn: 1 });
+  emit(h, "plan/mode", { turn: 1, active: true });
+  // 批准成功，但未及下次 pre-step 回合就被打断结束
+  approvedReview(h);
+  emit(h, "turn/end", { turn: 1 });
+  // 第 2 回合开始并提交延迟的 plan/mode{active:false}
+  emit(h, "turn/start", { turn: 2 });
+  active = false;
+  emit(h, "plan/mode", { turn: 2, active: false });
+  assert.equal((await state(h)).indicator, "executing", "延迟提交的批准仍应进入 executing 而非被误判取消");
+  assert.equal((await progress(h)).approved, true);
+  assert.equal((await progress(h)).planned, true);
+  emit(h, "turn/end", { turn: 2 });
+  assert.equal((await state(h)).indicator, "planned");
+  // scope=first 下第 3 回合不应再重进计划模式
+  emit(h, "turn/start", { turn: 3 });
+  emit(h, "user/message", { source: { kind: "user" }, content: [{ type: "text", text: "继续完善" }] });
+  assert.deepEqual(setCalls, [], "scope=first 批准保留后第 3 回合不应重进计划模式");
+  console.log("PASS #133-2 批准后回合提前结束，延迟提交 plan/mode{active:false} 仍识别为批准");
+}
+
+// ── 用例 3：上回合漏发 turn/end 时，新回合 turn/start 清除陈旧 phaseRecords ──
+{
+  const h = await boot("assess", { scope: "first" });
+  emit(h, "turn/start", { turn: 1 });
+  emit(h, "user/message", { source: { kind: "user" }, content: [{ type: "text", text: "先做个方案" }] });
+  assert.equal((await state(h)).indicator, "planning");
+  // 模拟 turn 1 漏发 turn/end，直接进入 turn 2（scope=first 不应再规划）
+  emit(h, "turn/start", { turn: 2 });
+  assert.equal((await state(h)).phase, "idle", "新回合开始时应清理上一回合残留的 planning 记录");
+  assert.equal((await state(h)).indicator, "off", "不再卡在计划中");
+  console.log("PASS #133-3 漏发 turn/end 后新回合立即清理陈旧 planning 状态");
+}
+
+// ── 用例 4：原生计划模式明确未激活时，review-guard 放行 exit_plan_mode；激活时提醒保留 code 与 description ──
+{
+  let active = false;
+  const guards = [];
+  const h = await boot("light", {
+    projections: { snapshot: (_s, keys) => ({ values: keys.includes("plan") ? { plan: { active } } : {} }) },
+    tools: { guard: (g) => { guards.push(g); return () => {}; } },
+  });
+  assert.equal(guards.length, 1);
+  const rcExit = {
+    name: "run_code",
+    arguments: { code: 'await tools.exit_plan_mode({ plan: "# Plan" });', description: "submit plan" },
+    agent: { session: h.session },
+  };
+  const rcAsk = {
+    name: "run_code",
+    arguments: { code: "await tools.ask_user_question({ questions: [] });", description: "ask user" },
+    agent: { session: h.session },
+  };
+  assert.equal(guards[0](rcExit), undefined, "原生计划模式已关闭时不再误拦 exit_plan_mode");
+  assert.equal(typeof guards[0](rcAsk), "string", "ask_user_question 不受计划模式开关影响，仍需 timeoutMs: 600000");
+  active = true;
+  const reason = guards[0](rcExit);
+  assert.equal(typeof reason, "string", "原生计划模式开启时仍拦截不足 timeoutMs 的 exit_plan_mode");
+  assert.match(reason, /timeoutMs: 600000/);
+  assert.match(reason, /keep both code and description/);
+  console.log("PASS #133-4 计划模式关闭时 review-guard 不误拦 exit_plan_mode，开启时提示保留 description");
+}
+
+// ── 用例 5：DSH 0.3 真实管线（PlanModeController + pre-step prepend）：第 2 回合重规划在 step 1 即同步提交 ──
+if (process.env.DSH_TEST_PTC_REGISTRY === "1") {
+  const { Context } = await import("@deepseek-ai/cordis");
+  const { default: Tools } = await import("@deepseek-ai/dsh-tools");
+  const { NativeToolRegistry } = await import("@deepseek-ai/dsh-tools/pipeline");
+  const { PlanModeController, planProjectionDefinition: projection } = await import("@deepseek-ai/dsh-plan-mode");
+
+  const ctx = new Context();
+  let open = false;
+  let snapshot = projection.init();
+  const planMode = { get: (ag) => ctx.get("planMode").get(ag), set: (ag, v) => ctx.get("planMode").set(ag, v) };
+  const h = await boot("light", {
+    scope: "auto",
+    services: { planMode },
+    projections: { snapshot: (_s, keys) => ({ values: keys.includes("plan") ? { plan: snapshot } : {} }) },
+  });
+  h.session.append = (type, data) => {
+    snapshot = projection.apply(snapshot, { type, data });
+    emit(h, type, data);
+  };
+  const agent = { session: h.session, inject() {}, steer() {} };
+  h.fire("agent/created", { agent });
+
+  ctx.provide("agents", { list: () => [agent], turnBoundaryOf: () => ({ openTurnStartSeq: open ? 1 : null }) });
+  ctx.provide("systemPrompt", { tools() {}, section() {}, getSectionOrder: () => 500 });
+  ctx.provide("sessionProjections", { register: async () => ({ stateOf: () => snapshot }) });
+  ctx.provide("userQuestions", { ask: async () => ({ answers: [{ id: "plan-review", selected: ["Approve"] }] }) });
+  await ctx.plugin(Tools);
+  const tools = ctx.get("tools");
+  const removeRoot = tools.setRoot(new NativeToolRegistry());
+  const offResult = ctx.on("tools/result", (exec, result) => h.fire("tools/result", exec, result), { global: true });
+
+  // 桥接本插件注册的 agent/pre-step（prepend）到真实的 Cordis ctx 上，验证先于 dsh-plan-mode.onBoundary 执行
+  const pmPreStep = h.handlers.get("agent/pre-step");
+  const offPreStep = pmPreStep ? ctx.on("agent/pre-step", pmPreStep, { prepend: true }) : () => {};
+
+  try {
+    await ctx.plugin(PlanModeController, { section: "You are in plan mode." });
+    const signal = new AbortController().signal;
+    const runPreStep = (turn, step, messages) =>
+      ctx.waterfall("agent/pre-step", { agent, turn, step, messages, signal }, () => ({ kind: "enter", messages }));
+
+    // Turn 1: 进入 -> 批准 -> 退出 -> 结束
+    open = true;
+    emit(h, "turn/start", { turn: 1 });
+    await runPreStep(1, 1, [{ source: { kind: "user" }, content: [{ type: "text", text: "重构模块" }] }]);
+    assert.equal(snapshot.active, true, "Turn 1 step 1 立即进入原生计划模式");
+    const exitRes = (await tools.execute({
+      agent, signal, calls: [{ type: "tool-call", name: "exit_plan_mode", id: "e1", arguments: JSON.stringify({ plan: "# Plan" }) }],
+    })).results[0].result;
+    assert.equal(exitRes.value?.approved, true);
+    // 模拟 Turn 1 在 exit_plan_mode 批准后、下一次 pre-step 提交前就被用户打断结束
+    emit(h, "turn/end", { turn: 1 });
+    open = false;
+    assert.equal(snapshot.active, true, "批准退出尚在 pendingIntents，logged active 仍为 true");
+
+    // Turn 2: 开场 pre-step 提交延迟的 plan/mode{active:false}，且不因用户插话重进计划模式
+    open = true;
+    emit(h, "turn/start", { turn: 2 });
+    await runPreStep(2, 1, [{ source: { kind: "user" }, content: [{ type: "text", text: "顺便补充一下细节，照刚批准的继续做" }] }]);
+    assert.equal(snapshot.active, false, "Turn 2 step 1 提交延迟退出后原生计划模式应为关闭");
+    assert.equal((await state(h)).indicator, "executing", "延迟批准在 Turn 2 识别为 executing 而非取消或计划中");
+    emit(h, "turn/end", { turn: 2 });
+    open = false;
+    assert.equal((await state(h)).indicator, "planned", "Turn 2 结束后应为 planned");
+
+    // Turn 3: 显式重构请求在 step 1 pre-step 同步提交进入计划模式，不再延迟到 step 2
+    open = true;
+    emit(h, "turn/start", { turn: 3 });
+    await runPreStep(3, 1, [{ source: { kind: "user" }, content: [{ type: "text", text: "这个方案不对，推翻重构一下" }] }]);
+    assert.equal(snapshot.active, true, "Turn 3 重规划在 step 1 pre-step 即同步提交，不滞后到执行中途");
+    console.log("PASS #133-5 DSH 0.3 真实 PlanModeController + pre-step 完整链路通过");
+  } finally {
+    offPreStep();
+    offResult();
+    removeRoot();
+    await ctx.stop?.();
+  }
+}
+
+console.log("issue133 ALL PASS");

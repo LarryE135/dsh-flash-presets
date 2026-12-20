@@ -307,6 +307,28 @@ else
   ok "publish.sh 对不存在的 tag 拒绝发布（exit != 0）"
 fi
 grep -q 'sed -n' scripts/publish.sh && ok "publish.sh 从 README 解析版本" || bad "publish.sh 未从 README 解析版本"
+bash -n scripts/publish-npm.sh \
+  && ok "publish-npm.sh 语法检查通过" || bad "publish-npm.sh 存在语法错误"
+if bash scripts/publish-npm.sh --help >"$TMP/pub-npm-help.log" 2>&1 \
+   && grep -q 'NPM_TOKEN_FILE' "$TMP/pub-npm-help.log" \
+   && grep -q -- '--dry-run' "$TMP/pub-npm-help.log"; then
+  ok "publish-npm.sh --help 列出隔离令牌与 --dry-run 用法"
+else
+  bad "publish-npm.sh --help 失败或缺关键选项"
+fi
+if NPM_TOKEN_FILE="$TMP/nonexistent-token.txt" bash scripts/publish-npm.sh --dry-run >"$TMP/pub-npm-badfile.log" 2>&1; then
+  bad "publish-npm.sh 未拒绝缺失的 NPM_TOKEN_FILE"
+else
+  ok "publish-npm.sh 拒绝缺失的 NPM_TOKEN_FILE（不触碰网络）"
+fi
+if NPM_TOKEN="bad token with space" bash scripts/publish-npm.sh --dry-run >"$TMP/pub-npm-badtok.log" 2>&1; then
+  bad "publish-npm.sh 未拒绝含空白的 NPM_TOKEN"
+else
+  ok "publish-npm.sh 拒绝含空白的 NPM_TOKEN（不写入临时凭据）"
+fi
+grep -q -- '--userconfig' scripts/publish-npm.sh && grep -q 'umask 077' scripts/publish-npm.sh \
+  && ok "publish-npm.sh 临时凭据使用 0600 隔离 --userconfig（不改写 ~/.npmrc）" \
+  || bad "publish-npm.sh 缺少隔离 userconfig / umask 077 守卫"
 
 printf '\n自测结果：%d 项通过，%d 项跳过，%d 项失败（版本口径 %s）\n' "$PASS" "$SKIP" "$FAIL" "$EXPECT"
 [ "$FAIL" -eq 0 ] || exit 1
