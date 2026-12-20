@@ -71,8 +71,9 @@ export function commandHead(command, lang = "en", maxCols = APPROVAL_HEAD_COLS) 
     return visibleText(c);
   });
   const width = (parts) => parts.reduce((s, p) => s + Array.from(p).reduce((t, c) => t + colsOf(c), 0), 0);
+  const maxCodePoints = Math.max(maxCols * 2, 64);
   const escaped = collapsedFirst !== rawFirst || shown.some((p, i) => p !== first[i]);
-  if (width(shown) <= maxCols) {
+  if (width(shown) <= maxCols && first.length <= maxCodePoints) {
     const text = "$ " + shown.join("").trimEnd();
     if (extraLines === 0) return { text, full: !escaped && start === 0 && shown.join("") === raw };
     return { text: text + (zh ? " …（另有 " + extraLines + " 行）" : " … (+" + extraLines + " more line" + (extraLines > 1 ? "s" : "") + ")"), full: false };
@@ -82,7 +83,7 @@ export function commandHead(command, lang = "en", maxCols = APPROVAL_HEAD_COLS) 
     : (zh ? "…（另有 " + n + " 字）" : "… (+" + n + " chars)");
   const room = maxCols - width([mk(first.length)]);
   let keep = 0, w = 0;
-  while (keep < shown.length && w + width([shown[keep]]) <= room) { w += width([shown[keep]]); keep++; }
+  while (keep < shown.length && keep < maxCodePoints && w + width([shown[keep]]) <= room) { w += width([shown[keep]]); keep++; }
   return { text: "$ " + shown.slice(0, keep).join("").trimEnd() + mk(first.length - keep), full: false };
 }
 

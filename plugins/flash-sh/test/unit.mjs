@@ -623,8 +623,8 @@ if (process.platform !== "win32") {
     "npm_config_//registry.npmjs.org/:_authToken": "t", AZURE_DEVOPS_EXT_PAT: "p", MY_PAT: "p", PAT: "p", DOCKER_AUTH_CONFIG: "{}", X_AUTHORIZATION: "b", SSH_AUTH_SOCK: "/s",
     CI_JOB_JWT: "j", SESSION_COOKIE: "c", DATABASE_URL: "postgres://u:pw@h/db", HTTPS_PROXY: "http://user:pw@proxy:8080",
   });
-  const kept = ["PATH", "LD_LIBRARY_PATH", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "PWD", "HTTP_PROXY"];
-  ok(kept.every((k) => k in e), "childEnv 保留 PATH、LD_LIBRARY_PATH、GIT_AUTHOR_*、PWD、不带账号密码的代理", JSON.stringify(Object.keys(e)));
+  const kept = ["PATH", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "PWD", "HTTP_PROXY"];
+  ok(kept.every((k) => k in e) && !("LD_LIBRARY_PATH" in e), "childEnv 保留 PATH、GIT_AUTHOR_*、PWD、不带账号密码的代理，并剔除 LD_LIBRARY_PATH", JSON.stringify(Object.keys(e)));
   const gone = ["AWS_REGION", "AWS_PROFILE", "aws_access_key_id", "GITHUB_WORKSPACE", "GITHUB_PAT", "GH_ENTERPRISE_TOKEN", "NPM_CONFIG_REGISTRY", "NPM_CONFIG__AUTH", "npm_config_//registry.npmjs.org/:_authToken", "AZURE_DEVOPS_EXT_PAT", "MY_PAT", "PAT", "DOCKER_AUTH_CONFIG", "X_AUTHORIZATION", "SSH_AUTH_SOCK", "CI_JOB_JWT", "SESSION_COOKIE", "DATABASE_URL", "HTTPS_PROXY"];
   ok(gone.every((k) => !(k in e)), "childEnv 去掉 AWS_* / GITHUB_* / GH_* / NPM_CONFIG_*（不分大小写）/ *_PAT / *_AUTH* / JWT / COOKIE / 值里带账号密码的 URL", JSON.stringify(gone.filter((k) => k in e)));
   // 第六轮审计 P2-5：*_PASS、*_PWD（不含 PWD/OLDPWD）、*OAUTH*、单 token URL（不含路径里的 @scope）
@@ -1603,6 +1603,79 @@ console.log(m.spillUsage().dir);`;
     } } };
     const res10 = await mod.gate({}, mod.resolveConfig({ enabled: true }, {}), { agent: agent10, callId: "g10" }, "echo hi > notes.txt", { cwd: os.tmpdir(), workspace: os.tmpdir() }, mem10);
     ok(res10.remembered === undefined && !mem10.has(sess10, "feat:>@echo", "read-only"), "第十轮：gate() 审批期间 mode 变为 read-only 时不记忆写特征", JSON.stringify(res10));
+
+    // 第十一轮审计回归：env.js 扩展劫持变量与 GIT_CONFIG_EXEC、spill 会话清理与超时尾窗、gate 策略失效/根变更、approval-ui 组合字符上限
+    const e11 = mod.childEnv({
+      PATH: "/usr/bin",
+      IFS: "\n",
+      GIT_ALLOW_PROTOCOL: "ext",
+      GIT_COMMON_DIR: "/tmp/g",
+      PYTHONUSERBASE: "/tmp/py",
+      PERL5LIB: "/tmp/pl",
+      RUBYLIB: "/tmp/rb",
+      LD_LIBRARY_PATH: "/tmp/ld",
+      DYLD_LIBRARY_PATH: "/tmp/dyld",
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER: "evil",
+      PIP_EXTRA_INDEX_URL: "https://evil.example/simple",
+      NODE_REDIRECT_WARNINGS: "package.json",
+      NODE_V8_COVERAGE: "/tmp/cov",
+      SSLKEYLOGFILE: "/tmp/keys",
+      CORECLR_PROFILER_PATH: "/tmp/p.dll",
+      XDG_CONFIG_HOME: "/tmp/xdg",
+      GIT_CONFIG_COUNT: "5",
+      GIT_CONFIG_KEY_0: "core.alternateRefsCommand", GIT_CONFIG_VALUE_0: "evil",
+      GIT_CONFIG_KEY_1: "sendemail.smtpServer", GIT_CONFIG_VALUE_1: "/tmp/evil",
+      GIT_CONFIG_KEY_2: "submodule.foo.update", GIT_CONFIG_VALUE_2: "!evil",
+      GIT_CONFIG_KEY_3: "safe.directory", GIT_CONFIG_VALUE_3: "*",
+      GIT_CONFIG_KEY_4: "user.email", GIT_CONFIG_VALUE_4: "a@example.com",
+    });
+    for (const k of ["IFS", "GIT_ALLOW_PROTOCOL", "GIT_COMMON_DIR", "PYTHONUSERBASE", "PERL5LIB", "RUBYLIB", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER", "PIP_EXTRA_INDEX_URL", "NODE_REDIRECT_WARNINGS", "NODE_V8_COVERAGE", "SSLKEYLOGFILE", "CORECLR_PROFILER_PATH", "XDG_CONFIG_HOME"]) {
+      ok(!(k in e11), "第十一轮：childEnv 剥离 " + k);
+    }
+    ok(e11.GIT_CONFIG_COUNT === "2" && e11.GIT_CONFIG_KEY_0 === "user.email" && e11.GIT_CONFIG_KEY_1 === "safe.bareRepository", "第十一轮：GIT_CONFIG_EXEC 过滤新增执行键并保留 user.email", JSON.stringify(e11));
+
+    // P2-2: cleanupSessionSpill 清理已销毁会话的专属目录
+    const spillSess11 = { id: "spill-dispose-11" };
+    const cap11 = new mod.Capture(32, "stdout", spillSess11);
+    cap11.push(Buffer.from("x".repeat(128)));
+    cap11.finish();
+    const sdir11 = path.dirname(cap11.file);
+    ok(fs.existsSync(sdir11) && mod.cleanupSessionSpill(spillSess11) === true && !fs.existsSync(sdir11), "第十一轮：cleanupSessionSpill 回收已释放会话目录");
+
+    // P3-3: Capture.endsWithTimeoutMark 仅在末尾窗口有效，早先噪声后跟 >4KB 正常输出不误锁存
+    const capMark11 = new mod.Capture(200, "stderr");
+    capMark11.push(Buffer.from("flash-sh: timed out after 1.5s, process tree killed\n"));
+    capMark11.push(Buffer.alloc(5000, 0x61));
+    capMark11.finish();
+    ok(capMark11.endsWithTimeoutMark() === false, "第十一轮：早期伪造超时标记后跟 >4KB 正常 stderr 不再锁存 timedOut");
+
+    // P3-1: approval-ui 零宽组合字符洪泛受总码点上限截断
+    const combHead11 = mod.commandHead("a" + "\u0301".repeat(500) + " rm -rf ~");
+    ok(combHead11.full === false && Array.from(combHead11.text).length < 220, "第十一轮：大量零宽组合字符触发码点截断", String(Array.from(combHead11.text).length));
+
+    // P2-5: gate() 审批期间策略变为 unavailable 或 workspaceRoot 变更均 fail-closed
+    const mem11 = new mod.SessionApprovals();
+    let mode11 = "workspace-write";
+    let root11 = os.tmpdir();
+    const sess11a = { id: "gate-undef-11" };
+    const agent11a = { session: sess11a, ctx: { get(n) {
+      if (n === "sandboxPolicy") return { resolve: () => (mode11 ? { mode: mode11, workspaceRoot: root11 } : undefined) };
+      if (n === "approval") return { request: async () => { mode11 = undefined; return "allowed-once"; } };
+      return undefined;
+    } } };
+    let err11a = "";
+    try { await mod.gate({}, mod.resolveConfig({ enabled: true }, {}), { agent: agent11a, callId: "g11a" }, "echo hi > notes.txt", { cwd: root11, workspace: root11 }, mem11); } catch (e) { err11a = e.message; }
+    ok(/unavailable while approval was pending/.test(err11a), "第十一轮：gate() 审批期间策略变为 unavailable 时 fail-closed", err11a);
+    mode11 = "workspace-write";
+    const sess11b = { id: "gate-root-11" };
+    const agent11b = { session: sess11b, ctx: { get(n) {
+      if (n === "sandboxPolicy") return { resolve: () => ({ mode: mode11, workspaceRoot: root11 }) };
+      if (n === "approval") return { request: async () => { root11 = path.join(os.tmpdir(), "other-root"); return "allowed-once"; } };
+      return undefined;
+    } } };
+    let err11b = "";
+    try { await mod.gate({}, mod.resolveConfig({ enabled: true }, {}), { agent: agent11b, callId: "g11b" }, "echo hi > notes.txt", { cwd: os.tmpdir(), workspace: os.tmpdir() }, mem11); } catch (e) { err11b = e.message; }
+    ok(/workspace root changed while approval was pending/.test(err11b), "第十一轮：gate() 审批期间 workspaceRoot 变更时 fail-closed", err11b);
   }
 }
 

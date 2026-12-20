@@ -31,6 +31,7 @@ export function spillUsage() {
 
 function evictOldSpills(needBytes) {
   const kept = [];
+  const touchedDirs = new Set();
   while (spillState.used + needBytes > SPILL_TOTAL_CAP && spillState.files.length > 0) {
     const old = spillState.files.shift();
     let freed = false;
@@ -40,10 +41,41 @@ function evictOldSpills(needBytes) {
     } catch (error) {
       if (error && error.code === "ENOENT") freed = true;
     }
-    if (freed) spillState.used = Math.max(0, spillState.used - old.size);
-    else kept.push(old);
+    if (freed) {
+      spillState.used = Math.max(0, spillState.used - old.size);
+      touchedDirs.add(path.dirname(old.file));
+    } else kept.push(old);
   }
   if (kept.length > 0) spillState.files.unshift(...kept);
+  // 回收已被淘汰清空的非默认目录，避免长驻宿主持续累积空目录
+  for (const dir of touchedDirs) {
+    if (dir === spillState.dir || !ownedDirs.has(dir)) continue;
+    try {
+      if (fs.readdirSync(dir).length === 0) {
+        fs.rmdirSync(dir);
+        ownedDirs.delete(dir);
+      }
+    } catch {}
+  }
+}
+
+/** 会话销毁时回收其专属 spill 目录与已登记的文件字节配额。 */
+export function cleanupSessionSpill(session) {
+  if (!session || typeof session !== "object") return false;
+  const dir = sessionDirs.get(session);
+  if (dir === undefined) return false;
+  sessionDirs.delete(session);
+  const removed = removeSpillDir(dir);
+  if (removed || !fs.existsSync(dir)) {
+    ownedDirs.delete(dir);
+    const keep = [];
+    for (const f of spillState.files) {
+      if (path.dirname(f.file) === dir) spillState.used = Math.max(0, spillState.used - f.size);
+      else keep.push(f);
+    }
+    spillState.files = keep;
+  }
+  return removed;
 }
 
 function spillDir(session) {
@@ -148,8 +180,6 @@ export class Capture {
     this.spillError = undefined;
     this.spillCapped = false;
     this.lastBytes = Buffer.alloc(0);
-    this.sawTimeoutMark = false;
-    this.markWindow = "";
   }
   get truncated() { return this.total > this.limit; }
   openSpill() {
@@ -216,17 +246,9 @@ export class Capture {
   push(buf) {
     const before = this.total;
     this.total += buf.length;
-    if (this.label !== "stdout" && !this.sawTimeoutMark && buf.length > 0) {
-      const text = this.markWindow + buf.toString("utf8");
-      if (TIMEOUT_MARK.test(text)) {
-        this.sawTimeoutMark = true;
-        this.markWindow = "";
-      } else {
-        this.markWindow = text.length > 256 ? text.slice(-256) : text;
-      }
-    }
-    this.lastBytes = Buffer.concat([this.lastBytes, buf.length > 512 ? buf.subarray(buf.length - 512) : buf]);
-    if (this.lastBytes.length > 512) this.lastBytes = this.lastBytes.subarray(this.lastBytes.length - 512);
+    const TAIL_MARK_WINDOW = 4096;
+    this.lastBytes = Buffer.concat([this.lastBytes, buf.length > TAIL_MARK_WINDOW ? buf.subarray(buf.length - TAIL_MARK_WINDOW) : buf]);
+    if (this.lastBytes.length > TAIL_MARK_WINDOW) this.lastBytes = this.lastBytes.subarray(this.lastBytes.length - TAIL_MARK_WINDOW);
     if (this.preSize < this.limit) {
       const take = buf.subarray(0, this.limit - this.preSize);
       this.pre.push(take);
@@ -264,6 +286,6 @@ export class Capture {
     return head.toString("utf8") + "\n…[" + omitted + " bytes omitted]…\n" + tailBuf.toString("utf8");
   }
   endsWithTimeoutMark() {
-    return this.sawTimeoutMark || TIMEOUT_MARK.test(this.lastBytes.toString("utf8"));
+    return this.label !== "stdout" && TIMEOUT_MARK.test(this.lastBytes.toString("utf8"));
   }
 }
