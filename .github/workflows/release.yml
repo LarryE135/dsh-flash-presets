@@ -94,13 +94,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/verify.yml/runs?head_sha=${TAG_SHA}&per_page=30" \
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/workflows/verify.yml/runs?head_sha=${TAG_SHA}&per_page=100" \
             | node scripts/check-release-ci.mjs
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
-          registry-url: "https://registry.npmjs.org"
 
       - name: 安装 js-yaml 并运行全量发版前门禁
         shell: bash
@@ -140,17 +139,31 @@ jobs:
         shell: bash
         env:
           DRY_RUN: ${{ inputs.dry_run }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
           DIST_TAG="$NPM_DIST_TAG"
+          # OIDC Trusted Publishing 与空 _authToken/NODE_AUTH_TOKEN 冲突：
+          # 仅在显式配置了 secrets.NPM_TOKEN 时写入 0600 临时 userconfig，未配置时走干净的 OIDC 路径。
+          TMP_NPMRC=""
+          cleanup_npmrc() { [ -n "$TMP_NPMRC" ] && rm -f "$TMP_NPMRC" 2>/dev/null || true; }
+          trap cleanup_npmrc EXIT
+          trap 'cleanup_npmrc; exit 130' INT
+          trap 'cleanup_npmrc; exit 143' TERM
+          EXTRA_ARGS=(--registry=https://registry.npmjs.org/)
+          if [ -n "${NPM_TOKEN:-}" ]; then
+            TMP_NPMRC="$(umask 077 && mktemp "${TMPDIR:-/tmp}/dsh-ci-npmrc.XXXXXX")"
+            printf 'registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > "$TMP_NPMRC"
+            EXTRA_ARGS=(--userconfig "$TMP_NPMRC" --registry=https://registry.npmjs.org/)
+          fi
+          unset NPM_TOKEN NODE_AUTH_TOKEN
           if [ "$DRY_RUN" = "true" ]; then
             echo "=== DRY RUN：仅校验 provenance 打包路径（dist-tag=${DIST_TAG}），不上传到 npm ==="
-            npm publish --dry-run --provenance --access public --tag "$DIST_TAG" --ignore-scripts
+            npm publish --dry-run --provenance --access public --tag "$DIST_TAG" --ignore-scripts "${EXTRA_ARGS[@]}"
             exit 0
           fi
           # prepublishOnly 的所有校验已在上方显式完成；这里用 --ignore-scripts 避免在干净 runner 重复跑耗时的 selftest
-          npm publish --provenance --access public --tag "$DIST_TAG" --ignore-scripts
+          npm publish --provenance --access public --tag "$DIST_TAG" --ignore-scripts "${EXTRA_ARGS[@]}"
 
       - name: 发布后复核 registry 生效、gitHead 与 attestations
         if: ${{ !inputs.dry_run }}
@@ -158,8 +171,19 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/verify-published.mjs --version "$PKG_VER" --tag "${NPM_DIST_TAG:-latest}"
-          PUB_HEAD="$(npm view "dsh-flash-presets@${PKG_VER}" gitHead)"
+          PUB_HEAD=""
+          ATT_OK=0
+          for attempt in 1 2 3 4 5 6; do
+            PUB_HEAD="$(npm view "dsh-flash-presets@${PKG_VER}" gitHead --prefer-online --fetch-retries=0 --registry=https://registry.npmjs.org/ 2>/dev/null | tr -d '\r\n' || true)"
+            if [ "$PUB_HEAD" = "$TAG_SHA" ]; then
+              if npm view "dsh-flash-presets@${PKG_VER}" dist.attestations --json --prefer-online --fetch-retries=0 --registry=https://registry.npmjs.org/ 2>/dev/null \
+                | node -e 'const a = JSON.parse(require("node:fs").readFileSync(0, "utf8")); if (!a?.provenance?.predicateType || !a?.url) process.exit(1)'; then
+                ATT_OK=1
+                break
+              fi
+            fi
+            [ "$attempt" -lt 6 ] && sleep 5
+          done
           [ "$PUB_HEAD" = "$TAG_SHA" ] || { echo "✖ registry gitHead ($PUB_HEAD) != tag ($TAG_SHA)" >&2; exit 1; }
-          npm view "dsh-flash-presets@${PKG_VER}" dist.attestations --json --registry=https://registry.npmjs.org/ \
-            | node -e 'const a = JSON.parse(require("node:fs").readFileSync(0, "utf8")); if (!a?.provenance?.predicateType || !a?.url) throw new Error("missing npm provenance attestation")'
+          [ "$ATT_OK" = "1" ] || { echo "✖ missing npm provenance attestation for dsh-flash-presets@${PKG_VER}" >&2; exit 1; }
           echo "✓ dsh-flash-presets@${PKG_VER} 已带 provenance 发布且 gitHead 一致（${TAG_SHA}）"

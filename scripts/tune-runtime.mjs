@@ -63,14 +63,21 @@ function dumpSaysPersistent(profile) {
       if (!m) continue;
       const baseIndent = m[1].length;
       let modeFound = null;
+      let disabledFound = null;
       for (let j = i + 1; j < lines.length; j++) {
         const l = lines[j];
         if (l.trim() === '' || l.trimStart().startsWith('#')) continue;
-        if (l.length - l.trimStart().length <= baseIndent) break;
+        const fieldIndent = l.length - l.trimStart().length;
+        if (fieldIndent <= baseIndent) break;
         const em = /^\s+executionMode:\s*['"]?([^\s'"#]+)['"]?\s*(?:#.*)?$/.exec(l);
         if (em) modeFound = em[1];
+        if (fieldIndent === baseIndent + 2) {
+          const dm = /^\s+disabled:\s*['"]?(true|false)['"]?\s*(?:#.*)?$/.exec(l);
+          if (dm) disabledFound = dm[1] === 'true';
+        }
       }
-      if (modeFound !== null) persistent = modeFound === 'persistent-in-memory';
+      if (disabledFound === true) persistent = false;
+      else if (modeFound !== null) persistent = modeFound === 'persistent-in-memory';
     }
     return { status: 'ok', persistent };
   }
@@ -99,8 +106,14 @@ function applyB(dir, st, profile) {
   if (st.ok) return 'already';
   if (st.error) return 'failed (' + st.error + ')';
   const original = st.text ?? '';
+  let cleaned = original;
+  try {
+    cleaned = withoutRuntimeBlock(original);
+  } catch (error) {
+    return 'failed (' + error.message + ')';
+  }
   const eol = /\r\n/.test(original) ? '\r\n' : '\n';
-  let body = original.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\s*$/, '');
+  let body = cleaned.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\s*$/, '');
   // 空补丁层常见写法是字面量 `[]` 或 `[ ]`（flow 数组，可能后面还跟着注释行）：
   // 直接追加 block sequence 会变成非法 YAML，若文件中没有其他实质条目则全部剥掉空数组行。
   const rawLines = body ? body.split('\n') : [];

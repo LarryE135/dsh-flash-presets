@@ -8,6 +8,7 @@ import path from 'node:path';
 import os from 'node:os';
 
 import { runDshCapture, resolveDsh } from './lib/run-dsh.mjs';
+import { readOptions } from './lib/cli-options.mjs';
 const args = process.argv.slice(2);
 // 崩溃日志独立于当前安装环境。即使参数有误也不回退到会输出本机路径的 profile 扫描。
 if (args.some((arg) => arg === '--crash-log' || arg.startsWith('--crash-log='))) {
@@ -15,17 +16,21 @@ if (args.some((arg) => arg === '--crash-log' || arg.startsWith('--crash-log=')))
   process.exit(reportDesktopCrash(args));
 }
 
-const opt = (name, def) => {
-  const i = args.indexOf('--' + name);
-  return i >= 0 && args[i + 1] ? args[i + 1] : def;
-};
-const profile = opt('profile', 'web');
-const dshHome = opt('dsh-home', process.env.DSH_HOME || path.join(os.homedir(), '.dsh'));
+const opts = readOptions(['profile', 'dsh-home'], ['help'],
+  args.map((arg) => (arg === '-h' ? '--help' : arg)));
+if (opts.help) {
+  console.log('用法：node scripts/diag-preset-load.mjs [--profile <name>] [--dsh-home <path>]');
+  console.log('离线：node scripts/diag-preset-load.mjs --crash-log <crash-*-host.log>');
+  process.exit(0);
+}
+const profile = opts.profile ?? 'web';
+const dshHome = path.resolve(opts['dsh-home'] ?? (process.env.DSH_HOME || path.join(os.homedir(), '.dsh')));
 const profileDir = path.join(dshHome, 'profiles', profile);
 
+let failures = 0;
 const say = (s) => console.log(s);
 const ok = (s) => console.log('  ✓ ' + s);
-const bad = (s) => console.log('  ✖ ' + s);
+const bad = (s) => { failures += 1; console.log('  ✖ ' + s); };
 
 say('profile : ' + profileDir);
 
@@ -164,4 +169,6 @@ if (fs.existsSync(client)) {
     }
   }
 }
+
+if (failures > 0) process.exitCode = 1;
 

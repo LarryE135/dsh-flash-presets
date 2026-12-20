@@ -217,7 +217,9 @@ try {
   fs.writeFileSync(patch, '[]\n');
   const cacheDir = path.join(home, 'storages', 'session_projcache', 'sessions');
   fs.mkdirSync(cacheDir, { recursive: true });
-  for (const id of ['s0', 'session-s0']) fs.writeFileSync(path.join(cacheDir, id + '.json'), 'cached');
+  for (const id of ['s0', 'session-s0', '文~😀']) fs.writeFileSync(path.join(cacheDir, id + '.json'), 'cached');
+  const dotFile = session('s.dot', first, false, 's.dot');
+  fs.writeFileSync(path.join(cacheDir, 's.dot.json'), 'cached-dot');
   const big = '{"type":"session","id":"s0","cwd":"/fixture","version":4,"meta":{"agentPreset":"' + first +
     '","value":9007199254740993},"agentPreset":"' + first + '"}\n';
   fs.writeFileSync(files[0].file, zlib.zstdCompressSync(Buffer.from(big)));
@@ -226,8 +228,21 @@ try {
   assert.equal(zlib.zstdDecompressSync(fs.readFileSync(files[0].file)).toString(), expectedLine);
   for (const x of files.slice(1)) assert.deepEqual(fs.readFileSync(x.file), x.before);
   assert.equal(fs.existsSync(path.join(cacheDir, 's0.json')), false);
+  assert.equal(fs.existsSync(path.join(cacheDir, 's.dot.json')), false);
   assert.equal(fs.readFileSync(path.join(cacheDir, 'session-s0.json'), 'utf8'), 'cached');
-  console.log('✓ 筛选参数、精确字段替换、缓存归属、无 cwd 会话、损坏日志和缺失运行模块');
+  // 单独验证 Unicode 会话 ID 投影缓存清理（P2-14）
+  run(script, 0, ...apply, '--ids=' + files[7].preset);
+  assert.equal(fs.existsSync(path.join(cacheDir, '文~😀.json')), false);
+  fs.rmSync(path.dirname(dotFile), { recursive: true, force: true });
+  console.log('✓ 筛选参数、精确字段替换、缓存归属（含点号与 Unicode ID）、无 cwd 会话、损坏日志和缺失运行模块');
+
+  // P1-18: fl-bash.js 存在且缺 .sha256 时 doctor 必须 fail-closed（exit 1 + 明确报错）
+  fs.writeFileSync(path.join(installed, 'lib', 'fl-bash.js'), '// stub\n');
+  fs.mkdirSync(path.join(installed, 'vendor', 'win32-x64'), { recursive: true });
+  fs.writeFileSync(path.join(installed, 'vendor', 'win32-x64', 'flash-sh.exe'), 'fake-exe');
+  assert.match(run('doctor', 1), /flash-sh\.exe\.sha256 缺失或无效/);
+  fs.rmSync(path.join(installed, 'vendor'), { recursive: true, force: true });
+  fs.unlinkSync(path.join(installed, 'lib', 'fl-bash.js'));
 
   const fileList = path.join(installed, 'package-checksums.json');
   fs.writeFileSync(fileList, JSON.stringify(computePackageChecksums(installed)));
@@ -263,6 +278,13 @@ try {
   run('tune-runtime', 0, '--apply', '--profile', 'web', '--no-backup');
   const full = fs.readFileSync(patch);
   assert.ok(full.includes('persistent-in-memory') && full.includes('managed block'));
+  // P2-15: 已有 # >>> tune-runtime 块后被显式覆盖为 per-call，再次 --apply 不应产生第二个托管块
+  fs.writeFileSync(patch, full.toString('utf8') + '\n- id: ptc-runtime\n  config:\n    executionMode: per-call\n');
+  run('tune-runtime', 0, '--apply', '--profile', 'web', '--no-backup');
+  const reapplied = fs.readFileSync(patch, 'utf8');
+  assert.equal((reapplied.match(/# >>> tune-runtime: PTC 常驻运行时/g) || []).length, 1);
+  assert.equal((reapplied.match(/# <<< tune-runtime <<</g) || []).length, 1);
+  fs.writeFileSync(patch, full);
   const malformed = Buffer.concat([full, Buffer.from('# <<< tune-runtime <<<\n')]);
   fs.writeFileSync(patch, malformed);
   run('merge-presets', 1, '--patch', patch, '--installer', '--remove');

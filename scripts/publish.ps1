@@ -26,9 +26,14 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# 中文 Windows PowerShell 5.1 默认 CP936 会破坏含中文提交标题的 UTF-8 JSON 管道输出：统一设 UTF-8（无 BOM）
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+try { [Console]::OutputEncoding = $utf8NoBom } catch {}
+$OutputEncoding = $utf8NoBom
 if ($env:DRY_RUN -eq '1') { $DryRun = $true }
 if ($env:ALLOW_UNKNOWN_CI -eq '1') { $AllowUnknownCi = $true }
 if ($env:ALLOW_MISSING_NPM -eq '1') { $AllowMissingNpm = $true }
+$AllowReleaseDiff = ($env:ALLOW_RELEASE_DIFF -eq '1')
 
 # PowerShell 5.1 下 $ErrorActionPreference='Stop' 会把原生命令写 stderr 变成终止异常；
 # 用本包装函数执行会向 stderr 输出的 git/gh/node 探测，再统一按 $LASTEXITCODE 判定。
@@ -81,20 +86,27 @@ try {
     throw "标签 $Tag（$($tagCommit.Substring(0,7))）不是当前 HEAD（$($headSha.Substring(0,7))）：不要移动已发布的 tag，请升版本号重新打标签"
   }
 
-  # 本机 GitHub 访问统一走 v2rayN 的 10808（可用 GH_PROXY 覆盖，自动解析自定义主机与端口）：
+  # 本机 GitHub 访问统一走 v2rayN 的 10808（可用 GH_PROXY 覆盖，自动解析自定义主机与端口；设 disabled/none/off 时显式跳过）：
   # 只影响本进程环境，不改系统设置；代理不可达时照旧继承环境。
   $ghProxy = if ($env:GH_PROXY) { $env:GH_PROXY } else { 'http://127.0.0.1:10808' }
   function Invoke-Gh {
-    $proxyHost = '127.0.0.1'
-    $proxyPort = 10808
-    try {
-      $u = [uri]$ghProxy
-      if ($u.Host -and $u.Port -gt 0) { $proxyHost = $u.Host; $proxyPort = $u.Port }
-    } catch {}
-    $probe = New-Object System.Net.Sockets.TcpClient
     $reachable = $false
-    try { $reachable = $probe.ConnectAsync($proxyHost, $proxyPort).Wait(300) } catch { $reachable = $false }
-    finally { $probe.Dispose() }
+    if ($ghProxy -and $ghProxy -notin @('disabled', 'none', 'off')) {
+      $proxyHost = $null
+      $proxyPort = 0
+      try {
+        $u = [uri]$ghProxy
+        if ($u.IsAbsoluteUri -and ($u.Scheme -eq 'http' -or $u.Scheme -eq 'https') -and $u.Host -and $u.Port -gt 0) {
+          $proxyHost = $u.Host.Trim('[', ']')
+          $proxyPort = $u.Port
+        }
+      } catch {}
+      if ($proxyHost -and $proxyPort -gt 0) {
+        $probe = New-Object System.Net.Sockets.TcpClient
+        try { $reachable = $probe.ConnectAsync($proxyHost, $proxyPort).Wait(300) } catch { $reachable = $false }
+        finally { $probe.Dispose() }
+      }
+    }
     if ($reachable) {
       $oldHttps = $env:HTTPS_PROXY; $oldHttp = $env:HTTP_PROXY
       $env:HTTPS_PROXY = $ghProxy; $env:HTTP_PROXY = $ghProxy
@@ -105,9 +117,9 @@ try {
   # ③b 标签提交在 verify.yml 上的 CI 必须是绿的（fail-closed；与 publish.sh 同口径，共用 Node 检查器，兼容 PS 5.1）
   $gh = Get-Command gh -ErrorAction SilentlyContinue
   if ($gh) {
-    $runsRaw = (Invoke-NativeQuiet { Invoke-Gh run list --workflow verify.yml --commit $tagCommit --limit 30 --json conclusion,status,event,name,createdAt,databaseId }) -join "`n"
+    $runsRaw = (Invoke-NativeQuiet { Invoke-Gh run list -R "$GhUser/$Repo" --workflow verify.yml --commit $tagCommit --limit 100 --json conclusion,status,event,createdAt,databaseId }) -join "`n"
     if ($LASTEXITCODE -eq 0 -and $runsRaw.Trim().Length -gt 0) {
-      $ciMsg = ($runsRaw | & node scripts/check-release-ci.mjs) -join "`n"
+      $ciMsg = ($runsRaw | & node scripts/check-release-ci.mjs --limit 100) -join "`n"
       $ciRc = $LASTEXITCODE
       if ($ciRc -eq 0) {
         Write-Host "标签提交的 CI（verify.yml）：$($ciMsg.Trim()) 个全平台 run 已通过（无失败或进行中的 run）"
@@ -217,6 +229,22 @@ try {
     $npmCommand = if ($env:OS -eq 'Windows_NT') { 'npm.cmd' } else { 'npm' }
     & $npmCommand pack --ignore-scripts --pack-destination dist | Out-Null
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $tgz -PathType Leaf)) { throw "npm pack 生成 $tgz 失败" }
+    if (-not $AllowMissingNpm -and -not $AllowReleaseDiff) {
+      $npmTarballUrl = ((Invoke-NativeQuiet { & $npmCommand view "dsh-flash-presets@$pkgVer" dist.tarball --prefer-online --registry=https://registry.npmjs.org/ }) -join '').Trim()
+      if (-not $npmTarballUrl) { throw "无法获取 npm 上 dsh-flash-presets@$pkgVer 的 tarball 下载地址（设 ALLOW_RELEASE_DIFF=1 跳过）" }
+      $parityTmp = Join-Path ([System.IO.Path]::GetTempPath()) ("dsh-gh-parity-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+      New-Item -ItemType Directory -Force -Path $parityTmp | Out-Null
+      try {
+        $npmTgz = Join-Path $parityTmp 'npm.tgz'
+        & node -e 'const fs=require("node:fs");fetch(process.argv[1]).then(r=>{if(!r.ok)throw new Error("HTTP "+r.status);return r.arrayBuffer()}).then(ab=>fs.writeFileSync(process.argv[2],Buffer.from(ab))).catch(e=>{console.error(e.message||e);process.exit(1)})' $npmTarballUrl $npmTgz
+        if ($LASTEXITCODE -ne 0) { throw "下载 npm tarball 失败：$npmTarballUrl" }
+        $parityOut = (& node scripts/lib/tar-parity.mjs $npmTgz $tgz 2>&1) -join "`n"
+        if ($LASTEXITCODE -ne 0) { throw "本地打包 $tgz 与 npm 已上架 tarball 不一致：$parityOut" }
+        Write-Host "✓ 待上传 $tgz 与 npm 已上架 tarball 逐文件一致（$($parityOut.Trim()) 个文件）"
+      } finally {
+        Remove-Item -LiteralPath $parityTmp -Recurse -Force -ErrorAction SilentlyContinue
+      }
+    }
     git push origin $Tag
     if ($LASTEXITCODE -ne 0) { throw "git push $Tag 失败" }
 

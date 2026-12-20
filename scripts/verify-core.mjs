@@ -846,6 +846,99 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
     for (const d of cleanups) d();
     check(guardDisposed === true, "第十一轮 P2-9：shell-preference dispose 释放 tools.guard 回调");
   }
+  // 第十一轮审计 Batch C 回归：zstd 边界、platform-tags、preset-profile、tar-parity
+  {
+    const zlib = await import("node:zlib");
+    const os = await import("node:os");
+    const { splitZstdFrames, decompressZstdFrames, decompressZstdBuffer } = await import("./lib/zstd-frames.mjs");
+    // P1-17: RFC 8878 FHD bit 3 保留位非 0 必须判为截断/损坏
+    const goodFrame = zlib.zstdCompressSync(Buffer.from("hello-zstd\n"));
+    const badFhd = Buffer.from(goodFrame);
+    badFhd[4] |= 0x08;
+    check(splitZstdFrames(badFhd).truncated === true, "第十一轮 P1-17：zstd-frames 拒绝 FHD bit 3 保留位非 0 的帧");
+    // P1-17: 单帧与跨帧累计解压上限（ERR_BUFFER_TOO_LARGE）
+    const bomb = zlib.zstdCompressSync(Buffer.alloc(65536, 0x41));
+    let bombErr = null;
+    try { decompressZstdBuffer(bomb, 1024); } catch (e) { bombErr = e; }
+    check(bombErr && bombErr.code === "ERR_BUFFER_TOO_LARGE", "第十一轮 P1-17：单帧超 maxTotalBytes 拒绝解压（防 OOM）");
+    const f600 = zlib.zstdCompressSync(Buffer.alloc(600, 0x42));
+    let sumErr = null;
+    try { decompressZstdFrames([f600, f600], 1000); } catch (e) { sumErr = e; }
+    check(sumErr && sumErr.code === "ERR_BUFFER_TOO_LARGE", "第十一轮 P1-17：多帧累计超 maxTotalBytes 拒绝解压");
+
+    // P2-12: platform-tags 流式数组与列表项块标量
+    const { platformTagLines } = await import("./platform-tags.mjs");
+    check(JSON.stringify(platformTagLines("a: [!!js true]\nb: [1,!!js false]")) === "[1,2]",
+      "第十一轮 P2-12：platformTagLines 检出流式数组中的 !!js");
+    check(JSON.stringify(platformTagLines("- |-\n  !!js not a tag\n  plain text\n")) === "[]",
+      "第十一轮 P2-12：platformTagLines 忽略列表项块标量内的 !!js");
+
+    // P2-13: preset-profile blockRows 兼容 Cordis before/after/delete 与引号内 #
+    const { blockRows } = await import("./lib/preset-profile.mjs");
+    const parsedRows = blockRows([
+      "- before: preset-ptc",
+      "  insert:",
+      "    - id: preset-custom",
+      "      name: '@deepseek-ai/dsh-agent-preset'",
+      "      config:",
+      '        id: "hash # kept" # trailing comment',
+      "- delete: preset-old",
+      "- insert:",
+      "    - id: preset-second",
+      "  after: preset-ptc",
+    ].join("\n"));
+    check(parsedRows.some((r) => r.id === "preset-custom" && r.config?.id === "hash # kept")
+      && parsedRows.some((r) => r.delete === "preset-old")
+      && parsedRows.some((r) => r.id === "preset-second"),
+      "第十一轮 P2-13：blockRows 支持 Cordis before/after/delete 且保留引号内 #", JSON.stringify(parsedRows));
+
+    // P1-16: tar-parity 内存比对（同内容通过、内容/权限/空目录差异拒绝、symlink/目录穿越拒绝）
+    const { compareTgz } = await import("./lib/tar-parity.mjs");
+    const makeTarEntry = (name, body, mode = 0o644, typeflag = "0") => {
+      const hdr = Buffer.alloc(512, 0);
+      hdr.write(name, 0, 100, "utf8");
+      hdr.write(mode.toString(8).padStart(7, "0") + "\0", 100, 8, "ascii");
+      hdr.write("0000000\0", 108, 8, "ascii");
+      hdr.write("0000000\0", 116, 8, "ascii");
+      hdr.write(body.length.toString(8).padStart(11, "0") + "\0", 124, 12, "ascii");
+      hdr.write("00000000000\0", 136, 12, "ascii");
+      hdr.fill(0x20, 148, 156);
+      hdr.write(typeflag, 156, 1, "ascii");
+      hdr.write("ustar\0", 257, 6, "ascii");
+      hdr.write("00", 263, 2, "ascii");
+      let sum = 0;
+      for (let i = 0; i < 512; i++) sum += hdr[i];
+      hdr.write(sum.toString(8).padStart(6, "0") + "\0 ", 148, 8, "ascii");
+      const pad = (512 - (body.length % 512)) % 512;
+      return Buffer.concat([hdr, body, Buffer.alloc(pad, 0)]);
+    };
+    const packTgz = (entries) => zlib.gzipSync(Buffer.concat([...entries, Buffer.alloc(1024, 0)]));
+    const tdir = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-tarparity-"));
+    try {
+      const tA = path.join(tdir, "a.tgz");
+      const tB = path.join(tdir, "b.tgz");
+      const tMode = path.join(tdir, "mode.tgz");
+      const tDir = path.join(tdir, "emptydir.tgz");
+      const tSym = path.join(tdir, "sym.tgz");
+      const tTrav = path.join(tdir, "trav.tgz");
+      fs.writeFileSync(tA, packTgz([makeTarEntry("package/bin.sh", Buffer.from("hi\n"), 0o644)]));
+      fs.writeFileSync(tB, packTgz([makeTarEntry("package/bin.sh", Buffer.from("hi\n"), 0o644)]));
+      fs.writeFileSync(tMode, packTgz([makeTarEntry("package/bin.sh", Buffer.from("hi\n"), 0o755)]));
+      fs.writeFileSync(tDir, packTgz([makeTarEntry("package/bin.sh", Buffer.from("hi\n"), 0o644), makeTarEntry("package/empty/", Buffer.alloc(0), 0o755, "5")]));
+      fs.writeFileSync(tSym, packTgz([makeTarEntry("package/link", Buffer.alloc(0), 0o777, "2")]));
+      fs.writeFileSync(tTrav, packTgz([makeTarEntry("../escape", Buffer.from("x"), 0o644)]));
+      check(compareTgz(tA, tB).ok === true, "第十一轮 P1-16：tar-parity 相同 tarball 通过校验");
+      check(compareTgz(tA, tMode).ok === false, "第十一轮 P1-16：tar-parity 检出可执行权限位差异");
+      check(compareTgz(tA, tDir).ok === false, "第十一轮 P1-16：tar-parity 检出多余空目录差异");
+      let symRejected = false;
+      try { compareTgz(tA, tSym); } catch { symRejected = true; }
+      let travRejected = false;
+      try { compareTgz(tA, tTrav); } catch { travRejected = true; }
+      check(symRejected && travRejected, "第十一轮 P1-16：tar-parity 拒绝符号链接与目录穿越条目");
+    } finally {
+      fs.rmSync(tdir, { recursive: true, force: true });
+    }
+  }
 }
 
 if (problems.length > 0) {

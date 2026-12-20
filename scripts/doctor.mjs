@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { runDsh, runDshCapture, resolveDsh, tryDshVersion } from './lib/run-dsh.mjs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { extractUserCompactionBasic, resolvePlatformTags, platformTagLines } from './platform-tags.mjs';
+import { extractUserCompactionBasic, nonScalarStructureLines, resolvePlatformTags, platformTagLines } from './platform-tags.mjs';
 import { replacePatch } from './lib/patch-file.mjs';
 import { readOptions } from './lib/cli-options.mjs';
 import { inspectProfile } from './lib/preset-profile.mjs';
@@ -254,17 +254,20 @@ const insideBlock = (() => {
   return j > i ? rawNorm.slice(i, j + END.length) : '';
 })();
 const outside = rawNorm.replace(insideBlock, '');
-// 区分真正的预设定义（带 name: '@deepseek-ai/dsh-agent-preset'）与用户合法的顶层覆盖（`- id: preset-xxx` 不带 name）
+// 区分真正的预设定义（带 name: '@deepseek-ai/dsh-agent-preset'）与用户合法的顶层覆盖（`- id: preset-xxx` 不带 name），同时跳过块标量正文
 const isStrayDefinition = (text, id) => {
   const lines = text.split('\n');
+  const struct = nonScalarStructureLines(text);
   const re = new RegExp('^(\\s*)-\\s*id:\\s*(?:preset-)?' + id + '(?![\\w-])\\s*(?:#.*)?$');
   for (let i = 0; i < lines.length; i++) {
+    if (!struct[i] || !struct[i].trim()) continue;
     const m = re.exec(lines[i]);
     if (!m) continue;
     const indent = m[1].length;
     if (indent > 0) return true; // 缩进在 - insert: 内的均为定义行
     // 顶层 - id: preset-xxx：仅当同一条目内声明了 name: '@deepseek-ai/dsh-agent-preset' 才算残留定义，纯覆盖（如 disabled/config）放行
     for (let j = i + 1; j < lines.length; j++) {
+      if (!struct[j] || !struct[j].trim()) continue;
       const l = lines[j];
       if (l.trim() === '' || l.trimStart().startsWith('#')) continue;
       if (l.length - l.trimStart().length <= indent) break;
@@ -476,19 +479,31 @@ if (fs.existsSync(path.join(pluginDir, 'package.json'))) {
 if (fs.existsSync(path.join(pluginDir, 'lib', 'fl-bash.js'))) {
   const exe = path.join(pluginDir, 'vendor', 'win32-x64', 'flash-sh.exe');
   let want = null;
-  try { want = fs.readFileSync(exe + '.sha256', 'utf8').trim().split(/\s+/)[0]; } catch {}
-  // 缺 exe / 哈希不符计入 problems（发布前审计：以前只 warn，结论仍是「干净」，已打开 fl-bash 的用户会被误导）
+  try {
+    const rawHash = fs.readFileSync(exe + '.sha256', 'utf8').replace(/^\uFEFF/, '').trim().split(/\s+/)[0];
+    if (rawHash && /^[0-9a-fA-F]{64}$/.test(rawHash)) want = rawHash.toLowerCase();
+  } catch {}
+  // 缺 exe / 缺或坏 .sha256 / 无法读取 exe / 哈希不符一律计入 problems（fail-closed）
   if (!fs.existsSync(exe)) {
     bad('fl-bash：包里缺 vendor/win32-x64/flash-sh.exe（被杀软隔离或安装不完整？）—— 打开 fl-bash 组件时不会注册工具；重装 ' + PLUGIN);
     problems.push('随包 flash-sh.exe 缺失');
   } else {
     let got = null;
-    try { got = (await import('node:crypto')).createHash('sha256').update(fs.readFileSync(exe)).digest('hex'); } catch {}
-    if (!want) warn('fl-bash：包里缺 flash-sh.exe.sha256（或读不了），无法核对 exe 完整性 —— 安装可能不完整，建议重装 ' + PLUGIN);
-    else if (got && want !== got) {
+    let readErr = null;
+    try { got = (await import('node:crypto')).createHash('sha256').update(fs.readFileSync(exe)).digest('hex'); }
+    catch (err) { readErr = err; }
+    if (!want) {
+      bad('fl-bash：包里缺有效 flash-sh.exe.sha256（缺失、损坏或无法读取），无法核对 exe 完整性 —— 安装可能不完整，建议重装 ' + PLUGIN);
+      problems.push('随包 flash-sh.exe.sha256 缺失或无效');
+    } else if (!got) {
+      bad('fl-bash：无法读取 vendor/win32-x64/flash-sh.exe 计算 sha256（' + String(readErr?.code || readErr?.message || '读取失败') + '）—— 请排查权限/杀软拦截或重装 ' + PLUGIN);
+      problems.push('随包 flash-sh.exe 无法读取');
+    } else if (want !== got.toLowerCase()) {
       bad('fl-bash：flash-sh.exe 的 sha256 与包里记录的不一致（' + got.slice(0, 12) + '… ≠ ' + want.slice(0, 12) + '…）—— 文件被改动或截断，重装 ' + PLUGIN);
       problems.push('随包 flash-sh.exe 的 sha256 不一致');
-    } else if (got) ok('fl-bash：随包的 flash-sh.exe 完整（sha256 ' + got.slice(0, 12) + '…）');
+    } else {
+      ok('fl-bash：随包的 flash-sh.exe 完整（sha256 ' + got.slice(0, 12) + '…）');
+    }
   }
   try {
     const deps = Object.keys(JSON.parse(fs.readFileSync(path.join(path.dirname(path.dirname(pluginDir)), 'package.json'), 'utf8')).dependencies || {});
@@ -518,7 +533,11 @@ if (!flag('--sessions') && !flag('--all')) {
     else blocked.push(id + ' ×' + files.length);
   }
   if (blocked.length || scan.skipped.length || state.error) {
-    bad('未确认可用的会话预设：' + blocked.join('、') + '，无法读取 ' + scan.skipped.length + ' 个会话');
+    const parts = [];
+    if (blocked.length) parts.push('未确认可用的会话预设：' + blocked.join('、'));
+    if (scan.skipped.length) parts.push('无法读取 ' + scan.skipped.length + ' 个会话');
+    if (state.error) parts.push('配置核实失败（' + state.error + '）');
+    bad(parts.join('；'));
     problems.push('会话预设不可用或无法核实');
   } else ok('已检查 ' + scan.files + ' 个会话，未发现缺失的本包预设或别名目标');
 }

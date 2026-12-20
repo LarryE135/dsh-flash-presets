@@ -4,8 +4,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/scripts" "$work/marketplace" "$work/package" "$work/temp dir"
+mkdir -p "$work/scripts/lib" "$work/marketplace" "$work/package" "$work/temp dir"
 cp scripts/{publish.sh,publish-npm.sh,check-release-ci.mjs,check-publish-version.mjs} "$work/scripts/"
+cp scripts/lib/tar-parity.mjs "$work/scripts/lib/"
 echo '{"name":"dsh-flash-presets","version":"1.2.3","publishedVersion":"1.2.3"}' > "$work/package.json"
 echo '当前版本：v1.2.3 dsh-flash-presets@1.2.3' > "$work/README.md"
 touch "$work/scripts/install.sh" "$work/scripts/install.ps1" "$work/marketplace/plugin.json"
@@ -32,10 +33,13 @@ gh() {
   case "$1 $2" in
     "run list") echo "$runs" ;;
     "auth status"|"repo view") : ;;
-    "release view") echo query >> "$work/steps"; echo "$asset" ;;
+    "release view")
+      echo query >> "$work/steps"
+      if [ "${REL_VIEW_ERR:-0}" = "1" ]; then echo "HTTP 502 Bad Gateway" >&2; return 1; fi
+      echo "$asset" ;;
     "release download")
-      [ "$6" = -D ] && [ "$5" = "$asset" ] || return 81
-      cp "$work/fixture.tgz" "$7/$asset" ;;
+      [ "$8" = -D ] && [ "$7" = "$asset" ] || return 81
+      cp "$work/fixture.tgz" "$9/$asset" ;;
     "release create")
       [ -s "$4" ] && [ -s "$5" ] && [ "$5" = "dist/$asset" ] && [[ "$*" != *--prerelease* ]] || return 82
       echo release >> "$work/steps" ;;
@@ -56,7 +60,8 @@ npm() {
     pack)
       [ "$2 $3" = '--ignore-scripts --pack-destination' ] || return 87
       tar -czf - package > "$4/$asset" ;;
-    publish) [ "$2" = --dry-run ] && echo dry-run >> "$work/steps" ;;
+    publish)
+      [ "$2" = --dry-run ] && [[ "$3" == *"$asset" ]] && echo dry-run >> "$work/steps" ;;
     *) return 88 ;;
   esac
 }
@@ -89,6 +94,7 @@ echo changed > "$work/package/extra"
 exercise extra-local
 ALLOW_RELEASE_DIFF=1 exercise pass
 test "$(cat "$work/steps")" = dry-run
+REL_VIEW_ERR=1 exercise '非 404 错误'
 NPM_TOKEN_FILE="$work" exercise '普通文件'
 for script in publish-npm publish; do
   runs='[{"event":"pull_request","status":"completed","conclusion":"success"}]'
@@ -102,6 +108,17 @@ exercise pass
 test "$(cat "$work/steps")" = $'push\nrelease'
 printf '{"workflow_runs":[{"status":"completed","event":"workflow_dispatch","conclusion":"success"}]}' |
   node scripts/check-release-ci.mjs | grep -qx 1
+# 第十一轮 P1-15：分页 slurp 通过、total_count 截断与触顶 --limit 均 fail-closed
+printf '[{"total_count":2,"workflow_runs":[{"status":"completed","event":"push","conclusion":"success"}]},{"total_count":2,"workflow_runs":[{"status":"completed","event":"pull_request","conclusion":"success"}]}]' |
+  node scripts/check-release-ci.mjs | grep -qx 1
+if printf '{"total_count":35,"workflow_runs":[{"status":"completed","event":"push","conclusion":"success"}]}' |
+  node scripts/check-release-ci.mjs >/dev/null 2>&1; then
+  echo "expected truncated total_count failure" >&2; exit 1
+fi
+if printf '[{"status":"completed","event":"push","conclusion":"success"}]' |
+  node scripts/check-release-ci.mjs --limit 1 >/dev/null 2>&1; then
+  echo "expected truncated --limit failure" >&2; exit 1
+fi
 
 # 模拟官方 registry 先返回新版本、再刷新 dist-tag。
 cat > "$work/registry.cjs" <<'EOF'

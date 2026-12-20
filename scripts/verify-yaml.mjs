@@ -104,7 +104,10 @@ const check = (cond, msg) => {
   if (!cond) failed++;
 };
 const load = file => parseYaml(fs.readFileSync(file, 'utf8'));
-const parseYaml = text => yaml.load(text.replace(/!!js [^\n]+/g, '"__JS__"'));
+const jsTagSchema = yaml.DEFAULT_SCHEMA.extend([
+  new yaml.Type('tag:yaml.org,2002:js', { kind: 'scalar', construct: () => '__JS__' }),
+]);
+const parseYaml = text => yaml.load(text, { schema: jsTagSchema });
 const evalJsTag = (expr, ctx, env) => new Function('ctx', 'process', 'return (' + expr + ')')(ctx, { env });
 const makeLoaderCtx = (compaction, basicCfg = undefined, opts = {}) => {
   const { disabled = false, useStore = true, subtreeBasic = { thresholdRatio: 0.11, retainTokens: 9999, auto: false } } = opts;

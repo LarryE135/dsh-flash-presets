@@ -38,7 +38,7 @@ import { aliasCandidates, loadAliasMap } from '../lib/preset-alias.js';
 import { readOptions } from './lib/cli-options.mjs';
 import { decodeText, parseEvent, parseHeader, projectKey, sessionDirName } from './lib/session-scan.mjs';
 import { inspectProfile } from './lib/preset-profile.mjs';
-import { splitZstdFrames } from './lib/zstd-frames.mjs';
+import { DEFAULT_MAX_ZSTD_BYTES, splitZstdFrames } from './lib/zstd-frames.mjs';
 
 const opts = readOptions(['dsh-home', 'profile', 'dump', 'revert', 'limit', 'to', 'ids'],
   ['apply', 'yes', 'force', 'confirm-override']);
@@ -79,12 +79,19 @@ if (OVERRIDE && (!/^[\w.-]+$/.test(OVERRIDE ?? '') || Object.hasOwn(ALIASES, OVE
   process.exit(2);
 }
 
-function decodeFrames(buf) {
+function decodeFrames(buf, maxTotalBytes = DEFAULT_MAX_ZSTD_BYTES) {
   const { frames: rawFrames, skippableCount, truncated } = splitZstdFrames(buf);
   const frames = [];
+  let remaining = maxTotalBytes;
   for (const slice of rawFrames) {
     let text = null;
-    try { text = decodeText(zlib.zstdDecompressSync(slice)); } catch { text = null; }
+    try {
+      const out = zlib.zstdDecompressSync(slice, { maxOutputLength: Math.max(1, remaining) });
+      if (out.length <= remaining) {
+        remaining -= out.length;
+        text = decodeText(out);
+      }
+    } catch { text = null; }
     frames.push({ slice, text });
   }
   return { frames, skippableCount, truncated };
@@ -226,8 +233,12 @@ function checkCurrent(row, expected) {
 
 function purgeProjectionCache(sessionId) {
   // DSH 的 per-record 存储按完整 session.id 取键，不补前缀，也不用会话目录的转义名。
-  if (!/^[a-zA-Z0-9_-]+$/.test(sessionId)) return;
-  const file = path.join(HOME, 'storages', 'session_projcache', 'sessions', sessionId + '.json');
+  // 允许含点号与 Unicode 的合法会话 ID，同时拒绝路径分隔符、控制字符与目录穿越。
+  if (typeof sessionId !== 'string' || !sessionId || sessionId === '.' || sessionId === '..' ||
+      /[/\\\0:\x00-\x1f\x7f]/.test(sessionId)) return;
+  const cacheDir = path.resolve(HOME, 'storages', 'session_projcache', 'sessions');
+  const file = path.resolve(cacheDir, sessionId + '.json');
+  if (!isInsideDir(cacheDir, file) || path.dirname(file) !== cacheDir) return;
   try {
     if (!fs.lstatSync(file).isFile()) throw new Error('投影缓存不是普通文件');
     fs.unlinkSync(file);

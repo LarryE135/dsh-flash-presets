@@ -2,13 +2,13 @@
 import { parseArgs } from 'node:util';
 
 export function auditOptions() {
-  const opts = readOptions(['dsh-home', 'profile', 'dump', 'limit'], ['json', 'no-alias', 'alias-layer']);
+  const opts = readOptions(['dsh-home', 'profile', 'dump', 'limit'], ['json', 'no-alias', 'alias-layer', 'include-private']);
   const limit = Number(opts.limit ?? 8);
   if (!Number.isSafeInteger(limit) || limit < 0 || (opts['no-alias'] && opts['alias-layer'])) {
     console.error('请指定非负整数 --limit，--no-alias 与 --alias-layer 不能同时使用');
     process.exit(2);
   }
-  return { ...opts, limit, forceAlias: opts['no-alias'] ? false : opts['alias-layer'] };
+  return { ...opts, limit, includePrivate: !!opts['include-private'], forceAlias: opts['no-alias'] ? false : opts['alias-layer'] };
 }
 
 export function readOptions(strings, flags, args = process.argv.slice(2)) {

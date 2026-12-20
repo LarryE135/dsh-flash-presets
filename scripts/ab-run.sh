@@ -16,20 +16,31 @@ BENCH="benchmarks/office/base-v1"
 DSH_BIN="${DSH_BIN:-dsh}"
 SCORE_CMD="${SCORE_CMD:-}"
 
+need_val() {
+  if [ "$1" -lt 2 ] || [ -z "${3:-}" ]; then
+    echo "✖ 参数 $2 缺少值" >&2
+    exit 2
+  fi
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
-    --tasks)   TASKS="${2//,/ }"; shift 2 ;;
-    --reps)    REPS="$2"; shift 2 ;;
-    --base)    BASE="$2"; shift 2 ;;
-    --treat)   TREAT="$2"; shift 2 ;;
-    --out)     OUT="$2"; shift 2 ;;
-    --route)   ROUTE="$2"; shift 2 ;;
-    --profile) PROFILE="$2"; shift 2 ;;
-    --bench)   BENCH="$2"; shift 2 ;;
+    --tasks)   need_val $# "$1" "${2:-}"; TASKS="${2//,/ }"; shift 2 ;;
+    --reps)    need_val $# "$1" "${2:-}"; REPS="$2"; shift 2 ;;
+    --base)    need_val $# "$1" "${2:-}"; BASE="$2"; shift 2 ;;
+    --treat)   need_val $# "$1" "${2:-}"; TREAT="$2"; shift 2 ;;
+    --out)     need_val $# "$1" "${2:-}"; OUT="$2"; shift 2 ;;
+    --route)   need_val $# "$1" "${2:-}"; ROUTE="$2"; shift 2 ;;
+    --profile) need_val $# "$1" "${2:-}"; PROFILE="$2"; shift 2 ;;
+    --bench)   need_val $# "$1" "${2:-}"; BENCH="$2"; shift 2 ;;
     -h|--help) sed -n '2,/^set -uo/p' "$0" | sed '$d'; exit 0 ;;
     *) echo "未知参数: $1" >&2; exit 2 ;;
   esac
 done
+
+case "$REPS" in
+  ''|*[!0-9]*|0) echo "✖ --reps 须为正整数：$REPS" >&2; exit 2 ;;
+esac
 
 [ -n "$TREAT" ] || { echo "必须给 --treat <候选 patch>" >&2; exit 2; }
 AUTO_OUT=0
@@ -104,20 +115,29 @@ for rep in $(seq 1 "$REPS"); do
       root="$(pwd)"
       (
         cd "$dir" || exit 9
+        if [ ! -r "任务说明.md" ]; then
+          echo "✖ 题目目录缺少可读的 任务说明.md：$BENCH/$task" >&2
+          exit 1
+        fi
+        task_prompt="$(cat "任务说明.md")"
         args=(--profile "$PROFILE")
         [ -n "$ROUTE" ] && args+=(--patch "$ROUTE")
         args+=(--patch "$OUT/overlays/$arm.overlay.yml" --json)
         start=$(date +%s)
-        DSH_PERMISSION_MODE=danger-full-access run_with_timeout 2400 "$DSH_BIN" "${args[@]}" "$(cat 任务说明.md)" \
+        DSH_PERMISSION_MODE=danger-full-access run_with_timeout 2400 "$DSH_BIN" "${args[@]}" "$task_prompt" \
           > events.jsonl 2> stderr.txt
         rc=$?
         secs=$(( $(date +%s) - start ))
         read -r tok turns fin <<< "$(node "$root/scripts/ab-usage.mjs" events.jsonl)"
         score=""
         if [ -n "$SCORE_CMD" ] && [ -d deliverables ]; then
-          # 通过环境变量传入路径与任务名，禁止 eval 直接拼入未转义字符串
-          cmd="${SCORE_CMD//\{deliverables\}/\$AB_DELIVERABLES}"
-          cmd="${cmd//\{task\}/\$AB_TASK}"
+          # 通过环境变量传入路径与任务名并双引号保护，避免路径含空格拆词或注入
+          cmd="${SCORE_CMD//\"\{deliverables\}\"/\"\$AB_DELIVERABLES\"}"
+          cmd="${cmd//\'\{deliverables\}\'/\"\$AB_DELIVERABLES\"}"
+          cmd="${cmd//\{deliverables\}/\"\$AB_DELIVERABLES\"}"
+          cmd="${cmd//\"\{task\}\"/\"\$AB_TASK\"}"
+          cmd="${cmd//\'\{task\}\'/\"\$AB_TASK\"}"
+          cmd="${cmd//\{task\}/\"\$AB_TASK\"}"
           score="$(AB_DELIVERABLES="$dir/deliverables" AB_TASK="$task" bash -c "$cmd" 2>/dev/null | tail -1)"
         fi
         node -e '

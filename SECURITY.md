@@ -15,8 +15,10 @@ Expect an acknowledgement within 7 days, and a fix or a documented mitigation wi
 
 Installing dsh-flash-presets adds @deepseek-ai/dsh-agent-preset rows and runtime components to the target DSH profile
 through a Cordis bundle patch (cordis.patch.yml) plus preset YAML. It does not patch host source
-at runtime and does not read credentials; it reads a session header only to resolve the
-workspace directory (never message content). Three runtime capabilities are worth stating
+at runtime and does not read credentials; normally it reads a session header only to resolve the
+workspace directory, and when the user explicitly opens the Web UI **Efficiency / Acceptance**
+panel (`GET /api/plan-mode/insights`), `lib/insights.js` reads up to 20,000 events on the active
+session branch locally (in-memory summary only, never uploaded or persisted). Three runtime capabilities are worth stating
 plainly:
 
 - `lib/fl-bash-row.js` / `lib/fl-bash.js` (**on by default on Windows x64 since 0.3.4**; skipped on
@@ -42,7 +44,7 @@ plainly:
   missing interpreter skips the gate instead of failing it). The script runs with your user
   privileges, outside DSH's sandbox and approval flow.
 - `lib/client.js` (the plan-mode panel) and the local HTTP routes (`/api/plan-mode/state`,
-  `/api/plan-mode/progress`, `/api/flash-presets/core`) talk only to the DSH web server and
+  `/api/plan-mode/progress`, `/api/plan-mode/insights`, `/api/flash-presets/core`) talk only to the DSH web server and
   make no third-party network requests. Every GET and POST route authenticates the caller against
   the DSH host identity first (fail-closed): on DSH `0.2.1-rc.5`–`0.2.2-rc.5` via
   `ctx.connection.admit(req)` (falling back to `requestRejection(req)`), verifying the DSH

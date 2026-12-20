@@ -27,6 +27,18 @@ const HOME = opts['dsh-home'] ?? (process.env.DSH_HOME || path.join(os.homedir()
 const PROFILE = opts.profile ?? 'web';
 const AS_JSON = !!opts.json;
 const LIMIT = opts.limit;
+const INCLUDE_PRIVATE = !!opts.includePrivate;
+const redactPath = (p) => {
+  if (INCLUDE_PRIVATE || typeof p !== 'string') return p;
+  const rel = path.relative(HOME, p);
+  return rel && !rel.startsWith('..') && !path.isAbsolute(rel)
+    ? '<DSH_HOME>/' + rel.split(path.sep).join('/')
+    : '<redacted-path>';
+};
+const redactSource = (src) => {
+  if (INCLUDE_PRIVATE || typeof src !== 'string') return src;
+  return src.startsWith('dump:') ? 'dump:<redacted-path>' : src;
+};
 const roster = inspectProfile({ home: HOME, profile: PROFILE, dumpFile: opts.dump, forceAlias: opts.forceAlias });
 const { aliasLayer, targets, map } = roster;
 if (roster.error) console.error('无法核实预设配置：' + roster.error);
@@ -52,9 +64,9 @@ function walk(dir) {
       continue;
     }
     const { header, headerPreset, lastSelection, effective, events, title, firstUser } = info;
-    rows.push({
+    const row = {
       id: header.id,
-      file: p,
+      file: redactPath(p),
       project: path.basename(path.dirname(path.dirname(p))),
       events,
       kb: Math.round(st.size / 1024),
@@ -62,8 +74,10 @@ function walk(dir) {
       headerPreset,
       lastSelection,
       effective,
-      title: title || firstUser || '',
-    });
+      hasTitle: Boolean(title),
+    };
+    if (INCLUDE_PRIVATE) row.title = title || firstUser || '';
+    rows.push(row);
   }
 }
 const sessionsRoot = path.join(HOME, 'sessions');
@@ -86,10 +100,10 @@ const groupBy = (list) => {
 };
 const headerVsEffective = rows.filter((r) => r.headerPreset !== r.effective).length;
 const result = {
-  home: HOME,
+  home: INCLUDE_PRIVATE ? HOME : '<DSH_HOME>',
   sessionFiles: files,
   roster: [...defined].sort(),
-  rosterSource: roster.source,
+  rosterSource: redactSource(roster.source),
   aliasCanonical: map?.canonical,
   aliasTargets: targets,
   aliasIds: Object.keys(targets).sort(),
@@ -102,16 +116,16 @@ const result = {
   unresolvedBy: groupBy(buckets.unresolved),
   orphanBy: groupBy(buckets.orphan),
   orphanSessions: buckets.orphan.sort((a, b) => b.events - a.events).slice(0, LIMIT),
-  damaged: damaged.slice(0, LIMIT),
+  damaged: damaged.slice(0, LIMIT).map((d) => ({ file: redactPath(d.file), issue: d.issue })),
   damagedCount: damaged.length,
 };
 
 if (AS_JSON) {
   console.log(JSON.stringify(result, null, 1));
 } else {
-  console.log('DSH home：' + HOME);
+  console.log('DSH home：' + (INCLUDE_PRIVATE ? HOME : '<DSH_HOME>（默认脱敏，加 --include-private 显示本机路径与标题）'));
   console.log('会话文件：' + files + '（首帧 header 不再是唯一依据：有效 preset = 最后一条 agent-preset/selected，否则 header）');
-  console.log('roster（来源：' + roster.source + '）：' + [...defined].sort().join(', '));
+  console.log('roster（来源：' + result.rosterSource + '）：' + [...defined].sort().join(', '));
   console.log('alias 表：' + Object.keys(targets).length + ' 个历史/退役 id（默认 → ' + map?.canonical + '）');
   console.log('分布：' + JSON.stringify(result.counts) + '   header≠有效 preset：' + headerVsEffective);
   const v35 = result.definedBy['flash-lean-ptc-v3-5'] || result.orphanBy['flash-lean-ptc-v3-5'];
@@ -131,7 +145,7 @@ if (AS_JSON) {
     console.log('');
     console.log('✖ 孤儿 id（既不在 roster 也不在 alias 表 → 这些会话一定打不开）：' + JSON.stringify(result.orphanBy));
     for (const r of result.orphanSessions) {
-      console.log('   ' + r.effective + ' | ' + r.events + 'ev | ' + r.kb + 'KB | ' + r.date + ' | ' + r.project + ' | ' + r.title);
+      console.log('   ' + r.effective + ' | ' + r.events + 'ev | ' + r.kb + 'KB | ' + r.date + ' | ' + r.project + (INCLUDE_PRIVATE && r.title ? ' | ' + r.title : ''));
     }
     console.log('   请恢复提供相应 ID 的组合包或预设行，再打开会话并按需切换预设。');
   } else if (!roster.error && !damaged.length && buckets.unresolved.length === 0) {
@@ -142,7 +156,7 @@ if (AS_JSON) {
   }
   if (damaged.length) {
     console.log('✖ 结构可疑会话：' + damaged.length);
-    for (const d of result.damaged) console.log('   ' + d.issue + '  ' + d.file.replace(HOME, '~/.dsh'));
+    for (const d of result.damaged) console.log('   ' + d.issue + '  ' + d.file);
   } else {
     console.log('✓ 首帧单行 header、帧链可解');
   }

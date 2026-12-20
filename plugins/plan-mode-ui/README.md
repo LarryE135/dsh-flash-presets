@@ -38,10 +38,11 @@ dsh plugin --profile web add /absolute/path/to/dsh-plan-mode-ui
    > 拖到「关闭」会请求退出插件开启的原生计划模式，按取消处理。若回合还在运行，宿主会等下一步才提交切换。
    >
    > 若只想退出当前计划模式并保留面板档位，在会话里执行 `/plan off`。此命令也适用于手动开启的原生计划模式。
-2. **端点**：
+2. **端点**（需要已登录的 DSH `owner` 会话凭据；未带认证凭据直接 `curl` 会返回 `401`）：
 
    ```bash
-   curl -s http://127.0.0.1:3081/api/plan-mode/state | head -c 300
+   # 在已登录的浏览器 DevTools 中直接看 __pmo.state()，或带上已登录的 owner 会话 Cookie 校验：
+   curl -s -b <owner-cookies.txt> http://127.0.0.1:3081/api/plan-mode/state | head -c 300
    # {"ok":true,"tier":"off","scope":"auto","max":false,
    #  "settings":{"source":"default","overrides":0,"default":{...}},
    #  "phase":"idle","planning":false,"phases":[],"debug":{...}}
@@ -199,9 +200,7 @@ DSH_PLAN_MODE_UI_HEADLESS=off dsh headless "把 1+1 写进 /tmp/x.txt"
 4. DSH 0.2.x 的实际顺序是 `turn/start` → `user/message`（用户输入落在回合内），插件按「开口那条 user/message」判定本回合是否由用户开启；先 `user/message` 后 `turn/start` 的旧顺序也保留兼容路径。
 5. `turn/end` 缺失时，`activeTurns` 靠 6 小时兜底失效。
 6. 关档只影响「要不要开始规划」，**不会中断已经开始规划的回合**（要中断按停止）。
-7. **安全边界**：能直连 `127.0.0.1:<port>` 的本机进程可以读这个端点（只读信息：档位/阶段，不含任何密钥）。
-   本插件不把它当安全边界——本机进程本来就能直接改 `$DSH_HOME/plan-mode-ui/state.json`。端点层面挡的是
-   浏览器跨站 CSRF 与顺手 `curl`。
+7. **安全边界**：所有 GET/POST 端点均先执行 DSH 宿主 `owner` 身份鉴权（未认证 `401`、非 owner 或跨站 `403`、缺少认证服务 `503` fail-closed），再辅以同源检查与写操作 `x-plan-mode-client: 1` 防 CSRF；未携带已登录 owner 凭据的顺手 `curl` 会被 `401` 拒绝。本机同用户进程若直接读写 `$DSH_HOME/plan-mode-ui/state.json` 属于系统文件权限边界，不在 HTTP 鉴权范围内。
 8. **安装位置**：请用 `dsh plugin --profile web add <tarball>` 装。**不要**用 `file:` 指向桌面/临时目录的
    tgz —— pnpm 会把依赖记成 `file:C:/Users/.../Desktop/xxx.tgz`，那个文件一旦移动/删除，profile 就装不回来。
    要留在本机就先把 tgz 拷到 `$DSH_HOME/plugins/` 再 `add`。

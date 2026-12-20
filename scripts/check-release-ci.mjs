@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// gh run list 与 gh api 的两种输出。调用方可显式放行未知状态，失败的 run 绝不放行。
+// gh run list 与 gh api（含 --paginate --slurp）的输出检查。调用方可显式放行未知状态，失败或被截断的 run 绝不放行。
 import { readFileSync } from 'node:fs';
 
 function stop(code, message) {
@@ -7,11 +7,34 @@ function stop(code, message) {
   process.exit(code);
 }
 
+let limit = 0;
+for (let i = 2; i < process.argv.length; i++) {
+  if (process.argv[i] === '--limit' && i + 1 < process.argv.length) {
+    limit = Number(process.argv[++i]) || 0;
+  }
+}
+
 let data;
 try { data = JSON.parse(readFileSync(0, 'utf8').replace(/^\uFEFF/, '')); }
 catch { stop(2, 'invalid-json'); }
-const runs = Array.isArray(data) ? data : data?.workflow_runs;
+
+let runs;
+let expectedTotal = null;
+if (Array.isArray(data) && data.length > 0 && data.every(p => p && typeof p === 'object' && Array.isArray(p.workflow_runs))) {
+  // gh api --paginate --slurp 返回分页对象数组
+  runs = data.flatMap(p => p.workflow_runs);
+  for (const p of data) {
+    if (typeof p.total_count === 'number') expectedTotal = Math.max(expectedTotal ?? 0, p.total_count);
+  }
+} else if (Array.isArray(data)) {
+  runs = data;
+} else if (data && typeof data === 'object' && Array.isArray(data.workflow_runs)) {
+  runs = data.workflow_runs;
+  if (typeof data.total_count === 'number') expectedTotal = data.total_count;
+}
 if (!Array.isArray(runs) || runs.some(r => !r || typeof r.status !== 'string')) stop(2, 'invalid-runs');
+if (expectedTotal !== null && expectedTotal > runs.length) stop(2, 'truncated:' + runs.length + '/' + expectedTotal);
+if (limit > 0 && runs.length >= limit) stop(2, 'truncated:>=' + limit);
 if (!runs.length) stop(3, 'empty');
 
 // 先判红，再判未完成，避免 pending + failure 被 ALLOW_UNKNOWN_CI 放过。

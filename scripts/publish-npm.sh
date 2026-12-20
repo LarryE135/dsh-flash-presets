@@ -61,6 +61,9 @@ cleanup() {
   [ -n "$RAW_WORK" ] && rm -rf "$RAW_WORK" 2>/dev/null || true
 }
 trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+trap 'cleanup; exit 129' HUP
 
 if [ -n "${NPM_TOKEN_FILE:-}" ]; then
   [ -f "$NPM_TOKEN_FILE" ] && [ -r "$NPM_TOKEN_FILE" ] || fail "NPM_TOKEN_FILE 必须是可读的普通文件"
@@ -159,15 +162,24 @@ fi
 PUBLISHED="$(npm_ view dsh-flash-presets versions dist-tags --json)" || fail "无法读取 npm 版本与标签" "检查网络或 npm 登录状态"
 printf '%s' "$PUBLISHED" | node scripts/check-publish-version.mjs "$VER" "$DIST_TAG" || fail "版本序检查未通过" "请核对 registry 版本和目标标签"
 
-# CI 守卫（与 publish.sh 同口径：支持 GH_PROXY 代理探测，任何已完成的 verify.yml run 红了就拦、最新已完成 run 须为绿）
+# CI 守卫（与 publish.sh 同口径：支持 GH_PROXY 代理探测，兼容 flash-sh / IPv6 / disabled，任何已完成的 verify.yml run 红了就拦）
+GH_USER="${GH_USER:-LarryE135}"
+REPO="${REPO:-dsh-flash-presets}"
 GH_PROXY="${GH_PROXY:-http://127.0.0.1:10808}"
 gh_() {
-  local _hp="${GH_PROXY#*://}"
-  _hp="${_hp%%/*}"
-  _hp="${_hp##*@}"
-  local _h="${_hp%:*}"
-  local _p="${_hp##*:}"
-  if [ -n "$_h" ] && [ -n "$_p" ] && [ "$_h" != "$_p" ] && (exec 3<>"/dev/tcp/$_h/$_p") 2>/dev/null; then
+  if [ -n "$GH_PROXY" ] && [ "$GH_PROXY" != "disabled" ] && [ "$GH_PROXY" != "none" ] && [ "$GH_PROXY" != "off" ] \
+    && node -e '
+      const net = require("node:net");
+      let u; try { u = new URL(process.argv[1]); } catch { process.exit(1); }
+      if (u.protocol !== "http:" && u.protocol !== "https:") process.exit(1);
+      const port = Number(u.port || (u.protocol === "https:" ? 443 : 80));
+      const host = u.hostname.replace(/^\[|\]$/g, "");
+      if (!host || !port) process.exit(1);
+      const s = net.createConnection({ host, port });
+      const t = setTimeout(() => { s.destroy(); process.exit(1); }, 300);
+      s.once("connect", () => { clearTimeout(t); s.destroy(); process.exit(0); });
+      s.once("error", () => { clearTimeout(t); process.exit(1); });
+    ' "$GH_PROXY" 2>/dev/null; then
     HTTPS_PROXY="$GH_PROXY" HTTP_PROXY="$GH_PROXY" gh "$@"
   else
     gh "$@"
@@ -175,11 +187,23 @@ gh_() {
 }
 
 HAS_GH_RELEASE=0
+RAW_WORK="$(mktemp -d "${TMPDIR:-/tmp}/dsh-npm-verify.XXXXXX")"
+TMP_WORK="$(to_native_path "$RAW_WORK")"
+mkdir -p "$RAW_WORK/gh" "$RAW_WORK/local"
+REL_ASSET="dsh-flash-presets-${VER}.tgz"
+if [ "$DRY_RUN" != "1" ] && [ "${SKIP_PREPUBLISH:-0}" != "1" ]; then
+  npm_ run prepublishOnly || fail "发版前门禁 prepublishOnly 未通过"
+  [ -z "$(git status --porcelain)" ] || fail "prepublishOnly 执行后工作区变脏" "请先同步提交再发布"
+fi
+npm_ pack --ignore-scripts --pack-destination "$TMP_WORK/local" >/dev/null \
+  || fail "本地试打包 npm pack 失败"
+[ -f "$RAW_WORK/local/$REL_ASSET" ] || fail "本地试打包未产出 ${REL_ASSET}"
+
 if command -v gh >/dev/null 2>&1; then
-  RUNS="$(gh_ run list --workflow verify.yml --commit "$(git rev-parse HEAD)" --limit 30 --json status,conclusion,event,name,createdAt,databaseId 2>/dev/null || true)"
+  RUNS="$(gh_ run list -R "$GH_USER/$REPO" --workflow verify.yml --commit "$(git rev-parse HEAD)" --limit 100 --json status,conclusion,event,createdAt,databaseId 2>/dev/null || true)"
   if [ -n "$RUNS" ]; then
     CI_RC=0
-    CI_MSG="$(printf '%s' "$RUNS" | node scripts/check-release-ci.mjs 2>&1)" || CI_RC=$?
+    CI_MSG="$(printf '%s' "$RUNS" | node scripts/check-release-ci.mjs --limit 100 2>&1)" || CI_RC=$?
     case "$CI_RC" in
       0) echo "CI 侧（verify.yml）：${CI_MSG} 个全平台 run 已通过，无未完成/失败" ;;
       3|6)
@@ -207,61 +231,28 @@ if command -v gh >/dev/null 2>&1; then
     echo "⚠ gh 没有返回 verify.yml run 列表：已按 ALLOW_UNKNOWN_CI=1 跳过"
   fi
 
-  # 若 GitHub Release 已先发布且附带 dsh-flash-presets-${VER}.tgz，则在发 npm 前逐文件比对一致性
-  REL_ASSET="dsh-flash-presets-${VER}.tgz"
+  # 若 GitHub Release 已先发布且附带 dsh-flash-presets-${VER}.tgz，则在发 npm 前纯内存逐文件+权限位比对一致性
   if [ "${ALLOW_RELEASE_DIFF:-0}" = "1" ]; then
     echo "⚠ 已按 ALLOW_RELEASE_DIFF=1 跳过 GitHub Release 附件查询、下载和比对" >&2
-  elif gh_ release view "$TAG" --json assets --jq ".assets[].name" 2>/dev/null | grep -qxF "$REL_ASSET"; then
-    HAS_GH_RELEASE=1
-    RAW_WORK="$(mktemp -d "${TMPDIR:-/tmp}/dsh-npm-verify.XXXXXX")"
-    TMP_WORK="$(to_native_path "$RAW_WORK")"
-    mkdir -p "$RAW_WORK/gh" "$RAW_WORK/local" "$RAW_WORK/gh_x" "$RAW_WORK/local_x"
-    gh_ release download "$TAG" -p "$REL_ASSET" -D "$TMP_WORK/gh" --clobber \
-      || fail "无法下载 GitHub Release ${TAG} 的 ${REL_ASSET}" "检查网络后重试，或设 ALLOW_RELEASE_DIFF=1 跳过比对"
-    npm_ pack --ignore-scripts --pack-destination "$TMP_WORK/local" >/dev/null \
-      || fail "本地试打包 npm pack 失败"
-    [ -f "$RAW_WORK/local/$REL_ASSET" ] || fail "本地试打包未产出 ${REL_ASSET}"
-    # GNU tar 把 -f C:/... 解析为远程主机。仅向 gh、npm 和 node 传原生路径。
-    tar -xzf - -C "$RAW_WORK/gh_x" < "$RAW_WORK/gh/$REL_ASSET"
-    tar -xzf - -C "$RAW_WORK/local_x" < "$RAW_WORK/local/$REL_ASSET"
-    PARITY_OUT="$(node -e '
-const fs = require("node:fs");
-const path = require("node:path");
-const crypto = require("node:crypto");
-function scan(root) {
-  const out = new Map();
-  function walk(dir) {
-    for (const ent of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      const abs = path.join(dir, ent.name);
-      const rel = path.relative(root, abs).split(path.sep).join("/");
-      if (ent.isDirectory()) walk(abs);
-      else if (!ent.isFile()) throw new Error("unexpected archive entry: " + rel);
-      else out.set(rel, crypto.createHash("sha256").update(fs.readFileSync(abs)).digest("hex"));
-    }
-  }
-  walk(root);
-  return out;
-}
-const a = scan(process.argv[1]);
-const b = scan(process.argv[2]);
-const diffs = [];
-for (const [k, h] of a) {
-  if (!b.has(k)) diffs.push("missing-local:" + k);
-  else if (b.get(k) !== h) diffs.push("mismatch:" + k);
-}
-for (const k of b.keys()) {
-  if (!a.has(k)) diffs.push("extra-local:" + k);
-}
-if (diffs.length > 0) {
-  console.error(diffs.slice(0, 10).join(", "));
-  process.exit(1);
-}
-console.log(a.size);
-' "$TMP_WORK/gh_x" "$TMP_WORK/local_x" 2>&1)" || {
-      fail "待发布包与 GitHub Release ${TAG} 附件不一致：${PARITY_OUT}" "确保 npm 与 GitHub Release 产物一致"
-    }
-    if [ -n "$PARITY_OUT" ] && printf '%s' "$PARITY_OUT" | grep -qE '^[0-9]+$'; then
-      echo "✓ 待发布包与 GitHub Release ${TAG} 的 ${REL_ASSET} 逐文件一致（${PARITY_OUT} 个文件）"
+  else
+    REL_VIEW_RC=0
+    REL_VIEW_OUT="$(gh_ release view "$TAG" -R "$GH_USER/$REPO" --json assets --jq ".assets[].name" 2>&1)" || REL_VIEW_RC=$?
+    if [ "$REL_VIEW_RC" -ne 0 ]; then
+      if printf '%s' "$REL_VIEW_OUT" | grep -qiE 'release not found|HTTP 404|not found'; then
+        : # 尚未创建 GitHub Release，正常继续
+      else
+        fail "查询 GitHub Release ${TAG} 失败（非 404 错误）：${REL_VIEW_OUT}" "检查网络/gh 登录状态，或设 ALLOW_RELEASE_DIFF=1 跳过比对"
+      fi
+    elif printf '%s\n' "$REL_VIEW_OUT" | grep -qxF "$REL_ASSET"; then
+      HAS_GH_RELEASE=1
+      gh_ release download "$TAG" -R "$GH_USER/$REPO" -p "$REL_ASSET" -D "$TMP_WORK/gh" --clobber \
+        || fail "无法下载 GitHub Release ${TAG} 的 ${REL_ASSET}" "检查网络后重试，或设 ALLOW_RELEASE_DIFF=1 跳过比对"
+      PARITY_OUT="$(node scripts/lib/tar-parity.mjs "$TMP_WORK/gh/$REL_ASSET" "$TMP_WORK/local/$REL_ASSET" 2>&1)" || {
+        fail "待发布包与 GitHub Release ${TAG} 附件不一致：${PARITY_OUT}" "确保 npm 与 GitHub Release 产物一致"
+      }
+      if [ -n "$PARITY_OUT" ] && printf '%s' "$PARITY_OUT" | grep -qE '^[0-9]+$'; then
+        echo "✓ 待发布包与 GitHub Release ${TAG} 的 ${REL_ASSET} 逐文件一致（${PARITY_OUT} 个文件）"
+      fi
     fi
   fi
 elif [ "${ALLOW_UNKNOWN_CI:-0}" = "1" ]; then
@@ -272,13 +263,13 @@ fi
 
 if [ "$DRY_RUN" = "1" ]; then
   echo "试发布 ${PKG_VER} 到 npm（--dry-run，dist-tag=${DIST_TAG}）…"
-  npm_ publish --dry-run --tag "$DIST_TAG"
+  npm_ publish --dry-run "$TMP_WORK/local/$REL_ASSET" --tag "$DIST_TAG"
   echo "✓ --dry-run 完成（未上传到 npm）"
   exit 0
 fi
 
-echo "发布 ${PKG_VER} 到 npm（dist-tag=${DIST_TAG}）…"
-npm_ publish --tag "$DIST_TAG"
+echo "发布 ${PKG_VER} 到 npm（dist-tag=${DIST_TAG}，直接上传已核验的 ${REL_ASSET}）…"
+npm_ publish "$TMP_WORK/local/$REL_ASSET" --tag "$DIST_TAG"
 echo "复核 registry…"
 node scripts/verify-published.mjs --version "$VER" --tag "$DIST_TAG"
 # gitHead 复核（发版清单 §3.4）：registry 记录的提交必须就是 tag 指向的提交。

@@ -7,6 +7,7 @@ import { zstdDecompressSync } from 'node:zlib';
 const ZSTD_MAGIC = 0xFD2FB528;
 const SKIP_MAGIC_MASK = 0xFFFFFFF0;
 const SKIP_MAGIC_BASE = 0x184D2A50;
+export const DEFAULT_MAX_ZSTD_BYTES = 128 * 1024 * 1024;
 
 /**
  * 解析缓冲区中的所有完整 zstd 帧，返回每帧的原始切片及边界信息。
@@ -45,8 +46,9 @@ export function splitZstdFrames(input) {
     let p = pos + 4;
     if (p >= len) { truncated = true; break; }
 
-    // Frame_Header_Descriptor (1 byte)
+    // Frame_Header_Descriptor (1 byte); RFC 8878 §3.1.1.1.1 规定 bit 3 保留位必须为 0
     const fhd = buf[p++];
+    if (((fhd >>> 3) & 0x01) !== 0) { truncated = true; break; }
     const fcsFlag = (fhd >>> 6) & 0x03;
     const singleSegment = ((fhd >>> 5) & 0x01) === 1;
     const contentChecksum = ((fhd >>> 2) & 0x01) === 1;
@@ -94,15 +96,36 @@ export function splitZstdFrames(input) {
 }
 
 /**
+ * 带累计字节上限地逐帧解压 zstd 帧切片，防止恶意高压缩比帧导致 OOM。
+ * @param {Buffer[]} frames
+ * @param {number} [maxTotalBytes]
+ * @returns {Buffer[]}
+ */
+export function decompressZstdFrames(frames, maxTotalBytes = DEFAULT_MAX_ZSTD_BYTES) {
+  if (!Number.isSafeInteger(maxTotalBytes) || maxTotalBytes < 0) {
+    throw new RangeError('zstd: invalid maxTotalBytes');
+  }
+  const chunks = [];
+  let remaining = maxTotalBytes;
+  for (const frame of frames) {
+    const chunk = zstdDecompressSync(frame, { maxOutputLength: Math.max(1, remaining) });
+    if (chunk.length > remaining) {
+      const err = new RangeError('zstd: decompressed output exceeds limit (' + maxTotalBytes + ' bytes)');
+      err.code = 'ERR_BUFFER_TOO_LARGE';
+      throw err;
+    }
+    remaining -= chunk.length;
+    chunks.push(chunk);
+  }
+  return chunks;
+}
+
+/**
  * 逐帧解压标准 zstd 多帧缓冲，返回按顺序拼合的 UTF-8 文本。
  */
-export function decompressZstdBuffer(input) {
+export function decompressZstdBuffer(input, maxTotalBytes = DEFAULT_MAX_ZSTD_BYTES) {
   const { frames, truncated } = splitZstdFrames(input);
   if (truncated) throw new Error('zstd: truncated or corrupt frame data');
   if (frames.length === 0) return '';
-  const chunks = [];
-  for (const frame of frames) {
-    chunks.push(zstdDecompressSync(frame));
-  }
-  return Buffer.concat(chunks).toString('utf8');
+  return Buffer.concat(decompressZstdFrames(frames, maxTotalBytes)).toString('utf8');
 }
