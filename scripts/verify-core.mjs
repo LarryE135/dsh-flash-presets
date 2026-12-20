@@ -948,6 +948,24 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
       check(compareTgz(tPax, tPaxPlain).ok === true, "macOS bsdtar PAX 二进制 xattr 与 UTF-8 path 按字节偏移准确解析");
       check(compareTgz(tA, tMode).ok === false, "第十一轮 P1-16：tar-parity 检出可执行权限位差异");
       check(compareTgz(tA, tDir).ok === false, "第十一轮 P1-16：tar-parity 检出多余空目录差异");
+      const entry = makeTarEntry("package/bin.sh", Buffer.from("hi\n"));
+      const corruptHeader = Buffer.from(entry);
+      corruptHeader[136] ^= 1;
+      const invalid = path.join(tdir, "invalid.tgz");
+      for (const [label, bytes] of [
+        ["损坏的头校验和", packTgz([corruptHeader])],
+        ["截断的结束块", zlib.gzipSync(Buffer.concat([entry, Buffer.alloc(512)]))],
+        ["结束标记后的非零数据", packTgz([entry, Buffer.alloc(1024), entry])],
+        ["重复的同名文件", packTgz([entry, entry])],
+        ["文件与父目录冲突", packTgz([entry, makeTarEntry("package/bin.sh/nested", Buffer.alloc(0))])],
+        ["畸形 PAX 长度", packTgz([makeTarEntry("pax", Buffer.from("999 path=a\n"), 0o644, "x"), entry])],
+        ["以斜杠结尾的非目录条目", packTgz([makeTarEntry("package/link/", Buffer.alloc(0), 0o777, "2")])],
+      ]) {
+        fs.writeFileSync(invalid, bytes);
+        let rejected = false;
+        try { compareTgz(tA, invalid); } catch { rejected = true; }
+        check(rejected, "tar-parity 拒绝" + label);
+      }
       let symRejected = false;
       try { compareTgz(tA, tSym); } catch { symRejected = true; }
       let travRejected = false;

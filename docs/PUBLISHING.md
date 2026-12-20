@@ -23,7 +23,7 @@ Windows/macOS 专属步骤、plugin-tests 矩阵、装 DSH 后的 bundle-install
 - 使用包含完整 Git 历史和标签的工作区，先经 PR 合入 `main`，再把本地 `main` 与 `origin/main` 对齐。
 - Node ≥ 22.15（与 `package.json#engines.node` 对齐）、npm ≥ 10。Bash 脚本支持 Git Bash、WSL 和 macOS。Windows 也可用 `scripts/publish.ps1` 发布 GitHub Release。
 - 在运行脚本的环境分别确认 Git、GitHub CLI 和 npm 的凭据。跨 Windows 与 WSL 操作时，两边的凭据和路径可能不同。请勿把 token 写进仓库或聊天记录。
-- 本地发布和 Actions 都检查标签提交的 `verify.yml` 记录。至少要有一次成功的 `push` 或 `workflow_dispatch` 全平台检查，且没有未完成或失败的运行。仅通过 PR 检查不足以发布。本地 `ALLOW_UNKNOWN_CI=1` 可跳过缺失或未完成的记录，已知失败始终拦截。
+- 本地发布和 Actions 都检查标签提交的 `verify.yml` 记录。至少要有一次成功的 `push` 或 `workflow_dispatch` 全平台检查，且没有未完成或失败的运行。仅通过 PR 检查不足以发布。本地 `ALLOW_UNKNOWN_CI=1` 可跳过缺失或未完成的记录。已知失败、格式错误、分页计数不一致、记录重复或截断都会阻止发布。跳过 CI 检查不会跳过 Release 附件比对。
 
 ## 0.5 历史发布状态（0.3.0 / 0.3.1 / 0.3.2 / 0.3.3）
 

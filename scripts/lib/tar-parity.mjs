@@ -35,19 +35,19 @@ function parsePax(buf) {
   let i = 0;
   while (i < buf.length) {
     const sp = buf.indexOf(0x20, i);
-    if (sp <= i) break;
+    if (sp <= i) throw new Error('invalid PAX record');
     const lenStr = buf.subarray(i, sp).toString('ascii');
-    if (!/^\d+$/.test(lenStr)) break;
+    if (!/^\d+$/.test(lenStr)) throw new Error('invalid PAX length');
     const recLen = Number(lenStr);
-    if (!Number.isSafeInteger(recLen) || recLen <= sp - i + 1 || i + recLen > buf.length) break;
-    let end = i + recLen;
-    if (buf[end - 1] === 0x0a) end -= 1;
+    if (!Number.isSafeInteger(recLen) || recLen <= sp - i + 1 || i + recLen > buf.length)
+      throw new Error('invalid PAX length');
+    const end = i + recLen - 1;
+    if (buf[end] !== 0x0a) throw new Error('unterminated PAX record');
     const eq = buf.indexOf(0x3d, sp + 1);
-    if (eq > sp + 1 && eq < end) {
-      const key = buf.subarray(sp + 1, eq).toString('utf8');
-      if (key === 'path' || key === 'linkpath' || key === 'size') {
-        out[key] = buf.subarray(eq + 1, end).toString('utf8');
-      }
+    if (eq <= sp + 1 || eq >= end) throw new Error('invalid PAX key');
+    const key = buf.subarray(sp + 1, eq).toString('utf8');
+    if (key === 'path' || key === 'linkpath' || key === 'size') {
+      out[key] = buf.subarray(eq + 1, end).toString('utf8');
     }
     i += recLen;
   }
@@ -80,7 +80,16 @@ export function inspectTgz(tgzPath) {
 
   while (off + 512 <= tar.length) {
     const hdr = tar.subarray(off, off + 512);
-    if (hdr.every(b => b === 0)) break;
+    if (hdr.every(b => b === 0)) {
+      // tar 以两个零块结束，可追加整块零填充。
+      if (tar.length % 512 || tar.length - off < 1024 || tar.subarray(off).some(b => b !== 0))
+        throw new Error('invalid tar end marker or trailing data');
+      if (nextPax || nextLongName !== null) throw new Error('missing entry after tar extension');
+      return { files, dirs };
+    }
+    let checksum = 0;
+    for (let i = 0; i < hdr.length; i++) checksum += i >= 148 && i < 156 ? 0x20 : hdr[i];
+    if (parseOctal(hdr, 148, 8) !== checksum) throw new Error('invalid tar header checksum');
     off += 512;
 
     const rawName = readCString(hdr, 0, 100);
@@ -89,7 +98,8 @@ export function inspectTgz(tgzPath) {
     let size = parseOctal(hdr, 124, 12);
     const typeFlag = hdr[156] === 0 ? '0' : String.fromCharCode(hdr[156]);
     const pax = nextPax ? { ...globalPax, ...nextPax } : globalPax;
-    if (typeFlag !== 'x' && typeFlag !== 'g' && typeFlag !== 'L' && typeFlag !== 'K' && pax.size !== undefined) {
+    if ((typeFlag === '0' || typeFlag === '5') && pax.size !== undefined) {
+      if (!/^\d+$/.test(pax.size)) throw new Error('invalid PAX size');
       size = Number(pax.size);
     }
     if (!Number.isSafeInteger(size) || size < 0 || off + size > tar.length) {
@@ -101,28 +111,34 @@ export function inspectTgz(tgzPath) {
     if (typeFlag === 'x') { nextPax = parsePax(payload); continue; }
     if (typeFlag === 'g') { globalPax = { ...globalPax, ...parsePax(payload) }; continue; }
     if (typeFlag === 'L') { nextLongName = payload.toString('utf8').replace(/\0+$/, ''); continue; }
-    if (typeFlag === 'K') { continue; } // GNU longlink target（随后会被硬/软链检查拦截）
 
     const rawFull = nextLongName ?? pax.path ?? (prefix ? prefix + '/' + rawName : rawName);
     nextPax = null;
     nextLongName = null;
 
-    if (typeFlag === '5' || rawFull.endsWith('/')) {
-      const cleanDir = normalizeEntryPath(rawFull);
-      dirs.add(cleanDir);
-      continue;
-    }
-    if (typeFlag !== '0' && typeFlag !== '\0') {
+    if (typeFlag !== '0' && typeFlag !== '5') {
       throw new Error('disallowed archive entry type ' + JSON.stringify(typeFlag) + ': ' + rawFull);
     }
     const clean = normalizeEntryPath(rawFull);
-    const sha256 = crypto.createHash('sha256').update(payload).digest('hex');
-    files.set(clean, { sha256, exec: (mode & 0o111) !== 0, mode: mode & 0o777 });
+    if (files.has(clean) || (typeFlag === '0' && dirs.has(clean)))
+      throw new Error('duplicate or conflicting tar path: ' + clean);
     // 同时登记父目录，以便统一识别仅存在的空目录差异
     const segs = clean.split('/');
-    for (let d = 1; d < segs.length; d++) dirs.add(segs.slice(0, d).join('/'));
+    for (let d = 1; d < segs.length; d++) {
+      const parent = segs.slice(0, d).join('/');
+      if (files.has(parent)) throw new Error('file used as tar directory: ' + parent);
+      dirs.add(parent);
+    }
+    if (typeFlag === '5') {
+      if (size !== 0) throw new Error('non-empty tar directory payload: ' + clean);
+      dirs.add(clean);
+      continue;
+    }
+    if (/[\\/]$/.test(rawFull)) throw new Error('invalid tar file path: ' + rawFull);
+    const sha256 = crypto.createHash('sha256').update(payload).digest('hex');
+    files.set(clean, { sha256, exec: (mode & 0o111) !== 0, mode: mode & 0o777 });
   }
-  return { files, dirs };
+  throw new Error('missing tar end marker');
 }
 
 export function compareTgz(pathA, pathB, labelA = 'remote', labelB = 'local', opts = {}) {

@@ -11,12 +11,13 @@ echo '{"name":"dsh-flash-presets","version":"1.2.3","publishedVersion":"1.2.3"}'
 echo '当前版本：v1.2.3 dsh-flash-presets@1.2.3' > "$work/README.md"
 touch "$work/scripts/install.sh" "$work/scripts/install.ps1" "$work/marketplace/plugin.json"
 cp "$work/package.json" "$work/package/"
+export COPYFILE_DISABLE=1
 tar -czf - -C "$work" package > "$work/fixture.tgz"
 asset=dsh-flash-presets-1.2.3.tgz
 green='[{"status":"completed","event":"push","conclusion":"success"}]'
 runs="$green"
-unset NPM_TOKEN NPM_TOKEN_FILE ALLOW_RELEASE_DIFF ALLOW_UNKNOWN_CI NPM_DIST_TAG TAG RELEASE_NOTES
-export GH_PROXY=disabled TMPDIR="$work/temp dir" COPYFILE_DISABLE=1
+unset NPM_TOKEN NPM_TOKEN_FILE ALLOW_RELEASE_DIFF ALLOW_UNKNOWN_CI NPM_DIST_TAG TAG RELEASE_NOTES SKIP_PREPUBLISH
+export GH_PROXY=disabled TMPDIR="$work/temp dir"
 
 git() {
   case "$1" in
@@ -31,12 +32,13 @@ git() {
 }
 gh() {
   case "$1 $2" in
-    "run list") echo "$runs" ;;
+    "run list") echo "$runs"; [ "$runError" = 0 ] ;;
     "auth status"|"repo view") : ;;
     "release view")
       echo query >> "$work/steps"
       if [ "${REL_VIEW_ERR:-0}" = "1" ]; then echo "HTTP 502 Bad Gateway" >&2; return 1; fi
-      echo "$asset" ;;
+      if [ "$viewError" != "" ]; then echo "$viewError" >&2; return 1; fi
+      printf '%s\r\n' "$asset" ;;
     "release download")
       [ "$8" = -D ] && [ "$7" = "$asset" ] || return 81
       cp "$work/fixture.tgz" "$9/$asset" ;;
@@ -57,6 +59,10 @@ npm() {
   case "$1" in
     whoami) echo tester ;;
     view) echo '{"versions":["1.0.0"],"dist-tags":{"latest":"1.0.0"}}' ;;
+    run)
+      [ "$2" = prepublishOnly ] || return 89
+      echo prepublish >> "$work/steps"
+      [ "${prepublishError:-0}" = 0 ] ;;
     pack)
       [ "$2 $3" = '--ignore-scripts --pack-destination' ] || return 87
       tar -czf - package > "$4/$asset" ;;
@@ -86,21 +92,38 @@ exercise() {
   test -z "$(ls -A "$TMPDIR")"
 }
 
+runError=0
+viewError=""
 script=publish-npm
+prepublishError=1 exercise 'prepublishOnly 未通过'
+test "$(cat "$work/steps")" = prepublish
 exercise pass
 grep -q '逐文件一致' "$work/log"
-grep -qx dry-run "$work/steps"
+test "$(cat "$work/steps")" = $'prepublish\nquery\ndry-run'
 echo changed > "$work/package/extra"
 exercise extra-local
 ALLOW_RELEASE_DIFF=1 exercise pass
-test "$(cat "$work/steps")" = dry-run
+test "$(cat "$work/steps")" = $'prepublish\ndry-run'
 REL_VIEW_ERR=1 exercise '非 404 错误'
+viewError='host not found' exercise '非 404 错误'
+viewError=$'partial response\nrelease not found' exercise '非 404 错误'
+viewError='release not found' exercise pass
+viewError=$'gh: Not Found (HTTP 404)\r' exercise pass
+runError=1 exercise 'gh 拿不到'
 NPM_TOKEN_FILE="$work" exercise '普通文件'
 for script in publish-npm publish; do
   runs='[{"event":"pull_request","status":"completed","conclusion":"success"}]'
   exercise 'no successful push'
   runs='[{"status":"queued"},{"status":"completed","conclusion":"failure"}]'
   ALLOW_UNKNOWN_CI=1 exercise 'bad:failure'
+  runs='{"total_count":2,"workflow_runs":[{"status":"completed","event":"push","conclusion":"success"}]}'
+  ALLOW_UNKNOWN_CI=1 exercise 'truncated'
+  runs='not-json'
+  ALLOW_UNKNOWN_CI=1 exercise 'invalid-json'
+  runs='[{"total_count":2,"workflow_runs":[{"id":1,"status":"completed","event":"push","conclusion":"success"}]},{"total_count":2,"workflow_runs":[{"id":1,"status":"completed","event":"push","conclusion":"success"}]}]'
+  ALLOW_UNKNOWN_CI=1 exercise 'duplicate-run'
+  runs='{"total_count":0,"workflow_runs":[{"status":"completed","event":"push","conclusion":"success"}]}'
+  ALLOW_UNKNOWN_CI=1 exercise 'invalid-count'
 done
 runs="$green"
 script=publish

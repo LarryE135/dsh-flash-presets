@@ -191,8 +191,9 @@ RAW_WORK="$(mktemp -d "${TMPDIR:-/tmp}/dsh-npm-verify.XXXXXX")"
 TMP_WORK="$(to_native_path "$RAW_WORK")"
 mkdir -p "$RAW_WORK/gh" "$RAW_WORK/local"
 REL_ASSET="dsh-flash-presets-${VER}.tgz"
-if [ "$DRY_RUN" != "1" ] && [ "${SKIP_PREPUBLISH:-0}" != "1" ]; then
-  npm_ run prepublishOnly || fail "发版前门禁 prepublishOnly 未通过"
+# npm publish <tgz> 不会执行源码目录的生命周期脚本。试发布和实发共用检查，校验进程不需要发布用的临时凭据。
+if [ "${SKIP_PREPUBLISH:-0}" != "1" ]; then
+  npm run prepublishOnly || fail "发版前门禁 prepublishOnly 未通过"
   [ -z "$(git status --porcelain)" ] || fail "prepublishOnly 执行后工作区变脏" "请先同步提交再发布"
 fi
 npm_ pack --ignore-scripts --pack-destination "$TMP_WORK/local" >/dev/null \
@@ -200,8 +201,7 @@ npm_ pack --ignore-scripts --pack-destination "$TMP_WORK/local" >/dev/null \
 [ -f "$RAW_WORK/local/$REL_ASSET" ] || fail "本地试打包未产出 ${REL_ASSET}"
 
 if command -v gh >/dev/null 2>&1; then
-  RUNS="$(gh_ run list -R "$GH_USER/$REPO" --workflow verify.yml --commit "$(git rev-parse HEAD)" --limit 100 --json status,conclusion,event,createdAt,databaseId 2>/dev/null || true)"
-  if [ -n "$RUNS" ]; then
+  if RUNS="$(gh_ run list -R "$GH_USER/$REPO" --workflow verify.yml --commit "$(git rev-parse HEAD)" --limit 100 --json status,conclusion,event,createdAt,databaseId 2>/dev/null)" && [ -n "$RUNS" ]; then
     CI_RC=0
     CI_MSG="$(printf '%s' "$RUNS" | node scripts/check-release-ci.mjs --limit 100 2>&1)" || CI_RC=$?
     case "$CI_RC" in
@@ -219,14 +219,10 @@ if command -v gh >/dev/null 2>&1; then
           fail "本次提交在 verify.yml 上还有未结束的 run（${CI_MSG}）" "等 Actions 里全部跑完（含 windows-cli）再发"
         fi ;;
       5) fail "本次提交的 verify.yml CI 有失败的 run（${CI_MSG}）" "等 CI 全绿再发；偶发的红 run 在 Actions 里 Re-run 变绿（后来别的 run 绿了也不算数）" ;;
-      *)
-        if [ "${ALLOW_UNKNOWN_CI:-0}" = "1" ]; then
-          echo "⚠ 无法解析 verify.yml run 列表（${CI_MSG}），已按 ALLOW_UNKNOWN_CI=1 跳过"
-        else
-          fail "无法解析 verify.yml run 列表（${CI_MSG}）" "先在 Actions 里确认，或 ALLOW_UNKNOWN_CI=1 自担风险跳过"
-        fi ;;
+      *) fail "verify.yml CI 数据无效或不完整（${CI_MSG}）" "请核对 gh 返回的完整 run 列表后重试" ;;
     esac
   else
+    [ -z "$RUNS" ] || fail "gh 拿不到完整的 verify.yml run 列表" "查询失败且返回了部分 CI 数据，请重试"
     [ "${ALLOW_UNKNOWN_CI:-0}" = "1" ] || fail "gh 拿不到本次提交的 verify.yml run 列表" "先在 Actions 里确认，或 ALLOW_UNKNOWN_CI=1 自担风险跳过"
     echo "⚠ gh 没有返回 verify.yml run 列表：已按 ALLOW_UNKNOWN_CI=1 跳过"
   fi
@@ -238,12 +234,12 @@ if command -v gh >/dev/null 2>&1; then
     REL_VIEW_RC=0
     REL_VIEW_OUT="$(gh_ release view "$TAG" -R "$GH_USER/$REPO" --json assets --jq ".assets[].name" 2>&1)" || REL_VIEW_RC=$?
     if [ "$REL_VIEW_RC" -ne 0 ]; then
-      if printf '%s' "$REL_VIEW_OUT" | grep -qiE 'release not found|HTTP 404|not found'; then
+      if [[ "$REL_VIEW_OUT" != *$'\n'* ]] && printf '%s\n' "${REL_VIEW_OUT%$'\r'}" | grep -qiEx 'release not found|gh: Not Found \(HTTP 404\)'; then
         : # 尚未创建 GitHub Release，正常继续
       else
         fail "查询 GitHub Release ${TAG} 失败（非 404 错误）：${REL_VIEW_OUT}" "检查网络/gh 登录状态，或设 ALLOW_RELEASE_DIFF=1 跳过比对"
       fi
-    elif printf '%s\n' "$REL_VIEW_OUT" | grep -qxF "$REL_ASSET"; then
+    elif printf '%s\n' "$REL_VIEW_OUT" | tr -d '\r' | grep -qxF "$REL_ASSET"; then
       HAS_GH_RELEASE=1
       gh_ release download "$TAG" -R "$GH_USER/$REPO" -p "$REL_ASSET" -D "$TMP_WORK/gh" --clobber \
         || fail "无法下载 GitHub Release ${TAG} 的 ${REL_ASSET}" "检查网络后重试，或设 ALLOW_RELEASE_DIFF=1 跳过比对"
@@ -256,6 +252,7 @@ if command -v gh >/dev/null 2>&1; then
     fi
   fi
 elif [ "${ALLOW_UNKNOWN_CI:-0}" = "1" ]; then
+  [ "${ALLOW_RELEASE_DIFF:-0}" = "1" ] || fail "没装 gh，无法核对 GitHub Release 附件" "安装 gh 后重试，或显式设置 ALLOW_RELEASE_DIFF=1"
   echo "⚠ 没装 gh：已按 ALLOW_UNKNOWN_CI=1 跳过 CI 核对（发出去之前请自己在 Actions 里确认）"
 else
   fail "没装 gh，无法核对本次提交的 CI 是否全绿" "装 gh（gh auth login）后重跑；或 ALLOW_UNKNOWN_CI=1 自担风险跳过（与 publish.sh 同一口径）"
