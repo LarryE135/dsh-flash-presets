@@ -16,8 +16,8 @@ export function sha256File(file) {
 const SECRET_NAME = /KEY|PASSWORD|PASSWD|PASSPHRASE|SECRET|TOKEN|CREDENTIAL|COOKIE|JWT|OAUTH|WEBHOOK|CONN(?:ECTION)?_?STR|(^|_)PASS($|_)|_PWD($|_)|(^|_)PAT($|_)|(^|_)AUTH(?!OR(_|$))/i;
 const SECRET_PREFIX = /^(DSH_|AWS_|GITHUB_|GH_|NPM_CONFIG_|YARN_NPM_|AZURE_DEVOPS_)/i;
 const URL_WITH_CREDENTIALS = /[a-z][a-z0-9+.-]*:\/\/[^/\s@]+@/i;
-const CONN_STR_SECRET = /(?:^|;)\s*(?:AccountKey|SharedAccessSignature|Password|Pwd)\s*=/i;
-const EXEC_HIJACK_ENV = /^(NODE_OPTIONS|NODE_REPL_EXTERNAL_MODULE|BASH_ENV|ENV|PROMPT_COMMAND|PS4|SHELLOPTS|BASHOPTS|CDPATH|LD_PRELOAD|LD_AUDIT|DYLD_INSERT_LIBRARIES|PYTHONSTARTUP|PERL5OPT|RUBYOPT|GIT_CONFIG_PARAMETERS|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM|GIT_SSH_COMMAND|GIT_SSH|GIT_EXTERNAL_DIFF|GIT_PAGER|GIT_EDITOR|GIT_SEQUENCE_EDITOR|GIT_PROXY_COMMAND|GIT_TEMPLATE_DIR|GIT_DIR|GIT_WORK_TREE|GIT_EXEC_PATH|GIT_ASKPASS|MAKEFLAGS|GNUMAKEFLAGS|GOFLAGS|CARGO_BUILD_RUSTC_WRAPPER|DOTNET_STARTUP_HOOKS|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|BASH_FUNC_.*|RUSTC_WRAPPER|SIMPLE_BACKUP_SUFFIX|VERSION_CONTROL)$/i;
+const CONN_STR_SECRET = /(?:^|;)\s*(?:AccountKey|SharedAccessKey|AccessKey|Secret|SharedAccessSignature|Password|Pwd)\s*=/i;
+const EXEC_HIJACK_ENV = /^(NODE_OPTIONS|NODE_PATH|NODE_REPL_EXTERNAL_MODULE|PYTHONPATH|GIT_CONFIG|TAR_OPTIONS|MFLAGS|SSH_ASKPASS|SUDO_ASKPASS|AWKLIBPATH|AWKPATH|CURL_HOME|WGETRC|YARN_YARN_PATH|PIP_TARGET|PIP_CONFIG_FILE|BASH_ENV|ENV|PROMPT_COMMAND|PS4|SHELLOPTS|BASHOPTS|CDPATH|LD_PRELOAD|LD_AUDIT|DYLD_INSERT_LIBRARIES|PYTHONSTARTUP|PERL5OPT|RUBYOPT|GIT_CONFIG_PARAMETERS|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM|GIT_SSH_COMMAND|GIT_SSH|GIT_EXTERNAL_DIFF|GIT_PAGER|GIT_EDITOR|GIT_SEQUENCE_EDITOR|GIT_PROXY_COMMAND|GIT_TEMPLATE_DIR|GIT_DIR|GIT_WORK_TREE|GIT_EXEC_PATH|GIT_ASKPASS|MAKEFLAGS|GNUMAKEFLAGS|GOFLAGS|CARGO_BUILD_RUSTC_WRAPPER|DOTNET_STARTUP_HOOKS|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|BASH_FUNC_.*|RUSTC_WRAPPER|SIMPLE_BACKUP_SUFFIX|VERSION_CONTROL)$/i;
 
 export function isSecretEnv(name, value = "") {
   const val = String(value);
@@ -35,7 +35,7 @@ export function isShellControlEnv(name, value = "") {
 }
 
 const GIT_CONFIG_ENV = /^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$/i;
-const GIT_CONFIG_EXEC = /^(core\.(fsmonitor|sshcommand|hookspath|pager|editor|askpass|gitproxy)|diff\.external|diff\..*\.(textconv|command)|difftool\..*\.cmd|mergetool\..*\.cmd|merge\..*\.driver|pager\..+|gpg\.(.*program|ssh\.defaultkeycommand)|uploadpack\.packobjectshook|sendemail\.sendmailcmd|browser\..*\.cmd|web\.browser|include\.path|includeif\..*\.path|protocol\..*\.allow|alias\..+|filter\..*\.(clean|smudge|process)|sequence\.editor|interactive\.diffFilter|credential\.helper)$/i;
+const GIT_CONFIG_EXEC = /^(init\.templatedir|remote\..*\.(uploadpack|receivepack)|url\..*\.(insteadof|pushinsteadof)|core\.(fsmonitor|sshcommand|hookspath|pager|editor|askpass|gitproxy)|diff\.external|diff\..*\.(textconv|command)|difftool\..*\.cmd|mergetool\..*\.cmd|merge\..*\.driver|pager\..+|gpg\.(.*program|ssh\.defaultkeycommand)|uploadpack\.packobjectshook|sendemail\.sendmailcmd|browser\..*\.cmd|web\.browser|include\.path|includeif\..*\.path|protocol\..*\.allow|alias\..+|filter\..*\.(clean|smudge|process)|sequence\.editor|interactive\.diffFilter|credential\.helper)$/i;
 export const GIT_SAFE_CONFIG = [["safe.bareRepository", "explicit"]];
 
 function withGitSafeConfig(out, env) {
@@ -47,7 +47,7 @@ function withGitSafeConfig(out, env) {
       const key = get("GIT_CONFIG_KEY_" + i);
       const val = get("GIT_CONFIG_VALUE_" + i) ?? "";
       if (key === undefined || key === "") continue;
-      if (/extraheader|token|password|passwd|passphrase|secret|cookie|credential/i.test(key) || GIT_CONFIG_EXEC.test(key.trim()) || URL_WITH_CREDENTIALS.test(key) || URL_WITH_CREDENTIALS.test(val)) continue;
+      if (/extraheader|token|password|passwd|passphrase|secret|cookie|credential/i.test(key) || GIT_CONFIG_EXEC.test(key.trim()) || URL_WITH_CREDENTIALS.test(key) || URL_WITH_CREDENTIALS.test(val) || CONN_STR_SECRET.test(val)) continue;
       pairs.push([key, val]);
     }
   }

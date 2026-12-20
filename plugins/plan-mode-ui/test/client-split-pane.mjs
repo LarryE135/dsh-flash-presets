@@ -194,6 +194,30 @@ await complete(8, false);
 ok("两次写入都失败，回到已确认值且报错", !S.autoApprove && S.commitError.includes("503"));
 globalThis.fetch = normalFetch;
 
+// 辅栏请求在途时触发 LRU 淘汰。完成后同一会话仍可继续轮询。
+{
+  const realFetch = globalThis.fetch;
+  const aux = "held-pane";
+  await exp.__pull(aux);
+  let release;
+  globalThis.fetch = (url, init) => url.includes(aux)
+    ? new Promise(resolve => { release = () => resolve(realFetch(url, init)); })
+    : realFetch(url, init);
+  const inFlight = exp.__pull(aux);
+  for (let i = 0; i < 150; i++) await exp.__pull("other-" + i);
+  release();
+  await inFlight;
+  globalThis.fetch = realFetch;
+  const before = fetched.length;
+  await exp.__pull(aux);
+  ok("在途辅栏请求返回后能继续刷新", fetched.length === before + 1);
+  S.open = true;
+  S.panelSid = "";
+  const postCount = fetched.filter(x => x.method === "POST").length;
+  await exp.__commit({ tier: "light" });
+  ok("空白草稿不能修改前一个会话", fetched.filter(x => x.method === "POST").length === postCount);
+}
+
 // 7. dispose 清理 panelSid
 S.panelSid = "sess-A";
 let finishAfterDispose;

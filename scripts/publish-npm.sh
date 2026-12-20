@@ -8,6 +8,12 @@
 #     0600 临时 userconfig（trap EXIT 自动删除），不改写 ~/.npmrc，也不回显密钥。
 #   - 支持 --dry-run（或 DRY_RUN=1）跑完全部前置守卫与 npm publish --dry-run。
 set -euo pipefail
+# 先移出导出环境，连 dirname / mktemp 也不应收到令牌。
+set +x
+set +a
+unset TOKEN_VAL
+TOKEN_VAL="${NPM_TOKEN:-}"
+unset NPM_TOKEN
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$HERE"
 
@@ -24,7 +30,7 @@ usage() {
   DRY_RUN=1           同 --dry-run：执行全部守卫与 npm publish --dry-run，不实际上传
   GH_PROXY            gh 代理地址（默认 http://127.0.0.1:10808，仅端口可达时生效）
   ALLOW_UNKNOWN_CI=1  放行无 CI 记录或运行中的 verify.yml（红 run 永不放行）
-  ALLOW_RELEASE_DIFF=1 放行待发布包与已存在 GitHub Release .tgz 的逐文件差异检查
+  ALLOW_RELEASE_DIFF=1 跳过 GitHub Release .tgz 查询、下载与逐文件比对（输出警告）
 EOF
 }
 
@@ -40,27 +46,29 @@ done
 to_native_path() {
   if command -v cygpath >/dev/null 2>&1; then
     cygpath -m "$1"
+  elif [[ "$1" == /[a-zA-Z]/* ]] && [ "${OS:-}" = "Windows_NT" ]; then
+    printf '%s:/%s' "${1:1:1}" "${1:3}"
   else
     printf '%s' "$1"
   fi
 }
 
-TMP_WORK=""
+RAW_WORK=""
+RAW_NPMRC=""
 TMP_NPMRC=""
 cleanup() {
-  [ -n "$TMP_NPMRC" ] && rm -f "$TMP_NPMRC" 2>/dev/null || true
-  [ -n "$TMP_WORK" ] && rm -rf "$TMP_WORK" 2>/dev/null || true
+  [ -n "$RAW_NPMRC" ] && rm -f "$RAW_NPMRC" 2>/dev/null || true
+  [ -n "$RAW_WORK" ] && rm -rf "$RAW_WORK" 2>/dev/null || true
 }
 trap cleanup EXIT
 
-TOKEN_VAL=""
 if [ -n "${NPM_TOKEN_FILE:-}" ]; then
-  [ -r "$NPM_TOKEN_FILE" ] || fail "NPM_TOKEN_FILE 不可读：${NPM_TOKEN_FILE}" "请确认文件存在且当前用户可读"
-  TOKEN_VAL="$(tr -d '\r\n' < "$NPM_TOKEN_FILE")"
-  [ -n "$TOKEN_VAL" ] || fail "NPM_TOKEN_FILE 为空：${NPM_TOKEN_FILE}" "请写入有效的 npm 发布令牌"
-elif [ -n "${NPM_TOKEN:-}" ]; then
-  TOKEN_VAL="$NPM_TOKEN"
+  [ -f "$NPM_TOKEN_FILE" ] && [ -r "$NPM_TOKEN_FILE" ] || fail "NPM_TOKEN_FILE 必须是可读的普通文件"
+  TOKEN_VAL="$(cat < "$NPM_TOKEN_FILE")"
+  TOKEN_VAL="${TOKEN_VAL%$'\r'}"
+  [ -n "$TOKEN_VAL" ] || fail "NPM_TOKEN_FILE 为空" "请写入有效的 npm 发布令牌"
 fi
+unset NPM_TOKEN_FILE
 
 if [ -n "$TOKEN_VAL" ]; then
   case "$TOKEN_VAL" in
@@ -68,16 +76,16 @@ if [ -n "$TOKEN_VAL" ]; then
   esac
   RAW_NPMRC="$(umask 077 && mktemp "${TMPDIR:-/tmp}/dsh-npmrc.XXXXXX")"
   TMP_NPMRC="$(to_native_path "$RAW_NPMRC")"
-  chmod 600 "$TMP_NPMRC" 2>/dev/null || true
-  printf 'registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=%s\n' "$TOKEN_VAL" > "$TMP_NPMRC"
-  unset TOKEN_VAL
+  chmod 600 "$RAW_NPMRC" 2>/dev/null || true
+  printf 'registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=%s\n' "$TOKEN_VAL" > "$RAW_NPMRC"
 fi
+unset TOKEN_VAL
 
 npm_() {
   if [ -n "$TMP_NPMRC" ]; then
     npm --userconfig "$TMP_NPMRC" --registry https://registry.npmjs.org/ "$@"
   else
-    npm "$@"
+    npm --registry https://registry.npmjs.org/ "$@"
   fi
 }
 
@@ -171,30 +179,9 @@ if command -v gh >/dev/null 2>&1; then
   RUNS="$(gh_ run list --workflow verify.yml --commit "$(git rev-parse HEAD)" --limit 30 --json status,conclusion,event,name,createdAt,databaseId 2>/dev/null || true)"
   if [ -n "$RUNS" ]; then
     CI_RC=0
-    CI_MSG="$(node -e '
-const runs = JSON.parse(process.argv[1]);
-if (!Array.isArray(runs)) { console.error("invalid-json"); process.exit(2); }
-if (runs.length === 0) { console.error("empty"); process.exit(3); }
-const pending = runs.filter((r) => r.status !== "completed");
-if (pending.length > 0) { console.error("pending:" + [...new Set(pending.map((r) => r.status))].join(",")); process.exit(4); }
-const sorted = runs.slice().sort((a, b) => {
-  const ta = Date.parse(a.createdAt || "") || 0;
-  const tb = Date.parse(b.createdAt || "") || 0;
-  if (tb !== ta) return tb - ta;
-  return (Number(b.databaseId) || 0) - (Number(a.databaseId) || 0);
-});
-// [P2-3] 任何一个已完成的 run 红了（失败 / 超时 / 起不来）都拦：不能让后来一次更绿（覆盖面可能更小）的 run 盖掉它。
-// 红 run 是偶发的，就在 Actions 里对那个 run 点 Re-run（重跑会更新同一个 run 的结论），绿了再发。被并发取消的 run 照旧忽略。
-const red = sorted.find((r) => ["failure", "timed_out", "startup_failure", "action_required", "stale"].includes(r.conclusion));
-if (red) { console.error("bad:" + red.conclusion + " (run " + red.databaseId + ", " + (red.event || "?") + ")"); process.exit(5); }
-const decisive = sorted.find((r) => !["skipped", "neutral", "cancelled"].includes(r.conclusion));
-if (!decisive) { console.error("no-success"); process.exit(6); }
-if (decisive.conclusion !== "success") { console.error("bad:" + (decisive.conclusion || "null")); process.exit(5); }
-const ok = sorted.filter((r) => r.conclusion === "success");
-console.log(ok.length);
-' "$RUNS" 2>&1)" || CI_RC=$?
+    CI_MSG="$(printf '%s' "$RUNS" | node scripts/check-release-ci.mjs 2>&1)" || CI_RC=$?
     case "$CI_RC" in
-      0) echo "CI 侧（verify.yml）：${CI_MSG} 个 run 已通过，无未完成/失败" ;;
+      0) echo "CI 侧（verify.yml）：${CI_MSG} 个全平台 run 已通过，无未完成/失败" ;;
       3|6)
         if [ "${ALLOW_UNKNOWN_CI:-0}" = "1" ]; then
           echo "⚠ 本次提交在 verify.yml 上没有已通过的 run（${CI_MSG}），已按 ALLOW_UNKNOWN_CI=1 跳过"
@@ -207,7 +194,7 @@ console.log(ok.length);
         else
           fail "本次提交在 verify.yml 上还有未结束的 run（${CI_MSG}）" "等 Actions 里全部跑完（含 windows-cli）再发"
         fi ;;
-      5) fail "本次提交的 verify.yml CI 有失败/取消的 run（${CI_MSG}）" "等 CI 全绿再发；偶发的红 run 在 Actions 里 Re-run 变绿（后来别的 run 绿了也不算数）" ;;
+      5) fail "本次提交的 verify.yml CI 有失败的 run（${CI_MSG}）" "等 CI 全绿再发；偶发的红 run 在 Actions 里 Re-run 变绿（后来别的 run 绿了也不算数）" ;;
       *)
         if [ "${ALLOW_UNKNOWN_CI:-0}" = "1" ]; then
           echo "⚠ 无法解析 verify.yml run 列表（${CI_MSG}），已按 ALLOW_UNKNOWN_CI=1 跳过"
@@ -222,18 +209,21 @@ console.log(ok.length);
 
   # 若 GitHub Release 已先发布且附带 dsh-flash-presets-${VER}.tgz，则在发 npm 前逐文件比对一致性
   REL_ASSET="dsh-flash-presets-${VER}.tgz"
-  if gh_ release view "$TAG" --json assets --jq ".assets[].name" 2>/dev/null | grep -qxF "$REL_ASSET"; then
+  if [ "${ALLOW_RELEASE_DIFF:-0}" = "1" ]; then
+    echo "⚠ 已按 ALLOW_RELEASE_DIFF=1 跳过 GitHub Release 附件查询、下载和比对" >&2
+  elif gh_ release view "$TAG" --json assets --jq ".assets[].name" 2>/dev/null | grep -qxF "$REL_ASSET"; then
     HAS_GH_RELEASE=1
     RAW_WORK="$(mktemp -d "${TMPDIR:-/tmp}/dsh-npm-verify.XXXXXX")"
     TMP_WORK="$(to_native_path "$RAW_WORK")"
-    mkdir -p "$TMP_WORK/gh" "$TMP_WORK/local" "$TMP_WORK/gh_x" "$TMP_WORK/local_x"
+    mkdir -p "$RAW_WORK/gh" "$RAW_WORK/local" "$RAW_WORK/gh_x" "$RAW_WORK/local_x"
     gh_ release download "$TAG" -p "$REL_ASSET" -D "$TMP_WORK/gh" --clobber \
       || fail "无法下载 GitHub Release ${TAG} 的 ${REL_ASSET}" "检查网络后重试，或设 ALLOW_RELEASE_DIFF=1 跳过比对"
-    npm_ pack --pack-destination "$TMP_WORK/local" >/dev/null \
+    npm_ pack --ignore-scripts --pack-destination "$TMP_WORK/local" >/dev/null \
       || fail "本地试打包 npm pack 失败"
-    [ -f "$TMP_WORK/local/$REL_ASSET" ] || fail "本地试打包未产出 ${REL_ASSET}"
-    tar -xzf "$TMP_WORK/gh/$REL_ASSET" -C "$TMP_WORK/gh_x"
-    tar -xzf "$TMP_WORK/local/$REL_ASSET" -C "$TMP_WORK/local_x"
+    [ -f "$RAW_WORK/local/$REL_ASSET" ] || fail "本地试打包未产出 ${REL_ASSET}"
+    # GNU tar 把 -f C:/... 解析为远程主机。仅向 gh、npm 和 node 传原生路径。
+    tar -xzf - -C "$RAW_WORK/gh_x" < "$RAW_WORK/gh/$REL_ASSET"
+    tar -xzf - -C "$RAW_WORK/local_x" < "$RAW_WORK/local/$REL_ASSET"
     PARITY_OUT="$(node -e '
 const fs = require("node:fs");
 const path = require("node:path");
@@ -245,6 +235,7 @@ function scan(root) {
       const abs = path.join(dir, ent.name);
       const rel = path.relative(root, abs).split(path.sep).join("/");
       if (ent.isDirectory()) walk(abs);
+      else if (!ent.isFile()) throw new Error("unexpected archive entry: " + rel);
       else out.set(rel, crypto.createHash("sha256").update(fs.readFileSync(abs)).digest("hex"));
     }
   }
@@ -267,11 +258,7 @@ if (diffs.length > 0) {
 }
 console.log(a.size);
 ' "$TMP_WORK/gh_x" "$TMP_WORK/local_x" 2>&1)" || {
-      if [ "${ALLOW_RELEASE_DIFF:-0}" = "1" ]; then
-        echo "⚠ 待发布包与 GitHub Release ${TAG} 附件存在差异（${PARITY_OUT}），已按 ALLOW_RELEASE_DIFF=1 继续"
-      else
-        fail "待发布包与 GitHub Release ${TAG} 附件不一致：${PARITY_OUT}" "确保 npm 与 GitHub Release 产物一致；若确需忽略请设 ALLOW_RELEASE_DIFF=1"
-      fi
+      fail "待发布包与 GitHub Release ${TAG} 附件不一致：${PARITY_OUT}" "确保 npm 与 GitHub Release 产物一致"
     }
     if [ -n "$PARITY_OUT" ] && printf '%s' "$PARITY_OUT" | grep -qE '^[0-9]+$'; then
       echo "✓ 待发布包与 GitHub Release ${TAG} 的 ${REL_ASSET} 逐文件一致（${PARITY_OUT} 个文件）"

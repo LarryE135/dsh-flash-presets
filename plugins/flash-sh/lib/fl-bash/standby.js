@@ -1,9 +1,9 @@
 // fl-bash 待命进程池（StandbyPool / SandboxedStandbyPool）、FSH1 帧编码与执行器。
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { childEnv, errorText, killTree, timeoutSeconds, spawnExitCode, validConfinement } from "./env.js";
+import { childEnv, errorText, killTree, taskkillCommand, timeoutSeconds, spawnExitCode, validConfinement } from "./env.js";
 import { Capture, SPILL_TOTAL_CAP } from "./spill.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -23,7 +23,8 @@ let standbyExitHooked = false;
 function ensureStandbyExitHook() {
   if (standbyExitHooked) return;
   standbyExitHooked = true;
-  process.once("exit", () => {
+  // 必须先停掉占用运行副本的进程，再由 runtime-bin 的 exit 钩子删文件。
+  process.prependOnceListener("exit", () => {
     for (const p of [...ACTIVE_STANDBY_POOLS]) {
       try { p.dispose(true); } catch (error) {}
     }
@@ -304,6 +305,12 @@ export class StandbyPool {
     const stopChild = (ch) => {
       if (!ch || ch.exitCode !== null || ch.signalCode !== null) return;
       if (sync) {
+        if (process.platform === "win32" && Number.isInteger(ch.pid) && ch.pid > 0) {
+          const { file, args } = taskkillCommand(ch.pid);
+          try {
+            if (spawnSync(file, args, { windowsHide: true, stdio: "ignore", timeout: 1500, killSignal: "SIGKILL" }).status === 0) return;
+          } catch {}
+        }
         if (process.platform !== "win32" && typeof ch.pid === "number") {
           try { process.kill(-ch.pid, "SIGKILL"); return; } catch (error) {}
         }
@@ -701,6 +708,12 @@ export class SandboxedStandbyPool {
   stopChild(ch, sync, gracefulEof) {
     if (!ch || ch.exitCode !== null || ch.signalCode !== null) return;
     if (sync) {
+      if (process.platform === "win32" && Number.isInteger(ch.pid) && ch.pid > 0) {
+        const { file, args } = taskkillCommand(ch.pid);
+        try {
+          if (spawnSync(file, args, { windowsHide: true, stdio: "ignore", timeout: 1500, killSignal: "SIGKILL" }).status === 0) return;
+        } catch {}
+      }
       if (process.platform !== "win32" && typeof ch.pid === "number") {
         try { process.kill(-ch.pid, "SIGKILL"); return; } catch (error) {}
       }
@@ -787,7 +800,7 @@ export function isSpawnFailed(result) {
 }
 
 // 执行一次 flash-sh（非交互 stdin=EOF，可选复用 standbyPool）
-export function runFlashSh(bin, { command, cwd, timeoutMs, maxOutputBytes, signal, env, graceMs = GUARD_GRACE_MS, closeDeadlineMs = CLOSE_DEADLINE_MS, standbyPool = null, standbyChild = null, retryRun = null, wrap = null }) {
+export function runFlashSh(bin, { command, cwd, timeoutMs, maxOutputBytes, signal, env, spillSession, graceMs = GUARD_GRACE_MS, closeDeadlineMs = CLOSE_DEADLINE_MS, standbyPool = null, standbyChild = null, retryRun = null, wrap = null }) {
   if (signal?.aborted) {
     if (standbyChild) {
       try { standbyChild.stdin?.end(); } catch (error) {}
@@ -823,11 +836,10 @@ export function runFlashSh(bin, { command, cwd, timeoutMs, maxOutputBytes, signa
         return;
       }
     }
-    const out = new Capture(maxOutputBytes, "stdout");
-    const err = new Capture(maxOutputBytes, "stderr");
-    let gotOutput = false;
-    child.stdout.on("data", (b) => { gotOutput = true; out.push(b); });
-    child.stderr.on("data", (b) => { gotOutput = true; err.push(b); });
+    const out = new Capture(maxOutputBytes, "stdout", spillSession);
+    const err = new Capture(maxOutputBytes, "stderr", spillSession);
+    child.stdout.on("data", (b) => { out.push(b); });
+    child.stderr.on("data", (b) => { err.push(b); });
     // 待命进程握手后 stdout 被 pause()；显式 pause 过的流再挂 data 监听不会自动恢复流动，
     // 不 resume 的话输出一超过管道缓冲（约 64–100 KB）exe 就阻塞在 write，直到超时 124。
     if (viaStandby) { try { child.stdout.resume(); child.stderr.resume(); } catch (error) { /* 已关闭的流 */ } }
@@ -868,7 +880,7 @@ export function runFlashSh(bin, { command, cwd, timeoutMs, maxOutputBytes, signa
       // 沙箱待命进程传入 retryRun，确保重试也重新走 ctx.sandbox.confine，绝不降级成无沙箱直启
       const next = typeof retryRun === "function"
         ? Promise.resolve().then(() => retryRun())
-        : runFlashSh(bin, { command, cwd, timeoutMs, maxOutputBytes, signal, env: effEnv, graceMs, closeDeadlineMs, standbyPool: null });
+        : runFlashSh(bin, { command, cwd, timeoutMs, maxOutputBytes, signal, env: effEnv, spillSession, graceMs, closeDeadlineMs, standbyPool: null });
       next.then(resolve, reject);
     };
     if (signal) {
@@ -876,6 +888,7 @@ export function runFlashSh(bin, { command, cwd, timeoutMs, maxOutputBytes, signa
       else signal.addEventListener("abort", onAbort, { once: true });
     }
     let spawnError;
+    let frameError;
     child.on("error", (e) => { spawnError = e; });
     const finish = (code, sig, stuck) => {
       if (settled) return;
@@ -886,7 +899,7 @@ export function runFlashSh(bin, { command, cwd, timeoutMs, maxOutputBytes, signa
       out.finish();
       err.finish();
       // 按 spawnError.code 字符串判断（Node 在 spawn 失败的 close 回调里可能给出负 libuv errno 如 -13，必须先查 code）
-      const exitCode = spawnExitCode(code, spawnError, killedBy);
+      const exitCode = frameError && code === 0 ? 1 : spawnExitCode(code, spawnError, killedBy);
       const truncated = out.truncated || err.truncated;
       const result = {
         exitCode,
@@ -905,6 +918,7 @@ export function runFlashSh(bin, { command, cwd, timeoutMs, maxOutputBytes, signa
       else if (killedBy === "abort") problems.push("cancelled");
       else if (killedBy === "guard") problems.push("flash-sh did not stop at its own timeout; killed by the plugin after a " + graceMs + " ms grace");
       else if (sig) problems.push("terminated by " + sig);
+      if (frameError) problems.push("standby write failed; command may have run (" + errorText(frameError) + ")");
       if (stuck) problems.push(stuck);
       for (const c of [out, err]) {
         if (c.truncated && c.spillError) problems.push("could not save the full " + c.label + " (" + c.spillError + ")");
@@ -919,33 +933,22 @@ export function runFlashSh(bin, { command, cwd, timeoutMs, maxOutputBytes, signa
         try { standbyPool.scheduleWarm(); } catch (error) {}
       }
     };
-    let stdinFlushed = !viaStandby;
-    child.on("close", (code, sig) => {
-      if (viaStandby && !gotOutput && !killedBy && (!stdinFlushed || sig !== null)) {
-        retryWithoutStandby();
-        return;
-      }
-      finish(code, sig);
-    });
+    child.on("close", (code, sig) => finish(code, sig));
     if (viaStandby && !killedBy) {
       if (child.exitCode !== null || child.signalCode !== null || child.killed || !child.stdin || child.stdin.destroyed) {
         retryWithoutStandby();
         return;
       }
-      child.stdin.once("finish", () => { stdinFlushed = true; });
-      child.stdin.on("error", () => {
-        if (!settled && !gotOutput && !killedBy) retryWithoutStandby();
-      });
+      // 一旦把帧交给管道，EPIPE、信号或没有输出都无法证明命令未执行。
+      // 只允许上面写入前已失效的槽位重试。
+      child.stdin.on("error", (error) => { frameError = error; });
       try {
         const frame = encodeStandbyFrame({ timeoutMs: Math.round(Number(secs) * 1000), cwd, command, env: effEnv });
         child.stdin.end(frame);
       } catch (error) {
-        if (!gotOutput && !killedBy) {
-          retryWithoutStandby();
-          return;
-        }
-        spawnError = error;
-        try { killTree(child, "SIGKILL"); } catch (e2) {}
+        frameError = error;
+        try { killTree(child, "SIGKILL"); } catch {}
+        armDeadline();
       }
     }
   });

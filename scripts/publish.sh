@@ -60,33 +60,11 @@ if command -v gh >/dev/null 2>&1; then
   RUNS_JSON="$(mktemp)"
   if gh_ run list --workflow verify.yml --commit "$(git rev-parse "$TAG^{commit}")" --limit 30 --json conclusion,status,event,name,createdAt,databaseId >"$RUNS_JSON" 2>/dev/null; then
     CI_RC=0
-    CI_MSG="$(node -e '
-const fs = require("fs");
-const runs = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-if (!Array.isArray(runs)) { console.error("invalid-json"); process.exit(2); }
-if (runs.length === 0) { console.error("empty"); process.exit(3); }
-const pending = runs.filter((r) => r.status !== "completed");
-if (pending.length > 0) { console.error("pending:" + [...new Set(pending.map((r) => r.status))].join(",")); process.exit(4); }
-const sorted = runs.slice().sort((a, b) => {
-  const ta = Date.parse(a.createdAt || "") || 0;
-  const tb = Date.parse(b.createdAt || "") || 0;
-  if (tb !== ta) return tb - ta;
-  return (Number(b.databaseId) || 0) - (Number(a.databaseId) || 0);
-});
-// [P2-3] 任何一个已完成的 run 红了（失败 / 超时 / 起不来）都拦：不能让后来一次更绿（覆盖面可能更小）的 run 盖掉它。
-// 红 run 是偶发的，就在 Actions 里对那个 run 点 Re-run（重跑会更新同一个 run 的结论），绿了再发。被并发取消的 run 照旧忽略。
-const red = sorted.find((r) => ["failure", "timed_out", "startup_failure", "action_required", "stale"].includes(r.conclusion));
-if (red) { console.error("bad:" + red.conclusion + " (run " + red.databaseId + ", " + (red.event || "?") + ")"); process.exit(5); }
-const decisive = sorted.find((r) => !["skipped", "neutral", "cancelled"].includes(r.conclusion));
-if (!decisive) { console.error("no-success"); process.exit(6); }
-if (decisive.conclusion !== "success") { console.error("bad:" + (decisive.conclusion || "null")); process.exit(5); }
-const ok = sorted.filter((r) => r.conclusion === "success");
-console.log(ok.length);
-' "$RUNS_JSON" 2>&1)" || CI_RC=$?
+    CI_MSG="$(node scripts/check-release-ci.mjs < "$RUNS_JSON" 2>&1)" || CI_RC=$?
     rm -f "$RUNS_JSON"
     case "$CI_RC" in
-      0) echo "标签提交的 CI（verify.yml）：${CI_MSG} 个 run 已通过，无失败/取消" ;;
-      5) fail "标签提交的 verify.yml CI 有失败/取消/超时的 run（${CI_MSG}）" "等 main 的 CI 绿了再打标签；偶发的红 run 在 Actions 里 Re-run 变绿（后来别的 run 绿了也不算数）。红灯下发版正是 0.2.9 犯过的错" ;;
+      0) echo "标签提交的 CI（verify.yml）：${CI_MSG} 个 run 已通过全平台检查，无失败/进行中" ;;
+      5) fail "标签提交的 verify.yml CI 有失败/超时的 run（${CI_MSG}）" "等 main 的 CI 绿了再打标签；偶发的红 run 在 Actions 里 Re-run 变绿（后来别的 run 绿了也不算数）。红灯下发版正是 0.2.9 犯过的错" ;;
       3|6)
         if [ "${ALLOW_UNKNOWN_CI:-0}" = "1" ]; then
           echo "⚠ 标签提交上找不到已通过的 verify.yml run（${CI_MSG}），已按 ALLOW_UNKNOWN_CI=1 跳过"
@@ -185,14 +163,16 @@ if [ "$DRY_RUN" = "1" ]; then echo "DRY_RUN=1：全部前置守卫通过（含 C
 
 if command -v gh >/dev/null 2>&1 && gh_ auth status >/dev/null 2>&1; then
   gh_ repo view "$GH_USER/$REPO" >/dev/null 2>&1 || \
-    gh_ repo create "$GH_USER/$REPO" --"$VISIBILITY" --description "DSH agent presets tuned for token efficiency (v3 / v3.7 hybrid)"
+    gh_ repo create "$GH_USER/$REPO" --"$VISIBILITY" --description "DSH agent presets tuned for token efficiency (v3.5 / v3.5 balance)"
   # 不再 `git push -u origin main`（main 受分支保护，只经 PR 合入；上面已核对 tag 在 origin/main 上）。
-  git push origin "$TAG"
   mkdir -p dist
   # 打 tag 而不是 HEAD：HEAD 与 tag 不一致时附件就对不上（第三轮审计 R1-1 之⑤）。
   # 每次重打：复用 dist/ 里的旧附件会让 Release 内容与 tag 悄悄不一致（第六轮审计 U3-7）。
-  rm -f dist/dsh-flash-presets-*.zip   # dist/ 只放本次附件，免得旧包混进 Release
   git archive --format=zip -o "dist/dsh-flash-presets-$TAG.zip" "$TAG"
+  TGZ="dist/dsh-flash-presets-$PKG_VERSION.tgz"
+  npm pack --ignore-scripts --pack-destination dist >/dev/null
+  [ -s "$TGZ" ] || fail "npm pack 未产出 $TGZ"
+  git push origin "$TAG"
   # Release 正文：RELEASE_NOTES=<文件> 或第一个参数给出说明文件（建议写 pnpm 24 小时冷却、行为变化、已知遗留）；
   # 不给时退回固定一句。标题可用 RELEASE_TITLE 覆盖（默认就是 tag 名）；预发布 tag 自动带 --prerelease。
   NOTES_FILE="${RELEASE_NOTES:-${1:-}}"
@@ -203,10 +183,10 @@ if command -v gh >/dev/null 2>&1 && gh_ auth status >/dev/null 2>&1; then
   esac
   if [ -n "$NOTES_FILE" ]; then
     [ -s "$NOTES_FILE" ] || fail "Release 说明文件不存在或为空：$NOTES_FILE" "RELEASE_NOTES=<非空的 markdown 文件> bash scripts/publish.sh"
-    gh_ release create "$TAG" "dist/dsh-flash-presets-$TAG.zip" -R "$GH_USER/$REPO" --title "$TITLE" --notes-file "$NOTES_FILE" "${PRE_ARGS[@]}"
+    gh_ release create "$TAG" "dist/dsh-flash-presets-$TAG.zip" "$TGZ" -R "$GH_USER/$REPO" --title "$TITLE" --notes-file "$NOTES_FILE" ${PRE_ARGS[@]+"${PRE_ARGS[@]}"}
   else
     echo "⚠ 没给 RELEASE_NOTES，Release 正文只写「见 README 版本历史」；发版后可在网页上补"
-    gh_ release create "$TAG" "dist/dsh-flash-presets-$TAG.zip" -R "$GH_USER/$REPO" --title "$TITLE" --notes "见 README 版本历史" "${PRE_ARGS[@]}"
+    gh_ release create "$TAG" "dist/dsh-flash-presets-$TAG.zip" "$TGZ" -R "$GH_USER/$REPO" --title "$TITLE" --notes "见 README 版本历史" ${PRE_ARGS[@]+"${PRE_ARGS[@]}"}
   fi
   echo "完成：https://github.com/$GH_USER/$REPO"
 else

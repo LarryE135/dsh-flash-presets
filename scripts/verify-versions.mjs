@@ -104,7 +104,7 @@ if (existsSync(join(REPO, "dist"))) {
   const stale = zips.filter((f) =>
     (f.startsWith("dsh-flash-presets-") && f !== expectBundle)
     || (f.startsWith("dsh-plan-mode-ui-") && f !== expectPlugin));
-  if (stale.length > 0) console.log("  · dist/ 里的历史附件（不参与校验；publish.sh 发版前会清掉组合包）：" + stale.join(", "));
+  if (stale.length > 0) console.log("  · dist/ 里的历史附件（不参与本次发版）：" + stale.join(", "));
 }
 
 // ⑦ 安装器 / marketplace / README 版本引用一致性校验（npm / git tag / clone -b / 裸 #vX.Y.Z，支持预发布后缀）

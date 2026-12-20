@@ -8,7 +8,7 @@
 
 ```bash
 # A. 从打好的 tarball 装（推荐，跨机器拷贝方便）
-dsh plugin --profile web add ./dsh-plan-mode-ui-0.1.1.tgz
+dsh plugin --profile web add ./dsh-plan-mode-ui-1.0.0.tgz
 
 # B. 直接从目录装（开发时才用，走 link）
 dsh plugin --profile web add /absolute/path/to/dsh-plan-mode-ui
@@ -207,7 +207,7 @@ DSH_PLAN_MODE_UI_HEADLESS=off dsh headless "把 1+1 写进 /tmp/x.txt"
    要留在本机就先把 tgz 拷到 `$DSH_HOME/plugins/` 再 `add`。
 9. **light 档会主动进计划模式**：`tier=light` 且 `scope=auto/always` 时，第 1 回合插件会替你打开原生 `/plan`，
    所以即使没输入 `/plan`，也会看到计划评审卡。不想要就把档位切到「关闭」，或把 scope 改成 `first`（#29）。
-10. **PTC 预设下的评审超时（#29）**：lean-v3 预设只能通过 `run_code` 调工具，而 `run_code` 默认 120 秒截止，
+10. **PTC 预设下的评审超时（#29）**：在旧版 lean-v3 等纯 PTC 配置下，模型通过 `run_code` 调工具，而 `run_code` 默认 120 秒截止，
    这 120 秒**包括你阅读计划的时间**。插件会在派发前拦下「调用了 `exit_plan_mode` / `ask_user_question`
    却没给 `timeoutMs ≥ 600000`」的 `run_code`，让模型带上超时重发（只多一个回合，不弹卡、不执行代码）。
    只有本次计划符合自动批准条件时才豁免。`DSH_FLASH_PRESETS_REVIEW_GUARD=0` 可关闭守卫，宿主没有 `tools.guard` 时自动跳过并记录警告。
@@ -243,15 +243,15 @@ dsh plugin --profile web remove dsh-plan-mode-ui
   升级 DSH 后检查那份豁免是否仍对应真实安装版本。
 - 非桥接的研判模式会要求模型写计划，离线验收模式也会要求写入工作区。只想关闭本插件的规划流程时，请将档位设为 `off`。
 
-## 与 agent 预设有何关系（lean v3 / PTC）
+## 与 agent 预设有何关系（lean v3.5 / PTC）
 
 本插件在任何预设下都能工作，但有两件事会真实改变它的行为，值得单独说清楚。
 
 **1. 两套「计划模式」可以同时存在。** 预设里常带着官方的 `@deepseek-ai/dsh-plan-mode` 组件（`exit_plan_mode` 那一套，需要人点批准）。只要它在本回合生效，本插件就主动让路，不抢流程、不重复投递 PHASE 2。所以同一个界面上可能有两套计划模式在，判断谁在管看面板顶部那行状态。
 
-**2. PTC 会换掉「动手」的工具名。** 预设 `flash-lean-ptc-v3` 里 `agent-tool-presentation` 用 `mode: ptc`，模型改文件的动作是**在 `run_code` 里调 `write`/`edit`**，而不是直接调 `write`。所以「规划期有没有偷偷动手」不能看工具名——v0.4.1 起改成：**计划文件（`.plan-mode/plan.md`）落地之后，统计后续工具调用次数**（阈值 2）。这个判据是从真实会话回放里定的：樱花树会话计划写在第 5 步、体素建筑写在第 9 步；换成新判据后，旧逻辑那个「第 62 步才投递 PHASE 2」的迟到彻底不再出现。
+**2. PTC 会换掉「动手」的工具名。** `v3.5` 和 `v3.5 balance` 采用自适应混合工具呈现。在 PTC 下，模型改文件的动作是**在 `run_code` 里调 `write`/`edit`**，而不是直接调 `write`。所以「规划期有没有偷偷动手」不能看工具名——v0.4.1 起改成：**计划文件（`.plan-mode/plan.md`）落地之后，统计后续工具调用次数**（阈值 2）。这个判据是从真实会话回放里定的：樱花树会话计划写在第 5 步、体素建筑写在第 9 步；换成新判据后，旧逻辑那个「第 62 步才投递 PHASE 2」的迟到彻底不再出现。
 
-**3. lean v3 的 13 条硬规则里，有三条和本插件直接对话：**
+**3. lean v3.5 的 13 条硬规则里，有三条和本插件直接对话：**
 
 | 规则 | 原文要点 | 对本插件的含义 |
 |---|---|---|
@@ -259,7 +259,7 @@ dsh plugin --profile web remove dsh-plan-mode-ui
 | 4 | 交付前一次性过闸，过闸即停，不追加随机/压测轮 | 执行阶段只做一次集中验收，不要连跑多轮"再确认一下" |
 | 7 | ≥3 个独立调用折进一个 `run_code` | 这就是 PTC 的来源，也是上面第 2 条判据必须绕开工具名的原因 |
 
-完整规则原文和组件清单在 `~/.dsh/local-presets/flash-lean-ptc-v3.patch.yml`（13 条人设规则 + 工具/压缩/委派配置）。**换预设不需要改插件**，但如果新预设改了呈现模式（比如从 PTC 切回原生工具），第 2 条判据要重新验一遍。
+完整规则原文和组件清单在 主仓库的 `presets/flash-lean-ptc-v3-5.patch.yml` 和 `presets/flash-lean-ptc-v3-5-balance.patch.yml`（13 条人设规则 + 工具/压缩/委派配置）。**换预设不需要改插件**，但如果新预设改了呈现模式（比如从 PTC 切回原生工具），第 2 条判据要重新验一遍。
 
 ## v0.7.0（2026-11-01）：`DSH_PLAN_MODE_UI_HEADLESS=prompt` —— 只注入、不桥接
 
@@ -549,7 +549,6 @@ I14–I16（无簿记时批准→executing→planned、空闲期保持、新回�
 
 ## English summary
 
-Two-phase plan mode for the DSH web GUI. The host half splits each turn into a planning phase and an execution phase, injects a planning protocol through `ctx.systemPrompt`, and — when the model stops at the end of planning — steers a `PHASE 2` message into the same turn so execution continues without a second user message. The browser half is a composer icon plus an upward panel (tier, scope, Max mode, per-session override). State lives in `$DSH_HOME/plan-mode-ui/`.
-There is **no manual approval step** (the `gate` feature was removed in v0.4.0): planning flows straight into execution.
+The composer panel controls plan mode for each DSH session. Both Light and Assess use the native DSH plan review card when available. The host waits for approval before starting execution. If the native bridge is unavailable, the plugin uses its prompt-based fallback.
 
-It coexists with the built-in `@deepseek-ai/dsh-plan-mode` component (it yields when that one is active) and with PTC-style presets such as `flash-lean-ptc-v3`, where file edits happen inside `run_code` — which is why the "did it already start working?" check keys on the plan file landing plus the number of tool calls after it, not on tool names. See 「与 agent 预设有何关系」 above.
+The plugin supports the adaptive tool sets in `v3.5` and `v3.5 balance`. File edits can run inside `run_code`, so the fallback tracks the plan file and subsequent tool calls. Settings are stored in `$DSH_HOME/plan-mode-ui/`.

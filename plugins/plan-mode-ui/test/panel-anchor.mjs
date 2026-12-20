@@ -186,6 +186,14 @@ btnNode.props.onClick({ stopPropagation() {}, detail: 1, currentTarget: btnDom }
 ok("120ms 关闭动画中途再次点击 → 立即复位 closing=false、保持 open=true 且 openSeq=2",
   S2.open === true && S2.closing === false && S2.openSeq === 2, { open: S2.open, closing: S2.closing, openSeq: S2.openSeq });
 
+// 同一挂载点变为无会话草稿，不能沿用上次 useState 中的会话 ID。
+S2.open = false;
+rootDom.closest = () => null;
+entryReact.resetRender();
+const draftButton = Entry2().children[0];
+draftButton.props.onClick({ stopPropagation() {}, detail: 1, currentTarget: btnDom });
+ok("原位切换到草稿清除面板会话", S2.open && S2.panelSid === "" && S2.sid === null, S2.panelSid);
+
 // 模拟 React 18 卸载：先调用 ref(null)，再跑 useEffect cleanup
 btnNode.props.ref(null);
 entryTree.props.ref(null);

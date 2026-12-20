@@ -59,6 +59,8 @@ const emit = (h, type, data) => h.fire("session/event", h.session, { type, data 
   emit(h, "plan/mode", { turn: 1, active: true });
   // 批准成功，但未及下次 pre-step 回合就被打断结束
   approvedReview(h);
+  h.fire("tools/result", { agent: { session: h.session }, name: "exit_plan_mode" },
+    { isError: true, value: { code: "PLAN_NOT_ACTIVE" } });
   emit(h, "turn/end", { turn: 1 });
   // 第 2 回合开始并提交延迟的 plan/mode{active:false}
   emit(h, "turn/start", { turn: 2 });
@@ -116,6 +118,43 @@ const emit = (h, type, data) => h.fire("session/event", h.session, { type, data 
   assert.match(reason, /timeoutMs: 600000/);
   assert.match(reason, /keep both code and description/);
   console.log("PASS #133-4 计划模式关闭时 review-guard 不误拦 exit_plan_mode，开启时提示保留 description");
+}
+
+// 不带 turn 的首条事件、纯图片和合成消息都必须消费开场判定。
+for (const prompt of [null, { type: "image" }, { type: "text", text: "PHASE 2 resumed" }]) {
+  const calls = [];
+  const planMode = { get: () => ({ active: false }), set: (_a, v) => { calls.push(v); return "queued"; } };
+  const h = await boot("light", { services: { planMode } });
+  emit(h, "turn/start", prompt ? { turn: 2 } : {});
+  if (prompt) emit(h, "user/message", { source: { kind: "user" }, content: [prompt] });
+  emit(h, "user/message", { source: { kind: "user" }, content: [{ type: "text", text: "插话" }] });
+  await h.preStep({ turn: 2 });
+  assert.deepEqual(calls, prompt ? [] : [true]);
+}
+
+// 回合内排队退出后又切回，session 和默认设置都要覆盖待提交的退出。
+for (const global of [false, true]) {
+  let active = false;
+  const calls = [];
+  const planMode = {
+    get: () => ({ active }),
+    set: (_a, value) => {
+      calls.push(value);
+      if (!value) return "queued";
+      if (active) return "cancelled";
+      active = true;
+      return "committed";
+    },
+  };
+  const h = await boot("light", { services: { planMode } });
+  emit(h, "turn/start", { turn: 1 });
+  emit(h, "plan/mode", { turn: 1, active: true });
+  for (const tier of ["off", "light"]) {
+    const res = await h.call("POST", "/api/plan-mode/state", { tier }, global ? undefined : h.session.id);
+    assert.equal(res.status, 200);
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.deepEqual(calls, [true, false, true], "切回时撤销 queued leave");
 }
 
 // ── 用例 5：DSH 0.3 真实管线（PlanModeController + pre-step prepend）：第 2 回合重规划在 step 1 即同步提交 ──

@@ -136,9 +136,9 @@ fl_bash 每次执行都先用 `ctx.sandbox.confine([flash-sh, --timeout, 秒, -c
 
 #### 沙箱不可用时（退回模式）
 
-没有 `ctx.sandbox`、`confine` 抛错或返回无效结果（之后的调用都直接退回，不再每次重试）、拿不到会话沙箱策略、沙箱 runner 失败过（那一次不重跑，报 `SANDBOX_UNAVAILABLE`），
-或 `sandbox: off` / `DSH_FL_BASH_SANDBOX=0` 时，fl_bash **自动退回按命令审批**（与 0.3.5 之前完全相同，下面各条），绝不在沙箱外无审批地跑；
-启动日志写明退回原因（同一原因只写一次）。退回模式下 `sandbox_permissions` 没有意义，被忽略。
+没有 `ctx.sandbox`、拿不到会话沙箱策略或显式设置 `sandbox: off` / `DSH_FL_BASH_SANDBOX=0` 时，fl_bash 退回按命令审批。退回原因只记录一次，此时忽略 `sandbox_permissions`。
+
+`confine` 启动前失败时，默认审批策略仅为本次调用启用分类审批，其他审批策略返回 `SANDBOX_UNAVAILABLE`。后续调用会重新请求隔离。命令输出也可能与 runner 故障消息相同，冷启动报错时请先核对执行结果。待命进程只在写入前已失效时重试，写入后中断不会自动重跑。
 
 退回模式下 `fl_bash` 是一个普通子进程，**不受 DSH 文件沙箱约束**。
 DSH 的工具管线默认不为任何工具弹审批（审批只用于沙箱升级，以及个别工具自己要求的场合），所以本插件自己做审批闸：

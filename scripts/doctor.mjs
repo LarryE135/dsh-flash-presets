@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { runDsh, runDshCapture, resolveDsh, tryDshVersion } from './lib/run-dsh.mjs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { extractUserCompactionBasic, resolvePlatformTags, hasPlatformTags } from './platform-tags.mjs';
+import { extractUserCompactionBasic, resolvePlatformTags, platformTagLines } from './platform-tags.mjs';
 import { replacePatch } from './lib/patch-file.mjs';
 import { readOptions } from './lib/cli-options.mjs';
 import { inspectProfile } from './lib/preset-profile.mjs';
@@ -303,12 +303,11 @@ if (strayRows.length > 0) problems.push('块外残留 ' + strayRows.length + ' �
 // ── 4. !!js ──────────────────────────────────────────────────────────────────
 console.log('[4] 非标准 YAML 标签 !!js');
 // 注释与引号字面量里的 !!js 不算非标准标签（与 platform-tags.mjs 同一口径）
-const tagLines = rawNorm.split('\n').map((l, i) => [i + 1, l])
-  .filter(([, l]) => hasPlatformTags(l));
+const tagLines = platformTagLines(rawNorm);
 if (tagLines.length === 0) {
   ok('没有 !!js（普通 YAML 解析器可以直接读这个文件）');
 } else {
-  warn(tagLines.length + ' 处 !!js（第 ' + tagLines.map(([n]) => n).join(', ') + ' 行）');
+  warn(tagLines.length + ' 处 !!js（第 ' + tagLines.join(', ') + ' 行）');
   info('DSH 加载器能读，但 js-yaml / yamllint / GitHub 预览 / 第三方插件工具都会报 "unknown tag"');
   info('装到用户机器上时应由安装脚本解析成 true/false；用 --fix 就地修');
   problems.push('含 !!js 标签 ' + tagLines.length + ' 处');
@@ -596,7 +595,7 @@ runPackageIntegrityCheck();
 // ── --fix ────────────────────────────────────────────────────────────────────
 if (flag('--fix')) {
   console.log('[fix] 就地解析 !!js');
-  if (!hasPlatformTags(raw)) {
+  if (!tagLines.length) {
     ok('无需修改');
   } else {
     let resolvedText;
@@ -642,8 +641,9 @@ if (problems.length === 0) {
     console.log('      二选一：① 只留插件卡  bash scripts/install.sh --profile ' + profile + ' --uninstall  然后确认 dsh plugin --profile ' + profile + ' add ' + pinnedSpec());
     console.log('              ② 只留脚本安装  dsh plugin --profile ' + profile + ' remove ' + PLUGIN);
   }
-  if (has('旧 id 兼容行缺失') || has('插件声明存在但未落盘')) {
-    console.log('      插件卡旧了：dsh plugin --profile ' + profile + ' add ' + pinnedSpec());
+  if (['组合包补丁或兼容文件缺失', '组合包预设缺失', '插件声明存在但未落盘',
+       '插件客户端入口缺失', '计划模式宿主入口缺失'].some(has)) {
+    console.log('      重新安装插件卡：dsh plugin --profile ' + profile + ' add ' + pinnedSpec());
   }
   if (has('块外残留') || has('托管块')) {
     if (bundleInstalled) {

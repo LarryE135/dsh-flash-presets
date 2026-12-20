@@ -257,6 +257,53 @@ await check("PTC 与普通会话分别计数；工具不可见、根卸载或绑
 
 // 只在具备新版注册表的宿主矩阵启用；入口或依赖消失必须让该 job 失败。
 if (process.env.DSH_TEST_PTC_REGISTRY === "1") {
+  await check("混合工具按会话权限切换 SDK 和顶层说明", async () => {
+    const { Context } = await import("@deepseek-ai/cordis");
+    const { default: Tools } = await import("@deepseek-ai/dsh-tools");
+    const { createScope } = await import("@deepseek-ai/dsh-scope");
+    const { mkdtempSync, copyFileSync, rmSync } = await import("node:fs");
+    const { fileURLToPath, pathToFileURL } = await import("node:url");
+    const { join } = await import("node:path");
+    // 组合包在仓库根目录，测试宿主的 peer 安装在本插件下。
+    const dir = mkdtempSync(fileURLToPath(new URL("./.hybrid-", import.meta.url)));
+    try {
+      for (const file of ["hybrid.js", "hybrid-text.js"]) {
+        copyFileSync(new URL("../../../lib/" + file, import.meta.url), join(dir, file));
+      }
+      const { apply } = await import(pathToFileURL(join(dir, "hybrid.js")));
+      const { instruction, ptcOnlyInstruction } = await import(pathToFileURL(join(dir, "hybrid-text.js")));
+      const ctx = new Context(), sections = {};
+      ctx.provide("systemPrompt", { tools() {}, getSectionOrder: () => 0, section(s) { sections[s.name] = s; } });
+      ctx.provide("ptcRuntime", { programFormat: "function-body" });
+      await ctx.plugin(Tools);
+      const tools = ctx.get("tools");
+      apply(ctx);
+      for (const name of ["cua_run_code", "skill", "read"]) {
+        tools.register({ name, description: "test", inputSchema: { type: "object", properties: {} },
+          output: { schema: { type: "object", properties: {} }, render: () => "" }, execute: async () => ({}) });
+      }
+      const agent = { id: "scoped" };
+      const scope = createScope(ctx, agent);
+      agent.ctx = scope.ctx;
+      function verify(direct) {
+        const declarations = tools.getAll(agent);
+        const names = declarations.map(t => t.name);
+        const text = (list) => sections["tools:hybrid"].text({ toolStep: { agent, declarations: list } });
+        assert.deepEqual(names, direct ? ["run_code", "skill", "cua_run_code"] : ["run_code"]);
+        assert.equal(text(declarations), direct ? instruction : ptcOnlyInstruction);
+        if (!direct) assert.equal(text([...declarations, { name: "extra" }]), "");
+        assert.equal(tools.selectBaseRoot(agent).bindings(agent).some(t => t.name === "skill"), !direct);
+      }
+      try {
+        verify(true);
+        const lift = agent.ctx.get("tools").restrict({ deny: ["cua_run_code"] });
+        verify(false);
+        lift();
+        verify(true);
+      } finally { await scope.dispose(); }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   await check("真实 ToolsService + PtcToolRegistry：仅 run_code 可见时识别原生 glob/grep", async () => {
     const { Context } = await import("@deepseek-ai/cordis");
     const { default: Tools } = await import("@deepseek-ai/dsh-tools");

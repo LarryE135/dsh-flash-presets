@@ -226,6 +226,16 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
   check(bundle.bundleState() === stBasic, "bundle.js：旧实例延迟 dispose 不擦除新实例 lastState");
   for (const fn of cleanupsBasic) fn();
   check(bundle.bundleState() === null, "bundle.js：dispose 新实例后清空 lastState");
+  const top = {};
+  const legacyCtx = { ...fakeCtxBasic, get: (name) => name === "loader" ? {
+    root: top, entries: () => [
+      { parent: {}, options: { id: "compaction-basic", config: { thresholdRatio: 0.1 } } },
+      { parent: top, options: { id: "compaction-basic", config: { thresholdRatio: 0.6 } } },
+    ],
+  } : undefined };
+  await bundle.apply(legacyCtx, ro.BUNDLE_DEFAULTS);
+  check(bundle.bundleState().compaction.thresholdRatio === 0.6, "loader.entries 只取旧宿主顶层的 compaction-basic");
+  for (const fn of cleanupsBasic) fn();
 }
 
 // 运行时的限制要同时覆盖 SDK 和执行，不能污染其他预设或放宽宿主权限。
@@ -433,6 +443,7 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
       ["lib/fl-bash/env.js", "lib/fl-bash/env.js"],
       ["lib/fl-bash/approval-ui.js", "lib/fl-bash/approval-ui.js"],
       ["lib/fl-bash/spill.js", "lib/fl-bash/spill.js"],
+    ["lib/fl-bash/runtime-bin.js", "lib/fl-bash/runtime-bin.js"],
       ["lib/fl-bash/standby.js", "lib/fl-bash/standby.js"],
       ["lib/fl-bash/coordinator.js", "lib/fl-bash/coordinator.js"],
       ["vendor/win32-x64/flash-sh.exe", "vendor/win32-x64/flash-sh.exe"],
@@ -671,6 +682,21 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
       // compaction/summary 清掉 ready；/computer-use skill-invocation 重新激活 ready
       onSession(a35b.session, { type: "compaction/summary" });
       check(noteProv.text({ agent: a35b, modelSelection: { provider: "opencodego", model: "deepseek-v4.1-flash" } }) === "", "guidance：compaction/summary 清掉陈旧 ready 状态");
+      const anon = { ...a35b, session: {} };
+      const note = () => noteProv.text({ agent: anon, modelSelection: { provider: "opencodego", model: "deepseek-v4.1-flash" } });
+      onResult({ agent: anon, name: "skill", arguments: { name: "computer-use" } }, {
+        isError: false, value: { provider: "dsh-cua", name: "computer-use", content: "BODY" },
+        content: [{ type: "text", text: "BODY" }],
+      });
+      check(note() !== "", "无 ID 会话读取技能后激活");
+      onSession(anon.session, { type: "compaction/summary" });
+      check(note() === "", "无 ID 会话压缩后不得回退到 Agent 的旧标记");
+      const invoke = (provider) => onSession(anon.session, { type: "user/message", data: { source: { kind: "skill-invocation", name: "computer-use", provider } } });
+      invoke("other");
+      check(note() === "", "忽略非 dsh-cua 技能");
+      anon.session.delegationDepth = 1;
+      invoke("dsh-cua");
+      check(note() === "", "忽略子代理斜杠命令");
       onSession(a35b.session, { type: "user/message", data: { source: { kind: "skill-invocation", name: "computer-use" } } });
       check(noteProv.text({ agent: a35b, modelSelection: { provider: "opencodego", model: "deepseek-v4.1-flash" } }) === ht.directNote, "guidance：/computer-use 斜杠调用激活 ready");
     } else {
@@ -696,6 +722,11 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
   // fl-bash-row 回归：id: fl-bash 仅改 timeoutMs 时保留旧行 enabled:false 且剥离旧行 !!js
   {
     const fbr = await import("../lib/fl-bash-row.js");
+    const expr = fbr.effective({ approval: "sandboxed" }, [
+      { id: "flash-sh", config: { enabled: false, approval: "off" } },
+      { id: "fl-bash", config: { approval: { __jsExpr: "approvalMode" } } },
+    ]);
+    check(expr.cfg.approval === "sandboxed" && expr.cfg.enabled === false, "fl-bash-row：保留已求值的 !!js 与未被覆盖的旧开关");
     const e1 = fbr.effective({ enabled: true, timeoutMs: 30000 }, [
       { id: "flash-sh", disabled: true },
       { id: "fl-bash", config: { timeoutMs: 30000 } },
@@ -742,6 +773,8 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
     check(extracted?.thresholdRatio === 0.65 && extracted?.retainTokens === 28000,
       "第十轮 C-P1-2：extractUserCompactionBasic 支持 BOM、流式对象与多块合并", JSON.stringify(extracted));
     const scalarYaml = "- id: test\n  config:\n    suffix: |-\n      example: !!js process.platform\n";
+    check(pt.platformTagLines(scalarYaml + '    enabled: !!js process.platform\n').join() === "5",
+      "doctor 按完整文档识别 !!js 行号，跳过块标量正文");
     check(pt.hasPlatformTags(scalarYaml) === false && pt.resolvePlatformTags(scalarYaml) === scalarYaml,
       "第十轮 C-P2-4：hasPlatformTags / resolvePlatformTags 跳过 YAML 块标量正文中的 !!js");
 

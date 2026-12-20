@@ -1,6 +1,6 @@
 # 省 Token 的四套机制（含上下文管理）· 详细说明
 
-> 对象：`dsh-flash-presets` 的 `lean-v3` 预设（`presets/flash-lean-ptc-v3.patch.yml`）与配套运行时（`lib/bundle.js`）。
+> 本文介绍 `v3.5`（`presets/flash-lean-ptc-v3-5.patch.yml`）、`v3.5 balance`（`presets/flash-lean-ptc-v3-5-balance.patch.yml`）与配套运行时（`lib/bundle.js`）。
 > 四个机制分别作用在**四个不同的时刻**，配合前缀缓存稳定器构成完整的上下文与成本管理。
 
 ---
@@ -21,15 +21,15 @@
 
 ## 机制 1 · 轮次压缩：三档可控的安全网
 
-### 配置（`presets/flash-lean-ptc-v3.patch.yml`）
+### 两张预设的压缩配置
 
-两个预设的 `compaction-basic` 均使用 `!!js` 动态表达式按「环境变量 > `flash-presets.config.compaction` > 顶层手写 `compaction-basic` > 各卡默认值」解析（由 `lib/compaction-config.js` 定义规范口径并通过 `verify-yaml.mjs` 双向校验），v3 默认 0.25，v3.7 默认 0.40。手动配置优先。
+两个预设的 `compaction-basic` 均使用 `!!js` 动态表达式按「环境变量 > `flash-presets.config.compaction` > 顶层手写 `compaction-basic` > 各卡默认值」解析（由 `lib/compaction-config.js` 定义规范口径并通过 `verify-yaml.mjs` 双向校验），`v3.5` 默认 0.25，`v3.5 balance` 默认 0.40。手动配置优先。
 
 | 档位（`mode` / `DSH_FLASH_PRESETS_COMPACTION`） | `auto` | `thresholdRatio` | `retainTokens` | 适用场景 |
 |---|---:|---:|---:|---|
-| **`eager`（v3 默认）** | `true` | **`0.25`**（1M 窗口约 250k） | `20000` | 默认口径：常规任务零触发、重任务尽早压低上下文峰值 |
+| **`eager`（v3.5 默认）** | `true` | **`0.25`**（1M 窗口约 250k） | `20000` | 默认口径：常规任务零触发、重任务尽早压低上下文峰值 |
 | `late` | `true` | `0.9`（受窗口与 `headroomTokens` 封顶） | `20000` | 超长开发会话：避免 25% 过早摘要打断缓存，同时保留 `maxOverflowRetries` 溢出救援 |
-| v3.7 未指定档位 | `true` | `0.40` | `20000` | [v3.7 自适应混合](lean-v3.7-hybrid.md) |
+| v3.5 balance 未指定档位 | `true` | `0.40` | `20000` | 均衡档的默认阈值，显式选择 `eager` 后改用 0.25 |
 | `off` | `false` | 各卡阈值 | `20000` | 仅保留手动 `/compact`，关闭自动压缩与溢出救援 |
 
 支持通过 `DSH_FLASH_PRESETS_COMPACTION_RATIO`（`(0, 1]`）、`DSH_FLASH_PRESETS_COMPACTION_RETAIN`（`>= 0`）、profile 中 `flash-presets.config.compaction` 或顶层 `- id: compaction-basic` 手动覆盖（升级不丢失）。
@@ -45,7 +45,7 @@ if (retainTokens >= thresholdTokens) throw 配置错误
 ```
 
 - 到达阈值后，把较早轮次交给模型摘要，仅保留最近 `retainTokens`（默认 20,000）的近期轮次；`compactionRetries: 1` 表示摘要失败最多重试一次，避免卡死会话。
-- **为什么 v3 默认保持 `0.25` 并提供 `late (0.9)` 档及手动覆写保留**：
+- **为什么 v3.5 默认保持 `0.25` 并提供 `late (0.9)` 档及手动覆写保留**：
   - 在 109 次常规基准运行中，上下文峰值中位 20k、最大 126.5k（见 [实测证据](实测证据.md)），默认 `0.25`（250k）在普通任务中几乎不触发，同时能在普通重任务中守住上下文预算上限；
   - 对于超长开发会话（2,000+ 步），若希望避免在 250k 摘要清零前缀缓存，可在 profile 中切为 `late (0.9)`、自定义 `thresholdRatio`，或直接保留顶层 `compaction-basic` 手动配置，升级不再覆盖。
 
@@ -101,10 +101,10 @@ if (retainTokens >= thresholdTokens) throw 配置错误
 前三个机制管「已有开销」，规则 6–9 管「减少未来产生量」：
 
 - **规则 6 · Output budget**：合并独立调用，长输出走管道或文件，不打印本可 `grep` 的内容。
-- **规则 7 · 程序化工具调用（PTC）**：3 个以上独立调用折成一次 `run_code`；中间结果留在程序内存中，只有打印输出才进入上下文。配套 `tool-presentation: { mode: ptc }`。
+- **规则 7 · 程序化工具调用（PTC）**：同一步中的 3 个以上独立文件或编程调用合并到一次 `run_code`。中间结果留在程序内存中，只有打印输出才进入上下文。单独暴露的工具直接调用。
 - **规则 8 · Context discipline**：只读新增内容，派生数据用脚本重建，工作笔记保持短而事实化（`NOTES <= 60` 行）。
 - **规则 9 · 增量写作**：文件先建骨架再用 `edit` 增量修改，不重复输出未改动内容。
-- **静态侧配合**：`agent-instructions.maxBytes: 65536` 防止 `AGENTS.md` 无限膨胀；13 条 `persona.suffix` 规则仅约 1.2 KB。
+- **静态侧配合**：`agent-instructions.maxBytes: 65536` 防止 `AGENTS.md` 无限膨胀；两张卡各有 13 条 `persona.suffix` 规则。
 
 ---
 
@@ -139,7 +139,7 @@ DSH-Bench 110×6 四臂对照中，`lean-v3` 在正确率持平的前提下实�
 
 ```bash
 # 1. 查看预设里的裁剪、压缩与禁用项
-grep -nE 'thresholdRatio|retainTokens|thresholdChars|headChars|tailChars|disabled: true' presets/flash-lean-ptc-v3.patch.yml
+grep -nE 'thresholdRatio|retainTokens|thresholdChars|headChars|tailChars|disabled: true' presets/flash-lean-ptc-v3-5.patch.yml presets/flash-lean-ptc-v3-5-balance.patch.yml
 
 # 2. 查看 profile 合成后的实际生效配置
 dsh --profile web --dump-config | grep -A6 'compaction-basic'
@@ -147,6 +147,6 @@ dsh --profile web --dump-config | grep -A6 'compaction-basic'
 # 3. 体检安装状态、包内完整性与压缩生效档位
 node scripts/doctor.mjs --profile web --dump
 
-# 4. 跑全量校验（16 项闸门 + 自测）
+# 4. 跑全量校验（17 项闸门 + 自测）
 npm run verify && bash scripts/selftest.sh
 ```
