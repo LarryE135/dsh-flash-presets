@@ -142,7 +142,12 @@ function noteToolFlight(key, delta, turn) {
   const at = pendingTurn.get(key);
   if (turn !== undefined && at !== undefined && at !== turn) return;
   const n = (pendingTools.get(key) ?? 0) - 1;
-  if (n > 0) pendingTools.set(key, n); else { pendingTools.delete(key); pendingTurn.delete(key); pendingSince.delete(key); }
+  if (n > 0) pendingTools.set(key, n);
+  else {
+    pendingTools.delete(key);
+    pendingTurn.delete(key);
+    if (!pendingPtc.has(key)) pendingSince.delete(key);
+  }
 }
 
 // PTC 的 start/end 事件不带 turn，按 subCallId 集合配对，免疫乱序与跨回合迟到
@@ -180,7 +185,7 @@ function pruneStale() {
     // 活跃回合或仍有飞行工具调用时不清理；超 2×TTL 按 0 兜底防永久泄漏
     const inflight = (pendingTools.get(key) ?? 0) > 0 || (pendingPtc.get(key)?.size ?? 0) > 0;
     const since = pendingSince.get(key);
-    if (inflight && (since === undefined || now - since <= PLANNING_TTL_MS * 2)) continue;
+    if (inflight && now - (since ?? rec.planningAt) <= PLANNING_TTL_MS * 2) continue;
     if (inflight) clearFlight(key);
     phaseRecords.delete(key);
   }

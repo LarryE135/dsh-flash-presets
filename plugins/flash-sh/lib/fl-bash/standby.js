@@ -127,11 +127,10 @@ export class StandbyPool {
     let out = "";
     let done = false;
     const finishProbe = (ok) => {
-      if (done) return;
+      if (done || this.disposed || this.probeGen !== gen) return;
       done = true;
       if (this.probeTimer !== undefined) { clearTimeout(this.probeTimer); this.probeTimer = undefined; }
       if (this.probeChild === child) this.probeChild = null;
-      if (this.disposed || this.probeGen !== gen) return;
       if (ok) {
         this.probeState = "ok";
         this.warm();
@@ -337,7 +336,7 @@ export class StandbyPool {
     const { child } = entry;
     if (entry.onReadyData && child.stdout) child.stdout.removeListener("data", entry.onReadyData);
     if (entry.onStderrDrain && child.stderr) child.stderr.removeListener("data", entry.onStderrDrain);
-    if (entry.onError) child.removeListener("error", entry.onError);
+    // spawn 失败在下一 tick 发 error。保留已由 dead 短路的处理器，避免卸载时未捕获。
     if (entry.onExit) child.removeListener("exit", entry.onExit);
     try { child.stdin.end(); } catch (error) {}
     try { stopChild(child); } catch (error) {}
@@ -398,6 +397,11 @@ export function sandboxStandbyKey(confinement) {
   return JSON.stringify([confinement?.argv ?? [], confinement?.enforcement ?? ""]);
 }
 
+function warmSessionId(spec) {
+  const id = spec.sessionId ?? spec.policy.sessionId;
+  return id == null ? undefined : String(id);
+}
+
 // 沙箱内一次性待命池：按 confinement 精确分桶（单次升级不取槽/不预热；执行单条命令即退出；
 // cwd=tmpdir 不锁工作区；后台失败不污染前台 sandboxState.broken；60s/LRU/dispose 回收）。
 export class SandboxedStandbyPool {
@@ -418,8 +422,7 @@ export class SandboxedStandbyPool {
     this.probeTimer = undefined;
     this.probeGen = 0;
     this.slots = new Map();
-    this.sessionEvictGen = new Map();
-    this.evictGen = 0;
+    this.warming = new Set();
     this.pendingWarm = null;
     this.warmTimer = undefined;
     this.unsupported = false;
@@ -468,11 +471,10 @@ export class SandboxedStandbyPool {
     let out = "";
     let done = false;
     const finishProbe = (ok) => {
-      if (done) return;
+      if (done || this.disposed || this.probeGen !== gen) return;
       done = true;
       if (this.probeTimer !== undefined) { clearTimeout(this.probeTimer); this.probeTimer = undefined; }
       if (this.probeChild === child) this.probeChild = null;
-      if (this.disposed || this.probeGen !== gen) return;
       if (ok) {
         this.probeState = "ok";
         const next = this.pendingWarm;
@@ -504,7 +506,7 @@ export class SandboxedStandbyPool {
     this.pendingWarm = {
       sandbox: spec.sandbox,
       policy: { ...spec.policy },
-      sessionId: spec.sessionId !== undefined && spec.sessionId !== null ? String(spec.sessionId) : undefined,
+      sessionId: warmSessionId(spec),
     };
     if (this.probeState === "probing" || this.warmTimer !== undefined) return;
     this.warmTimer = setTimeout(() => {
@@ -528,26 +530,33 @@ export class SandboxedStandbyPool {
       this.pendingWarm = {
         sandbox: spec.sandbox,
         policy: { ...spec.policy },
-        sessionId: spec.sessionId !== undefined && spec.sessionId !== null ? String(spec.sessionId) : undefined,
+        sessionId: warmSessionId(spec),
       };
       this.probeVersion();
       return false;
     }
-    if (this.probeState !== "ok") return false;
-    const reqSessionId = spec.sessionId !== undefined && spec.sessionId !== null
-      ? String(spec.sessionId)
-      : (spec.policy.sessionId !== undefined && spec.policy.sessionId !== null ? String(spec.policy.sessionId) : undefined);
-    const evictGenBefore = reqSessionId !== undefined ? (this.sessionEvictGen.get(reqSessionId) ?? 0) : 0;
-    const globalEvictGenBefore = this.evictGen;
+    if (this.probeState !== "ok" || this.warming.size >= this.maxSlots) return false;
+    const sessionId = warmSessionId(spec);
+    const request = { sessionId, controller: new AbortController() };
+    const { signal } = request.controller;
+    this.warming.add(request);
+    // 有些宿主不响应取消信号。到期释放预热名额，迟到的结果不得再创建进程。
+    const cancelled = new Promise(resolve => signal.addEventListener("abort", () => resolve(null), { once: true }));
+    const timer = setTimeout(() => request.controller.abort(), this.readyTimeoutMs);
+    timer.unref?.();
     let confinement;
     try {
-      confinement = await spec.sandbox.confine([this.bin, "--standby"], spec.policy);
+      confinement = await Promise.race([
+        spec.sandbox.confine([this.bin, "--standby"], spec.policy, signal),
+        cancelled,
+      ]);
     } catch (error) {
       return false;
+    } finally {
+      clearTimeout(timer);
+      this.warming.delete(request);
     }
-    if (!this.canUse() || !validConfinement(confinement)) return false;
-    if (this.evictGen !== globalEvictGenBefore) return false;
-    if (reqSessionId !== undefined && (this.sessionEvictGen.get(reqSessionId) ?? 0) !== evictGenBefore) return false;
+    if (signal.aborted || !this.canUse() || !validConfinement(confinement)) return false;
     const envSpec = sandboxStandbyEnv(childEnv(process.env), confinement.argv);
     if (!envSpec.supported) return false;
     const key = sandboxStandbyKey(confinement);
@@ -577,9 +586,6 @@ export class SandboxedStandbyPool {
       return false;
     }
     this.warms += 1;
-    const sessionId = spec.sessionId !== undefined && spec.sessionId !== null
-      ? String(spec.sessionId)
-      : (spec.policy.sessionId !== undefined && spec.policy.sessionId !== null ? String(spec.policy.sessionId) : undefined);
     const entry = {
       key,
       sessionId,
@@ -744,7 +750,7 @@ export class SandboxedStandbyPool {
     const { child } = entry;
     if (entry.onReadyData && child.stdout) child.stdout.removeListener("data", entry.onReadyData);
     if (entry.onStderrDrain && child.stderr) child.stderr.removeListener("data", entry.onStderrDrain);
-    if (entry.onError) child.removeListener("error", entry.onError);
+    // 与普通待命池一样，接住尚未送达的 spawn 错误。
     if (entry.onExit) child.removeListener("exit", entry.onExit);
     try { child.stdin.end(); } catch (error) {}
     try { this.stopChild(child, sync, wasReady); } catch (error) {}
@@ -758,11 +764,12 @@ export class SandboxedStandbyPool {
   evictSession(sessionId, sync = false) {
     if (sessionId === undefined || sessionId === null) return;
     const target = String(sessionId);
-    const nextGen = (this.sessionEvictGen.get(target) ?? 0) + 1;
-    if (this.sessionEvictGen.size >= 512 && !this.sessionEvictGen.has(target)) {
-      this.sessionEvictGen.delete(this.sessionEvictGen.keys().next().value);
+    for (const req of this.warming) {
+      if (req.sessionId === target) {
+        this.warming.delete(req);
+        req.controller.abort();
+      }
     }
-    this.sessionEvictGen.set(target, nextGen);
     if (this.pendingWarm && this.pendingWarm.sessionId === target) this.pendingWarm = null;
     for (const [key, entry] of [...this.slots.entries()]) {
       if (entry.sessionId === target) this.evictKey(key, sync);
@@ -772,7 +779,8 @@ export class SandboxedStandbyPool {
     if (this.warmTimer !== undefined) { clearTimeout(this.warmTimer); this.warmTimer = undefined; }
     if (this.probeTimer !== undefined) { clearTimeout(this.probeTimer); this.probeTimer = undefined; }
     this.pendingWarm = null;
-    this.evictGen += 1;
+    for (const req of this.warming) req.controller.abort();
+    this.warming.clear();
     this.probeGen += 1;
     if (this.probeState === "probing") this.probeState = "idle";
     if (this.probeChild) {
@@ -876,6 +884,8 @@ export function runFlashSh(bin, { command, cwd, timeoutMs, maxOutputBytes, signa
       if (signal) signal.removeEventListener("abort", onAbort);
       try { child.stdout.destroy(); } catch (error) {}
       try { child.stderr.destroy(); } catch (error) {}
+      out.finish();
+      err.finish();
       try { if (child.exitCode === null) killTree(child, "SIGKILL"); } catch (error) {}
       // 沙箱待命进程传入 retryRun，确保重试也重新走 ctx.sandbox.confine，绝不降级成无沙箱直启
       const next = typeof retryRun === "function"
@@ -929,7 +939,7 @@ export function runFlashSh(bin, { command, cwd, timeoutMs, maxOutputBytes, signa
       if (spawnError) SPAWN_FAILED.add(result);
       resolve(result);
       // 返回结果后再在下一事件循环 tick 异步预热下一条命令的待命进程（不阻塞本次调用返回）
-      if (standbyPool && !spawnError) {
+      if (standbyPool && !spawnError && !signal?.aborted) {
         try { standbyPool.scheduleWarm(); } catch (error) {}
       }
     };

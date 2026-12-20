@@ -353,6 +353,13 @@ for (const failure of ["EPIPE", "signal", "throw"]) {
   const def102 = mod.toolDefinition({ get: (n) => services102[n] }, mod.resolveConfig({ enabled: true }, {}), fakeBin, { sandboxState: sbState102 });
   const exec102 = { agent: { session: { id: "s102", header: { cwd: ws }, cwd: ws } }, callId: "c102" };
 
+  const cwdFailure = new Error("workspace unavailable");
+  services102.workingDirectory.ensure = async () => { throw cwdFailure; };
+  let ensureError;
+  try { await def102.execute({ command: "echo hi" }, exec102); } catch (e) { ensureError = e; }
+  ok(ensureError === cwdFailure && !sbState102.broken, "工作目录校验失败时不使用会话旧 cwd 执行命令");
+  services102.workingDirectory.ensure = async () => ws;
+
   let eAsar = null;
   try { await def102.execute({ command: "echo hi", workdir: asar102 }, exec102); } catch (e) { eAsar = e; }
   ok(eAsar !== null && /workdir is not an existing directory/.test(eAsar.message) && !sbState102.broken,
@@ -389,7 +396,53 @@ for (const failure of ["EPIPE", "signal", "throw"]) {
   releaseConfine();
   const warmed = await warmP;
   ok(warmed === false && poolEv.slots.size === 0, "第十轮 A-P2-5：evict() 取消在途 warm()，不写入孤儿槽位", JSON.stringify({ warmed, slots: poolEv.slots.size }));
+  const spec = { sandbox: slowSandbox, policy: { mode: "workspace-write", workspaceRoot: ws, sessionId: "s-ev" } };
+  poolEv.scheduleWarm(spec);
+  poolEv.evictSession("s-ev");
+  ok(poolEv.pendingWarm === null, "仅 policy 带 sessionId 时同样能取消定时预热");
+  const arriving = poolEv.warm({ ...spec, sessionId: "in-flight" });
+  poolEv.evictSession("in-flight");
+  for (let i = 0; i < 520; i++) poolEv.evictSession("other-" + i);
+  releaseConfine();
+  ok(await arriving === false && poolEv.slots.size === 0, "大量其他会话释放不能撤销在途预热的取消");
   poolEv.dispose(true);
+}
+
+// confine 也可能卡住或忽略 signal。后台工作不能无限积压。
+{
+  const pool = new mod.SandboxedStandbyPool(fakeBin, { enabled: true, isBundled: true, maxSlots: 1, readyTimeoutMs: 30 });
+  const requests = [];
+  const spec = {
+    policy: { mode: "read-only" },
+    sandbox: { confine: (_argv, _policy, signal) => new Promise(resolve => requests.push({ signal, resolve })) },
+  };
+  const first = pool.warm(spec);
+  const second = pool.warm(spec);
+  ok(requests.length === 1, "未完成的沙箱预热也受 maxSlots 限制");
+  const timedOut = await waitUntil(() => requests[0].signal.aborted && pool.warming.size === 0, 500);
+  for (const request of requests) request.resolve(null);
+  ok(timedOut && !(await first) && !(await second), "confine 无响应时超时取消并归还预热名额");
+  pool.dispose();
+}
+
+for (const Pool of [mod.StandbyPool, mod.SandboxedStandbyPool]) {
+  const pool = new Pool(process.execPath, { isBundled: false, enabled: true });
+  pool.probeVersion();
+  const old = pool.probeChild;
+  pool.evict();
+  pool.probeVersion();
+  const timer = pool.probeTimer;
+  old.emit("close", 1);
+  ok(timer !== undefined && pool.probeTimer === timer, Pool.name + " 旧版本探测的迟到回调不清除新探测的计时器");
+  pool.dispose();
+}
+
+{
+  const unavailable = new mod.StandbyPool(path.join(tmp, "absent-binary"), { isBundled: true, enabled: true });
+  unavailable.warm();
+  unavailable.dispose();
+  await new Promise(resolve => setImmediate(resolve));
+  ok(!unavailable.slot, "启动与立即卸载交错时安全接收延迟的 spawn 错误");
 }
 
 try { fs.rmSync(ws, { recursive: true, force: true }); } catch {}

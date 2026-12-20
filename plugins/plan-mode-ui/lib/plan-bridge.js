@@ -189,8 +189,12 @@ export function createNativeBridge(deps) {
     if (svc !== null && typeof svc.set === "function") {
       try {
         const r = svc.set(agent, true);
-        // set(true) 取消的是排队中的退出，宿主已处于原生计划态。
-        if (r === "cancelled" && !alreadyNative) return false;
+        // noop 也可能是用户自己已打开/排队进入。不能把它记作插件开过的会话。
+        if ((r === "noop" || r === "cancelled") && !bridgeTier.has(key) && !store.bridgeOwned.has(key)) {
+          const current = readNativePlan(ctx, agent.session, agent);
+          if (current.available) syncNativeBook(key, current.active);
+          return r === "noop" || current.active;
+        }
         if (!alreadyNative && r !== "noop") { assessEngaged.delete(key); planningProduced.delete(key); }
         capSet(bridgeTier, key, tier, stateMapCap);
         // 只有真的由本插件打开（committed / queued，或旧宿主不返回结果）才记归属：noop = 早已开着，
@@ -248,17 +252,24 @@ export function createNativeBridge(deps) {
     if (agent === undefined) { cancelIntent.delete(key); return "unavailable"; }
     if (svc !== null && typeof svc.set === "function") {
       try {
-        // queued = 回合内只是排队，真正退出要等下一步；cancelled = 宿主取消了本次退出；
-        // 两种情况都不得提前抹除归属与簿记，避免把仍在运行的原生计划模式漏管。
         const res = svc.set(agent, false);
-        if (res !== "queued" && res !== "cancelled") {
-          bridgeTier.delete(key);
-          nativeOpen.delete(key);
-          store.unmarkOwned(key);
+        if (res === "queued") return res;
+        // DSH 0.3 重复选择排队中的退出会返回 noop，实际仍要等 plan/mode。
+        // cancelled 是撤回尚未提交的进入，宿主不会再发 active:false 事件。
+        if (res === "noop" || res === "cancelled") {
+          const current = readNativePlan(ctx, agent.session, agent);
+          if (res === "noop" && current.active) return "queued";
+          cancelIntent.delete(key);
+          if (res === "cancelled") {
+            if (!current.available || current.active) return "cancelled";
+            if (bridgeTier.has(key) || store.bridgeOwned.has(key)) store.forgetPlanned(key);
+            if (phaseRecords.get(key)?.phase === "planning") phaseRecords.delete(key);
+          }
         }
-        // 宿主返回 noop/cancelled（本就没开或被忽略）：清掉残留 cancelIntent，避免毒化后续真正批准
-        if (res === "noop" || res === "cancelled") cancelIntent.delete(key);
-        return res ?? "committed";
+        bridgeTier.delete(key);
+        nativeOpen.delete(key);
+        store.unmarkOwned(key);
+        return res === "cancelled" ? "committed" : res ?? "committed";
       } catch (error) { console.error("[plan-mode-ui] native plan-mode leave failed:", error); }
     }
     const dispatch = () => {

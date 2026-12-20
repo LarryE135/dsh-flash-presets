@@ -4505,10 +4505,9 @@ async function resolveCwd(ctx, exec) {
   if (exec && exec.agent !== undefined) {
     const service = serviceOf(ctx, exec, "workingDirectory");
     if (service !== undefined && typeof service.ensure === "function") {
-      try {
-        const dir = await service.ensure(exec.agent, exec.signal);
-        if (typeof dir === "string" && dir.length > 0) return dir;
-      } catch (error) {}
+      const dir = await service.ensure(exec.agent, exec.signal);
+      if (typeof dir === "string" && dir.length > 0) return dir;
+      throw new Error("fl_bash: working directory is unavailable");
     }
   }
   return cwdOf(exec && exec.agent);
@@ -4695,7 +4694,13 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
       let timeoutMs = a.timeoutMs === undefined ? cfg.timeoutMs : a.timeoutMs;
       if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error("fl_bash: timeoutMs must be a positive number");
       timeoutMs = Math.min(timeoutMs, cfg.maxTimeoutMs);
+      if (opts.signalFor) {
+        const signal = opts.signalFor(exec.agent, exec.signal);
+        signal.throwIfAborted();
+        exec = { agent: exec.agent, callId: exec.callId, signal };
+      }
       const workspace = await resolveCwd(ctx, exec);
+      exec.signal?.throwIfAborted?.();
       const base = workspace ?? process.cwd();
       const cwd = resolveWorkdir(a.workdir, base, workspace);
       // 工作区边界以会话根 workspaceRoot 为准（不受 working_directory 切换放宽）
@@ -4774,6 +4779,7 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
       try {
         if (canSandboxStandby && sandboxStandbyPool.hasReady()) {
           const sc = await route.sandbox.confine([bin, "--standby"], { ...standing, mode }, exec.signal);
+          exec.signal?.throwIfAborted?.();
           if (!validConfinement(sc)) throw new Error("invalid confinement result (no argv / unknown enforcement)");
           const envSpec = sandboxStandbyEnv(env, sc.argv);
           if (envSpec.supported) {
@@ -4842,7 +4848,7 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
         sandboxState.confinedOnce = true;
         if (log) log("info", "running inside the DSH sandbox (mode " + mode + ", enforcement " + confinement.enforcement + "); per-command approval is off except for sensitive-path writes and force-push / publish");
       }
-      if (canSandboxStandby) {
+      if (canSandboxStandby && !exec.signal?.aborted) {
         try {
           sandboxStandbyPool.scheduleWarm({ sandbox: route.sandbox, policy: { ...standing, mode }, sessionId: standing.sessionId ?? exec?.agent?.session?.id });
         } catch (error) {}
@@ -4917,7 +4923,18 @@ export function createPlugin({ owner = "fl-bash" } = {}) {
     const bin = runtime?.bin ?? d.bin;
     const standbyPool = new StandbyPool(bin, { isBundled: !d.custom });
     const sandboxStandbyPool = new SandboxedStandbyPool(bin, { isBundled: !d.custom });
-    const definition = toolDefinition(ctx, cfg, bin, { log, standbyPool, sandboxStandbyPool });
+    // 等待工作区、审批或沙箱期间可能卸载插件或销毁会话。只有同一 agent 的调用共享取消信号。
+    const lifetime = new AbortController();
+    const agents = new WeakMap();
+    function agentLifetime(agent) {
+      if (!agent || typeof agent !== "object") return undefined;
+      if (!agents.has(agent)) agents.set(agent, new AbortController());
+      return agents.get(agent);
+    }
+    function signalFor(agent, signal) {
+      return AbortSignal.any([lifetime.signal, agentLifetime(agent)?.signal, signal].filter(Boolean));
+    }
+    const definition = toolDefinition(ctx, cfg, bin, { log, standbyPool, sandboxStandbyPool, signalFor });
     const c = coordinator();
     const key = registryKey(registry);
     if (key === SHARED_REGISTRY_KEY) log("info", "tool registry has no 'layers' field (DSH internals changed?); coordinating on the process-wide registry instead");
@@ -5009,6 +5026,7 @@ export function createPlugin({ owner = "fl-bash" } = {}) {
     const release = () => {
       released = true;
       unwatch();
+      lifetime.abort();
       try { standbyPool.dispose(true); } catch (error) {}
       try { sandboxStandbyPool.dispose(true); } catch (error) {}
       runtime?.release();
@@ -5055,6 +5073,7 @@ export function createPlugin({ owner = "fl-bash" } = {}) {
       // 会话销毁时立刻回收该会话的沙箱待命进程与专属溢出目录，避免持有已释放会话的私有临时目录/令牌
       try {
         ctx.on("agent/disposed", (payload) => {
+          agentLifetime(payload?.agent)?.abort();
           const sess = payload?.agent?.session ?? payload?.session;
           const sid = sess?.id;
           if (sid !== undefined && sid !== null) sandboxStandbyPool.evictSession(sid);

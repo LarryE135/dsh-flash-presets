@@ -810,11 +810,7 @@ jobs:
           rc=0
           DSH_FL_BASH=0 DSH_HOST_PROBE_OUT="$T/probe-flbash-envoff.json" timeout 150 dsh --profile web --port 0 --no-open < /dev/null > "$T/boot-flbash-envoff.log" 2>&1 || rc=$?
           echo "DSH_FL_BASH=0 宿主退出码 $rc"; grep -F '[fl-bash]' "$T/boot-flbash-envoff.log" || true
-          node -e '
-            const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-            if (r.flBashRegistered !== false) { console.error("DSH_FL_BASH=0 下仍注册了 fl_bash"); process.exit(1); }
-            console.log("  ✓ DSH_FL_BASH=0 压过默认开启：fl_bash 未注册");
-          ' "$T/probe-flbash-envoff.json"
+          node tools/probe/host-boot-check.mjs "$T/probe-flbash-envoff.json" --fl-bash env-off
 
       # 第六轮审计 P1-C1：在真实 DSH 宿主依赖（cordis + dsh-tools）下跑 fl-bash/test/host.mjs（Windows）
       - name: fl-bash 宿主管线集成测试（test/host.mjs，Windows）

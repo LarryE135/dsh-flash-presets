@@ -36,6 +36,8 @@ try {
     // 1) 在 1×TTL 之后、2×TTL 之内，仍在飞行的 PTC 子调用应保留 phaseRecords
     Date.now = () => t0 + 1000;
     emit({ type: "tool/ptc-dispatch-start", name: "render", subCallId: "long" }, session); // 同时验证扁平 subCallId
+    emit({ type: "tool/call", name: "read", callId: "c2", turn: 1 }, session);
+    emit({ type: "tool/result", message: { source: { callId: "c2" } }, turn: 1 }, session);
     if ((mod.__pendingPtcForTest.get("id:s1")?.size ?? 0) !== 1) throw new Error("P1b pendingPtc 应记录飞行中的 subCallId");
     Date.now = () => t0 + 20 * 60000;
     mod.__pruneStaleForTest();
