@@ -128,7 +128,7 @@ export function createStateHandler(deps) {
         if (patch.reset === true && requested === null) return sendJson(res, 400, { ok: false, message: "session required for reset" });
         if (patch.reset === true && keys.length > 0) return sendJson(res, 400, { ok: false, message: "reset cannot be combined with tier/scope/max/autoApprove" });
         if (keys.length > 0 || patch.reset === true) store.withStateLock(() => {
-          const baseState = store.load(); // 以磁盘现状为底，避免覆盖别的实例刚写进去的会话行
+          const baseState = store.load({ strict: true }); // 以磁盘现状为底，瞬态 I/O 错误直接中止而非以空表覆写磁盘
           store.setState(baseState);
           const prevTier = requested === null ? baseState.default.tier : store.settingsFor("id:" + requested).tier;
           let nextState = baseState;
@@ -177,7 +177,7 @@ export function createStateHandler(deps) {
             }
             if ((onTier === "light" || onTier === "assess") && !headlessForced() && !headlessPromptOnly()) {
               const onAgent = agents.get(onKey);
-              if (bridge.bridgeTier.has(onKey)) {
+              if (bridge.bridgeTier.has(onKey) || bridge.cancelIntent.has(onKey)) {
                 updateBridgeTier(ctx, onKey, onTier);
               } else if (onAgent !== undefined && !bridge.nativeOpen.has(onKey) && !isSubagent(onAgent.session)
                   && !(effAfter.scope === "first" && store.plannedSessions.has(onKey))) {
@@ -189,7 +189,7 @@ export function createStateHandler(deps) {
             }
           }
           if (requested === null && (patch.tier === "light" || patch.tier === "assess")) {
-            for (const k of [...bridge.bridgeTier.keys()]) {
+            for (const k of new Set([...bridge.bridgeTier.keys(), ...bridge.cancelIntent])) {
               if (store.settingsFor(k).source === "default" && !headlessForced() && !headlessPromptOnly()) updateBridgeTier(ctx, k, patch.tier);
             }
           }
@@ -205,6 +205,7 @@ export function createStateHandler(deps) {
             const offKey = "id:" + requested;
             assessEngaged.delete(offKey);
             planningProduced.delete(offKey);
+            if (phaseRecords.get(offKey)?.phase === "planning") phaseRecords.delete(offKey);
             if (bridge.bridgeTier.has(offKey) || store.bridgeOwned.has(offKey)) {
               const offAgent = agents.get(offKey);
               if (offAgent === undefined) bridge.bridgeTier.delete(offKey);
@@ -225,10 +226,13 @@ export function createStateHandler(deps) {
             for (const k of [...planningProduced]) {
               if (store.settingsFor(k).tier === "off") planningProduced.delete(k);
             }
+            for (const [k, rec] of [...phaseRecords.entries()]) {
+              if (rec?.phase === "planning" && store.settingsFor(k).tier === "off") phaseRecords.delete(k);
+            }
             for (const offKey of new Set([...bridge.bridgeTier.keys(), ...store.bridgeOwned.keys()])) {
               if (store.settingsFor(offKey).tier !== "off") continue;
               const offAgent = agents.get(offKey);
-              if (offAgent === undefined) continue; // 没有活的会话：下次回合开头由 releaseIfOff 收回
+              if (offAgent === undefined) { bridge.bridgeTier.delete(offKey); continue; } // 没有活的会话：清理残留桥接态，下次回合开头由 releaseIfOff 收回
               capAdd(bridge.cancelIntent, offKey, stateMapCap);
               defer(() => {
                 if (agents.get(offKey) !== offAgent || store.settingsFor(offKey).tier !== "off") { bridge.cancelIntent.delete(offKey); return; }

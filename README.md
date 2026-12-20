@@ -232,7 +232,7 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
 - **平台行为**：仅在 Windows x64 上注册 `fl_bash`；macOS / Linux / Windows ARM64 上优雅跳过并仅打印一行 info 日志。与独立安装的 `fl-bash` 包共存时由协调器保证只注册一次（本包优先）。
 - **安全边界（重要）**：有 DSH 沙箱（`ctx.sandbox`）时，`fl_bash` 每次执行都经 `ctx.sandbox.confine` 包进与原生 pwsh / bash 相同的文件沙箱（只读 / 工作区可写 / 完全访问三档语义一致），审批也对齐原生：被沙箱拒绝后模型带 `sandbox_permissions` 重试才问（只允许一次、不记忆）；比原生多两类每次问：写工作区内会被当代码执行的路径（`.git/`、`package.json`、`.npmrc`、`.env*`、`*.ps1`/`*.sh` 等；`sh -c`、内联解释器、`env`/`xargs` 包着的写这类写目标看不出来的也算），以及强推 / 删远端分支 / 发布类命令（`npm publish`、`cargo publish`、`gh release create` 等）。关闭沙箱：`sandbox: off` 或 `DSH_FL_BASH_SANDBOX=0`。**沙箱不可用时**自动退回下面的按命令审批（绝不无审批地在沙箱外跑），此时 `fl_bash` 运行于 DSH 文件沙箱之外，以当前用户权限执行命令：
   - 默认 `approval: "sandboxed"`：非「完全访问」会话每次按命令类别请求审批，审批失败即拒绝执行（fail-closed）；
-  - 纯只读命令（`ls`/`cat`/`grep`/`find`（无 `-exec`/`-delete`）等，命令行上的文件都在工作区内）免审批（`jq` 默认走 PATH，不在其列）；其余安全命令按命令名记忆，会话内批准过的命令名与特征（`|`；`>`/`&` 绑定到命令名，批准 `echo … > f` 不让 `cat` 借用）不再问（git 只有只读子命令如 `status`/`log`/`diff` 共用一个名字，`commit`/`add`/`checkout` 等按子命令分别记，`git lfs` 按 lfs 子命令分别记（`install`/`uninstall`/`update`/`migrate` 除外），改 hook/config/refs 的与不认识的子命令、别名、`git flow` 每次都问），但危险命令（写 `.git/`、`package.json`、`.npmrc`、`.env*`、`conftest.py`、`*.ps1`/`*.sh` 等会被当代码执行的路径，`tar`/`unzip` 解包，`rm -rf`、跨工作区写/符号链接逃逸、UNC/Windows 设备名、`bash -c`/`eval`/`source`/`. 脚本`/解释器内联执行、`tar`/`git` 危险选项、修改 `PATH`/`NODE_OPTIONS` 等敏感变量、以及分类器无法解析的复杂语法）**每次都必须单独确认**（376 条对抗回归用例 + 64 条只读/记忆绕过用例 + 165 条跨命令借用/敏感写/解包/git 子命令/点号执行用例持续守卫；敏感路径按命令行上看得到的写目标检查，细节见插件 README）；
+  - 纯只读命令（`ls`/`cat`/`grep`/`find`（无 `-exec`/`-delete`）等，命令行上的文件都在工作区内）免审批（`jq` 默认走 PATH，不在其列）；其余安全命令按命令名记忆，会话内批准过的命令名与特征（`|`；`>`/`&` 绑定到命令名，批准 `echo … > f` 不让 `cat` 借用）不再问（git 只有只读子命令如 `status`/`log`/`diff` 共用一个名字，`commit`/`add`/`checkout` 等按子命令分别记，`git lfs` 按 lfs 子命令分别记（`install`/`uninstall`/`update`/`migrate` 除外），改 hook/config/refs 的与不认识的子命令、别名、`git flow` 每次都问），但危险命令（写 `.git/`、`package.json`、`.npmrc`、`.env*`、`conftest.py`、`*.ps1`/`*.sh` 等会被当代码执行的路径，`tar`/`unzip` 解包，`rm -rf`、跨工作区写/符号链接逃逸、UNC/Windows 设备名、`bash -c`/`eval`/`source`/`. 脚本`/解释器内联执行、`tar`/`git` 危险选项、修改 `PATH`/`NODE_OPTIONS` 等敏感变量、以及分类器无法解析的复杂语法）**每次都必须单独确认**（403 条对抗回归用例 + 74 条只读/记忆绕过用例 + 165 条跨命令借用/敏感写/解包/git 子命令/点号执行用例持续守卫；敏感路径按命令行上看得到的写目标检查，细节见插件 README）；
   - 子进程自动剥离 `*KEY*` / `*PASSWORD*` / `*PASSWD*` / `*SECRET*` / `*TOKEN*` / `*CREDENTIAL*` / `*COOKIE*` / `*JWT*` / `*OAUTH*` / `*_PASS` / `*_PWD` / `*_PAT` / `*_AUTH`（保留 `GIT_AUTHOR_*`）与前缀 `DSH_*` / `AWS_*` / `GITHUB_*` / `GH_*` / `NPM_CONFIG_*` / `YARN_NPM_*` / `AZURE_DEVOPS_*` 以及含凭据的 URL 环境变量；
   - 完整说明与已知差异见 [`plugins/flash-sh/README.md`](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md) 与 [SECURITY.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/SECURITY.md)。
 - **关闭方式**：在插件页关闭 `fl-bash` 开关，或在 `cordis.patch.yml` 写入 `- id: fl-bash` + `config: { enabled: false }`，或设置环境变量 `DSH_FL_BASH=0`（旧名 `DSH_FLASH_SH=0` 仍兼容）。
@@ -387,12 +387,12 @@ node scripts/diag-preset-load.mjs --crash-log "C:/logs/crash-2026-01-01T00-00-00
 ```console
 npm run verify                             # 17 项权威闸门（sync-lib / sync-fl-bash / compose-bundle-patch / verify-fl-bash-release / core / 会话兼容 / 升级与回滚 / YAML / 结构 / 文本审计 / 基准防泄漏 / 版本 / 兼容闸门 / 基准表 / bash 3.2 / ps1 / 包完整性清单）
 node plugins/flash-sh/test/unit.mjs        # fl-bash 单元测试
-node plugins/flash-sh/test/adversarial.mjs # fl-bash 安全对抗回归（376 对抗 + 33 良性 + 64 只读/记忆绕过 + 165 跨命令借用/敏感写/解包/git 子命令/点号执行 + 50 记忆仍生效 + 8 病态通配）
+node plugins/flash-sh/test/adversarial.mjs # fl-bash 安全对抗回归（403 对抗 + 33 良性 + 74 只读/记忆绕过 + 165 跨命令借用/敏感写/解包/git 子命令/点号执行 + 50 记忆仍生效 + 8 病态通配）
 bash scripts/selftest.sh                   # 安装器 / 卸载 / merger / 发布守卫端到端自测
-node scripts/verify-session-compat.mjs     # 15 类合成旧会话兼容守卫（含反向控制）
+node scripts/verify-session-compat.mjs     # 17 类合成旧会话兼容守卫（覆盖 9 个历史 ID + 反向控制）
 ```
 
-> 以上校验面向**完整克隆仓库**（仓库 `scripts/` 含 48 个文件；npm 发行包仅打包运行与体检所需白名单文件，详见 [版本与兼容性](docs/版本与兼容性.md)）。`cordis.patch.yml` 由 `npm run build`（`scripts/compose-bundle-patch.mjs`）从 `presets/*.patch.yml` 合成，`lib/` 与 `vendor/` 副本由 `sync-lib.mjs` / `sync-fl-bash.mjs` 同步，请勿手工修改派生文件。贡献规范见 [CONTRIBUTING.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/CONTRIBUTING.md)。
+> 以上校验面向**完整克隆仓库**（仓库 `scripts/` 含 49 个顶层脚本、连同 `scripts/lib/` 共 58 个文件；npm 发行包仅打包运行与体检所需白名单文件，详见 [版本与兼容性](docs/版本与兼容性.md)）。`cordis.patch.yml` 由 `npm run build`（`scripts/compose-bundle-patch.mjs`）从 `presets/*.patch.yml` 合成，`lib/` 与 `vendor/` 副本由 `sync-lib.mjs` / `sync-fl-bash.mjs` 同步，请勿手工修改派生文件。贡献规范见 [CONTRIBUTING.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/CONTRIBUTING.md)。
 
 ---
 

@@ -77,8 +77,10 @@ function stripQuotedAndComment(line) {
   return out;
 }
 
-// 返回去掉块标量正文、引号字面量与注释后的非标量结构行，防多行字符串正文（suffix: |-）里的 !!js 被误判或改写
-function nonScalarStructureLines(text) {
+const BLOCK_SCALAR_HEAD_RE = /(?:^[\t ]*-\s*|:\s*)[|>][0-9+-]*\s*$/;
+
+// 返回去掉块标量正文、引号字面量与注释后的非标量结构行，防多行字符串正文（suffix: |- / 列表项 - |-）里的 !!js 被误判或改写
+export function nonScalarStructureLines(text) {
   const lines = String(text).replace(/^\uFEFF+/, '').split(/\r?\n/);
   const out = [];
   let scalarIndent = -1;
@@ -91,7 +93,7 @@ function nonScalarStructureLines(text) {
     }
     const stripped = stripQuotedAndComment(line);
     out.push(stripped);
-    if (/:\s*[|>][0-9+-]*\s*$/.test(stripped)) scalarIndent = ind;
+    if (BLOCK_SCALAR_HEAD_RE.test(stripped)) scalarIndent = ind;
   }
   return out;
 }
@@ -165,11 +167,11 @@ export function resolvePlatformTags(text, platform = process.platform, env = pro
       next = next.replace(tag.re, (_m, indent) => indent + tag.key + ': ' + tag.want(platform, compaction));
     }
     const stripped = stripQuotedAndComment(next);
-    if (/:\s*[|>][0-9+-]*\s*$/.test(stripped)) scalarIndent = ind;
+    if (BLOCK_SCALAR_HEAD_RE.test(stripped)) scalarIndent = ind;
     return next + eol;
   }).join('');
   const nonComment = nonScalarStructureLines(out).join('\n');
-  const leftover = nonComment.match(/(?:^|[\s:])(!!js(?:\/[^\s]*|\s+[^\n]*)?)/m);
+  const leftover = nonComment.match(/(?:^|[\s:,\[\{])(!!js(?:\/[^\s,\}\]]*|\s+[^\n]*)?)/m);
   if (leftover) {
     throw new Error('遇到不认识的 !!js 表达式，未做平台解析：' + leftover[1].trim() +
       ' —— 请在 scripts/platform-tags.mjs 里登记它，否则写进 profile 的补丁会被普通解析器判为坏文件');
@@ -178,7 +180,7 @@ export function resolvePlatformTags(text, platform = process.platform, env = pro
 }
 
 export function platformTagLines(text) {
-  return nonScalarStructureLines(text).flatMap((l, i) => /(?:^|[\s:])!!js(?:\/|\s|$)/.test(l) ? [i + 1] : []);
+  return nonScalarStructureLines(text).flatMap((l, i) => /(?:^|[\s:,\[\{])!!js(?:\/|[\s,\}\]]|$)/.test(l) ? [i + 1] : []);
 }
 
 export function hasPlatformTags(text) {

@@ -117,6 +117,19 @@ console.log("review-guard");
     const ms = Date.now() - t0;
     ok(ms < 200, "10 万字符输入 < 200 ms（实测 " + ms + " ms）");
   }
+  // 第十一轮审计 P2-7：解构字符串键、对象字面量后除法、代码块数组不误拦、连续 /[ 严格 O(N)
+  ok(typeof f(runCode('const { "' + NAME + '": fn } = tools; await fn({ plan: "# p" });')) === "string",
+    "P2-7 解构字符串键形态被拦");
+  ok(typeof f(runCode('const x = {a:1} / 2; await tools.' + NAME + '({ plan: "# p" }) / 1;')) === "string",
+    "P2-7 对象字面量 } 后的除法不再把后续调用吞为正则");
+  ok(f(runCode('if (ok) { ["' + NAME + '"].forEach(x => console.log(x)); }')) === undefined,
+    "P2-7 代码块内数组字面量不再误拦");
+  {
+    const t0 = Date.now();
+    f(runCode("/[".repeat(10000)));
+    const ms = Date.now() - t0;
+    ok(ms < 80, "P2-7 10000 次连续 /[ 严格 O(N) < 80 ms（实测 " + ms + " ms）");
+  }
 }
 
 {

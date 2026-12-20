@@ -33,11 +33,13 @@ if (pkg.publishedVersion === pkg.version) {
   console.log("✓ publishedVersion: " + prev + " → " + pkg.version);
 }
 
-// 安装引用：按边界精确匹配旧已发布版本（覆盖 @ver、#v<ver> 与 -b v<ver>），避免误改含预发行后缀或历史号
+// 安装引用：按边界精确匹配旧已发布版本（覆盖 @ver、#v<ver>、-b v<ver>、.tgz 与 marketplace version），避免误改含预发行后缀或历史号
 const prevEsc = escRe(prev);
 const reAt = new RegExp("dsh-flash-presets@" + prevEsc + "(?![0-9A-Za-z.-])", "g");
 const reHash = new RegExp("dsh-flash-presets#v" + prevEsc + "(?![0-9A-Za-z.-])", "g");
 const reBranch = new RegExp("(-b\\s+v)" + prevEsc + "(?![0-9A-Za-z.-])", "g");
+const reTgz = new RegExp("dsh-flash-presets-" + prevEsc + "\\.tgz(?![0-9A-Za-z.-])", "g");
+const reJsonVer = new RegExp('("version"\\s*:\\s*")' + prevEsc + '(")', "g");
 const files = ["marketplace/plugin.json", "README.md", "README.en.md", "scripts/install.sh", "scripts/install.ps1"];
 let touched = 0;
 for (const rel of files) {
@@ -52,6 +54,10 @@ for (const rel of files) {
   t = t.replace(reAt, "dsh-flash-presets@" + pkg.version);
   t = t.replace(reHash, "dsh-flash-presets#v" + pkg.version);
   t = t.replace(reBranch, "$1" + pkg.version);
+  t = t.replace(reTgz, "dsh-flash-presets-" + pkg.version + ".tgz");
+  if (rel === "marketplace/plugin.json") {
+    t = t.replace(reJsonVer, "$1" + pkg.version + "$2");
+  }
   if (t !== before) {
     writeFileSync(p, t);
     touched += 1;

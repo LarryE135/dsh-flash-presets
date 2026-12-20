@@ -5,6 +5,7 @@ export const REVIEW_WAIT_TOOLS = /(?<![\w$])(exit_plan_mode|ask_user_question)(?
 
 const REGEX_PRECEDING_KW = new Set(["return", "case", "throw", "typeof", "void", "delete", "in", "of", "yield", "await", "new", "else", "do"]);
 const CONTROL_HEADER_KW = new Set(["if", "while", "for", "with"]);
+const OBJECT_OPEN_KW = new Set(["return", "throw", "yield", "await", "const", "let", "var", "case", "default", "in", "of", "typeof", "void", "delete", "new"]);
 const EXPR_PREFIX_KW = new Set([...REGEX_PRECEDING_KW, "const", "let", "var", "export", "default", "import", "extends", "implements"]);
 
 function decodeUnicodeEscapes(str) {
@@ -56,21 +57,26 @@ export function maskCodeForReview(code) {
     let lastWord = "";
     let sawFor = false;
     let braceDepth = 0;
+    let unclosedClassAt = -1;
+    let unclosedClassLineEnd = -1;
     const bracketStack = [];
+    let propBracketDepth = 0;
     const groupStack = [];
     const parenStack = [];
 
-    const inPropertyBracket = () => inheritedPropBracket || bracketStack.some(Boolean);
+    const inPropertyBracket = () => inheritedPropBracket || propBracketDepth > 0;
 
     const canStartRegex = () => (
       prevTok === ""
       || prevTok === "ctrl_paren"
       || prevTok === "op"
+      || prevTok === "arrow"
       || prevTok === "comma"
       || prevTok === "("
       || prevTok === "["
-      || prevTok === "{"
-      || prevTok === "}"
+      || prevTok === "block_open"
+      || prevTok === "obj_open"
+      || prevTok === "block_close"
       || prevTok === "semi"
       || (prevTok === "id" && REGEX_PRECEDING_KW.has(lastWord))
     );
@@ -81,10 +87,39 @@ export function maskCodeForReview(code) {
       || prevTok === "optchain"
       || prevTok === "member"
       || prevTok === "str"
-      || prevTok === "{"
-      || (prevTok === "comma" && groupStack.length > 0 && groupStack[groupStack.length - 1] === "{")
+      || prevTok === "obj_open"
+      || (prevTok === "comma" && groupStack.length > 0 && groupStack[groupStack.length - 1] === "obj")
       || (prevTok === "id" && !EXPR_PREFIX_KW.has(lastWord))
     );
+
+    const isObjectOpen = () => (
+      prevTok === "op"
+      || prevTok === "comma"
+      || prevTok === "("
+      || prevTok === "["
+      || (prevTok === "id" && OBJECT_OPEN_KW.has(lastWord))
+    );
+
+    // 扫描字符串闭合引号之后（跳过空白与注释）是否紧跟 ":"，用于识别对象解构/字面量字符串键（如 const { "exit_plan_mode": fn } = tools）
+    const followedByColon = (afterQuoteIdx) => {
+      let k = afterQuoteIdx;
+      while (k < code.length) {
+        const ch = code[k];
+        if (/\s/.test(ch)) { k += 1; continue; }
+        if (ch === "/" && code[k + 1] === "/") {
+          while (k < code.length && code[k] !== "\n") k += 1;
+          continue;
+        }
+        if (ch === "/" && code[k + 1] === "*") {
+          k += 2;
+          while (k < code.length && !(code[k] === "*" && code[k + 1] === "/")) k += 1;
+          k += 2;
+          continue;
+        }
+        return ch === ":";
+      }
+      return false;
+    };
 
     const scanTemplate = (keep) => {
       out += "`"; i++;
@@ -135,18 +170,35 @@ export function maskCodeForReview(code) {
         return;
       }
 
-      // 正则字面量：防止 /`/ 或 /x\/y/ 误开模板串/注释吃掉后续真实调用
+      // 正则字面量：防止 /`/ 或 /x\/y/ 误开模板串/注释吃掉后续真实调用；缓存同行未闭合字符类边界以保证严格 O(N)
       if (c === "/" && n !== undefined && n !== "\n" && n !== "\r" && canStartRegex()) {
         let j = i + 1;
         let inClass = false;
+        let firstClass = -1;
         let closed = false;
         while (j < code.length && code[j] !== "\n" && code[j] !== "\r") {
           const ch = code[j];
           if (ch === "\\" && j + 1 < code.length) { j += 2; continue; }
-          if (ch === "[") inClass = true;
-          else if (ch === "]") inClass = false;
-          else if (ch === "/" && !inClass) { closed = true; j++; break; }
+          if (ch === "[" && !inClass) {
+            if (unclosedClassAt !== -1 && j >= unclosedClassAt && j < unclosedClassLineEnd) {
+              inClass = true;
+              break;
+            }
+            inClass = true;
+            if (firstClass === -1) firstClass = j;
+          } else if (ch === "]" && inClass) {
+            inClass = false;
+            firstClass = -1;
+          } else if (ch === "/" && !inClass) {
+            closed = true;
+            j++;
+            break;
+          }
           j++;
+        }
+        if (!closed && inClass && firstClass !== -1 && (j >= code.length || code[j] === "\n" || code[j] === "\r")) {
+          unclosedClassAt = firstClass;
+          unclosedClassLineEnd = j;
         }
         if (closed) {
           while (j < code.length && /[a-z]/i.test(code[j])) j++;
@@ -170,7 +222,6 @@ export function maskCodeForReview(code) {
 
       if (c === '"' || c === "'") {
         const quote = c;
-        const keep = inPropertyBracket();
         if (!closesOnThisLine(i + 1, quote)) {
           out += c; i++;
           prevTok = "op";
@@ -178,6 +229,20 @@ export function maskCodeForReview(code) {
           sawFor = false;
           continue;
         }
+        // 查找闭合引号位置，确认是否为对象解构/字面量字符串键（如 const { "exit_plan_mode": fn } = tools）
+        let closeIdx = i + 1;
+        while (closeIdx < code.length && code[closeIdx] !== quote) {
+          if (code[closeIdx] === "\\" && closeIdx + 1 < code.length) {
+            closeIdx += (code[closeIdx + 1] === "\r" && code[closeIdx + 2] === "\n") ? 3 : 2;
+            continue;
+          }
+          closeIdx += 1;
+        }
+        const isObjStrKey = groupStack.length > 0 && groupStack[groupStack.length - 1] === "obj"
+          && (prevTok === "obj_open" || prevTok === "comma")
+          && closeIdx < code.length
+          && followedByColon(closeIdx + 1);
+        const keep = inPropertyBracket() || isObjStrKey;
         out += c; i++;
         let keyBuf = "";
         while (i < code.length && code[i] !== quote) {
@@ -299,6 +364,15 @@ export function maskCodeForReview(code) {
         continue;
       }
 
+      // 箭头函数 =>：后接 { 为函数体块而非对象字面量
+      if (c === "=" && n === ">") {
+        out += "=>"; i += 2;
+        prevTok = "arrow";
+        lastWord = "";
+        sawFor = false;
+        continue;
+      }
+
       if (c === "(") {
         const isCtrl = (prevTok === "id" && CONTROL_HEADER_KW.has(lastWord)) || (sawFor && lastWord === "await");
         parenStack.push(isCtrl);
@@ -319,7 +393,9 @@ export function maskCodeForReview(code) {
         continue;
       }
       if (c === "[") {
-        bracketStack.push(inPropertyBracket() || isPropertyBracketTarget());
+        const isProp = inPropertyBracket() || isPropertyBracketTarget();
+        bracketStack.push(isProp);
+        if (isProp) propBracketDepth += 1;
         groupStack.push("[");
         prevTok = "[";
         lastWord = "";
@@ -328,7 +404,7 @@ export function maskCodeForReview(code) {
         continue;
       }
       if (c === "]") {
-        if (bracketStack.length > 0) bracketStack.pop();
+        if (bracketStack.length > 0 && bracketStack.pop()) propBracketDepth -= 1;
         if (groupStack.length > 0 && groupStack[groupStack.length - 1] === "[") groupStack.pop();
         prevTok = "]";
         lastWord = "";
@@ -337,9 +413,10 @@ export function maskCodeForReview(code) {
         continue;
       }
       if (c === "{") {
+        const kind = isObjectOpen() ? "obj" : "block";
         braceDepth += 1;
-        groupStack.push("{");
-        prevTok = "{";
+        groupStack.push(kind);
+        prevTok = kind === "obj" ? "obj_open" : "block_open";
         lastWord = "";
         sawFor = false;
         out += c; i++;
@@ -347,8 +424,11 @@ export function maskCodeForReview(code) {
       }
       if (c === "}") {
         if (braceDepth > 0) braceDepth -= 1;
-        if (groupStack.length > 0 && groupStack[groupStack.length - 1] === "{") groupStack.pop();
-        prevTok = "}";
+        let kind = "block";
+        if (groupStack.length > 0 && (groupStack[groupStack.length - 1] === "obj" || groupStack[groupStack.length - 1] === "block")) {
+          kind = groupStack.pop();
+        }
+        prevTok = kind === "obj" ? "obj_close" : "block_close";
         lastWord = "";
         sawFor = false;
         out += c; i++;

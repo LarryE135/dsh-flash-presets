@@ -24,7 +24,7 @@ DRY_RUN="${DRY_RUN:-0}"
 # 这四条是 fail-closed 的：任一不满足就退出，不做任何推送。
 echo "目标：${GH_USER}/${REPO}（${VISIBILITY}），标签 ${TAG}"
 
-fail() { echo "✖ $1" >&2; shift; for line in "$@"; do echo "  $line" >&2; done; exit 1; }
+fail() { echo "✖ $1" >&2; shift; for line; do echo "  $line" >&2; done; exit 1; }
 
 # ① 工作区必须干净：发布出去的东西必须就是仓库里的东西
 [ -z "$(git status --porcelain)" ] || fail "工作区有未提交的改动（发布物必须与仓库一致）" "先 git commit 或 git stash 再跑本脚本"
@@ -41,15 +41,22 @@ if [ "$(git rev-parse HEAD)" != "$(git rev-parse "$TAG^{commit}")" ]; then
 fi
 
 # ③b 标签那次 CI 必须是绿的（0.2.9 的 tag run 是红的，npm 仍在 1 分钟后发出去了）。
-# 判定：任何一个已完成的 verify.yml run 红了就拦（P2-3：不让更晚的绿 run 盖掉红 run），被并发取消的旧 run 忽略，最新已完成 run 须为绿；且解析自定义 GH_PROXY 主机/端口。
+# 判定：任何一个已完成的 verify.yml run 红了就拦（P2-3：不让更晚的绿 run 盖掉红 run），被并发取消的旧 run 忽略，最新已完成 run 须为绿；且解析自定义 GH_PROXY 主机/端口（兼容 flash-sh / IPv6 / disabled）。
 GH_PROXY="${GH_PROXY:-http://127.0.0.1:10808}"
 gh_() {
-  local _hp="${GH_PROXY#*://}"
-  _hp="${_hp%%/*}"
-  _hp="${_hp##*@}"
-  local _h="${_hp%:*}"
-  local _p="${_hp##*:}"
-  if [ -n "$_h" ] && [ -n "$_p" ] && [ "$_h" != "$_p" ] && (exec 3<>"/dev/tcp/$_h/$_p") 2>/dev/null; then
+  if [ -n "$GH_PROXY" ] && [ "$GH_PROXY" != "disabled" ] && [ "$GH_PROXY" != "none" ] && [ "$GH_PROXY" != "off" ] \
+    && node -e '
+      const net = require("node:net");
+      let u; try { u = new URL(process.argv[1]); } catch { process.exit(1); }
+      if (u.protocol !== "http:" && u.protocol !== "https:") process.exit(1);
+      const port = Number(u.port || (u.protocol === "https:" ? 443 : 80));
+      const host = u.hostname.replace(/^\[|\]$/g, "");
+      if (!host || !port) process.exit(1);
+      const s = net.createConnection({ host, port });
+      const t = setTimeout(() => { s.destroy(); process.exit(1); }, 300);
+      s.once("connect", () => { clearTimeout(t); s.destroy(); process.exit(0); });
+      s.once("error", () => { clearTimeout(t); process.exit(1); });
+    ' "$GH_PROXY" 2>/dev/null; then
     HTTPS_PROXY="$GH_PROXY" HTTP_PROXY="$GH_PROXY" gh "$@"
   else
     gh "$@"
@@ -58,9 +65,9 @@ gh_() {
 
 if command -v gh >/dev/null 2>&1; then
   RUNS_JSON="$(mktemp)"
-  if gh_ run list --workflow verify.yml --commit "$(git rev-parse "$TAG^{commit}")" --limit 30 --json conclusion,status,event,name,createdAt,databaseId >"$RUNS_JSON" 2>/dev/null; then
+  if gh_ run list -R "$GH_USER/$REPO" --workflow verify.yml --commit "$(git rev-parse "$TAG^{commit}")" --limit 100 --json conclusion,status,event,createdAt,databaseId >"$RUNS_JSON" 2>/dev/null; then
     CI_RC=0
-    CI_MSG="$(node scripts/check-release-ci.mjs < "$RUNS_JSON" 2>&1)" || CI_RC=$?
+    CI_MSG="$(node scripts/check-release-ci.mjs --limit 100 < "$RUNS_JSON" 2>&1)" || CI_RC=$?
     rm -f "$RUNS_JSON"
     case "$CI_RC" in
       0) echo "标签提交的 CI（verify.yml）：${CI_MSG} 个 run 已通过全平台检查，无失败/进行中" ;;
@@ -172,6 +179,28 @@ if command -v gh >/dev/null 2>&1 && gh_ auth status >/dev/null 2>&1; then
   TGZ="dist/dsh-flash-presets-$PKG_VERSION.tgz"
   npm pack --ignore-scripts --pack-destination dist >/dev/null
   [ -s "$TGZ" ] || fail "npm pack 未产出 $TGZ"
+  # 默认发版顺序（先 npm 后 GitHub Release）下，回验待上传 .tgz 与已上线 npm tarball 逐文件一致
+  if [ "${ALLOW_MISSING_NPM:-0}" != "1" ] && [ "${ALLOW_RELEASE_DIFF:-0}" != "1" ]; then
+    NPM_TARBALL_URL="$(npm view "dsh-flash-presets@$PKG_VERSION" dist.tarball --prefer-online --registry=https://registry.npmjs.org/ 2>/dev/null | tr -d '\r\n' || true)"
+    [ -n "$NPM_TARBALL_URL" ] || fail "无法获取 npm 上 dsh-flash-presets@${PKG_VERSION} 的 tarball 下载地址" "确要跳过请设 ALLOW_RELEASE_DIFF=1"
+    NPM_VERIFY_DIR="$(mktemp -d "${TMPDIR:-/tmp}/dsh-gh-parity.XXXXXX")"
+    if node -e '
+      const fs = require("node:fs");
+      fetch(process.argv[1]).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer(); })
+        .then(ab => fs.writeFileSync(process.argv[2], Buffer.from(ab)))
+        .catch(e => { console.error(e.message || e); process.exit(1); });
+    ' "$NPM_TARBALL_URL" "$NPM_VERIFY_DIR/npm.tgz"; then
+      PARITY_OUT="$(node scripts/lib/tar-parity.mjs "$NPM_VERIFY_DIR/npm.tgz" "$TGZ" 2>&1)" || {
+        rm -rf "$NPM_VERIFY_DIR"
+        fail "本地打包 $TGZ 与 npm 已上架 tarball 不一致：${PARITY_OUT}" "确保 GitHub Release 与 npm 产物一致，或设 ALLOW_RELEASE_DIFF=1 跳过"
+      }
+      rm -rf "$NPM_VERIFY_DIR"
+      echo "✓ 待上传 $TGZ 与 npm 已上架 tarball 逐文件一致（${PARITY_OUT} 个文件）"
+    else
+      rm -rf "$NPM_VERIFY_DIR"
+      fail "下载 npm tarball 失败（${NPM_TARBALL_URL}）" "检查网络后重试，或设 ALLOW_RELEASE_DIFF=1 跳过"
+    fi
+  fi
   git push origin "$TAG"
   # Release 正文：RELEASE_NOTES=<文件> 或第一个参数给出说明文件（建议写 pnpm 24 小时冷却、行为变化、已知遗留）；
   # 不给时退回固定一句。标题可用 RELEASE_TITLE 覆盖（默认就是 tag 名）；预发布 tag 自动带 --prerelease。

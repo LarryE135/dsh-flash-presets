@@ -126,7 +126,7 @@ window.__ModuleLoader__.load({
     function hydrateActiveFrom(sid) {
       var cached = sid ? S.by[sid] : null;
       S.sid = sid || null;
-      S.commitError = errorFor(sid || '');
+      S.commitError = sid ? errorFor(sid) : "";
       if (cached) {
         S.tier = cached.tier;
         S.scope = cached.scope;
@@ -348,6 +348,7 @@ window.__ModuleLoader__.load({
     // 当前正在看的会话：从最近渲染的对话根节点上取（宿主把 sessionId 放在 data-conversation-session）
     var slotEl = null;
     var disposed = false;
+    var lifecycleGen = 0;
     function sessionOfElement(el) {
       try {
         if (!el || !el.isConnected || typeof el.closest !== "function") return "";
@@ -620,11 +621,12 @@ window.__ModuleLoader__.load({
         else setDefault(key, patch[key]);
       });
       if (sid) { S.source = "session"; stow(); }
+      var commitGen = lifecycleGen;
       S.inFlight = (S.inFlight || 0) + 1;
       var url = sid ? API + "?session=" + encodeURIComponent(sid) : API;
       var errMsg = "";
       function send() {
-        if (disposed) return Promise.resolve();
+        if (disposed || commitGen !== lifecycleGen) return Promise.resolve();
         return fetch(url, {
           method: "POST", credentials: "same-origin",
           headers: { "content-type": "application/json", "x-plan-mode-client": "1" },
@@ -633,6 +635,7 @@ window.__ModuleLoader__.load({
       }
       var response = blockers.length ? Promise.all(blockers).then(send) : send();
       request.done = response.then(function (res) {
+        if (disposed || commitGen !== lifecycleGen) return;
         // 校验状态码：400/401/403/503 时乐观值必须回滚，并把原因摆在界面上
         // （用独立的 commitError：pull 成功会清 S.error，这里不能被顺手清掉）
         if (!res || res.ok !== true) {
@@ -652,8 +655,8 @@ window.__ModuleLoader__.load({
       }).catch(function (err) {
         errMsg = "网络错误：" + (err && err.message ? err.message : "未知");
       }).then(function () {
-        if (disposed) return;
-        S.inFlight -= 1;
+        if (disposed || commitGen !== lifecycleGen) return;
+        S.inFlight = Math.max(0, (S.inFlight || 0) - 1);
         var errors = errorsBy[sid] || (errorsBy[sid] = Object.create(null));
         var view = S.by[sid];
         keys.forEach(function (key) {
@@ -787,7 +790,7 @@ window.__ModuleLoader__.load({
             if (!br) continue;
             var bSid = sessionOfElement(b);
             if (targetSid && bSid === targetSid) return { el: b, rect: br, exact: true };
-            if (!fallback) fallback = { el: b, rect: br, exact: false };
+            if (!fallback && (!targetSid || !bSid)) fallback = { el: b, rect: br, exact: false };
           }
         } catch (e) {}
       }
@@ -1983,6 +1986,7 @@ window.__ModuleLoader__.load({
 
     function apply(ctx) {
       disposed = false;
+      lifecycleGen += 1;
       // 自检入口（只读，不参与渲染）：window.__pmo.why() / .anim() / .hud(true)
       try {
         if (typeof window !== "undefined") {
@@ -2106,6 +2110,7 @@ window.__ModuleLoader__.load({
     // 卸载/热重载时停掉轮询与 HUD 定时器，并移除注入的样式表（恢复原生 plan 胶囊），避免在途 pull() 复活轮询链
     exports.dispose = function () {
       disposed = true;
+      lifecycleGen += 1;
       S.closeToken += 1;
       S.loaded = false;
       S.open = false;

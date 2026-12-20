@@ -27,6 +27,11 @@ const HOME = opts['dsh-home'] ?? (process.env.DSH_HOME || path.join(os.homedir()
 const PROFILE = opts.profile ?? 'web';
 const AS_JSON = !!opts.json;
 const LIMIT = opts.limit;
+const INCLUDE_PRIVATE = !!opts.includePrivate;
+const redactSource = (src) => {
+  if (INCLUDE_PRIVATE || typeof src !== 'string') return src;
+  return src.startsWith('dump:') ? 'dump:<redacted-path>' : src;
+};
 const NL = String.fromCharCode(10);
 const CANONICAL_LOG = /^session(?:\.v([1-9][0-9]*))?\.jsonl$/u;
 
@@ -77,7 +82,10 @@ catch { projectDirs = []; }
 for (const project of projectDirs) {
   const projectPath = path.join(root, project);
   for (const ent of fs.readdirSync(projectPath, { withFileTypes: true })) {
-    if (ent.isFile() && (ent.name.endsWith('.jsonl') || ent.name.endsWith('.jsonl.zstd'))) storage.legacyFlat.push(path.join(projectPath, ent.name));
+    if (ent.isFile() && (ent.name.endsWith('.jsonl') || ent.name.endsWith('.jsonl.zstd'))) {
+      const full = path.join(projectPath, ent.name);
+      storage.legacyFlat.push(INCLUDE_PRIVATE ? full : path.relative(root, full));
+    }
   }
   for (const sid of fs.readdirSync(projectPath)) {
     const dir = path.join(projectPath, sid);
@@ -121,7 +129,7 @@ for (const project of projectDirs) {
     const actual = path.relative(root, file);
     if (expected !== actual) { storage.identityMismatch.push({ dir: path.relative(root, dir), expected }); continue; }
     storage.ok++;
-    rows.push({
+    const row = {
       sid: String(header.id),
       dirSid: sid,
       project,
@@ -129,13 +137,17 @@ for (const project of projectDirs) {
       generation: selected.version,
       staleGenerations: generations.length - 1,
       events,
-      title,
+      hasTitle: title !== null,
       headerPreset,
       effective,
       delegationDepth: typeof header.delegationDepth === 'number' ? header.delegationDepth : 0,
       createdAt: header.createdAt ?? null,
-      cwd: header.cwd ?? null
-    });
+    };
+    if (INCLUDE_PRIVATE) {
+      row.title = title;
+      row.cwd = header.cwd ?? null;
+    }
+    rows.push(row);
   }
 }
 
@@ -167,12 +179,12 @@ for (const row of rows) {
   byAlias[row.effective] = entry;
 }
 const visible = rows.filter(isVisibleRow);
-const noTitle = rows.filter((row) => row.title === null && row.events > 0);
+const noTitle = rows.filter((row) => !row.hasTitle && row.events > 0);
 const report = {
   generatedAt: new Date().toISOString(),
-  home: HOME,
+  home: INCLUDE_PRIVATE ? HOME : '<DSH_HOME>',
   profile: PROFILE,
-  roster: { ids: [...roster.ids].sort(), source: roster.source },
+  roster: { ids: [...roster.ids].sort(), source: redactSource(roster.source) },
   aliasLayer,
   configError: roster.error,
   aliases: targets,
@@ -198,7 +210,7 @@ if (AS_JSON) {
 }
 
 const pct = (n) => (rows.length === 0 ? '0%' : ((n / rows.length) * 100).toFixed(1) + '%');
-console.log('DSH home：' + HOME + '（profile：' + PROFILE + '）');
+console.log('DSH home：' + (INCLUDE_PRIVATE ? HOME : '<DSH_HOME>（默认脱敏，加 --include-private 显示本机路径与标题）') + '（profile：' + PROFILE + '）');
 console.log('会话数：' + rows.length + '（每个会话只取世代号最大的日志；历史世代文件另计）');
 console.log('');
 console.log('① 存储层（能不能打开）');
@@ -214,7 +226,7 @@ if (storage.staleGenerations > 0) {
 }
 console.log('');
 console.log('② 解析层（preset id 能不能解析）');
-console.log('   roster（' + roster.source + '）：' + [...roster.ids].sort().join(', '));
+console.log('   roster（' + report.roster.source + '）：' + [...roster.ids].sort().join(', '));
 console.log('   alias 表：' + Object.keys(targets).length + ' 个历史 id，按可用目标逐项匹配');
 console.log('   分布：defined ' + buckets.defined + '｜aliased ' + buckets.aliased + '｜unresolved ' + buckets.unresolved + '｜none ' + buckets.none + '｜orphan ' + buckets.orphan);
 if (buckets.unresolved > 0) {

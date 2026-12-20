@@ -141,6 +141,14 @@ S.rect = { left: 500, top: 700, right: 526, bottom: 726, width: 26, height: 26 }
 const cachedOnly = exp.__resolveAnchorRect("sess-1");
 ok("按钮瞬时隐藏但有有效 S.rect 时返回 live:false 而非全零", cachedOnly && cachedOnly.live === false && cachedOnly.rect.left === 500, cachedOnly);
 
+// 第十一轮审计 P3-5：目标会话 sess-1 消失、DOM 只剩另一会话 sess-2 的按钮时，绝不把 sess-1 浮层锚定到 sess-2 按钮
+domButtons = [liveBtn2];
+S.el = deadBtn;
+S.rect = null;
+S.panelSid = "sess-1";
+const noSteal = exp.__resolveAnchorRect("sess-1");
+ok("P3-5 单栏切会话后不把旧会话浮层借锚到新会话按钮", noSteal === null, noSteal);
+
 function captureComponents(mod) {
   let Entry = null;
   let Panel = null;

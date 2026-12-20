@@ -4,15 +4,15 @@
 // 背景：0.2.6 改过 preset id，0.2.9 又退役过一批；这类回归的症状是「装上新版，旧会话直接打不开」，
 // 而它是**静默**的 —— 只在打开那个会话时才炸。之前没有任何测试覆盖它，靠人肉开 GUI 碰运气。
 //
-// 这里用合成的会话文件（明文 jsonl，格式与 session.v4.jsonl 一致）造 13 类会话，
+// 这里用合成的会话文件（明文 jsonl，格式与 session.v4.jsonl 一致）造 17 类会话，
 // 然后让真正的解析器（audit-compat）和 doctor 去判：
-//   ① 5 个历史 id         → 必须靠别名层解析（aliased）
-//   ② 3 个现役 id + 内建  → 直接有定义（defined）
+//   ① 9 个历史/退役 id    → 必须靠别名层解析（aliased）
+//   ② 2 个现役 id + 内建  → 直接有定义（defined）
 //   ③ 没有 agentPreset 的 → none（不算问题）
-//   ④ 三条会话在事件中切换预设 → 以最后的 agent-preset/selected 为准（defined）
+//   ④ 多条会话在事件中切换预设 → 以最后的 agent-preset/selected 为准（defined / aliased）
 // 再配三个反向控制，防止断言变成空转：
-//   - 旧两卡配置只拒绝最后仍选中 v3.5 的会话。
-//   - `--no-alias`（模拟脚本安装 / 没装插件卡）→ 那 5 类必须判「解析不到」，exit 1；
+//   - 旧两卡配置只拒绝最后仍选中 v3.5 / v3.5 balance 的会话。
+//   - `--no-alias`（模拟脚本安装 / 没装插件卡）→ 那 9 类必须判「解析不到」，exit 1；
 //   - 塞一个不存在的 id → 必须进 orphan，exit 1。
 //
 //   node scripts/verify-session-compat.mjs            # 0 = 通过
@@ -100,11 +100,12 @@ function auditExit(extra = []) {
   }
 }
 
-// ── 正向：装上组合包（含别名层）之后，13 类会话都能解析 ────────────────
+// ── 正向：装上组合包（含别名层）之后，17 类会话都能解析 ────────────────
 console.log('[1] 组合包形态：' + FIXTURES + ' 类会话');
 const pos = auditExit();
 check(pos.code === 0, 'audit-compat exit 0（没有打不开的会话）', 'exit=' + pos.code);
 const r = pos.json || {};
+check(r.home === '<DSH_HOME>', 'P2-18：audit-compat 默认脱敏 DSH_HOME 路径', String(r.home));
 check(!!r.counts, 'JSON 输出可解析（counts 存在）');
 const aliased = Object.keys(r.aliasedBy || {}).sort();
 check(LEGACY.slice().sort().join(',') === aliased.join(','), '9 个历史/退役 id（含 v3 / v3.7 / v3 balance / v3.6）全部走别名层', aliased.join(','));
@@ -143,11 +144,19 @@ check(Object.keys((neg.json || {}).unresolvedBy || {}).length === 9, '9 个历�
 console.log('[3] 反向控制：孤儿 id');
 const ghost = path.join(SESS, 'S' + String(1).padStart(3, '0'), 'session.v4.jsonl');
 const saved = fs.readFileSync(ghost, 'utf8');
-fs.writeFileSync(ghost, JSON.stringify({ type: 'session', id: 'SGHOST', agentPreset: 'ghost-preset-x' }) + '\n');
+fs.writeFileSync(ghost, [
+  JSON.stringify({ type: 'session', id: 'SGHOST', agentPreset: 'ghost-preset-x' }),
+  JSON.stringify({ type: 'user/message', data: { text: 'SECRET_PROMPT_LEAK_GUARD' } }),
+].join('\n') + '\n');
 const orph = auditExit();
 check(orph.code === 1, '孤儿 id → exit 1', 'exit=' + orph.code);
 check(Object.keys((orph.json || {}).orphanBy || {}).includes('ghost-preset-x'), '孤儿 id 出现在 orphanBy',
   JSON.stringify(Object.keys((orph.json || {}).orphanBy || {})));
+check(!JSON.stringify(orph.json).includes('SECRET_PROMPT_LEAK_GUARD') && !JSON.stringify(orph.json).includes(home),
+  'P2-18：audit-compat 默认不泄露用户首条提示词与本机绝对路径');
+const orphPriv = auditExit(['--include-private']);
+check(orphPriv.code === 1 && JSON.stringify(orphPriv.json).includes('SECRET_PROMPT_LEAK_GUARD'),
+  'P2-18：audit-compat --include-private 显式开启后才输出标题/首条消息');
 fs.writeFileSync(ghost, saved);
 
 // ── doctor 的会话检查也要放行（同一份数据，两个入口） ──────────────────
@@ -178,12 +187,21 @@ fs.mkdirSync(path.join(desktop, 'presets'), { recursive: true });
 fs.writeFileSync(path.join(desktop, 'package.json'), '{"version":"0.0.0-test"}');
 fs.writeFileSync(path.join(desktop, 'presets', 'test.yml'),
   "- name: '@deepseek-ai/dsh-test-bundled-125'\n- name: '@deepseek-ai/test-external-125'\n");
-const diag = execFileSync(process.execPath, [path.join(repo, 'scripts/diag-preset-load.mjs'), '--profile', 'desktop'],
-  { encoding: 'utf8', env: { ...process.env, DSH_HOME: home, PATH: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
+const diagRes = spawnSync(process.execPath, [path.join(repo, 'scripts/diag-preset-load.mjs'), '--profile', 'desktop'],
+  { encoding: 'utf8', env: { ...process.env, DSH_HOME: home, PATH: '' } });
+const diag = String(diagRes.stdout || '');
+check(diagRes.status === 1, 'P2-16：diag-preset-load 检出外部缺包时返回非零退出码', 'status=' + diagRes.status);
 check(diag.includes('1 个宿主包待核实') && diag.includes('app.asar') && !diag.includes('直接原因'),
   '#125 Desktop 目录扫描不能断定宿主缺包');
 check(diag.includes('未找到 1 个插件包') && diag.includes('test-external-125'),
   '#125 仍单独列出未找到的外部插件包');
+const diagBadArg = spawnSync(process.execPath, [path.join(repo, 'scripts/diag-preset-load.mjs'), '--bogus'],
+  { encoding: 'utf8', env: { ...process.env, DSH_HOME: home, PATH: '' } });
+const diagTrav = spawnSync(process.execPath, [path.join(repo, 'scripts/diag-preset-load.mjs'), '--profile', '../evil'],
+  { encoding: 'utf8', env: { ...process.env, DSH_HOME: home, PATH: '' } });
+check(diagBadArg.status === 2 && diagTrav.status === 2,
+  'P2-16：diag-preset-load 拒绝未知参数与目录穿越 --profile（exit 2）',
+  `bad=${diagBadArg.status},trav=${diagTrav.status}`);
 
 // #125 离线模式只允许固定字段。用不存在的 profile、空 PATH 和合成日志验证整个 CLI。
 const privateId = 'private-fixture-125';
@@ -212,6 +230,9 @@ check(fs.readFileSync(crashFile, 'utf8') === report, '#125 原日志保持不变
 const fatal = summarizeDesktopCrash(hostLog(exited + '134', 'FATAL ERROR: JavaScript heap out of memory'));
 check(fatal.exitCode?.hex === '0x00000086' && fatal.hasHostDiagnostic && fatal.markers.fatalError &&
   fatal.markers.heapOutOfMemory && !fatal.markers.aliasNotice, '#125 识别独立的宿主诊断段和退出码 134');
+const embedded = summarizeDesktopCrash(hostLog(exited + '134\n--- custom divider ---\nmore stack', 'FATAL ERROR: embedded test'));
+check(embedded?.exitCode?.hex === '0x00000086' && embedded?.hasHostDiagnostic === true && embedded?.markers?.fatalError === true,
+  'P2-17：错误正文内嵌 --- custom --- 分隔行不截断宿主诊断段', JSON.stringify(embedded));
 const startup = summarizeDesktopCrash(hostLog('Error: failed to parse overlay\n' + exited + '134',
   '[preset-alias] 自检失败').replace('running', 'startup'));
 check(startup.phase === 'startup' && startup.exitCode === null && startup.markers.aliasWarning &&

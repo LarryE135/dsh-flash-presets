@@ -202,7 +202,7 @@ npm deprecate dsh-flash-presets@0.0.0-stage "staging placeholder; install <lates
 
 ### 坑 3：发布后立刻查不到
 
-- **registry CDN 有缓存**：`npm view dsh-flash-presets version` 可能还显示旧版本，绕缓存查 `https://registry.npmjs.org/dsh-flash-presets/latest` 才是准的。
+- **registry CDN 有缓存**：刚发完时 `npm view dsh-flash-presets version` 与直接请求 `https://registry.npmjs.org/dsh-flash-presets/latest` 都可能短时命中 CDN 边缘缓存；应使用 `npm view dsh-flash-presets@X.Y.Z version --prefer-online --registry=https://registry.npmjs.org/` 或 `node scripts/verify-published.mjs` 轮询直查目标版本与 `dist-tags`。
 - **pnpm 元数据缓存**：刚发完就 `dsh plugin add dsh-flash-presets` 可能解析到上一个版本，用 `@X.Y.Z` 明确指定，或 `pnpm store prune` 后再装。
 ### 坑 4：profile 里会留下 pnpm 的 `minimumReleaseAgeExclude`
 
@@ -248,7 +248,7 @@ gh release upload vX.Y.Z ~/.dsh/artifacts/dsh-plan-mode-ui-vA.B.C.zip
   并在正文里写一句「插件 `dsh-plan-mode-ui` vA.B.C 见附件」。
 - 插件源码在 `plugins/plan-mode-ui/`（`.gitattributes` 里 `export-ignore`，不进 npm 包），
   重新打包命令见 `plugins/plan-mode-ui/README.md`。
-- 有 `scripts/verify-release-hygiene.mjs` 守着这条约定，`npm run verify` 时会检查。
+- 有 `scripts/verify-release-hygiene.mjs` 守着这条约定，会在 `npm run verify:release`、`npm run verify:full`、`prepublishOnly` 以及 CI 的独立 Release 卫生检查步骤里运行。
 
 ## 7. 收尾：删 token
 
@@ -287,7 +287,7 @@ gh release upload vX.Y.Z ~/.dsh/artifacts/dsh-plan-mode-ui-vA.B.C.zip
 npm run verify:release && npm run verify:versions
 ```
 
-0.2.6 起计划模式插件已并入主包：安装主包即带宿主与浏览器半边，`--with-plan-mode` 只做旧插件清理与运行时调优；
+0.2.6 起计划模式插件已并入主包：安装主包即带宿主与浏览器半边；安装脚本里的 `--with-plan-mode` 仅保留作 `--with-runtime` 的兼容别名（用于写入/移除 `ptc-runtime` 常驻块，不再安装或卸载独立计划模式插件）；
 `dist/dsh-plan-mode-ui-*.tgz` 仍产出，供老用户单独装（升级须先 `dsh plugin remove dsh-plan-mode-ui`，否则同 id 双实例）。
 
 ## 8. 发布后验证（建议每次都做）

@@ -11,6 +11,16 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { extractUserCompactionBasic, resolvePlatformTags } from './platform-tags.mjs';
 
+const here = path.dirname(fileURLToPath(import.meta.url)); // never URL.pathname on Windows
+const pkgInstallSpec = (() => {
+  try {
+    const pj = JSON.parse(fs.readFileSync(path.join(here, '..', 'package.json'), 'utf8'));
+    const ver = pj.publishedVersion || pj.version;
+    return ver ? 'dsh-flash-presets@' + ver : 'dsh-flash-presets';
+  } catch {
+    return 'dsh-flash-presets';
+  }
+})();
 const BEGIN = '# >>> dsh-flash-presets: managed block (0.1.7+ plugin-row presets) >>>';
 const END = '# <<< dsh-flash-presets: managed block <<<';
 const ALL_FILES = STANDALONE_PRESET_IDS.map(id => id + '.patch.yml');
@@ -24,7 +34,7 @@ const FILES = onlyArg === null
     const bare = id.replace(/\.patch\.yml$/, '');
     if (BUNDLE_ONLY_SET.has(bare)) {
       console.error('✖ 预设 ' + bare + ' 依赖组合包运行时插件（dsh-flash-presets/hybrid），不能通过脚本合并进独立补丁。');
-      console.error('  请改用插件管理器安装组合包：dsh plugin --profile <名称> add dsh-flash-presets');
+      console.error('  请改用插件管理器安装组合包：dsh plugin --profile <名称> add ' + pkgInstallSpec);
       process.exit(2);
     }
     return id.endsWith('.patch.yml') ? id : id + '.patch.yml';
@@ -38,7 +48,6 @@ if (onlyArg !== null && FILES.length === 0) {
   process.exit(2);
 }
 
-const here = path.dirname(fileURLToPath(import.meta.url)); // never URL.pathname on Windows
 const flag = name => opts[name.slice(2)] === true;
 const patchPath = opts.patch;
 if (!patchPath) {
@@ -567,5 +576,5 @@ console.log('预设行: ' + (rows.length ? rows.join(', ') : '（无）'));
 if (droppedLegacy.length > 0 && !flag('--remove')) {
   console.log('⚠ 旧托管块里还有 ' + droppedLegacy.join(' / ') + '：这次升级会移除它们。');
   console.log('  脚本安装没有旧 id 兜底（别名层只随插件卡发行）：引用这些 id 的旧会话会打不开。');
-  console.log('  需要旧会话继续可打开，请改用插件卡安装：dsh plugin --profile <名称> add dsh-flash-presets');
+  console.log('  需要旧会话继续可打开，请改用插件卡安装：dsh plugin --profile <名称> add ' + pkgInstallSpec);
 }

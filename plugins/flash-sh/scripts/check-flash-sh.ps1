@@ -33,7 +33,8 @@
 param(
   [string]$Profile = 'desktop',
   [string]$DshHome = '',
-  [string]$BinPath = ''
+  [string]$BinPath = '',
+  [switch]$AllowCustomBin
 )
 
 Set-StrictMode -Version 2.0
@@ -258,18 +259,45 @@ if (Test-Path -LiteralPath $BinPath -PathType Leaf) {
   Write-Ok ('flash-sh.exe 存在：' + $BinPath + '（' + $size + ' 字节）')
   $verified = $false
   $hash = $null
+  $canonBin = $BinPath
+  try { $canonBin = [System.IO.Path]::GetFullPath($BinPath) } catch { }
+  $bundledStandalone = $null
+  $bundledPresets = $null
+  try { $bundledStandalone = [System.IO.Path]::GetFullPath((Join-Path $pkgDir 'vendor\win32-x64\flash-sh.exe')) } catch { }
+  try { $bundledPresets = [System.IO.Path]::GetFullPath((Join-Path $presetsDir 'vendor\win32-x64\flash-sh.exe')) } catch { }
+  $isBundledBin = ($null -ne $bundledStandalone -and $canonBin -ieq $bundledStandalone) -or ($null -ne $bundledPresets -and $canonBin -ieq $bundledPresets)
   try { $hash = (Get-FileHash -LiteralPath $BinPath -Algorithm SHA256).Hash.ToLowerInvariant() } catch { Write-Bad ('无法计算 sha256：' + $_.Exception.Message) }
   if ($null -ne $hash) {
     $shaFile = Read-TextFile ($BinPath + '.sha256')
     if ($null -ne $shaFile) {
-      $want = (($shaFile.Trim() -split '\s+')[0]).ToLowerInvariant()
-      if ($hash -eq $want) { $verified = $true; Write-Ok ('sha256 与 flash-sh.exe.sha256 一致：' + $hash) } else { Write-Bad ('sha256 不一致：文件 ' + $hash + ' / .sha256 ' + $want) }
+      $want = (($shaFile.Trim().TrimStart([char]0xFEFF) -split '\s+')[0]).ToLowerInvariant()
+      if ($want -notmatch '^[0-9a-f]{64}$') {
+        Write-Bad ('flash-sh.exe.sha256 格式异常：' + $want)
+      } elseif ($hash -eq $want) {
+        $verified = $true
+        Write-Ok ('sha256 与 flash-sh.exe.sha256 一致：' + $hash)
+      } else {
+        Write-Bad ('sha256 不一致：文件 ' + $hash + ' / .sha256 ' + $want)
+      }
     } else {
       $verified = $hash -eq $ExpectedSha256
       Write-Warn2 '没找到 flash-sh.exe.sha256'
     }
-    if ($hash -ne $ExpectedSha256 -and ($BinPath -eq (Join-Path $pkgDir 'vendor\win32-x64\flash-sh.exe') -or $BinPath -eq (Join-Path $presetsDir 'vendor\win32-x64\flash-sh.exe'))) { $verified = $false }
-    if ($hash -eq $ExpectedSha256) { Write-Ok '与 fl-bash 1.0.10 发布的 exe 相同' } else { Write-Warn2 ('与 1.0.10 发布的 exe（' + $ExpectedSha256.Substring(0, 12) + '…）不同；自定义 binPath 时可忽略') }
+    if ($isBundledBin -and $hash -ne $ExpectedSha256) { $verified = $false }
+    if ($hash -eq $ExpectedSha256) {
+      Write-Ok '与 fl-bash 1.0.10 发布的 exe 相同'
+    } else {
+      Write-Warn2 ('与 1.0.10 发布的 exe（' + $ExpectedSha256.Substring(0, 12) + '…）不同；自定义 binPath 时可忽略')
+      if (-not $isBundledBin) {
+        if ([System.IO.Path]::GetExtension($canonBin) -ine '.exe') {
+          $verified = $false
+          Write-Bad '自定义 BinPath 必须是 .exe 文件，已拒绝执行'
+        } elseif (-not $AllowCustomBin) {
+          $verified = $false
+          Write-Warn2 '自定义二进制与随包发布哈希不同，默认跳过执行（确认可信后传 -AllowCustomBin 才运行）'
+        }
+      }
+    }
   }
 
   # ── 3. 执行 ────────────────────────────────────────────────────────────────
@@ -397,10 +425,15 @@ if ($presetsInstalled) {
         if ($r.Kind -ne 'override') { continue }
         if ($r.Disabled -eq 'true') { $pDisabledRow = $true }
         elseif ($r.Disabled -eq 'false') { $pDisabledRow = $false }
-        if ($null -ne $r.Enabled) {
-          $ownOverride = $true
-          $pEnabled = $r.Enabled
-          Write-Info ($layer.Label + ' 第 ' + $r.Line + ' 行：fl-bash.config.enabled=' + $r.Enabled)
+        if ($r.HasConfig) {
+          if ($null -ne $r.Enabled) {
+            $ownOverride = $true
+            $pEnabled = $r.Enabled
+            Write-Info ($layer.Label + ' 第 ' + $r.Line + ' 行：fl-bash.config.enabled=' + $r.Enabled)
+          } else {
+            $pEnabled = 'true'
+            Write-Info ($layer.Label + ' 第 ' + $r.Line + ' 行：fl-bash.config 未写 enabled（整体替换 config，默认 true；若有旧行 flash-sh/flashSh 覆盖仍保留旧值）')
+          }
         }
       }
       # 旧写法：flash-presets 行的 config.flashSh ＞ 预览版行 id flash-sh（与 lib/fl-bash-row.js 一致；id: fl-bash 上的写法优先）

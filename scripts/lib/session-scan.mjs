@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import zlib from 'node:zlib';
-import { splitZstdFrames } from './zstd-frames.mjs';
+import { decompressZstdFrames, splitZstdFrames } from './zstd-frames.mjs';
 
 const SESSION_FILE_RE = /^session(?:\.v([1-9][0-9]*))?\.jsonl(\.zstd)?$/;
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -38,7 +37,7 @@ export function readEffectivePreset(file) {
   if (compressed) {
     const { frames, truncated } = splitZstdFrames(bytes);
     if (truncated || !frames.length) throw new Error('zstd 帧不完整或为空');
-    const parts = frames.map(frame => zlib.zstdDecompressSync(frame));
+    const parts = decompressZstdFrames(frames);
     if (!parts[0].length || parts[0].indexOf(10) !== parts[0].length - 1)
       throw new Error('首帧必须只有一条完整的 header');
     bytes = Buffer.concat(parts);

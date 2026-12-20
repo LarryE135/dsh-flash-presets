@@ -166,7 +166,7 @@ function Install-Modern {
   foreach ($presetId in $Presets) {
     if ($presetId -eq 'flash-lean-ptc-v3-5-balance' -or $presetId -eq 'flash-lean-ptc-v3-7') {
       [Console]::Error.WriteLine("✖ 预设 ${presetId} 依赖组合包运行时插件（dsh-flash-presets/hybrid），不能通过脚本安装。")
-      [Console]::Error.WriteLine("  请改用插件管理器安装组合包：dsh plugin --profile $Profile add dsh-flash-presets")
+      [Console]::Error.WriteLine("  请改用插件管理器安装组合包：dsh plugin --profile $Profile add dsh-flash-presets@0.4.3")
       Restore-DshHome; exit 2
     }
   }

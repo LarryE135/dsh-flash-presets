@@ -152,7 +152,8 @@ const effectiveEol = (rel, name) => {
   const posix = rel.split(path.sep).join('/');
   let best = null;
   for (const r of attrRules) {
-    const hit = r.pattern === '*' ? true : r.pattern.includes('*') && r.pattern.includes('/') ? globToRe(r.pattern).test(posix) : matches(r.pattern, name);
+    const pat = r.pattern.replace(/^\//, '');
+    const hit = r.pattern === '*' ? true : r.pattern.includes('/') ? globToRe(pat).test(posix) : matches(r.pattern, name);
     if (!hit) continue;
     const score = specificity(r.pattern);
     if (!best || score > best.score || (score === best.score && r.index > best.index)) best = { ...r, score };
@@ -160,7 +161,7 @@ const effectiveEol = (rel, name) => {
   if (!best || best.unsetText) return null; // -text：按字节保留，不参与行尾断言
   return best.eol;
 };
-const matches = (pattern, name) => (pattern === '*' ? true : pattern.startsWith('*.') ? name.endsWith(pattern.slice(1)) : name === pattern);
+const matches = (pattern, name) => (pattern === '*' ? true : pattern.includes('*') ? globToRe(pattern).test(name) : name === pattern);
 const lfViolations = [];
 const crlfViolations = [];
 // 只扫"该进仓库的文本文件"：构建产物（dist/）、缓存与二进制归档不参与行尾判断，

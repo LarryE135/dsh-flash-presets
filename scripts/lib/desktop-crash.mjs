@@ -17,10 +17,13 @@ function parseExitCode(error) {
   };
 }
 
+// 仅按 Desktop renderCrashReport 的已知顶层段落标题切分，避免异常正文内嵌的 `--- ... ---` 行提前截断宿主诊断段。
+const KNOWN_SECTION_RE = /^--- (error|host diagnostic \(as reported by the Host process\)|renderer console(?: \([^)\n]+\))?|auxiliary diagnostics|recent actions(?: \([^)\n]+\))?|breadcrumbs(?: \([^)\n]+\))?|user actions(?: \([^)\n]+\))?|renderer logs(?: \([^)\n]+\))?|main console(?: \([^)\n]+\))?|main logs(?: \([^)\n]+\))?|host logs(?: \([^)\n]+\))?|environment|system info|process info) ---$/m;
+
 export function summarizeDesktopCrash(report) {
   // error 之后可能直接是 renderer console。即使其内容看起来像宿主异常也不采集。
   const [header, first, error, next, detail] = report.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')
-    .split(/^--- ([^\n]+) ---$/m);
+    .split(KNOWN_SECTION_RE);
   if (!/^source: host$/m.test(header) || first !== 'error' || !error?.trim()) return null;
   const diagnostic = next === 'host diagnostic (as reported by the Host process)' ? detail?.trim() : '';
   const host = error + '\n' + (diagnostic || '');

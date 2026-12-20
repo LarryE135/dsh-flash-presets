@@ -20,23 +20,61 @@ const yaml = (() => {
   }
 })();
 
-// 无 js-yaml 时只识别发行补丁与 dump 使用的块状行，跳过标量正文及嵌套工具。
-function blockRows(text) {
+function stripInlineComment(s) {
+  let quote = null;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (quote !== null) {
+      if (quote === '"' && c === '\\' && i + 1 < s.length) { i++; continue; }
+      if (quote === "'" && c === "'" && s[i + 1] === "'") { i++; continue; }
+      if (c === quote) quote = null;
+      continue;
+    }
+    if (c === '"' || c === "'") { quote = c; continue; }
+    if (c === '#' && (i === 0 || /\s/.test(s[i - 1]))) return s.slice(0, i).trimEnd();
+  }
+  return s.trimEnd();
+}
+
+function unquoteYaml(raw) {
+  if (raw.length >= 2 && raw[0] === "'" && raw.at(-1) === "'") return raw.slice(1, -1).replace(/''/g, "'");
+  if (raw.length >= 2 && raw[0] === '"' && raw.at(-1) === '"') {
+    try { return JSON.parse(raw); } catch { return raw.slice(1, -1); }
+  }
+  return raw;
+}
+
+// 无 js-yaml 时只识别发行补丁与 dump 使用的块状行（含标准 Cordis before/after/delete），跳过标量正文及嵌套工具。
+export function blockRows(text) {
   const rows = [];
-  let row, indent, insert = false, scalar = -1, section, sub;
+  let row, indent, insert = false, deleting = false, scalar = -1, section, sub;
   for (const line of text.split(/\r?\n/)) {
     const n = line.length - line.trimStart().length;
-    const value = line.trim().replace(/\s+#.*$/, '');
-    if (!value || value.startsWith('#') || n > scalar && scalar >= 0) continue;
+    const value = stripInlineComment(line.trim());
+    if (!value || value.startsWith('#') || (n > scalar && scalar >= 0)) continue;
     scalar = -1;
-    if (/:\s*[|>][-+\d]*$/.test(value)) scalar = n;
+    if (/(?:^-\s*|:\s*)[|>][-+\d]*$/.test(value)) scalar = n;
     if (!n) {
       row = undefined;
-      insert = /^-\s+insert:$/.test(value);
+      indent = undefined;
+      insert = /^-\s+(?:insert:|(?:before|after):\s*.+)$/.test(value);
+      deleting = /^-\s+delete:(?:\s+.*)?$/.test(value);
       if (insert || value === '[]') continue;
+      if (deleting) {
+        const delVal = value.replace(/^-\s+delete:\s*/, '');
+        rows.push({ delete: delVal ? unquoteYaml(delVal) : true });
+        continue;
+      }
     }
-    if ((!n || insert && !row || n === indent) && /^-\s+id: /.test(value)) {
-      row = { id: value.replace(/^-\s+id:\s*/, '').replace(/['"]/g, '') };
+    if (deleting && n > 0) continue;
+    if (insert && n === 2 && /^(?:insert:|(?:before|after):\s*.+)$/.test(value)) {
+      row = undefined;
+      indent = undefined;
+      section = sub = undefined;
+      continue;
+    }
+    if ((!n || (insert && !row) || n === indent) && /^-\s+id:\s+/.test(value)) {
+      row = { id: unquoteYaml(value.replace(/^-\s+id:\s*/, '')) };
       rows.push(row);
       indent = n;
       section = sub = undefined;
@@ -46,7 +84,7 @@ function blockRows(text) {
     const m = /^([\w-]+):\s*(.*)$/.exec(value);
     if (!m) continue;
     const [, key, raw] = m;
-    const val = raw === 'true' ? true : raw === 'false' ? false : raw.replace(/^['"]|['"]$/g, '');
+    const val = raw === 'true' ? true : raw === 'false' ? false : unquoteYaml(raw);
     if (n === indent + 2) {
       section = key;
       sub = undefined;
