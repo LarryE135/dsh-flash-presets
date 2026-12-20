@@ -147,9 +147,66 @@ ok("运行状态摘要：缺失 core（如独立安装 404）返回 null 静默�
 const src = readFileSync(join(HERE, "..", "lib", "client.js"), "utf8");
 ok("client.js 通过 CORE_API 只读读取 /api/flash-presets/core", src.includes('"/api/flash-presets/core"') && src.includes("fetch(CORE_API, { credentials: \"same-origin\""));
 
+// A 保存中，首次加载其它会话。独立字段/全局写入的成功不得吞掉失败提示。
+const normalFetch = globalThis.fetch;
+const posts = [];
+globalThis.fetch = (url, init) => init?.method === 'POST'
+  ? new Promise(resolve => posts.push({ resolve, url, init }))
+  : normalFetch(url, init);
+const complete = async (index, success) => {
+  const { resolve, url, init } = posts[index];
+  resolve(success ? await normalFetch(url, init) : { ok: false, status: 503 });
+  await new Promise(r => setTimeout(r, 10));
+};
+activeSid = "sess-A";
+S.open = true;
+S.panelSid = activeSid;
+await exp.__pull(activeSid);
+exp.__commit({ autoApprove: false }, "session");
+sessionPayloads.fresh = { ...sessionPayloads["sess-B"], tier: "off", autoApprove: false };
+await exp.__pull("fresh");
+const fresh = exp.__viewForSession("fresh");
+ok("A 提交时首次拉取另一会话保留该会话返回值", fresh.tier === "off" && fresh.autoApprove === false, fresh);
+exp.__commit({ max: false }, "session");
+await complete(1, true);
+await complete(0, false);
+ok("后发 Max 先成功，自动批准失败仍提示且只回滚对应字段", S.max === false && S.autoApprove && S.commitError.includes("503"));
+exp.__commit({ autoApprove: false }, "session");
+exp.__commit({ max: true }, "global");
+await complete(2, false);
+await complete(3, true);
+ok("全局默认保存成功不清除会话错误", S.commitError.includes("503") && S.gMax && !S.max);
+exp.__commit({ autoApprove: false }, "session");
+await complete(4, true);
+ok("同一字段重试成功才清除会话错误", S.commitError === "" && S.autoApprove === false);
+exp.__commit({ autoApprove: true }, "session");
+exp.__commit({ autoApprove: false }, "session");
+ok("同一会话连续切换自动批准，只发出第一个请求", posts.length === 6 && !S.autoApprove);
+await complete(5, true);
+ok("第一笔成功后保留第二次选择，再提交关闭请求", posts.length === 7 && !S.autoApprove &&
+  JSON.parse(posts[6].init.body).autoApprove === false);
+await complete(6, true);
+ok("自动批准最终关闭，界面和服务端一致", !sessionPayloads[activeSid].autoApprove && !S.autoApprove);
+exp.__commit({ autoApprove: true }, "session");
+exp.__commit({ autoApprove: false }, "session");
+await complete(7, false);
+await complete(8, false);
+ok("两次写入都失败，回到已确认值且报错", !S.autoApprove && S.commitError.includes("503"));
+globalThis.fetch = normalFetch;
+
 // 7. dispose 清理 panelSid
 S.panelSid = "sess-A";
+let finishAfterDispose;
+let followUps = 0;
+globalThis.fetch = (_url, options) => options.method === "POST"
+  ? new Promise(resolve => { finishAfterDispose = resolve; })
+  : (followUps++, Promise.resolve({ ok: false }));
+exp.__commit({ max: true }, "session");
 exp.dispose();
+finishAfterDispose({ ok: true, json: async () => ({ ok: true }) });
+await new Promise(r => setTimeout(r, 10));
+ok("R7-P3 卸载后返回的 POST 不重启拉取", followUps === 0 && S.inFlight === 0);
+globalThis.fetch = normalFetch;
 ok("dispose 清空 panelSid", S.panelSid === "", S.panelSid);
 
 if (failed > 0) {

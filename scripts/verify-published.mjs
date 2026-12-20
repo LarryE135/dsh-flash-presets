@@ -23,8 +23,13 @@ const opt = (name, dflt) => {
   return i >= 0 && argv[i + 1] ? argv[i + 1] : dflt;
 };
 const want = opt("--version", pkg.version);
+const wantTag = opt("--tag", want.includes("-") ? "next" : "latest");
 if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(String(want))) {
   console.error("✖ 非法 semver 版本号：" + String(want));
+  process.exit(2);
+}
+if (!/^[A-Za-z][A-Za-z0-9._-]*$/.test(String(wantTag))) {
+  console.error("✖ 非法 npm dist-tag：" + String(wantTag));
   process.exit(2);
 }
 if (!/^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/.test(String(pkg.name))) {
@@ -61,13 +66,13 @@ let last = null;
 while (true) {
   last = view(pkg.name + "@" + want, "version");
   if (last === want) {
-    const latest = view(pkg.name, "dist-tags.latest");
-    if (want === pkg.version && latest !== want) {
-      say("✖ registry 上有 " + want + "，但 dist-tags.latest = " + String(latest) + "（安装默认拿到旧版）");
-      say("  修法：npm dist-tag add " + pkg.name + "@" + want + " latest");
+    const tagVal = view(pkg.name, "dist-tags." + wantTag);
+    if (want === pkg.version && tagVal !== want) {
+      say("✖ registry 上有 " + want + "，但 dist-tags." + wantTag + " = " + String(tagVal) + "（未指向本次发布版本）");
+      say("  修法：npm dist-tag add " + pkg.name + "@" + want + " " + wantTag);
       process.exit(1);
     }
-    say("✓ registry 已生效：" + pkg.name + "@" + want + "（latest = " + String(latest) + "）");
+    say("✓ registry 已生效：" + pkg.name + "@" + want + "（" + wantTag + " = " + String(tagVal) + "）");
     process.exit(0);
   }
   if (Date.now() - started >= budget * 1000) {

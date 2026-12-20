@@ -84,7 +84,7 @@ if (existsSync(officeRoot)) {
 const unregistered = insideInputs.filter((p) => !registered.has(p));
 
 const base64Hits = [];
-for (const rel of textFiles) {
+for (const rel of tracked.filter((p) => /\.(md|txt|json|csv|ya?ml|html?|svg)$/i.test(p))) {
   const p = join(REPO, rel);
   if (!existsSync(p)) continue;
   if (rel === SELF_DOC) continue;
@@ -101,17 +101,21 @@ if (unregistered.length > 0) hard.push("inputs/ 里有未登记的二进制：" 
 if (base64Hits.length > 0) hard.push("文档里出现 base64/data-uri：" + base64Hits.slice(0, 3).join(", "));
 if (insideInputs.length > 0) say("    -> 需人眼确认：上述输入件是「要处理的材料」，不是「答案截图」");
 say("");
-// ---- ③ 私有库可达性（硬检查） ----
+// ---- ③ 私有库可达性（硬检查：全仓扫描，覆盖 benchmarks/ 外文档与全部下载/克隆链接形态）----
 const hasSubmodule = existsSync(join(REPO, ".gitmodules"));
+const repoFiles = (git(["ls-files", "-z"]) + git(["ls-files", "-z", "-o", "--exclude-standard"]))
+  .split("\0").filter(Boolean);
 const linkHits = [];
-for (const rel of tracked.filter((p) => /\.(md|txt|json|ya?ml)$/i.test(p))) {
+for (const rel of repoFiles.filter((p) => /\.(md|txt|json|ya?ml|html?)$/i.test(p))) {
   if (rel === SELF_DOC) continue;
   const p = join(REPO, rel);
   if (!existsSync(p)) continue;
   const body = readFileSync(p, "utf8");
   for (const line of body.split(/\r?\n/)) {
     if (!line.includes("dsh-office-bench-private")) continue;
-    if (/(blob|raw|tree|releases)\//.test(line)) linkHits.push(rel + "  " + line.trim().slice(0, 90));
+    if (/(?:blob|raw|tree|releases|archive|tarball|zipball)\/|raw\.githubusercontent\.com|codeload\.github\.com|git@github\.com:[^\s]*dsh-office-bench-private/i.test(line)) {
+      linkHits.push(rel + "  " + line.trim().slice(0, 90));
+    }
   }
 }
 say("[3] .gitmodules " + (hasSubmodule ? "存在（应为空）" : "不存在 ✓") + "；指向私有库的可下载链接 " + linkHits.length + " 条");

@@ -3,6 +3,8 @@
 > 这份文档回答一个问题：**为什么改一个 preset 的名字/id 会把用户的旧会话“弄丢”，以及正确的升级姿势是什么。**
 > 结论来自 DSH 0.2.2-rc.1 的实际实现（`/usr/lib/node_modules/@deepseek-ai/dsh/`），不是推测。
 
+**自 0.4.3 正式版起**，GUI 现役卡定名为 **lean v3.5**（`flash-lean-ptc-v3-5`，原 `v3` 效率轨升级自适应混合 + R2b）与 **v3.5 balance**（`flash-lean-ptc-v3-5-balance`，原 `v3.7` 更名），并将 9 个旧/退役 ID 按双轨迁入运行时别名：效率轨（`v3`、`v3-lite`、`v1`、`v2`、`flash-lean-ptc`、`flash-lean`）映射至 `v3.5`，均衡轨（`v3.7`、`v3-balance`、`v3.6`）映射至 `v3.5 balance`（缺少混合注册表时使用宿主原生 PTC，目标不可用时回落 `v3.5`），原有会话均可无感继续使用。0.4.2 及以前的包没有 `v3.5` / `v3.5 balance`；若要降级到 0.4.2，请先在新版切换仍使用新 ID 的会话与默认选择。参见[自适应混合工具说明](lean-v3.7-hybrid.md)。
+
 ## 1. DSH 到底怎么判定“这条会话用哪个预设”
 
 preset id 在两处被持久化：
@@ -52,12 +54,14 @@ const agentPresetProjectionDefinition = {
 
 ## 4. 正确的升级姿势（本包 0.2.9 起真正执行）
 
-1. **id 冻结**：任何发布过的 id 不再删除、不再改名。要改行为就改内容、改显示名、改 `description`。现役两个 id 是 `flash-lean-ptc-v3`（13 条，默认）与 `flash-lean-ptc-v3-balance`（3 条）；0.2.7–0.2.8 期间的 `flash-lean-ptc-v3-lite` 是**一次违背本条的改名**，0.2.9 已改回，代价是那两版产生的会话要靠 alias 层兜底。
-1b. **规则不同的历史 id 也映射，但不许无声地换规则、也不随包发行**：`flash-lean-ptc-v1` / `-v2` 的规则与 v3 不同（14 条 / 0.3·50k、12 条 / 0.25·20k）。0.2.8 的口径是「不映射、只在 `presets/compat-exceptions.json` 里登记 reason + fallback」——第五轮审计判定那本身是个回归：0.2.8 打得开的会话，升级到 0.2.9 反而 not-found。所以 0.2.9 改为：**映射**（打得开优先），但标 `rulesDiffer: true`，首次命中打印 `[preset-alias] 注意：… 的规则与 … 不同`；要原规则就在自己的 profile 补丁里加行（源文件见 tag `v0.2.5`，唯一改动是删掉上游已移除的 `list-agents` 子路径）。发行包仍然只发 `flash-lean-ptc-v3` 与 `flash-lean-ptc-v3-balance` 两张卡。
-2. **alias 层兜底**（`lib/alias-plugin.js` + `lib/preset-alias.js` + `presets/legacy-preset-map.json`）：历史 id 在解析时映射到当前 id。只拦 not-found，纯内存，不写用户数据，不加 picker 卡片，卸载即还原。0.2.9–0.3.2 由 `cordis.patch.yml` 里 `id: flash-presets-alias` 独立行载入，0.3.4 起并入 `id: flash-presets` 作为子插件启动，均**只 inject `agentPresets`** —— 与计划模式是否可用无关。
+1. **现役 id 稳定与退役必有归宿**：当前源码保留两张现役卡：`flash-lean-ptc-v3-5`（`lean v3.5`，13 条，`0.25 / 20k`，效率优先默认卡）与 `flash-lean-ptc-v3-5-balance`（`v3.5 balance`，原 `v3.7`，13 条，`0.40 / 20k`，长文均衡卡），两者均接入自适应混合工具与 R2b 纠错。退役的 `flash-lean-ptc-v3` 与更早 5 条历史 id 进入 `presets/legacy-preset-map.json` 映射至 `flash-lean-ptc-v3-5`；原 `flash-lean-ptc-v3-7`、`flash-lean-ptc-v3-balance` 与 `flash-lean-ptc-v3-6` 定向映射至 `flash-lean-ptc-v3-5-balance`（缺少混合注册表时使用宿主原生 PTC，目标不可用时回落 `v3.5`）。
+1b. **规则不同的历史与退役 id 均映射，但不许无声地换规则、也不随包注册为 GUI 卡片**：规则不同的条目（含 `v3`、`v3-balance`、`v3-6` 与早期的 `v1` / `v2` / `-lite`）均标 `rulesDiffer: true`，首次命中打印一条 `info` 提示；仅纯更名且规则完全一致的 `flash-lean-ptc-v3-7` 标 `rulesDiffer: false`。如需原规则可在自己的 profile 补丁里自建同名行，别名层绝不劫持自定义定义。
+2. **分目标 alias 层兜底**（`lib/alias-plugin.js` + `lib/preset-alias.js` + `presets/legacy-preset-map.json`）：按条目解析 `target`（未填时取顶层 `canonical: flash-lean-ptc-v3-5`）与可选 `fallback`（当 `target` 缺失或因旧宿主不兼容报 `agent-preset/invalid` / `broken` 时自动回落）。只拦 not-found，纯内存，不写用户数据，不加 picker 卡片，卸载即还原。0.3.4 起并入 `id: flash-presets` 作为子插件启动，**只 inject `agentPresets`** —— 与计划模式是否可用无关。
 3. **审计按 DSH 语义**（`npm run audit:sessions`）：有效 preset = header + 最后一条 selection；roster 取 `dsh --profile web --dump-config`。发现孤儿 id 就 `exit 1`。
-4. **CI 闸门**（`npm run verify:compat`，已进 `npm run verify`，也是 `.github/workflows/verify.yml` 的一条 step）：历史 tag 里的每个 id 必须“仍定义 / 在 alias 表 / 登记例外”三选一；alias 表的 canonical 必须是真实定义过的 id；冻结 id（`flash-lean-ptc-v3` / `-balance`）不许进例外表；例外必须写全 `{ reason, fallback, since }` 且该 id 真的在历史 tag 里出现过。**没有 tag 时 exit 2**（无法判定，绝不假装通过）—— 所以 CI 的 checkout 是 `fetch-depth: 0` + `fetch-tags: true`。
-5. **可选的一次性迁移**（`npm run retarget:sessions`，默认 dry-run）：想把兼容层彻底清掉时用。**这两个脚本只在仓库里，不随 npm 包发布**（它们会改写会话文件，属于维护者工具）。约束见脚本头注释：只改决定解析结果的那一处、帧级改写、整份备份、写前写后双校验、清投影缓存、可回滚、幂等。
+4. **CI 闸门**（`npm run verify:compat`，已进 `npm run verify`，也是 `.github/workflows/verify.yml` 的一条 step）：历史 tag 里的每个 id 必须“仍定义 / 在 alias 表 / 登记例外”三选一；alias 表的 `canonical` 及每条别名的 `target` / `fallback` 都必须是真实定义过的现役 id 且无环路；现役 id（`flash-lean-ptc-v3-5` / `flash-lean-ptc-v3-5-balance`）不许进别名表或例外表；例外必须写全 `{ reason, fallback, since }` 且该 id 真的在历史 tag 里出现过。**没有 tag 时 exit 2**（无法判定，绝不假装通过）—— 所以 CI 的 checkout 是 `fetch-depth: 0` + `fetch-tags: true`。
+5. **可选的一次性迁移**。正常升级无需改写会话。仓库中的 `npm run retarget:sessions` 默认只预览。用 `--dsh-home` 和 `--profile`（默认 `web`）指定离线配置，或用 `--dump` 提供该配置的导出文件。无法确认目标或原 ID 有同名自定义预设时跳过。指定统一目标 `--to` 写入还需 `--confirm-override`。
+   - 写入和回滚前都要停掉所有共享此目录的 DSH。`--force` 仅确认停机。备份在 `backups/preset-retarget-*/`。
+   - `--revert <备份目录> --force` 按会话复核 ID、世代和文件摘要。已续写、缺失、备份受损的会话保持原状并返回冲突。没有校验信息的旧清单无法自动回滚，请保留当前文件与备份供人工核对。
 
 ## 4.1 已知限制（复查时确认、暂不修）
 
@@ -95,12 +99,12 @@ node scripts/audit-compat.mjs --dsh-home /mnt/c/Users/<you>/.dsh   # Windows 侧
 
 本机 2026-11-06 的基线（1622 个会话）：① 1622/1622 通过；② orphan 0（162 条走 alias）；③ 162 条仍写历史 id（48 条在侧栏）；④ 0 条失效。另：274 份历史世代日志（182.6 MB）按选取规则被忽略，属正常残留。
 
-一条命令做完 ③ 的对齐（含装包与复审）：
+日常升级只需保留别名层。下面两条命令分别检查对齐情况、预览历史 ID 的目标，均不会改写会话或安装插件。
 
 ```bash
 node scripts/audit-align.mjs                                      # 只读体检：列出还写着历史 id 的会话
-node scripts/retarget-session-presets.mjs --apply --yes --force    # 一次性改写（先停 dsh）
+node scripts/retarget-session-presets.mjs --profile web           # 只预览，常规升级无须写入
 ```
 
-（旧文档写的 `~/.dsh/scripts/align-presets.sh` 从来不在发行物里，本轮审计已改正。）
+如需限定预览范围，可追加 `--ids=flash-lean-ptc-v3,flash-lean-ptc-v3-7`。确认目标并关闭全部相关 DSH 进程后才能手动迁移。只读审计支持跨压缩帧的完整事件。迁移会跳过跨帧、损坏、尚未写完或路径与身份不符的记录，并以非零状态退出。回滚会复核迁移后的文件和备份，遇到后续写入或世代变化时保留现状。
 

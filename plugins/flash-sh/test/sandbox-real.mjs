@@ -79,7 +79,9 @@ report.denialSignatures = probe.denialSignatures;
 async function raw(command, mode = "workspace-write", cwd = ws) {
   const c = await sandbox.confine([bin, "--timeout", "60", "-c", command], { mode, workspaceRoot: ws, sessionId }, undefined);
   const t0 = performance.now();
-  const r = spawnSync(c.argv[0], c.argv.slice(1), { cwd, encoding: "utf8", env: mod.childEnv(process.env), windowsHide: true, timeout: 120000 });
+  const baseEnv = mod.childEnv(process.env);
+  const env = process.platform === "win32" ? mod.sandboxStandbyEnv(baseEnv, c.argv, { cold: true }).env : baseEnv;
+  const r = spawnSync(c.argv[0], c.argv.slice(1), { cwd, encoding: "utf8", env, windowsHide: true, timeout: 120000 });
   return { code: r.status, out: r.stdout ?? "", err: r.stderr ?? "", ms: performance.now() - t0, sigs: c.denialSignatures };
 }
 const show = (r) => "exit=" + r.code + "\nstdout: " + r.out.slice(0, 800) + "\nstderr: " + r.err.slice(0, 800);
@@ -177,6 +179,18 @@ const exec = { agent: { session }, callId: "c" };
 const call = (command, extra = {}) => def.execute({ command, ...extra }, exec);
 const t = async (p) => { try { return await p; } catch (e) { return { thrown: e.message }; } };
 
+if (process.platform === "win32") {
+  const previous = process.env.TMPDIR;
+  try {
+    process.env.TMPDIR = outside;
+    const cold = await t(call('f=$(mktemp) && echo cold-ok > "$f" && cat "$f" && echo "$TMPDIR"'));
+    ok(cold.exitCode === 0 && cold.stdout.includes("cold-ok") && !cold.stdout.includes(outside),
+      "真实插件冷启动：显式 TMPDIR 不覆盖私有临时目录", JSON.stringify(cold).slice(0, 400));
+  } finally {
+    if (previous === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previous;
+  }
+}
 let asked0 = state.asked.length;
 for (const c of ["git status --short", "git add -A && git commit -qm third --allow-empty", "git log --oneline | head -3", "rm -rf dist && mkdir -p dist && echo b > dist/b.txt", "node gen.js", "npm run t", "git push 2>&1 | head -1; true"]) {
   const x = await t(call(c));

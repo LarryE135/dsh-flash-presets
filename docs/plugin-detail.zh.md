@@ -1,26 +1,28 @@
-为 DeepSeek V4.1 Flash 调校的 DeepSeek Harness 预设：默认 25% 自动压缩（支持 `eager`/`late`/`off` 三档切换且保留用户手动配置）、裁切过长的工具输出、关掉低频工具、用 run_code 合并调用。它不改变模型能力上限，只让能力范围内的任务花更少的预算。
+为 DeepSeek V4.1 Flash 调校的 DeepSeek Harness 预设：自适应混合预设 lean v3.5 默认 25%、v3.5 balance 默认 40% 自动压缩（支持 `eager`/`late`/`off` 三档切换且保留用户手动配置）、裁切过长的工具输出、关掉低频工具、用 run_code 合并调用。它不改变模型能力上限，只让能力范围内的任务花更少的预算。
 
-### 两个预设
+### 两个现役预设
 
 | 预设 | id | 规则 | 何时用 |
 | --- | --- | --- | --- |
-| 精简·PTC v3（lean-v3） | `flash-lean-ptc-v3` | 13 条 | 默认，适合绝大多数日常工作 |
-| 精简·PTC v3 balance | `flash-lean-ptc-v3-balance` | 3 条 | 约束更弱，适合需要模型发挥的场景 |
+| 精简·混合 v3.5（lean-v3.5） | `flash-lean-ptc-v3-5` | 13 条 | 默认，效率优先（0.25 / 20k）：保留 3+ 批量折叠，有桌面直调 `skill`/`cua_run_code` + R2b 纠错，无桌面自动退回纯 PTC |
+| 精简·混合 v3.5 balance（自适应 + R2b） | `flash-lean-ptc-v3-5-balance` | 13 条 | 长文均衡（原 `v3.7`，0.40 / 20k）：有桌面直调 `skill`/`cua_run_code` + R2b 纠错，无桌面自动退回纯 PTC |
 
-在新会话的预设选择里挑一个即可。两者共用同一套压缩 / 裁切参数（默认 `0.25` / 保留 20k，可通过 `DSH_FLASH_PRESETS_COMPACTION=eager|late|off`、`id: flash-presets` 的 `config.compaction` 或顶层 `compaction-basic` 手动覆写，升级不丢失）。
+在新会话中选择预设。两张卡默认都保留 20k。环境变量、`flash-presets.config.compaction` 和顶层 `compaction-basic` 的手动设置优先。显式 `eager` 会让两张卡都采用 0.25。旧效率轨 `v3`（及更早 5 条历史 id）由运行时别名无感映射至 `v3.5`；原 `v3.7` / `v3 balance` / `v3.6` 映射至 `v3.5 balance`（缺少混合注册表时使用宿主原生 PTC，仅当目标不可用时回落 `v3.5`），不在 GUI 与插件页重复建卡。
 
 ### 运行时组件（组件列表里的「Flash 精简预设」一行）
 
-这一行下面挂着五个功能，各自按需要的宿主服务启动，缺哪个服务只影响对应功能：
+每项功能在所需的宿主服务可用时独立启动。
 
 - **run_code 优化**：`glob` / `grep` 只读并发（关闭：`DSH_FLASH_PRESETS_CONCURRENCY=0`）；PTC 执行模式沿用宿主与用户配置，组合包不强制常驻。
 - **计划模式**：输入框左侧的计划按钮与面板，设置在「设置 → 计划模式」。桌面端没有 web 服务时不启动。
 - **前缀缓存稳定**：自动将原生 `plan:policy` 与 todo 滞后提醒移出 `system` 改为追加式消息、统一恒定 `TODO SYNC`/研判文本，并把 `exit_plan_mode` 排到 SDK 末尾，避免长会话进出计划模式打断前缀缓存（关闭：`DSH_FLASH_PRESETS_PROMPT_CACHE=0`）。
-- **旧会话兼容**：早期版本用过的 5 个历史预设 id 映射到 `flash-lean-ptc-v3`，旧会话照常打开。纯内存，不改会话文件。
+- **Windows Shell 隔离**默认在 Windows x64 的两个现役 Flash 预设生效。`fl_bash` 注册后，模型只能使用它作为内置 Shell。设置 `DSH_FLASH_PRESETS_PREFER_FL_BASH=0` 并重启可恢复双 Shell。组件卸载后沿用宿主的原生工具。此选项不限制其他程序启动 PowerShell 子进程。
+- **自适应混合按需提示与 R2b 纠错**：在 `flash-lean-ptc-v3-5` 与 `flash-lean-ptc-v3-5-balance` 会话（含映射承接的旧会话）生效，启用桌面且完整读完 `computer-use` 技能后按需注入操作要点，并对工具作用域误用提供显式纠错；无桌面时零开销不触发（关闭：`DSH_FLASH_PRESETS_HYBRID_GUIDANCE=0`）。
+- **旧会话兼容**：退役的 `v3` 与更早 5 条历史预设 id 映射至 `v3.5`，原 `v3.7` / `v3 balance` / `v3.6` 映射至 `v3.5 balance`（目标不可用时回落 `v3.5`），旧会话照常打开。纯内存，不改会话文件。
 - **交付门**（默认关）：工作区里有 `verify.sh` / `verify.ps1` 时，回合收尾自动验收，不通过就把失败清单交回模型。
 
-单独开关某个功能：在 profile 补丁里给 `id: flash-presets` 写 `config.planMode` / `toolConcurrency` / `promptCache` / `compaction` / `alias` / `deliveryGate`（不要直接改 `node_modules/` 下的包内文件，否则升级会覆盖）。0.3.2 及以前按旧组件 id（`flash-presets-core` / `plan-mode-ui` / `flash-presets-alias` / `delivery-gate`）写的覆盖升级后仍然生效。关掉整行会连旧会话兼容一起关掉。
+在 profile 补丁的 `id: flash-presets` 行下，可通过 `config` 中的 `planMode`、`toolConcurrency`、`promptCache`、`preferFlBash`、`hybridGuidance`、`compaction`、`alias` 或 `deliveryGate` 单独调整各项功能。升级会覆盖 `node_modules/` 下的包内文件。0.3.2 及以前按旧组件 id（`flash-presets-core` / `plan-mode-ui` / `flash-presets-alias` / `delivery-gate`）写的覆盖升级后仍然生效。关掉整行会连旧会话兼容一起关掉。
 
-Windows 上的 Bash 工具 **fl-bash** 是插件页上单独的组件（**默认开启**，随本包发行，装好即用；exe 约 1.7 MB，只在 Windows x64 上注册工具，其他平台这一行只写一行说明）。不想要就在插件页关掉这一行，或给 `id: fl-bash` 写 `config.enabled: false`（环境变量 `DSH_FL_BASH=0` 也行）。有 DSH 沙箱时它和原生 pwsh 一样在沙箱里运行，只在升级沙箱权限、写 `.git/`、`package.json` 这类会被当代码执行的文件、强推或发布时问你；沙箱不可用时退回按命令审批：纯只读命令（ls、cat、grep 等，命令行上的文件都在工作区内）免问，其余命令按命令名记忆、一个会话只问一次，危险命令每次都问。
+Windows 上的 Bash 工具 **fl-bash** 是插件页上单独的组件（**默认开启**，随本包发行，装好即用；exe 约 1.9 MB，只在 Windows x64 上注册工具，其他平台这一行只写一行说明）。不想要就在插件页关掉这一行，或给 `id: fl-bash` 写 `config.enabled: false`（环境变量 `DSH_FL_BASH=0` 也行）。有 DSH 沙箱时它和原生 pwsh 一样在沙箱里运行，只在升级沙箱权限、写 `.git/`、`package.json` 这类会被当代码执行的文件、强推或发布时问你；沙箱不可用时退回按命令审批：纯只读命令（ls、cat、grep 等，命令行上的文件都在工作区内）免问，其余命令按命令名记忆、一个会话只问一次，危险命令每次都问。
 
 开关示例、实测数据与版本兼容表见 [GitHub](https://github.com/LarryE135/dsh-flash-presets)。

@@ -44,8 +44,7 @@ jobs:
         timeout-minutes: 6
         run: npm install --no-save --silent js-yaml@4
 
-      # 权威闸门：`npm run verify` 是 13 个检查串联的唯一入口（sync-lib / sync-fl-bash / 核心行 / 会话兼容 / YAML / 结构 /
-      # 文本审计 / 基准防泄漏 / 版本一致 / 兼容闸门 / 基准表 / bash3.2 / ps1）。
+      # 同步、运行时、会话迁移、发行物等检查以 package.json 的 verify 脚本为准。
       - name: 权威闸门（npm run verify）
         shell: bash
         timeout-minutes: 12
@@ -243,11 +242,11 @@ jobs:
           [IO.File]::WriteAllText("$h/profiles/web/cordis.patch.yml", "# ps51 test`n[]`n")
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1 -DshHome $h
           if ($LASTEXITCODE -ne 0) { Write-Error "PowerShell 5.1 install.ps1 安装失败 ($LASTEXITCODE)"; exit 1 }
-          if (-not (Select-String -Path "$h/profiles/web/cordis.patch.yml" -Pattern 'preset-flash-lean-ptc-v3' -Quiet)) { throw "PS 5.1 安装未写入预设" }
+          if (-not (Select-String -Path "$h/profiles/web/cordis.patch.yml" -Pattern 'preset-flash-lean-ptc-v3-5' -Quiet)) { throw "PS 5.1 安装未写入预设" }
           if (Select-String -Path "$h/profiles/web/cordis.patch.yml" -Pattern 'id: ptc-runtime' -Quiet) { throw "默认安装不应写入 ptc-runtime" }
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1 -DshHome $h -Uninstall
           if ($LASTEXITCODE -ne 0) { Write-Error "PowerShell 5.1 install.ps1 卸载失败 ($LASTEXITCODE)"; exit 1 }
-          if (Select-String -Path "$h/profiles/web/cordis.patch.yml" -Pattern 'preset-flash-lean-ptc-v3' -Quiet) { throw "PS 5.1 卸载未清干净" }
+          if (Select-String -Path "$h/profiles/web/cordis.patch.yml" -Pattern 'preset-flash-lean-ptc-v3-5' -Quiet) { throw "PS 5.1 卸载未清干净" }
           Write-Host "  PowerShell 5.1 install/uninstall 往返 ok"
 
       # 第六轮审计 P1-C3：Windows 原生跑 merge-presets 回归（覆盖 UTF-8 BOM / CRLF / 缩进根序列）。
@@ -349,8 +348,8 @@ jobs:
           else
             DSH_HOME="$RUNNER_TEMP/dsh" bash scripts/install.sh --uninstall
           fi
-          # 断言安装器真正会写的那个 id（0.2.6 起安装器不再写 v2，原来的断言永远成立 = 没测）。
-          if grep -q 'preset-flash-lean-ptc-v3' "$RUNNER_TEMP/dsh/profiles/web/cordis.patch.yml"; then
+          # 断言安装器真正会写的那个 id（0.4.3 起默认安装器写入 v3.5）。
+          if grep -q 'preset-flash-lean-ptc-v3-5' "$RUNNER_TEMP/dsh/profiles/web/cordis.patch.yml"; then
             echo "managed block still present after uninstall"; exit 1
           fi
           echo "uninstalled cleanly"
@@ -427,7 +426,7 @@ jobs:
           node scripts/audit-compat.mjs --dsh-home "$RUNNER_TEMP/nohome" --profile ci > "$RUNNER_TEMP/audit.log" 2>&1
           head -5 "$RUNNER_TEMP/audit.log"
   # 真实安装验证（评审清单第 7 项）：把本组合包装进一个全新 profile，
-  # 再断言两个预设行确实进了组合配置——证明"装得上"且"装完真的生效"。
+  # 再断言两个现役预设行（v3.5 / v3.5 balance）确实进了组合配置——证明"装得上"且"装完真的生效"。
   bundle-install:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -476,23 +475,23 @@ jobs:
           echo "--- profile 清单 ---"
           cat "$HOME/.dsh/profiles/ci/package.json" 2>/dev/null || { echo "profile 未创建，目录树："; find "$HOME/.dsh" -maxdepth 3 2>/dev/null | head -20; }
 
-      - name: 断言两个预设进组合配置（旧 id 不进）
+      - name: 断言两个现役预设进组合配置（退役与旧 id 不进）
         run: |
           # 注意：dump-config 是旗标（--dump-config），当子命令跑会挂起且 stdout 为空
           dsh --profile ci --dump-config > "$RUNNER_TEMP/dump.txt" 2> "$RUNNER_TEMP/dump.err" || echo "dump 退出码非 0"
           echo "dump 大小: $(wc -c < "$RUNNER_TEMP/dump.txt") B；stderr 尾部："
           tail -5 "$RUNNER_TEMP/dump.err" || true
           echo "dump 前 5 行："; head -5 "$RUNNER_TEMP/dump.txt" || true
-          # 0.2.6 起只发两个预设：lite 与 balance。id 必须精确比对——`flash-lean-ptc-v3`
-          # 是 `-v3-lite` / `-v3-balance` 的子串，用 grep 子串匹配等于什么都没断言。
-          for id in flash-lean-ptc-v3 flash-lean-ptc-v3-balance; do
+          # id 必须精确比对——`flash-lean-ptc-v3-5`
+          # 是 `-v3-5-balance` 的前缀，用 grep 子串匹配等于什么都没断言。
+          for id in flash-lean-ptc-v3-5 flash-lean-ptc-v3-5-balance; do
             n=$(grep -cE -- "$id([^-]|$)" "$RUNNER_TEMP/dump.txt" || true)
             grep -m2 -E -- "$id" "$RUNNER_TEMP/dump.txt" | sed "s/^/    /" || true
             echo "$id: $n"
             [ "$n" -ge 1 ] || { echo "::error::$id 未进入组合配置"; exit 1; }
           done
-          # 0.2.9 起发行包只有 lean-v3 与 balance；v1/v2/v3b/v3e 不随包发行，历史三别名也不建卡。
-          for id in flash-lean-ptc-v1 flash-lean-ptc-v2 flash-lean-ptc-v3-lite flash-lean flash-lean-ptc; do
+          # 现役发行包仅保留 lean v3.5 与 v3.5 balance；旧 v3 / v3.7 / v3-balance / v3.6 及更早历史 id 不建卡（由别名层无感兼容）。
+          for id in flash-lean-ptc-v3 flash-lean-ptc-v3-7 flash-lean-ptc-v3-balance flash-lean-ptc-v3-6 flash-lean-ptc-v1 flash-lean-ptc-v2 flash-lean-ptc-v3-lite flash-lean flash-lean-ptc; do
             n=$(grep -cE -- "id: preset-$id(\s|$)" "$RUNNER_TEMP/dump.txt" || true)
             echo "$id: $n（期望 0）"
             [ "$n" -eq 0 ] || { echo "::error::$id 不应进组合配置"; exit 1; }
@@ -507,7 +506,7 @@ jobs:
         run: node scripts/verify-runtime.mjs "$RUNNER_TEMP/dump.txt"
 
       # 0.3.4 起 4 个运行时功能（优化 A / 计划模式 / 别名层 / 交付门）只占一行 flash-presets，fl-bash 单独成行：
-      # 插件页上本包 = 2 个预设 + flash-presets + fl-bash（共 4 个组件）。旧的 4 个行 id 不能再进组合配置；交付门默认关闭。
+      # 插件页上本包 = 2 个现役预设（v3.5 / v3.5 balance）+ flash-presets + fl-bash（共 4 个组件）。旧的 4 个行 id 不能再进组合配置；交付门默认关闭。
       - name: 断言运行时功能是单行 flash-presets + 独立 fl-bash 行（交付门默认关闭）
         run: |
           grep -A3 -E "^- id: flash-presets$" "$RUNNER_TEMP/dump.txt" | sed 's/^/    /'
@@ -517,7 +516,15 @@ jobs:
             echo "$old: $n（期望 0）"
             [ "$n" -eq 0 ] || { echo "::error::旧行 $old 不应再进组合配置（插件页会变回多个组件，且与 flash-presets 重复启动）"; exit 1; }
           done
-          grep -A16 -E "^- id: flash-presets$" "$RUNNER_TEMP/dump.txt" | grep -A1 "deliveryGate:" | grep -q "enabled: false" || { echo "::error::deliveryGate 默认应为 enabled: false"; exit 1; }
+          node -e '
+            const fs = require("node:fs");
+            const dump = fs.readFileSync(process.argv[1], "utf8").replace(/\r\n/g, "\n");
+            const m = /(?:^|\n)- id: flash-presets\n([\s\S]*?)(?=\n- id: |$)/.exec(dump);
+            if (!m || !/deliveryGate:\s*\n\s+enabled:\s*false\b/.test(m[1])) {
+              console.error("::error::deliveryGate 默认应为 enabled: false");
+              process.exit(1);
+            }
+          ' "$RUNNER_TEMP/dump.txt"
           # 第六轮审计 P1-C2：断言 fl-bash 组件行存在且默认 enabled: true
           grep -A4 -E "^- id: fl-bash$" "$RUNNER_TEMP/dump.txt" | sed 's/^/    /'
           grep -A1 -E "^- id: fl-bash$" "$RUNNER_TEMP/dump.txt" | grep -q "name: '\?dsh-flash-presets/fl-bash'\?$" || { echo "::error::fl-bash 行缺失或 name 不是 dsh-flash-presets/fl-bash"; exit 1; }
@@ -661,23 +668,12 @@ jobs:
           if ! node "$P/doctor.mjs" --profile web --all --warn-only > /tmp/doctor2.out 2>&1; then
             echo "::error::doctor --warn-only 不应退出非 0"; cat /tmp/doctor2.out; exit 1
           fi
-          # 第 7 节在「解包直跑」这种形态下的合法措辞：没有会话目录 → 本项无需检查；
-          # 有会话但没别名层 → 「本形态既没有别名层…」（第六轮 U1-3）。
-          if ! grep -qE '本项无需检查|本形态既没有别名层|旧 id 由运行时兼容层解析' /tmp/doctor.out; then
-            echo "::error::doctor 第 7 节没有说明旧 id 的解析路径"; cat /tmp/doctor.out; exit 1
-          fi
-          # 这个 job 从解包目录直跑（没装插件卡）→ 没有别名层，doctor 必须说实话（第六轮 U1-3），
-          # 不能再说「由运行时兼容层解析 ✓」。
-          if grep -q '旧 id 由运行时兼容层解析' /tmp/doctor.out; then
-            echo "::error::解包直跑没有别名层，doctor 却声称「由运行时兼容层解析」"; cat /tmp/doctor.out; exit 1
-          fi
-          # 有会话时走另一条分支：必须点名「本形态既没有别名层…」，不能静默
-          mkdir -p "$DSH_HOME/sessions/s1"
-          printf '{"preset":"preset-flash-lean-ptc-lite"}\n' > "$DSH_HOME/sessions/s1/session.json"
-          node "$P/doctor.mjs" --profile web --all --warn-only > /tmp/doctor3.out 2>&1 || true
-          if ! grep -q '本形态既没有别名层' /tmp/doctor3.out; then
-            echo "::error::有会话时 doctor 没有说明「本形态既没有别名层」"; sed -n '/\[7\]/,/\[8\]/p' /tmp/doctor3.out; exit 1
-          fi
+          grep -q '已检查 0 个会话' /tmp/doctor.out
+          # 解包直跑也有只读扫描器，旧会话没有对应定义和别名时必须明确报告。
+          mkdir -p "$DSH_HOME/sessions/project/s1"
+          printf '{"type":"session","id":"s1","agentPreset":"flash-lean-ptc-v3-lite"}\n' > "$DSH_HOME/sessions/project/s1/session.v4.jsonl"
+          node "$P/doctor.mjs" --profile web --all --warn-only > /tmp/doctor3.out 2>&1
+          grep -q '未确认可用的会话预设：flash-lean-ptc-v3-lite' /tmp/doctor3.out
           rm -rf "$DSH_HOME/sessions"
           # 未选择常驻并非故障，--check 不应提示用户去 --apply。
           node "$P/tune-runtime.mjs" --check --profile web
@@ -698,7 +694,7 @@ jobs:
           done
           test -f /tmp/pkg/x/package/NOTICE || { echo "::error::NOTICE 未随包发布"; exit 1; }
 
-  # 真实 DSH 宿主矩阵（独立前缀安装，覆盖插件卡 + host-boot 探针、脚本安装与全量插件单测；0.2.2-rc.5 阻断，latest 为 canary）
+  # 真实 DSH 宿主矩阵（独立前缀安装，覆盖插件卡 + host-boot 探针、脚本安装与全量插件单测；0.2.2-rc.5 和 0.3.0-rc.3/4 阻断，latest 为 canary）
   dsh-real:
     name: real DSH ${{ matrix.dsh }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -708,7 +704,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        dsh: ['0.2.2-rc.5']
+        dsh: ['0.2.2-rc.5', '0.3.0-rc.3', '0.3.0-rc.4']
         canary: [false]
         include:
           - os: ubuntu-latest
@@ -902,7 +898,7 @@ jobs:
           node -e 'console.log("dsh-sandbox-local", require(process.argv[1] + "/@deepseek-ai/dsh-sandbox-local/package.json").version)' "$T/dsh-host/node_modules"
           git --version; npm --version; node --version
 
-      - name: Linux：装 bubblewrap、放开非特权 user namespace，按 fl-bash dbc4fa2 (v1.0.6) 编 flash-sh
+      - name: Linux：装 bubblewrap、放开非特权 user namespace，按 fl-bash 44c0275 (v1.0.10) 编 flash-sh
         if: runner.os == 'Linux'
         timeout-minutes: 10
         run: |
@@ -910,7 +906,7 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --ro-bind / / --dev /dev true && echo "bwrap ok"
           git clone -q https://github.com/LarryE135/fl-bash.git "$T/fl-bash"
-          git -C "$T/fl-bash" checkout -q dbc4fa28d0ecd61943d80632c95ce7bc6d2003ff
+          git -C "$T/fl-bash" checkout -q 44c027596d77c2ae698c92474951156c82423d98
           (cd "$T/fl-bash" && cargo build --release --locked -q)
           echo "FLB_BIN=$T/fl-bash/target/release/flash-sh" >> "$GITHUB_ENV"
 

@@ -24,18 +24,23 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PRESET_IDS } from '../lib/preset-catalog.js';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-// npm 发行包里没有 .git（也没有历史 tag），本脚本从第一步就无从判定（第七轮审计 #24）。
-// 与其先抛一条 git 报错让人以为坏了，不如直说原因并以 0 退出。
+// npm 发行包里没有 .git（也没有历史 tag），本脚本从第一步就无从判定（第七轮审计 #24）；
+// 但在 CI 环境下缺失 .git 必须 fail-closed（exit 2），避免 CI 静默跳过历史兼容闸门。
 if (!fs.existsSync(path.join(repo, '.git')) && !process.env.GIT_DIR) {
+  if (process.env.CI === 'true') {
+    console.error('✖ CI 环境下缺少 .git 与历史 tag：无法执行历史兼容性闸门（fail-closed）');
+    process.exit(2);
+  }
   console.log('本份是 npm 发行包（没有 .git 与历史 tag）：这一项要读每个历史 tag 的定义才能判定，只在完整克隆里可用。');
   console.log('  完整仓库：git clone https://github.com/LarryE135/dsh-flash-presets && npm run verify');
   process.exit(0);
 }
 const ID_RE = /^\s*(?:- )?id: (flash-lean-ptc[\w-]*|flash-lean|codex-contract-v[0-9]+|light-ptc[\w-]*)\s*$/gm;
-/** 冻结 id：这两个是发行包的两张卡，永远不许消失、也不许被豁免掉。 */
-const FROZEN = ['flash-lean-ptc-v3', 'flash-lean-ptc-v3-balance'];
+/** 稳定 id（单一真源来自 lib/preset-catalog.js）：已有会话使用这些 id，不能删除或改成别名。 */
+const FROZEN = [...PRESET_IDS];
 
 function idsInText(text) {
   const out = [];
@@ -63,7 +68,7 @@ const history = new Map();
 for (const t of tags) {
   let files = [];
   try {
-    files = git('ls-tree', '-r', '--name-only', t).split('\n').filter((f) => /^presets\/.*\.ya?ml$/.test(f));
+    files = git('ls-tree', '-r', '--name-only', t).split('\n').filter((f) => f === 'cordis.patch.yml' || /^presets\/.*\.ya?ml$/.test(f));
   } catch { continue; }
   for (const f of files) {
     let text = '';
@@ -117,7 +122,6 @@ const bundle = path.join(repo, 'cordis.patch.yml');
 const exportsMap = (pkg && pkg.exports) || {};
 if (!(exportsMap['./alias'] && exportsMap['./alias'].default)) failures.push('package.json 缺少 exports["./alias"]');
 if (!fs.existsSync(path.join(repo, 'lib', 'alias-plugin.js'))) failures.push('缺少 lib/alias-plugin.js');
-if (fs.existsSync(bundle)) for (const id of idsInText(fs.readFileSync(bundle, 'utf8'))) current.add(id);
 
 const excPath = path.join(repo, 'presets', 'compat-exceptions.json');
 let exceptions = {};
@@ -140,6 +144,7 @@ try {
 const aliases = aliasDoc.aliases && typeof aliasDoc.aliases === 'object' ? aliasDoc.aliases : {};
 
 const aliasKeysEarly = Object.keys(aliases).filter((k) => !k.startsWith('$'));
+if (aliasDoc.canonical !== 'flash-lean-ptc-v3-5') failures.push('历史别名必须指向现役主预设 v3.5（flash-lean-ptc-v3-5）');
 if (typeof aliasDoc.canonical !== 'string' || !current.has(aliasDoc.canonical)) {
   failures.push('alias 表的 canonical 必须是当前仓库里真实定义过的 id，实际：' + String(aliasDoc.canonical));
 }
@@ -152,9 +157,28 @@ for (const key of Object.keys(aliases)) {
   if (key.startsWith('$')) continue;
   const entry = aliases[key];
   if (entry === null || typeof entry !== 'object' || typeof entry.rulesDiffer !== 'boolean') {
-    failures.push('别名表条目必须是 { since, rulesDiffer: boolean, note? }：' + key);
+    failures.push('别名表条目必须是 { target?, fallback?, since, rulesDiffer: boolean, note? }：' + key);
+    continue;
   }
-  if (key === aliasDoc.canonical) failures.push('别名不能指向自身：' + key);
+  const target = entry.target === undefined ? aliasDoc.canonical : entry.target;
+  if (typeof target !== 'string' || target.trim() === '' || !current.has(target)) {
+    failures.push('别名 ' + key + ' 的 target 必须是当前仓库真实定义过的 id，实际：' + String(target));
+  }
+  if (target === key) failures.push('别名不能指向自身：' + key);
+  if (Object.prototype.hasOwnProperty.call(aliases, target)) {
+    failures.push('别名 ' + key + ' 的 target 不能再指向另一个别名（避免链式/环路）：' + target);
+  }
+  if (entry.fallback !== undefined) {
+    if (typeof entry.fallback !== 'string' || entry.fallback.trim() === '' || !current.has(entry.fallback)) {
+      failures.push('别名 ' + key + ' 的 fallback 必须是当前仓库真实定义过的 id，实际：' + String(entry.fallback));
+    }
+    if (entry.fallback === key || entry.fallback === target) {
+      failures.push('别名 ' + key + ' 的 fallback 不能等于自身或 target：' + String(entry.fallback));
+    }
+    if (Object.prototype.hasOwnProperty.call(aliases, entry.fallback)) {
+      failures.push('别名 ' + key + ' 的 fallback 不能再指向另一个别名：' + entry.fallback);
+    }
+  }
   if (current.has(key)) failures.push('别名 id 同时还有定义（别名为死代码，容易误判）：' + key);
 }
 

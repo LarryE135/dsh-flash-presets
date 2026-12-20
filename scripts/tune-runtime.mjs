@@ -14,106 +14,65 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { readOptions } from './lib/cli-options.mjs';
+import { backupPatch, replacePatch } from './lib/patch-file.mjs';
+import { BLOCK, withoutRuntimeBlock } from './lib/runtime-block.mjs';
+import { presetRows } from './lib/preset-profile.mjs';
 
 import { runDshCapture, tryDshVersion } from './lib/run-dsh.mjs';
-const A = process.argv.slice(2);
-const APPLY = A.includes('--apply');
-const REVERT = A.includes('--revert');
-// --no-backup：安装器卸载时已经整份备份过补丁文件，撤块不必再留一份 .bak-tune-*
-// （否则每装一次就多两个备份文件，永久累积）。
-const NO_BACKUP = A.includes('--no-backup');
-// --check 是默认行为（只体检不落盘）的显式写法：用法行一直写着它，但以前会被当成未知参数拒绝。
-const CHECK = A.includes('--check');
-if (CHECK && (APPLY || REVERT)) { console.error('--check 不能与 --apply / --revert 同时使用'); process.exit(2); }
-// 不认识的参数直接报错退出：`-Profile web`（PowerShell 写法）曾被静默忽略，
-// 于是 --apply 落到了每一个 profile 上（第三轮审计 R2-2）。
-{
-  const KNOWN = new Set(['--check', '--apply', '--revert', '--profile', '--no-backup']);
-  const stray = [];
-  for (let i = 0; i < A.length; i++) {
-    if (A[i] === '--profile') { i++; continue; }
-    if (!KNOWN.has(A[i])) stray.push(A[i]);
-  }
-  if (stray.length) {
-    console.error('不认识的参数：' + stray.join(' ') + String.fromCharCode(10)
-      + '用法：node scripts/tune-runtime.mjs [--check] [--apply | --revert] [--profile <名称>]');
-    process.exit(2);
-  }
+const opts = readOptions(['profile'], ['check', 'apply', 'revert', 'no-backup']);
+const { profile: only, apply: APPLY, revert: REVERT, 'no-backup': NO_BACKUP } = opts;
+if ([opts.check, APPLY, REVERT].filter(Boolean).length > 1) {
+  console.error('--check、--apply、--revert 只能选一个');
+  process.exit(2);
 }
-// 只有显式 --profile 才收窄；环境里的 DSH_PROFILE 不参与，否则默认只查一个 profile 很坑。
-const only = (() => {
-  const i = A.indexOf('--profile');
-  if (i < 0) return null;
-  const v = A[i + 1];
-  // 漏写值（或紧跟另一个开关）时，绝不能当成「所有 profile」：那会一次改掉全部 profile。
-  if (v === undefined || v === '' || String(v).startsWith('--')) {
-    console.error('--profile 需要一个值，例如 --profile web；只写 --profile 会作用于全部 profile，已中止。');
-    process.exit(2);
-  }
-  return v;
-})();
 
 // 尊重 DSH_HOME：隔离环境（DSH_HOME=/tmp/x）里跑安装器时不能去改真实的 ~/.dsh。
 const DSH_HOME = process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
 const ROOT = path.join(DSH_HOME, 'profiles');
-const FS_PKG = path.join('node_modules', '@deepseek-ai', 'dsh-tool-fs-search', 'lib', 'index.js'); // 旧落点，仅留作历史参考
 
 function semverAtLeast(version, min) {
-  const parse = (v) => String(v).split('.').map((x) => Number.parseInt(x, 10) || 0);
-  const a = parse(version);
-  const b = parse(min);
+  const split = (v) => {
+    const [core, pre] = String(v).trim().replace(/^v/i, '').split('-', 2);
+    const nums = core.split('.').map((x) => Number.parseInt(x, 10) || 0);
+    return { nums, pre: pre ?? '' };
+  };
+  const a = split(version);
+  const b = split(min);
   for (let i = 0; i < 3; i++) {
-    if ((a[i] ?? 0) > (b[i] ?? 0)) return true;
-    if ((a[i] ?? 0) < (b[i] ?? 0)) return false;
+    if ((a.nums[i] ?? 0) > (b.nums[i] ?? 0)) return true;
+    if ((a.nums[i] ?? 0) < (b.nums[i] ?? 0)) return false;
   }
-  return true;
-}
-const MARK = '# >>> tune-runtime: PTC 常驻运行时';
-const MARK_END = '# <<< tune-runtime <<<';
-const BLOCK = `
-${MARK}
-# 显式启用常驻 PTC；旧版 REPL 跨调用保留顶层变量，同名声明可能报错。
-- id: ptc-runtime
-  config:
-    executionMode: persistent-in-memory
-${MARK_END}
-`;
-
-function writeAtomic(file, content) {
-  const tmp = file + '.tmp.' + process.pid + '.' + Date.now();
-  try {
-    fs.writeFileSync(tmp, content, 'utf8');
-    fs.renameSync(tmp, file);
-  } catch (err) {
-    try { fs.unlinkSync(tmp); } catch {}
-    throw err;
-  }
-}
-
-function backup(file) {
-  if (NO_BACKUP) return null;
-  // 目标不存在就别备份：多 profile 循环里一个没有 cordis.patch.yml 的 profile 会把整轮打断。
-  if (!fs.existsSync(file)) return null;
-  const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
-  let dst = `${file}.bak-tune-${stamp}`;
-  if (fs.existsSync(dst)) dst = `${file}.bak-tune-${stamp}-${process.pid}`;
-  fs.copyFileSync(file, dst);
-  return dst;
+  // 相同主次修订号时：正式版 > 预发行版（SemVer 2.0）
+  if (!a.pre && b.pre) return true;
+  if (a.pre && !b.pre) return false;
+  return a.pre >= b.pre;
 }
 
 /** 权威判据：dsh --dump-config 里 ptc-runtime 的实际取值（区分不可用 vs 报错）。 */
 function dumpSaysPersistent(profile) {
   const r = runDshCapture(['--profile', profile, '--dump-config'], {
-    encoding: 'utf8', timeout: 120000, stdio: ['ignore', 'pipe', 'pipe'],
+    encoding: 'utf8', timeout: 120000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
   });
   if (r.error && r.error.code === 'ENOENT') return { status: 'unavailable' };
   if (r.status === 0) {
-    const out = String(r.stdout || '');
-    const i = out.indexOf('id: ptc-runtime');
-    if (i < 0) return { status: 'ok', persistent: false };
-    const block = out.slice(i, i + 400);
-    return { status: 'ok', persistent: /executionMode:\s*persistent-in-memory/.test(block) };
+    const lines = String(r.stdout || '').replace(/\r\n/g, '\n').split('\n');
+    let persistent = false;
+    for (let i = 0; i < lines.length; i++) {
+      const m = /^(\s*)-\s+id:\s*['"]?ptc-runtime['"]?\s*(?:#.*)?$/.exec(lines[i]);
+      if (!m) continue;
+      const baseIndent = m[1].length;
+      let modeFound = null;
+      for (let j = i + 1; j < lines.length; j++) {
+        const l = lines[j];
+        if (l.trim() === '' || l.trimStart().startsWith('#')) continue;
+        if (l.length - l.trimStart().length <= baseIndent) break;
+        const em = /^\s+executionMode:\s*['"]?([^\s'"#]+)['"]?\s*(?:#.*)?$/.exec(l);
+        if (em) modeFound = em[1];
+      }
+      if (modeFound !== null) persistent = modeFound === 'persistent-in-memory';
+    }
+    return { status: 'ok', persistent };
   }
   // 非 0 退出：若本机根本没有可用 dsh 视为 unavailable，否则视为配置解析/执行错误（必须回滚）
   if (tryDshVersion() === null) return { status: 'unavailable' };
@@ -123,16 +82,22 @@ function dumpSaysPersistent(profile) {
 function checkB(dir, profile) {
   const via = dumpSaysPersistent(profile);
   const f = path.join(dir, 'cordis.patch.yml');
-  const text = fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '';
+  const text = fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null;
   if (via.status === 'ok') return { ok: via.persistent, file: f, text, source: 'dump-config' };
   if (via.status === 'error') return { ok: false, file: f, text, source: 'dump-config 报错', error: via.detail };
-  const ok = /executionMode:\s*persistent-in-memory/.test(text);
+  let ok = false;
+  try {
+    const row = presetRows(text ?? '').findLast(row => row.id === 'ptc-runtime');
+    ok = row?.config?.executionMode === 'persistent-in-memory' && !row.disabled;
+  } catch (error) {
+    return { ok: false, file: f, text, error: error.message };
+  }
   return { ok, file: f, text, source: 'patch 文件（dump 不可用）' };
 }
 
 function applyB(dir, st, profile) {
   if (st.ok) return 'already';
-  const existed = fs.existsSync(st.file);
+  if (st.error) return 'failed (' + st.error + ')';
   const original = st.text ?? '';
   const eol = /\r\n/.test(original) ? '\r\n' : '\n';
   let body = original.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\s*$/, '');
@@ -150,57 +115,27 @@ function applyB(dir, st, profile) {
   }
   const nextLf = (body ? body + '\n' : '') + BLOCK + '\n';
   const next = eol === '\r\n' ? nextLf.replace(/\n/g, '\r\n') : nextLf;
-  const bak = backup(st.file);
-  writeAtomic(st.file, next);
+  if (!NO_BACKUP) backupPatch(st.file, st.text, 'tune-');
+  replacePatch(st.file, st.text, next);
   // 写完立刻用 dump-config 验一遍；配置坏了（含 dump-config 非 0 报错）一律回滚，不留半成品。
   const checkNow = dumpSaysPersistent(profile);
   if (checkNow.status === 'error' || (checkNow.status === 'ok' && !checkNow.persistent)) {
-    if (!existed) {
-      try { fs.unlinkSync(st.file); } catch {}
-    } else if (typeof bak === 'string' && fs.existsSync(bak)) {
-      fs.copyFileSync(bak, st.file);
-    } else {
-      writeAtomic(st.file, original);
-    }
+    replacePatch(st.file, next, st.text);
     return 'failed (' + (checkNow.status === 'error' ? 'dump-config 报错: ' + checkNow.detail : 'dump-config 未生效') + '，已回滚)';
   }
   return 'patched';
 }
 
-// --revert：把 --apply 追加的托管块撤掉（安装器卸载时调用；块在托管块之外，必须单独删）。
-function revertB(dir, st) {
-  const original = st.text || '';
-  const eol = /\r\n/.test(original) ? '\r\n' : '\n';
-  const text = original.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
-  const start = text.indexOf(MARK);
-  if (start < 0) return 'nothing';
-  let end = -1;
-  const endMarkIdx = text.indexOf(MARK_END, start);
-  if (endMarkIdx >= 0) {
-    const nl = text.indexOf('\n', endMarkIdx);
-    end = nl < 0 ? text.length : nl + 1;
-  } else {
-    // 兼容旧版未写 MARK_END 的块：只允许在连续 6 行内匹配到 ptc-runtime 的 executionMode 行，避免误吞后续用户条目
-    const at = text.indexOf('executionMode: persistent-in-memory', start);
-    if (at < 0) return 'failed (找不到旧块结束位置，已中止以防误删)';
-    const between = text.slice(start, at);
-    const idCount = (between.match(/^- id:/gm) || []).length;
-    if (between.split('\n').length > 8 || idCount > 1) {
-      return 'failed (MARK 与 executionMode 之间存在其他条目，已中止以防误删)';
-    }
-    const nl = text.indexOf('\n', at);
-    end = nl < 0 ? text.length : nl + 1;
-  }
-  let nextLf = text.slice(0, start) + text.slice(end);
-  // 撤块之后如果只剩注释/空行，补回 `[]`：DSH 要求补丁文件是顶层数组，
-  // 注释-only 会被解析成 undefined，整个 profile 起不来（第三轮审计 R1-2）。
-  const hasEntry = nextLf.split('\n').some((l) => l.trim() && !l.trim().startsWith('#'));
-  if (!hasEntry) nextLf = nextLf.replace(/\s+$/, '') + (nextLf.trim() ? '\n' : '') + '[]\n';
-  const next = eol === '\r\n' ? nextLf.replace(/\n/g, '\r\n') : nextLf;
-  const bak = backup(st.file);
-  writeAtomic(st.file, next);
-  const left = fs.readFileSync(st.file, 'utf8');
-  return left.indexOf(MARK) >= 0 ? 'failed (残块未删净' + (bak ? '，备份 ' + path.basename(bak) : '') + ')' : 'reverted';
+// --revert 与两个安装器共用同一套常驻块识别规则。
+function revertB(st) {
+  if (!st.text) return 'nothing';
+  let next;
+  try { next = withoutRuntimeBlock(st.text); }
+  catch (error) { return 'failed (' + error.message + ')'; }
+  if (next === st.text) return 'nothing';
+  if (!NO_BACKUP) backupPatch(st.file, st.text, 'tune-');
+  replacePatch(st.file, st.text, next);
+  return 'reverted';
 }
 
 // A 已改由插件提供（0.2.6 起）：glob/grep 的定义对象由插件（0.3.4 起是 flash-presets 行）的
@@ -239,7 +174,7 @@ const dirs = fs.readdirSync(ROOT, { withFileTypes: true })
   .filter((d) => !only || path.basename(d) === only);
 
 if (only && !dirs.length) {
-  console.log('没有匹配的 profile：' + only + '（现有：' + fs.readdirSync(ROOT).filter((n) => fs.statSync(path.join(ROOT, n)).isDirectory()).join(', ') + '）');
+  console.log('没有匹配的 profile：' + only + '（现有：' + fs.readdirSync(ROOT, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).join(', ') + '）');
   process.exit(2);
 }
 
@@ -251,7 +186,7 @@ for (const dir of dirs) {
   const b = checkB(dir, name);
   const a = checkA(dir);
   // 未显式选择常驻不是故障，但不能吞掉真实的 dump-config 错误。
-  const bAction = REVERT ? revertB(dir, b)
+  const bAction = REVERT ? revertB(b)
     : APPLY ? applyB(dir, b, name)
     : b.error !== undefined ? 'failed (' + b.error + ')'
     : b.ok ? '常驻' : '未显式常驻（可选）';

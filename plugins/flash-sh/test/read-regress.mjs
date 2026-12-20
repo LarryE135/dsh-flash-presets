@@ -17,7 +17,26 @@ if (!fs.existsSync(bin)) {
 }
 
 const CASES = [
-  // 随包 1.0.6 覆盖的 1.0.5 和 1.0.6 修复。三个用例在 1.0.4 上均失败。
+  // 1.0.10 修复与新特性（xargs 命令行预算切批、awk gawk 扩展、sed F、mv -b -S、jq 重复 --arg）
+  ["xargs 自动按命令行预算分批处理大输入", "seq 1 8000 | xargs echo | wc -w", "8000\n"],
+  ["awk 支持 gensub / strtonum / asort", `awk 'BEGIN{a[1]="b"; a[2]="a"; asort(a); print gensub(/x/,"Y","g","x1x"), strtonum("0x10"), a[1] a[2]}'`, "Y1Y 16 ab\n"],
+  ["awk 支持 BEGINFILE / ENDFILE", `d=$(mktemp -d) && printf 'hi\\n' > "$d/f" && awk 'BEGINFILE{c++} {print c ":" $0} ENDFILE{print "end:" c}' "$d/f"; rm -rf "$d"`, "1:hi\nend:1\n"],
+  ["sed 支持 GNU F 输出文件名", `d=$(mktemp -d) && printf 'ok\\n' > "$d/a.txt" && sed -n '1F' "$d/a.txt" | awk -F/ '{print $NF}'; rm -rf "$d"`, "a.txt\n"],
+  ["mv -b -S 备份已有目标文件", `d=$(mktemp -d) && printf 'old\\n' > "$d/t" && printf 'new\\n' > "$d/s" && mv -b -S .bak "$d/s" "$d/t" && cat "$d/t" "$d/t.bak"; rm -rf "$d"`, "new\nold\n"],
+  ["jq 重复 --arg 保持先声明优先", `FLASH_SH_JQ=builtin jq -n --arg a first --arg a second '$a'`, "\"first\"\n"],
+  // 1.0.9 修复。1.0.8 在这组输入上的结果与 Git Bash 不同。
+  ["[[ -R ]] 识别名称引用", "declare -n ref=answer; [[ -R ref ]] && echo nameref", "nameref\n"],
+  ["sort -n 区分超过浮点精度的负整数", "printf '%s\\n' -9007199254740992 -9007199254740993 | sort -n", "-9007199254740993\n-9007199254740992\n"],
+  ["awk 修改 FS 不重新划分当前记录", "printf 'a:b\\n' | awk '{FS=\":\"; print NF, $1}'", "1 a:b\n"],
+  ["sed 的 i 命令在匹配行之前插入文本", "printf 'a\\nb\\n' | sed '/b/i before'", "a\nbefore\nb\n"],
+  ["grep 关闭上下文组分隔符", "printf 'a\\nb\\nc\\nd\\ne\\nf\\n' | grep -A1 --no-group-separator -e '^a' -e '^e'", "a\nb\ne\nf\n"],
+  ["split 按行轮转取第二组", "printf 'A\\nB\\nC\\nD\\n' | split -n r/2/2 -", "B\nD\n"],
+  // 1.0.8：这四项在 1.0.6 上与 Git Bash 的输出不同。
+  ["tee 支持 --output-error=exit", "printf abc | tee --output-error=exit", "abc"],
+  ["cmp -n 接受十六进制字节数", "printf abc | cmp -n 0x1 - /dev/null 2>/dev/null; echo $?", "1\n"],
+  ["base64 -w 接受前导空格和加号", "printf abcdef | base64 -w ' +4'", "YWJj\nZGVm\n"],
+  ["printf -v 在首个 NUL 截断", "printf -v v 'a\\0b'; echo ${#v}", "1\n"],
+  // 1.0.5 和 1.0.6 修复。三个用例在 1.0.4 上均失败。
   ["关联数组追加后保留后续键", "declare -A m=([k]=A); m+=([k]+=B [next]=C); echo \"${m[k]}|${m[next]}\"", "AB|C\n"],
   ["lastpipe 在函数内传递 return", "shopt -s lastpipe; f(){ echo A | return 7; echo bad; }; f; echo $?", "7\n"],
   ["管道内 head -c 后仍能读取剩余字节", "printf abcdef | { head -c 2; printf '|'; cat; }", "ab|cdef"],

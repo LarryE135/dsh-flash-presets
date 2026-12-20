@@ -97,7 +97,8 @@ export function splitZstdFrames(input) {
  * 逐帧解压标准 zstd 多帧缓冲，返回按顺序拼合的 UTF-8 文本。
  */
 export function decompressZstdBuffer(input) {
-  const { frames } = splitZstdFrames(input);
+  const { frames, truncated } = splitZstdFrames(input);
+  if (truncated) throw new Error('zstd: truncated or corrupt frame data');
   if (frames.length === 0) return '';
   const chunks = [];
   for (const frame of frames) {

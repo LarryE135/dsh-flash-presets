@@ -254,11 +254,12 @@ try {
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $zip)) { throw "git archive 生成 $zip 失败" }
 
     $releaseTitle = if ($Title) { $Title } else { $Tag }
+    $preArgs = if ($Tag -like '*-*') { @('--prerelease') } else { @() }
     if ($NotesFile) {
-      Invoke-Gh release create $Tag $zip -R "$GhUser/$Repo" --title $releaseTitle --notes-file $NotesFile
+      Invoke-Gh release create $Tag $zip -R "$GhUser/$Repo" --title $releaseTitle --notes-file $NotesFile @preArgs
     } else {
       Write-Host '⚠ 没给 -NotesFile，Release 正文只写「见 README 版本历史」；发版后可在网页上补'
-      Invoke-Gh release create $Tag $zip -R "$GhUser/$Repo" --title $releaseTitle --notes '见 README 版本历史'
+      Invoke-Gh release create $Tag $zip -R "$GhUser/$Repo" --title $releaseTitle --notes '见 README 版本历史' @preArgs
     }
     if ($LASTEXITCODE -ne 0) { throw 'gh release create 失败' }
     Write-Host "完成：https://github.com/$GhUser/$Repo"

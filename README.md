@@ -12,11 +12,12 @@
 
 面向 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）与 DeepSeek V4.1 Flash 的效率套件：以单个 DSH 组合包（`dsh.bundle`）交付**精简 PTC 预设**、**两阶段计划模式**、**`glob` / `grep` 只读并发**与**内置 Windows Bash 工具 `fl_bash`**，不改动宿主源码。
 
-核心思路很直接：默认 25% 早期自动压缩（支持三档切换与自定义覆写，不覆盖用户手动配置）、裁切冗长工具输出、停用低频工具、用 `run_code` 合并批量调用，并在 Windows 上用单文件原生解释器消除 `pwsh` / Git Bash 的冷启动瓶颈。本套件不提升模型能力上限，而是以明显更低的 token 与时间开销完成模型能力范围内的工程任务。
+核心思路很直接：自适应混合预设 `lean v3.5`（效率优先）默认 25%、`v3.5 balance`（长文均衡，原 `v3.7`）默认 40% 自动压缩（均保留 20k，支持三档切换与自定义覆写，不覆盖用户手动配置）、裁切冗长工具输出、停用低频工具、用 `run_code` 合并批量调用（两张现役卡均在启用 Computer Use 时直调 `skill` 与 `cua_run_code` 并附 R2b 纠错，无桌面时自动退回纯 PTC；同时在运行时按效率轨与均衡轨无感承接旧 `v3`、`v3.7`、`v3 balance` 等全部历史会话），并在 Windows 上用单文件原生解释器消除 `pwsh` / Git Bash 的冷启动瓶颈。本套件不提升模型能力上限，而是以明显更低的 token 与时间开销完成模型能力范围内的工程任务。
 
-> 当前版本：v0.4.2（正式版） · 预设 `lean-v3` / `balance` · 计划模式 `plan-mode v1`（1.0.0）· 要求 DSH `>=0.2.1-rc.5`。CI 覆盖 `0.2.1-rc.5`、`0.2.2-rc.1`、`0.2.2-rc.3`、`0.2.2-rc.5`、`0.2.3-alpha.4`、`0.3.0-alpha.1`、`0.3.0-rc.1`、`0.3.0-rc.2`。不设上限不代表所有版本都经过实测。
+> 当前版本：v0.4.3 · 预设 `lean v3.5` / `v3.5 balance`（旧 `v3` / `v3.7` / `v3 balance` 隐藏并由运行时别名双轨无感承接） · 计划模式 `plan-mode v1`（1.0.0）· 要求 DSH `>=0.2.1-rc.5`（缺少混合工具注册表时自动使用宿主原生 PTC）。CI 覆盖 `0.2.1-rc.5`、`0.2.2-rc.1`、`0.2.2-rc.3`、`0.2.2-rc.5`、`0.2.3-alpha.4`、`0.3.0-alpha.1`、`0.3.0-rc.1`、`0.3.0-rc.2`、`0.3.0-rc.3`、`0.3.0-rc.4`。不设上限不代表所有版本都经过实测。
+> Windows x64 内置 [fl-bash 1.0.10](https://github.com/LarryE135/fl-bash/releases/tag/v1.0.10)。两个现役 Flash 预设默认只向模型提供 `fl_bash` 作为 Shell。需要原生 `pwsh` 时可用 `DSH_FLASH_PRESETS_PREFER_FL_BASH=0` 恢复双 Shell。降级到 0.4.2 前，先将使用 [`lean v3.5` / `v3.5 balance`](docs/lean-v3.7-hybrid.md) 的会话切回旧包支持的预设。
 >
-> **安装版本提示**：请**写死精确版本号**（`github:LarryE135/dsh-flash-presets#v0.4.2` 或 npm 上架后的 `dsh-flash-presets@0.4.2`）。不要用 `^0.3` 范围（可能解析到误发且已 `deprecate` 的 `0.3.3`）；也不要装 `0.2.5`（在 DSH `0.2.2-rc.1` 上无法新建会话，#19）。若新版本刚发布不足 24 小时，pnpm 11 默认的 `minimumReleaseAge` 冷却可能让裸包名回落到上一版，如遇到这种情况请用 GitHub 标签或 Release 附件。
+> **安装版本提示**：请**写死精确版本号**（`github:LarryE135/dsh-flash-presets#v0.4.3` 或 npm 上架后的 `dsh-flash-presets@0.4.3`）。不要用 `^0.3` 范围（可能解析到误发且已 `deprecate` 的 `0.3.3`）；也不要装 `0.2.5`（在 DSH `0.2.2-rc.1` 上无法新建会话，#19）。若新版本刚发布不足 24 小时，pnpm 11 默认的 `minimumReleaseAge` 冷却可能让裸包名回落到上一版，如遇到这种情况请用 GitHub 标签或 Release 附件。
 
 ---
 
@@ -36,14 +37,14 @@
 
 ## 一张插件卡里有什么
 
-安装本组合包后，DSH 插件页会呈现 **4 个组件**（0.3.4 起从 6 个简并而来），另附默认上下文瘦身：
+组合包在 DSH 插件页提供 **4 个组件**（GUI 预设列表仅展示 `lean v3.5` 与 `v3.5 balance` 两张现役卡；旧 `v3`、`v3.7`、`v3 balance`、`v3.6` 及更早历史 ID 已隐藏并由运行时别名按效率轨 / 均衡轨无感承接）。
 
 | 组件 | 行 ID | 默认状态 | 作用 |
 |---|---|---|---|
-| **精简·PTC v3（lean-v3）** | `preset-flash-lean-ptc-v3` | 开启（默认预设） | 13 条行为纪律 + 自动压缩（默认 `0.25`，支持 `late`/`off` 与自定义覆写） + 工具裁剪 + PTC 工具面 |
-| **精简·PTC v3 balance** | `preset-flash-lean-ptc-v3-balance` | 开启 | 与 `lean-v3` 共用同一套压缩/裁剪/PTC 框架，仅保留 3 条核心约束 |
-| **Flash 精简预设（运行时）** | `flash-presets` | 开启（交付门默认关） | 单行聚合 5 项运行时能力：`glob`/`grep` 只读并发、计划模式宿主、前缀缓存稳定器、旧预设 ID 内存兼容层、交付门 |
-| **fl-bash（Windows Bash）** | `fl-bash` | **Windows x64 默认开启** | 内置 `flash-sh.exe`（约 1.7 MB），为 Windows x64 提供无需 Git Bash/WSL 的 `fl_bash` 工具；其他平台优雅跳过 |
+| **精简·混合 v3.5（lean-v3.5）** | `preset-flash-lean-ptc-v3-5` | 开启（默认预设） | 效率优先（默认 `0.25` / 20k）：13 条规则保留 `3+` 批量折叠 + 自适应混合工具（无桌面自动退回纯 PTC）+ R2b 纠错 |
+| **精简·混合 v3.5 balance（自适应 + R2b）** | `preset-flash-lean-ptc-v3-5-balance` | 开启（原 `v3.7`） | 长文均衡（默认 `0.40` / 20k）：自适应混合工具（有桌面时直调 `skill`/`cua_run_code`，无桌面自动退回纯 PTC）+ R2b 纠错 |
+| **Flash 精简预设（运行时）** | `flash-presets` | 开启（交付门默认关） | `glob`/`grep` 只读并发、计划模式、前缀缓存稳定、Windows Shell 隔离、自适应混合提示与 R2b 纠错、旧预设 ID 双轨兼容（`v3` 等 → `v3.5`，`v3.7`/`v3 balance`/`v3.6` → `v3.5 balance`）、交付门 |
+| **fl-bash（Windows Bash）** | `fl-bash` | **Windows x64 默认开启** | 内置 `flash-sh.exe`（约 1.9 MB），为 Windows x64 提供无需 Git Bash/WSL 的 `fl_bash` 工具；其他平台优雅跳过 |
 
 > **Profile 级运行时生效范围**：以下两项对目标 profile 生效，不仅限于本包预设——`glob`/`grep` 只读并发（`DSH_FLASH_PRESETS_CONCURRENCY=0` 可关）、旧预设 ID 内存兼容层（`DSH_FLASH_PRESETS_ALIAS=0` 可关）。另含两项低开销上下文瘦身（`tool-skill.catalogDescriptionMaxLength: 60` 与关闭两项 DeepSeek 专用上报）。
 
@@ -53,22 +54,22 @@
 
 ### 方式一：通过 DSH 插件管理器安装（推荐）
 
-装上完整插件卡（预设 + 计划模式 + `run_code` 优化 + 旧 ID 兼容 + `fl-bash`）：
+以下三种方式任选一种（组合包已包含 `lean v3.5`、`v3.5 balance` 自适应混合预设、旧预设双轨兼容、计划模式与 `fl-bash`）。Windows 从 0.4.2 或更早版本升级时，请先完全退出使用该配置的 DSH 并等待旧 Shell 进程退出。
 
 ```console
-# 从 GitHub 标签安装（以下三种方式任选一种）
-dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.2
+# 从 GitHub 标签安装
+dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.3
 
 # 或下载 Release 的 .tgz，在文件所在目录运行，安装后请保留该文件
-dsh plugin --profile web add ./dsh-flash-presets-0.4.2.tgz
+dsh plugin --profile web add ./dsh-flash-presets-0.4.3.tgz
 
-# 或在 npm 上架 0.4.2 后，锁定精确版本安装
-dsh plugin --profile web add dsh-flash-presets@0.4.2
+# 或在 npm 上架 0.4.3 后，锁定精确版本安装
+dsh plugin --profile web add dsh-flash-presets@0.4.3
 ```
 
 - `--profile` 通常为 `web` 或 `desktop`（在桌面端 GUI 的「插件 → 添加插件」输入相同包名或 GitHub 地址即可；`headless` 下预设不激活，`acp` 未验证）。
 - **DSH `0.2.3-alpha.4`**：安装 0.4.0 请用 npm 包（`<0.2.4-0`），GitHub 标签 `v0.4.0` 仍要求 `<0.2.3-0`。
-- **DSH `0.3.0-alpha.1` / `0.3.0-rc.1` / `0.3.0-rc.2`**：推荐安装 [0.4.2](https://github.com/LarryE135/dsh-flash-presets/releases/tag/v0.4.2) 或更高版本，无需 `allow-version`。这些宿主版本要求 Node `^24.22.3` 或 `>=26.13.1`。
+- **DSH `0.3.0-alpha.1` 及以上**：推荐安装 [0.4.3](https://github.com/LarryE135/dsh-flash-presets/releases/tag/v0.4.3) 或更高版本，无需 `allow-version`。这些宿主版本要求 Node `^24.22.3` 或 `>=26.13.1`。
 - **生效方式**：`web` profile 刷新页面即生效；`desktop` profile 需**完全退出并重启桌面端**（补丁层仅在启动时读取）。
 
 ### 方式二：离线或脚本安装（仅预设行）
@@ -76,19 +77,19 @@ dsh plugin --profile web add dsh-flash-presets@0.4.2
 从 [Releases](https://github.com/LarryE135/dsh-flash-presets/releases) 下载压缩包或克隆 tag（DSH 0.1.7 起采用插件行补丁层；更早的 `< 0.1.7` 目录式布局已于 0.2.6 移除）：
 
 ```bash
-git clone --depth 1 -b v0.4.2 https://github.com/LarryE135/dsh-flash-presets.git
+git clone --depth 1 -b v0.4.3 https://github.com/LarryE135/dsh-flash-presets.git
 cd dsh-flash-presets
 bash scripts/install.sh --profile web            # Windows：scripts\install.ps1 -Profile web
 ```
 
-- 脚本只向 `cordis.patch.yml` 写入一个托管块（两行预设），写入前自动备份并清理历史备份；附加 `--with-runtime`（PowerShell 为 `-WithRuntime`）可一并写入 profile 级 `ptc-runtime: persistent-in-memory`。
+- 脚本只向 `cordis.patch.yml` 写入一个托管块（默认只写 `v3.5` 并自动切回原生 PTC，升级时保留已有的 `v3`、`Balance` 和 `v3-lite` 兼容行），写入前自动备份并清理历史备份；附加 `--with-runtime`（PowerShell 为 `-WithRuntime`）可一并写入 profile 级 `ptc-runtime: persistent-in-memory`。
 - 计划模式、旧 ID 兼容层、`glob`/`grep` 并发与 `fl-bash` 仅随插件卡提供。
 - **两条路径二选一**：已用脚本安装过又想换插件卡，请先 `--uninstall`（否则同预设会出现两张卡；脚本检测到已装插件卡会默认以 `exit 4` 拒绝叠加）。
 
 ### 验证安装
 
 ```bash
-dsh --profile web --dump-config | grep -c 'id: preset-'           # 期望 6（内置 4 + 本包 2）
+dsh --profile web --dump-config | grep -c 'id: preset-'           # 宿主内置 + 本包 2 张（v3.5 与 v3.5 balance）
 dsh --profile web --dump-config | grep -c '^- id: flash-presets$' # 期望 1
 dsh --profile web --dump-config | grep -c '^- id: fl-bash$'       # 期望 1
 node scripts/doctor.mjs --profile web                             # 版本 / 重复行 / !!js / YAML / 完整性一站式体检
@@ -199,23 +200,33 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
 
 ## 核心组件详解
 
-### 1. 两个精简预设与四套省 Token 机制
+### 1. 两个现役精简预设与四套省 Token 机制
 
 | 机制 | 作用时刻 | 设置 | 效果 |
 |---|---|---|---|
-| **轮次压缩** | 上下文存量过大时 | 默认 `eager` 档（`thresholdRatio: 0.25`、`retainTokens: 20000`），支持 `eager` / `late`（`0.9`） / `off` 三档及自定义覆写（优先保留用户手动配置） | 常规任务低峰值运行，超长会话可按需切 `late`（0.9）保前缀缓存与 `maxOverflowRetries` 溢出救援 |
+| **轮次压缩** | 上下文存量过大时 | `v3.5` 默认 0.25，`v3.5 balance` 默认 0.40，均保留 20000，支持 `eager` / `late`（`0.9`） / `off` 三档及自定义覆写（优先保留用户手动配置） | 常规任务低峰值运行，超长会话可按需切 `late`（0.9）保前缀缓存与 `maxOverflowRetries` 溢出救援 |
 | **工具输出裁剪** | 工具结果进入上下文时 | 阈值 8192，保留头 4096 / 尾 1024 字符 | 防止单条大输出撑爆上下文 |
 | **停用低频插件** | 组装系统提示时 | 6 个低频插件 `disabled: true` | 减少固定 tool schema 提示开销 |
-| **行为纪律** | 模型每一步决策时 | `lean-v3` 13 条 / `balance` 3 条 | 引导廉价探测、批量调用、增量改写、一次验收即交付 |
+| **行为纪律** | 模型每一步决策时 | `lean v3.5` 与 `v3.5 balance` 各 13 条（`v3.5` 保留规则 7 的 3+ 批量折叠并补充混合工具分隔） | 引导廉价探测、批量调用、增量改写、一次验收即交付 |
 
 | 预设 | ID | 规则 | 压缩 | 定位 |
 |---|---|---:|---|---|
-| **精简·PTC v3（lean-v3）** | `flash-lean-ptc-v3` | 13 | `0.25` / 20k（可配 `late` 0.9 / `off`） | **默认**。预算控制最强，适合绝大多数日常开发与脚本任务 |
-| **精简·PTC v3 balance** | `flash-lean-ptc-v3-balance` | 3 | `0.25` / 20k（可配 `late` 0.9 / `off`） | 仅保留语言/范围、禁写密钥、连败两次换路子 3 条，适合攻坚与开放探索 |
+| **精简·混合 v3.5（lean-v3.5）** | `flash-lean-ptc-v3-5` | 13 | `0.25` / 20k（可配 `late` 0.9 / `off`） | **默认**。效率优先（原 `lean-v3` 升级版）：保留 3+ 批量折叠与 0.25 压缩，接入自适应混合工具与 R2b 纠错（无桌面退回纯 PTC） |
+| **精简·混合 v3.5 balance（自适应 + R2b）** | `flash-lean-ptc-v3-5-balance` | 13 | `0.40` / 20k | **长文均衡**（原 `v3.7`，仅组合包提供）：启用 CUA 时直调 `skill`/`cua_run_code`，无 CUA 时自动退回纯 PTC；详见 [自适应混合工具说明](docs/lean-v3.7-hybrid.md) |
+
+**旧预设兼容与收束**：旧效率预设 `flash-lean-ptc-v3`（及更早 5 个历史 ID）由 `lib/preset-alias.js` 在内存中无感映射至 `flash-lean-ptc-v3-5`；原 `flash-lean-ptc-v3-7`、`flash-lean-ptc-v3-balance` 及过渡候选 `v3.6` 映射至 `flash-lean-ptc-v3-5-balance`（目标不可用时回落 `v3.5`），均从 GUI 预设列表与插件页隐藏、不改写任何会话文件。早期历史实测归档仍保留于 [早期 v3.5 实验记录](docs/lean-v3.5.md) 与 [v3.6 交叉测试](docs/lean-v3.6-crossover.md)。
+
+要使用各卡默认阈值，请留空共享阈值和档位。显式 `eager` 或 `default` 会让两张卡都采用 0.25。跨设备使用时先升级所有客户端，再选 `v3.5` / `v3.5 balance`。自适应混合运行时（`dsh-flash-presets/hybrid`）与 `v3.5 balance` 随组合包提供；脚本式纯 YAML 安装默认写入 `v3.5` 并自动切为原生 PTC。
 
 > 逐项源码原理见 [技术文档 · 省 token 的四套机制](docs/技术文档-省token四机制.md)。相对官方 PTC 预设，本包默认移除了 `time-context`（无当前日期时间）与 `tool-schedule`（无定时任务），并将 6 个低频插件（`tool-plugin-manager` / `tool-workflow` / `tool-ralph` / `workflow-ptc` / `tool-subagent-codex` / `tool-subagent-claude-code`）设为 `disabled: true`。
 
 ### 2. `fl-bash`：Windows x64 内置 Bash 工具（默认开启）
+
+**Shell 隔离**默认在 Windows x64 的两个现役 Flash 预设（`v3.5` 与 `v3.5 balance`，含经别名挂载的旧会话）生效。组合包或独立组件成功注册 `fl_bash` 后，DSH 从这些会话的 `run_code` 工具列表中移除继承的 `pwsh`、`pwsh7`、`powershell` 和 `powershell7`。执行守卫也会拒绝这些名字的直接调用。其他预设、文件工具、审批和沙箱规则保持原样。
+
+**恢复双 Shell** 时，用 `DSH_FLASH_PRESETS_PREFER_FL_BASH=0` 启动 DSH，或将 `flash-presets` 行的 `config.preferFlBash.enabled` 设为 `false` 并重启。环境变量优先，`1` 开启隔离，`0` 关闭隔离。沿用 rc.2 的开关名和显式关闭设置，旧会话的偏好提示会撤回。升级后建议新建会话，避免旧消息中的 PowerShell 示例影响判断。
+
+若组件未注册或已卸载，会话保留宿主原有的 Shell。单独限制 `fl_bash`、命令失败或审批被拒均不会开放 PowerShell，也不会自动重放命令。隔离只作用于 DSH 工具。它不会阻止脚本或其他程序启动 PowerShell 子进程。仅用脚本导入预设 YAML 时没有组合包的运行时限制。
 
 - **零外部依赖**：`lib/fl-bash.js` 与 `vendor/win32-x64/flash-sh.exe`（约 1.7 MB，单文件 Rust 实现，内置 coreutils / `grep` / `sed` / `awk` / `jq` / `diff` / `find` / `xargs`，源码开源于 [`LarryE135/fl-bash`](https://github.com/LarryE135/fl-bash)）随本包发行，不占用 `bash` / `pwsh` / `run_code`。
 - **平台行为**：仅在 Windows x64 上注册 `fl_bash`；macOS / Linux / Windows ARM64 上优雅跳过并仅打印一行 info 日志。与独立安装的 `fl-bash` 包共存时由协调器保证只注册一次（本包优先）。
@@ -232,7 +243,7 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
 - **`glob` / `grep` 只读并发**：宿主已有并发声明时保留原值；旧版缺失时补标。仅通过 PTC 暴露的工具只读探测，不改写。启动日志示例：
 
 ```text
-[tool-concurrency] v0.4.2 生效｜targets=glob,grep｜sweep=500ms｜witness=glob=true grep=true｜scopes=1
+[tool-concurrency] v0.4.3 生效｜targets=glob,grep｜sweep=500ms｜witness=glob=true grep=true｜scopes=1
 ```
 
 > **从旧版升级**：重启 DSH 后，随包的强制常驻设置不再生效；用户手写配置和 `--with-runtime` 写入的托管块不会被删除。要撤销后者，在脚本目录的上一级运行 `node scripts/tune-runtime.mjs --revert --profile web`（按需替换 `web`），再重启。`DSH_FLASH_PRESETS_CONCURRENCY=0` 只关闭只读并发，与 PTC 进程是否常驻无关。
@@ -264,7 +275,7 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
 
 ### 5. 旧预设 ID 兼容层与交付门
 
-- **旧会话兼容层（`alias`）**：历史版本发过的 5 个 ID（`flash-lean-ptc-v3-lite`、`flash-lean-ptc-v1`、`flash-lean-ptc-v2`、`flash-lean-ptc`、`flash-lean`）均在内存中映射到 `flash-lean-ptc-v3`（全部标 `rulesDiffer: true`，首次命中写提示日志），**绝不扫描或改写 `sessions/`**。原理见 [预设 ID 契约与升级](docs/预设-id-契约与升级.md) 与 [`presets/legacy-preset-map.json`](presets/legacy-preset-map.json)。
+- **旧会话兼容层（`alias`）**：原 `v3.7`、`Balance` 和 `v3.6` 优先映射到 `v3.5 balance`（不可用时回落 `v3.5`）。原 `v3` 及更早 5 个历史 ID（`flash-lean-ptc-v3`、`flash-lean-ptc-v3-lite`、`flash-lean-ptc-v1`、`flash-lean-ptc-v2`、`flash-lean-ptc`、`flash-lean`）均在内存中映射到 `flash-lean-ptc-v3-5`（规则不同项标 `rulesDiffer: true`，首次命中写提示日志），**绝不扫描或改写 `sessions/`**。原理见 [预设 ID 契约与升级](docs/预设-id-契约与升级.md) 与 [`presets/legacy-preset-map.json`](presets/legacy-preset-map.json)。
 - **交付门（`deliveryGate`，默认关闭）**：开启后在回合收尾自动执行工作区内的 `verify.ps1`（Windows 优先）或 `verify.sh`（Linux/macOS 优先），仅限工作区 `realpath` 内脚本；未通过则回灌退出码与日志尾部促使模型继续修复（默认最多 2 轮）。开启方式：配置 `deliveryGate.enabled: true` 或设环境变量 `DSH_DELIVERY_GATE=1`。
 
 ---
@@ -280,8 +291,10 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
     alias:           { enabled: true }   # 历史 preset id 兼容（env: DSH_FLASH_PRESETS_ALIAS=0）
     planMode:        { enabled: true }   # 计划模式宿主；todoSync / lagTurns 亦写在此处
     promptCache:     { enabled: true }   # 计划模式前缀缓存稳定器（env: DSH_FLASH_PRESETS_PROMPT_CACHE=0）
-    compaction: {}                       # 自动压缩（默认 0.25/20k；留空优先尊重顶层 compaction-basic 手动配置；env: DSH_FLASH_PRESETS_COMPACTION=eager|late|off、_RATIO、_RETAIN）
-      # mode: eager                      # 可选：eager（默认 0.25）| late（0.9 兜底，保溢出救援）| off（仅 /compact）
+    preferFlBash:    { enabled: true }   # Windows x64 隔离 PowerShell 工具（DSH_FLASH_PRESETS_PREFER_FL_BASH=0/1）
+    hybridGuidance:  { enabled: true }   # v3.5 / v3.5 balance 按需桌面示例与 R2b 工具纠错（env: DSH_FLASH_PRESETS_HYBRID_GUIDANCE=0）
+    compaction: {}                       # 自动压缩（v3.5 默认 0.25，v3.5 balance 默认 0.40，均保留 20k；留空优先尊重顶层 compaction-basic 手动配置；env: DSH_FLASH_PRESETS_COMPACTION=eager|late|off、_RATIO、_RETAIN）
+      # mode: eager                      # 可选：eager（显式指定 0.25）| late（0.9 兜底，保溢出救援）| off（仅 /compact）
       # thresholdRatio: 0.8              # 可选：显式覆盖压缩触发比例 (0, 1]
       # retainTokens: 20000              # 可选：显式覆盖保留尾预算
       # auto: false                      # 可选：显式开关自动压缩（会连带关闭 maxOverflowRetries 溢出救援）
@@ -303,8 +316,8 @@ Windows 版 DSH 默认只有 `pwsh`，模型不仅对 Bash 语法更熟悉，每
 
 ## 从旧版本升级
 
-- **预设 ID 永久稳定**：现役两卡固定为 `flash-lean-ptc-v3` 与 `flash-lean-ptc-v3-balance`，历史 5 个 ID 由插件卡别名层在内存中透明兜底（需要 `v1`/`v2` 原规则可在自己 profile 补丁手加原行，源文件见 tag `v0.2.5`）。
-- **脚本安装无别名层**：若旧补丁中含 `flash-lean-ptc-v3-lite`，`merge-presets` 会自动保留一行 `order: 99` 的兼容行；引用 `v1`/`v2` 的旧会话建议改用插件卡安装。
+- **预设 ID**　现役卡为 `flash-lean-ptc-v3-5`（默认）和 `flash-lean-ptc-v3-5-balance`（仅组合包）。别名层双轨兼容 9 个旧 ID（`v3` 等 → `v3.5`，`v3.7`/`balance`/`v3.6` → `v3.5 balance`）。若要保留 `v1` / `v2` / 旧 `v3` 原规则，可在 profile 补丁中添加对应行。
+- **脚本安装无别名层**：若旧补丁中含 `flash-lean-ptc-v3`、`flash-lean-ptc-v3-lite` 或 `flash-lean-ptc-v3-balance`，`merge-presets` 会自动保留 `order: 99` 的兼容行；引用更早历史 ID 的旧会话建议改用插件卡安装。
 - **0.3.2 → 0.3.4 变更**：插件页由 6 个组件简并为 4 个；旧行 `plan-mode-ui` / `flash-presets-alias` 上曾写过 `config.enabled: false` 的，0.3.4 起会真实生效（不想关闭请删去该项）。
 - **已卡在计划模式里的旧会话（#45）**：0.3.4 之前开启的计划模式没有落盘归属记录，升级后在该会话中执行一次 `/plan off` 即可恢复，后续不再复发。
 - 若曾单独安装 `dsh-plan-mode-ui`，请先 `dsh plugin remove dsh-plan-mode-ui` 以免重复注入；若同时装过旧版 `dsh-flash-sh`，也建议移除改用本包内置 `fl-bash`。
@@ -327,7 +340,7 @@ node scripts/diag-preset-load.mjs --profile desktop
 
 **桌面版启动报 `failed to parse overlay`（[#124](https://github.com/LarryE135/dsh-flash-presets/issues/124)）**
 
-若错误指向 `cordis.patch.yml` 第一行第 4 列，先运行 `node scripts/doctor.mjs --profile desktop`。DSH 0.3.0-rc.1 解析以 UTF-8 BOM 紧接 `- id:` 开头的文件时会报此错。确认检测到 BOM 后，完全退出 DSH，再运行 `node scripts/doctor.mjs --profile desktop --fix-bom`。该命令会在同目录备份原文件，只去除开头的 BOM，保留注释、换行和自定义配置。已用插件卡安装时不需要再跑 `install.ps1`。安装失败回滚会按原样恢复备份，备份本身也可能带 BOM。
+若错误指向 `cordis.patch.yml` 第一行第 4 列，先运行 `node scripts/doctor.mjs --profile desktop`。DSH 0.3.0-rc.1 解析以 UTF-8 BOM 紧接 `- id:` 开头的文件时会报此错。确认检测到 BOM 后，完全退出 DSH，再运行 `node scripts/doctor.mjs --profile desktop --fix-bom`。该命令会在同目录备份原文件，只去除开头的 BOM，保留注释、换行和自定义配置。已用插件卡安装时不需要再跑 `install.ps1`。脚本安装在写入前校验候选配置。校验失败会保留原文件及其 BOM。若缺少 `js-yaml`，安装器会明确提示跳过 YAML 校验。
 
 **桌面版异常退出，日志最后出现 `[preset-alias]`（[#125](https://github.com/LarryE135/dsh-flash-presets/issues/125)）**
 
@@ -358,7 +371,7 @@ node scripts/diag-preset-load.mjs --crash-log "C:/logs/crash-2026-01-01T00-00-00
 - macOS 尚未在真机实测，脚本按 bash 3.2 兼容编写并在三平台 CI 持续验证。
 - 计划模式状态对其他监听 `planMode` 的插件可见；若同时启用在计划模式下自动催促的第三方插件，纯问答回合可先将档位切至 `off`。
 - 长思考模型建议提高输出上限（≥ 120K，条件允许 384K）并坚持一题一会话。
-- **DSH `0.3.0-alpha.1`**：两款精简预设自带压缩与计划模式。默认自动压缩阈值 `0.25`、保留 `20000` tokens，尊重手动配置；内置 `标准模式` / `PTC 模式` 使用宿主默认值。
+- **DSH `0.3.0-alpha.1`**：当时实测的 v3 与 balance 自带压缩与计划模式。默认自动压缩阈值 `0.25`、保留 `20000` tokens，尊重手动配置；内置 `标准模式` / `PTC 模式` 使用宿主默认值。
 
 ### 在 DSH Go（手机 App）中使用
 
@@ -376,16 +389,23 @@ npm run verify                             # 16 项权威闸门（sync-lib / syn
 node plugins/flash-sh/test/unit.mjs        # fl-bash 单元测试
 node plugins/flash-sh/test/adversarial.mjs # fl-bash 安全对抗回归（376 对抗 + 33 良性 + 64 只读/记忆绕过 + 165 跨命令借用/敏感写/解包/git 子命令/点号执行 + 50 记忆仍生效 + 8 病态通配）
 bash scripts/selftest.sh                   # 安装器 / 卸载 / merger / 发布守卫端到端自测
-node scripts/verify-session-compat.mjs     # 10 类合成旧会话兼容守卫（含反向控制）
+node scripts/verify-session-compat.mjs     # 15 类合成旧会话兼容守卫（含反向控制）
 ```
 
-> 以上校验面向**完整克隆仓库**（仓库 `scripts/` 含 47 个文件；npm 发行包仅打包运行与体检所需白名单文件，详见 [版本与兼容性](docs/版本与兼容性.md)）。`cordis.patch.yml` 由 `npm run build`（`scripts/compose-bundle-patch.mjs`）从 `presets/*.patch.yml` 合成，`lib/` 与 `vendor/` 副本由 `sync-lib.mjs` / `sync-fl-bash.mjs` 同步，请勿手工修改派生文件。贡献规范见 [CONTRIBUTING.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/CONTRIBUTING.md)。
+> 以上校验面向**完整克隆仓库**（仓库 `scripts/` 含 48 个文件；npm 发行包仅打包运行与体检所需白名单文件，详见 [版本与兼容性](docs/版本与兼容性.md)）。`cordis.patch.yml` 由 `npm run build`（`scripts/compose-bundle-patch.mjs`）从 `presets/*.patch.yml` 合成，`lib/` 与 `vendor/` 副本由 `sync-lib.mjs` / `sync-fl-bash.mjs` 同步，请勿手工修改派生文件。贡献规范见 [CONTRIBUTING.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/CONTRIBUTING.md)。
 
 ---
 
 ## 版本历史
 
 完整变更记录见 [CHANGELOG](docs/CHANGELOG.md)，版本矩阵与升级细节见 [版本与兼容性](docs/版本与兼容性.md)。
+
+### v0.4.3（2026-12-20）
+
+- **两张自适应混合预设与 R2b 纠错（[详细说明](docs/lean-v3.7-hybrid.md)）**：现役卡升级并定名为 **精简·混合 v3.5（`flash-lean-ptc-v3-5`，默认 `0.25 / 20,000`，效率优先并保留 `3+` 批量折叠）** 与 **精简·混合 v3.5 balance（`flash-lean-ptc-v3-5-balance`，默认 `0.40 / 20,000`，长文均衡）**。启用 Computer Use 时顶层直调 `skill` 与 `cua_run_code` 并附 R2b 纠错与按需桌面提示；未启用桌面或缺少混合注册表时自动退回宿主原生纯 PTC，并发子调用沿用宿主默认上限（10）。
+- **旧预设 ID 双轨无感承接**：9 个历史/退役 ID 全部由运行时别名按效率轨（`v3` / `v3-lite` / `v1` / `v2` / `flash-lean-ptc` / `flash-lean` → `v3.5`）与均衡轨（`v3.7` / `v3-balance` / `v3.6` → `v3.5 balance`，不可用时回落 `v3.5`）自动解析，不改写会话文件，不劫持用户自定义同名预设。
+- **Windows `fl-bash` 1.0.10 与 Shell 隔离**：随包升级至 [fl-bash 1.0.10](https://github.com/LarryE135/fl-bash/releases/tag/v1.0.10) 并完成分类器与沙箱安全复审加固；Windows x64 的 Flash 会话在 `fl_bash` 注册后默认隔离 `pwsh`（`DSH_FLASH_PRESETS_PREFER_FL_BASH=0` 恢复双 Shell）；随包 Shell 改为从独立运行副本启动以缓解升级文件占用（首次从 0.4.2 或更早版本升级前请先完全退出 DSH）。
+- **两轮全仓审计加固**：修复会话迁移筛选/大整数/回滚冲突保护、安装器写前校验与并发修改防覆盖、分屏多会话状态混用与连续保存乱序、旧宿主混合注册表回退及诊断误判。已在 10 个 DSH 版本（`0.2.1-rc.5` 至 `0.3.0-rc.4`）完成兼容性回归测试。
 
 ### v0.4.2（2026-12-15）
 

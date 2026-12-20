@@ -17,7 +17,8 @@ const END = "<!-- bench-table:end -->";
 const MINUS = "\u2212";
 
 const fmtM = (r, en) => r.m.toFixed(3) + " M" + (en ? "(n=" : "（n=") + r.n + (en ? ")" : "）");
-const fmtPct = d => (d === null ? "—" : MINUS + Math.abs(d).toFixed(1) + "%");
+// 正向降幅显示 −X.X%，反向回退（用量增加，d < 0）必须显示 +X.X%，防止把退化错标成省 token
+const fmtPct = d => (d === null ? "—" : (d < 0 ? "+" : MINUS) + Math.abs(d).toFixed(1) + "%");
 const base = data.rows[0];
 const pct = (row, suite) => {
   if (row.key === base.key) return null; // 基准行自身不显示降幅
@@ -49,17 +50,24 @@ let bad = 0;
 for (const t of targets) {
   const p = path.join(root, t.file);
   const src = fs.readFileSync(p, "utf8");
+  const eol = /\r\n/.test(src) ? "\r\n" : "\n";
   const i = src.indexOf(BEGIN);
-  const j = src.indexOf(END);
-  if (i < 0 || j < i) {
+  if (i < 0) {
     console.log("  ok " + t.file + " 未启用基准表（README 已改用 DSH-Bench 截面；要恢复把标记加回去）");
     continue;
   }
-  const current = src.slice(i + BEGIN.length, j).replace(/^\n+|\n+$/g, "");
+  const j = src.indexOf(END, i + BEGIN.length);
+  if (j < 0) {
+    console.log("  ✖ " + t.file + " 存在未闭合的 bench-table:begin 标记（缺少 bench-table:end）");
+    bad++;
+    continue;
+  }
+  const current = src.slice(i + BEGIN.length, j).replace(/\r\n/g, "\n").replace(/^\n+|\n+$/g, "");
   const want = render(t.lang);
   if (current === want) { console.log("  ✓ " + t.file + " 实测表与 JSON 一致"); continue; }
   if (write) {
-    fs.writeFileSync(p, src.slice(0, i + BEGIN.length) + "\n" + want + "\n" + src.slice(j), "utf8");
+    const formatted = eol === "\r\n" ? want.replace(/\n/g, "\r\n") : want;
+    fs.writeFileSync(p, src.slice(0, i + BEGIN.length) + eol + formatted + eol + src.slice(j), "utf8");
     console.log("  ✎ " + t.file + " 已按 JSON 重写");
   } else {
     console.log("  ✖ " + t.file + " 实测表与 JSON 不一致（跑 --write 重写）");

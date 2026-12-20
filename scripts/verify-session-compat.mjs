@@ -4,13 +4,14 @@
 // 背景：0.2.6 改过 preset id，0.2.9 又退役过一批；这类回归的症状是「装上新版，旧会话直接打不开」，
 // 而它是**静默**的 —— 只在打开那个会话时才炸。之前没有任何测试覆盖它，靠人肉开 GUI 碰运气。
 //
-// 这里用合成的会话文件（明文 jsonl，格式与 session.v4.jsonl 一致）造 10 类会话，
+// 这里用合成的会话文件（明文 jsonl，格式与 session.v4.jsonl 一致）造 13 类会话，
 // 然后让真正的解析器（audit-compat）和 doctor 去判：
 //   ① 5 个历史 id         → 必须靠别名层解析（aliased）
-//   ② 2 个现役 id + 内建  → 直接有定义（defined）
+//   ② 3 个现役 id + 内建  → 直接有定义（defined）
 //   ③ 没有 agentPreset 的 → none（不算问题）
-//   ④ header 写旧 id、最后一条 agent-preset/selected 写新 id → 以事件为准（defined）
-// 再配两个反向控制，防止断言变成空转：
+//   ④ 三条会话在事件中切换预设 → 以最后的 agent-preset/selected 为准（defined）
+// 再配三个反向控制，防止断言变成空转：
+//   - 旧两卡配置只拒绝最后仍选中 v3.5 的会话。
 //   - `--no-alias`（模拟脚本安装 / 没装插件卡）→ 那 5 类必须判「解析不到」，exit 1；
 //   - 塞一个不存在的 id → 必须进 orphan，exit 1。
 //
@@ -36,7 +37,12 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-compat-'));
 const profileDir = path.join(home, 'profiles', 'web');
 fs.mkdirSync(profileDir, { recursive: true });
 // 组合包形态：别名层随包发行，profile 清单里登记 bundle（audit-compat 与 doctor 都按这个判形态）。
-fs.copyFileSync(path.join(repo, 'cordis.patch.yml'), path.join(profileDir, 'cordis.patch.yml'));
+const installed = path.join(profileDir, 'node_modules', 'dsh-flash-presets');
+for (const file of ['package.json', 'cordis.patch.yml', 'presets/legacy-preset-map.json', 'lib/bundle.js', 'lib/hybrid.js', 'lib/hybrid-text.js', 'lib/alias-plugin.js', 'lib/preset-alias.js']) {
+  fs.mkdirSync(path.dirname(path.join(installed, file)), { recursive: true });
+  fs.copyFileSync(path.join(repo, file), path.join(installed, file));
+}
+fs.writeFileSync(path.join(profileDir, 'cordis.patch.yml'), '[]\n');
 fs.writeFileSync(path.join(profileDir, 'package.json'),
   JSON.stringify({ name: 'web', dsh: { profile: { bundles: ['dsh-flash-presets'] } } }, null, 1));
 
@@ -57,26 +63,35 @@ function session(agentPreset, { last, events = 3 } = {}) {
   return file;
 }
 
-const LEGACY = ['flash-lean-ptc-v3-lite', 'flash-lean-ptc-v1', 'flash-lean-ptc-v2', 'flash-lean-ptc', 'flash-lean'];
+const LEGACY_TO_V35 = ['flash-lean-ptc-v3', 'flash-lean-ptc-v3-lite', 'flash-lean-ptc-v1', 'flash-lean-ptc-v2', 'flash-lean-ptc', 'flash-lean'];
+const LEGACY_TO_V35_BALANCE = ['flash-lean-ptc-v3-7', 'flash-lean-ptc-v3-balance', 'flash-lean-ptc-v3-6'];
+const LEGACY = [...LEGACY_TO_V35, ...LEGACY_TO_V35_BALANCE];
 for (const id of LEGACY) session(id);
-session('flash-lean-ptc-v3');
-session('flash-lean-ptc-v3-balance');
+session('flash-lean-ptc-v3-5');
+session('flash-lean-ptc-v3-5-balance');
+session('flash-lean-ptc-v3-5', { last: 'flash-lean-ptc-v3-5-balance' });
+session('flash-lean-ptc-v3-balance', { last: 'flash-lean-ptc-v3-5' });
+session('flash-lean-ptc-v3-5', { last: 'flash-lean-ptc-v3-balance' });
 session('ptc');
 session(undefined);                                   // 没有 agentPreset
-session('flash-lean-ptc-v1', { last: 'flash-lean-ptc-v3' }); // 事件覆盖 header
+session('flash-lean-ptc-v1', { last: 'flash-lean-ptc-v3-5' }); // 事件覆盖 header
 
 const FIXTURES = seq;
+const testEnv = { ...process.env, DSH_HOME: home, PATH: '' };
+delete testEnv.Path;
+delete testEnv.DSH_FLASH_PRESETS_ALIAS;
+delete testEnv.DSH_FLASH_PRESETS_ALIAS_EXTRA;
 function audit(extra = []) {
   const out = execFileSync(process.execPath,
     [path.join(repo, 'scripts/audit-compat.mjs'), '--dsh-home', home, '--json', ...extra],
-    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: testEnv });
   return JSON.parse(out);
 }
 function auditExit(extra = []) {
   try {
     const out = execFileSync(process.execPath,
       [path.join(repo, 'scripts/audit-compat.mjs'), '--dsh-home', home, '--json', ...extra],
-      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: testEnv });
     return { code: 0, json: JSON.parse(out) };
   } catch (error) {
     const out = String(error.stdout || '');
@@ -85,26 +100,43 @@ function auditExit(extra = []) {
   }
 }
 
-// ── 正向：装上组合包（含别名层）之后，10 类会话都能解析 ────────────────
+// ── 正向：装上组合包（含别名层）之后，13 类会话都能解析 ────────────────
 console.log('[1] 组合包形态：' + FIXTURES + ' 类会话');
 const pos = auditExit();
 check(pos.code === 0, 'audit-compat exit 0（没有打不开的会话）', 'exit=' + pos.code);
 const r = pos.json || {};
 check(!!r.counts, 'JSON 输出可解析（counts 存在）');
 const aliased = Object.keys(r.aliasedBy || {}).sort();
-check(LEGACY.slice().sort().join(',') === aliased.join(','), '5 个历史 id 全部走别名层', aliased.join(','));
+check(LEGACY.slice().sort().join(',') === aliased.join(','), '9 个历史/退役 id（含 v3 / v3.7 / v3 balance / v3.6）全部走别名层', aliased.join(','));
+check(r.aliasTargets?.['flash-lean-ptc-v3-7'] === 'flash-lean-ptc-v3-5-balance'
+  && r.aliasTargets?.['flash-lean-ptc-v3-balance'] === 'flash-lean-ptc-v3-5-balance'
+  && r.aliasTargets?.['flash-lean-ptc-v3-6'] === 'flash-lean-ptc-v3-5-balance'
+  && r.aliasTargets?.['flash-lean-ptc-v3'] === 'flash-lean-ptc-v3-5'
+  && r.aliasTargets?.['flash-lean-ptc-v3-lite'] === 'flash-lean-ptc-v3-5',
+  '别名目标区分正确（v3.7/balance/v3.6 → v3.5 balance，v3 及更早效率轨 id → v3.5）', JSON.stringify(r.aliasTargets));
 check(!Object.keys(r.unresolvedBy || {}).length, '没有「解析不到」的会话', JSON.stringify(r.unresolvedBy));
 check(!Object.keys(r.orphanBy || {}).length, '没有孤儿 id', JSON.stringify(r.orphanBy));
-check((r.counts || {}).defined === 4, '4 类按定义解析（v3 / balance / 内建 ptc / 事件覆盖那条）', JSON.stringify(r.counts));
+check((r.counts || {}).defined === 6, '6 类按定义解析（2 个现役 / 内建 ptc / 3 条事件覆盖）', JSON.stringify(r.counts));
 check((r.counts || {}).none === 1, '没有 agentPreset 的那类记 none，不算问题', JSON.stringify(r.counts));
-check((r.counts || {}).aliased === 5, '别名层承接 5 类', JSON.stringify(r.counts));
+check((r.counts || {}).aliased === 10, '别名层承接 10 个会话（9 类历史/退役 + 1 条事件切回 balance）', JSON.stringify(r.counts));
 check(!(r.damagedCount > 0), '没有结构可疑会话');
+
+// 降级检查以最后一次选择为准。降级回 0.4.2（仅有 v3 与 balance）时，使用 v3.5 与 v3.5 balance 的会话标为孤儿，
+// 而仍为 v3 或 balance 的会话可继续使用。
+const oldDump = path.join(home, 'two-presets.yml');
+fs.writeFileSync(oldDump, ['ptc', 'flash-lean-ptc-v3', 'flash-lean-ptc-v3-balance'].map(id =>
+  "- id: preset-" + id + "\n  name: '@deepseek-ai/dsh-agent-preset'\n  config:\n    id: " + id + "\n"
+).join(''));
+const downgrade = auditExit(['--dump', oldDump, '--no-alias']);
+check(r.definedBy?.['flash-lean-ptc-v3-5'] === 3 && r.definedBy?.['flash-lean-ptc-v3-5-balance'] === 2 && downgrade.code === 1 &&
+  downgrade.json?.orphanBy?.['flash-lean-ptc-v3-5'] === 3 && downgrade.json?.orphanBy?.['flash-lean-ptc-v3-5-balance'] === 2 && downgrade.json?.counts?.orphan === 5,
+  '模拟降级至 0.4.2 后仅 v3.5 与 v3.5 balance 会话标为孤儿', JSON.stringify(downgrade.json?.orphanBy));
 
 // ── 反向 1：没有别名层（脚本安装形态）必须判「解析不到」和 exit 1 ──────
 console.log('[2] 反向控制：--no-alias（脚本安装形态）');
 const neg = auditExit(['--no-alias']);
 check(neg.code === 1, 'exit 1（不是静默通过）', 'exit=' + neg.code);
-check(Object.keys((neg.json || {}).unresolvedBy || {}).length === 5, '5 个历史 id 判为解析不到',
+check(Object.keys((neg.json || {}).unresolvedBy || {}).length === 9, '9 个历史/退役 id 判为解析不到',
   JSON.stringify(Object.keys((neg.json || {}).unresolvedBy || {})));
 
 // ── 反向 2：孤儿 id 必须被抓出来 ────────────────────────────────────────
@@ -126,7 +158,7 @@ let docOut = '';
 let docStatus = 0;
 try {
   docOut = execFileSync(process.execPath, [path.join(repo, 'scripts/doctor.mjs'), '--profile', 'web', '--sessions'],
-    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, DSH_HOME: home } });
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: testEnv });
 } catch (error) {
   docStatus = error.status === undefined ? 1 : error.status;
   docOut = String(error.stdout || '') + String(error.stderr || '');
@@ -200,4 +232,4 @@ if (problems.length > 0) {
   process.exit(1);
 }
 if (!KEEP) fs.rmSync(home, { recursive: true, force: true });
-console.log('✓ 升级后 ' + FIXTURES + ' 类会话都能打开（别名层覆盖 5 个历史 id；没有别名层时会被抓出来）');
+console.log('✓ 升级后 ' + FIXTURES + ' 类会话都能打开（别名层覆盖 9 个历史/退役 id；没有别名层时会被抓出来）');

@@ -4,7 +4,7 @@
 // 网络或 gh 不可用时不假装通过，打印「未验证」。
 import { execFileSync } from "node:child_process";
 import { readFileSync, existsSync, readdirSync } from "node:fs";
-import { join, dirname } from "node:path";
+import { join, dirname, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -18,8 +18,10 @@ const run = (cmd, args) => {
 };
 const ghBin = () => {
   if (run("gh", ["--version"]) !== null) return "gh";
-  const win = "/mnt/c/Program Files/GitHub CLI/gh.exe";
-  if (existsSync(win) && run(win, ["--version"]) !== null) return win;
+  const cands = process.platform === "win32"
+    ? ["C:\\Program Files\\GitHub CLI\\gh.exe", "C:\\Program Files (x86)\\GitHub CLI\\gh.exe"]
+    : ["/mnt/c/Program Files/GitHub CLI/gh.exe"];
+  for (const c of cands) if (existsSync(c) && run(c, ["--version"]) !== null) return c;
   return null;
 };
 
@@ -28,7 +30,7 @@ const gh = ghBin();
 if (gh === null) {
   unverified.push("gh 不可用，Releases 列表未检查");
 } else {
-  const out = run(gh, ["release", "list", "--limit", "30", "--json", "tagName"]);
+  const out = run(gh, ["release", "list", "--limit", "1000", "--json", "tagName"]);
   if (out === null) {
     unverified.push("gh release list 失败（未登录或无网络），Releases 列表未检查");
   } else {
@@ -44,7 +46,7 @@ const tagOut = run("git", ["ls-remote", "--tags", "origin"]);
 if (tagOut === null) {
   unverified.push("git ls-remote 失败（无网络），远端 tags 未检查");
 } else {
-  const names = tagOut.split("\n").map((l) => l.split("refs/tags/")[1] || "").filter(Boolean).filter((n) => !n.endsWith("^{}"));
+  const names = tagOut.split(/\r?\n/).map((l) => l.split("refs/tags/")[1] || "").filter(Boolean).filter((n) => !n.endsWith("^{}"));
   const bad = names.filter((n) => PLUGIN_TAG.test(n));
   if (bad.length > 0) problems.push("远端 tags 里有插件 tag：" + bad.join(", ") + "（会让 Releases 页多一条并可能抢走 Latest）");
   else console.log("  ✓ 远端 tags 无插件 tag（共 " + names.length + " 个）");
@@ -62,13 +64,15 @@ const walk = (dir, acc = []) => {
 };
 const linkHits = [];
 for (const f of walk(REPO)) {
+  const rel = relative(REPO, f).split("\\").join("/");
   const body = readFileSync(f, "utf8");
   for (const line of body.split(/\r?\n/)) {
-    if (/releases\/(tag|download)\/plan-mode-ui-/.test(line)) linkHits.push(f.replace(REPO + "/", "") + "  " + line.trim().slice(0, 80));
+    if (/releases\/(tag|download)\/plan-mode-ui-/.test(line)) linkHits.push(rel + "  " + line.trim().slice(0, 80));
   }
 }
-if (linkHits.length > 0) problems.push("文档里有指向插件 Release 的链接：" + linkHits[0]);
-else console.log("  ✓ 文档里没有插件 Release 链接");
+if (linkHits.length > 0) {
+  for (const hit of linkHits) problems.push("文档里有指向插件 Release 的链接：" + hit);
+} else console.log("  ✓ 文档里没有插件 Release 链接");
 
 // ④ 约定本身要在文档里写着（防止下一个人不知道又打 tag）
 const pub = join(REPO, "docs", "PUBLISHING.md");

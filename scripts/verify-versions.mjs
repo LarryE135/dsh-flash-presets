@@ -107,17 +107,17 @@ if (existsSync(join(REPO, "dist"))) {
   if (stale.length > 0) console.log("  · dist/ 里的历史附件（不参与校验；publish.sh 发版前会清掉组合包）：" + stale.join(", "));
 }
 
-// ⑦ 安装器 / marketplace / README 版本引用一致性校验（npm / git tag / clone -b / 裸 #vX.Y.Z）
+// ⑦ 安装器 / marketplace / README 版本引用一致性校验（npm / git tag / clone -b / 裸 #vX.Y.Z，支持预发布后缀）
 const tagSources = ["scripts/install.sh", "scripts/install.ps1", "marketplace/plugin.json", "README.md", "README.en.md"];
 const npmOk = new Set([base, pub].filter(Boolean));
 for (const f of tagSources) {
   if (!existsSync(join(REPO, f))) continue;
   const text = read(f);
-  const npmRefs = [...text.matchAll(/dsh-flash-presets@(\d+\.\d+\.\d+)/g)].map((m) => m[1]);
-  const gitRefs = [...text.matchAll(/dsh-flash-presets#v(\d+\.\d+\.\d+)/g)].map((m) => m[1]);
+  const npmRefs = [...text.matchAll(/dsh-flash-presets@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/g)].map((m) => m[1]);
+  const gitRefs = [...text.matchAll(/dsh-flash-presets#v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/g)].map((m) => m[1]);
   // 离线安装入口（git clone --depth 1 -b vX.Y.Z）同样把用户钉在某个 tag 上：
   // 本轮审计发现 README 写着 0.3.2、clone 却还在拉 v0.3.0，而下面的闸门看不见这种写法。
-  const cloneRefs = [...text.matchAll(/-b v(\d+\.\d+\.\d+)/g)].map((m) => m[1]);
+  const cloneRefs = [...text.matchAll(/-b v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/g)].map((m) => m[1]);
   const badNpm = [...new Set(npmRefs.filter((v) => !npmOk.has(v)))];
   const gitOk = new Set([base, pub].filter(Boolean));
   const badGit = [...new Set(gitRefs.filter((v) => !gitOk.has(v)))];
@@ -127,11 +127,11 @@ for (const f of tagSources) {
   check(badClone.length === 0, f + " 的 git clone -b 引用 ∈ {" + [...gitOk].join(", ") + "}", "出现 " + badClone.join(", "));
 }
 
-// ⑧ 裸 #vX.Y.Z 版本引用校验
+// ⑧ 裸 #vX.Y.Z 版本引用校验（支持预发布后缀）
 const refOk = new Set([base, pub].filter(Boolean));
 for (const f of tagSources) {
   if (!existsSync(join(REPO, f))) continue;
-  const bareRefs = [...read(f).matchAll(/(?<![\w./-])#v(\d+\.\d+\.\d+)/g)].map((m) => m[1]);
+  const bareRefs = [...read(f).matchAll(/(?<![\w./-])#v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/g)].map((m) => m[1]);
   const badBare = [...new Set(bareRefs.filter((v) => !refOk.has(v)))];
   check(badBare.length === 0, f + " 的裸 #vX.Y.Z 引用 ∈ {" + [...refOk].join(", ") + "}", "出现 " + badBare.join(", "));
 }

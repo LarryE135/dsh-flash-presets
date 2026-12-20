@@ -20,7 +20,7 @@ function parseExitCode(error) {
 export function summarizeDesktopCrash(report) {
   // error 之后可能直接是 renderer console。即使其内容看起来像宿主异常也不采集。
   const [header, first, error, next, detail] = report.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')
-    .split(/^--- ([^\n]+) ---$/m, 5);
+    .split(/^--- ([^\n]+) ---$/m);
   if (!/^source: host$/m.test(header) || first !== 'error' || !error?.trim()) return null;
   const diagnostic = next === 'host diagnostic (as reported by the Host process)' ? detail?.trim() : '';
   const host = error + '\n' + (diagnostic || '');
@@ -39,18 +39,25 @@ export function summarizeDesktopCrash(report) {
 }
 
 export function reportDesktopCrash(args) {
-  if (args.length !== 2 || args[0] !== '--crash-log' || !args[1] || args[1].startsWith('--')) {
+  let filePath = null;
+  if (args.length === 2 && args[0] === '--crash-log' && args[1] && !args[1].startsWith('--')) {
+    filePath = args[1];
+  } else if (args.length === 1 && typeof args[0] === 'string' && args[0].startsWith('--crash-log=')) {
+    const v = args[0].slice('--crash-log='.length);
+    if (v && !v.startsWith('--')) filePath = v;
+  }
+  if (!filePath) {
     console.error('Usage: node scripts/diag-preset-load.mjs --crash-log <crash-*-host.log>');
     return 1;
   }
   let summary;
   try {
-    const file = fs.statSync(args[1]);
+    const file = fs.statSync(filePath);
     if (!file.isFile() || file.size > MAX_BYTES) {
       console.error('Expected one regular Desktop host log file up to 2 MiB.');
       return 1;
     }
-    summary = summarizeDesktopCrash(fs.readFileSync(args[1], 'utf8'));
+    summary = summarizeDesktopCrash(fs.readFileSync(filePath, 'utf8'));
   } catch {
     // Node 的文件系统异常包含用户路径。
     console.error('Could not read the specified Desktop host log.');

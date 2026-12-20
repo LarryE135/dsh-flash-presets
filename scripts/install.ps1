@@ -3,7 +3,7 @@
 # DSH 0.1.7-rc.1 changed how presets are declared: the old per-preset directory
 # ($DshHome\.agent-presets\<id>\) is no longer read; a preset is now a plugin row
 # (`@deepseek-ai/dsh-agent-preset`) inserted into a profile's user patch layer.
-# This script writes a managed block (two preset rows) into the profile patch file.
+# This script writes a managed block (standalone preset flash-lean-ptc-v3-5) into the profile patch file.
 # 0.2.6 removed the pre-0.1.7 directory layout: -Legacy now exits 3.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1
@@ -20,7 +20,7 @@
 param(
   [string]   $DshHome,
   [string]   $Profile = 'web',
-  [string[]] $Presets = @('flash-lean-ptc-v3', 'flash-lean-ptc-v3-balance'),
+  [string[]] $Presets = @('flash-lean-ptc-v3-5'),
   [switch]   $Help,
   [switch]   $Legacy,
   [switch]   $Uninstall,
@@ -31,9 +31,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-# 0.2.9 起包内只有两个预设：lean-v3（flash-lean-ptc-v3，默认）与 balance；
+# 默认写入独立纯 YAML 预设 v3.5（脚本安装自动切回原生 PTC；v3.5 balance 与自适应混合运行时仅走插件卡安装；旧 v3 / balance / v3-lite 升级时自动保留 order:99 兼容行）。
 # -AllPresets 与默认等价，保留只为兼容旧脚本
-if ($AllPresets) { $Presets = @('flash-lean-ptc-v3', 'flash-lean-ptc-v3-balance') }
+if ($AllPresets) { $Presets = @('flash-lean-ptc-v3-5') }
 
 if ($Help) {
   $self = if ($PSCommandPath) { $PSCommandPath } else { $MyInvocation.MyCommand.Path }
@@ -73,7 +73,6 @@ $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $patch = Join-Path $DshHome "profiles\$Profile\cordis.patch.yml"
 $legacyDir = Join-Path $DshHome '.agent-presets'
 $merge = Join-Path $here 'scripts\merge-presets.mjs'
-$verifyYaml = Join-Path $here 'scripts\verify-yaml.mjs'
 
 # ── 选机制 ────────────────────────────────────────────────────────────────────
 if ($Legacy) {
@@ -92,7 +91,7 @@ function Invoke-Merge([string[]]$ExtraArgs) {
     throw '需要 Node（DSH 本身就依赖它）来改写补丁文件。'
   }
   $only = ($Presets -join ',')
-  $argv = @($merge, '--patch', $patch, '--only', $only) + $ExtraArgs
+  $argv = @($merge, '--installer', '--patch', $patch, '--only', $only) + $ExtraArgs
   & node @argv
   if ($LASTEXITCODE -eq 3) { Restore-DshHome; exit 3 }
   if ($LASTEXITCODE -ne 0) { Restore-DshHome; exit 1 }
@@ -142,14 +141,6 @@ function Test-BundleInstalled {
   } catch { return $false }
 }
 
-function Get-BackupPath {
-  $base = "$patch.bak-$stamp"
-  if (-not (Test-Path -LiteralPath $base)) { return $base }
-  $n = 1
-  while (Test-Path -LiteralPath "$base-$n") { $n++ }
-  return "$base-$n"
-}
-
 function Invoke-NodeSafe([string[]]$NodeArgs) {
   $prevEap = $ErrorActionPreference
   $ErrorActionPreference = 'Continue'
@@ -167,43 +158,35 @@ function Install-Modern {
   if (-not $Force -and (Test-BundleInstalled)) {
     Write-Host "✖ 这个 profile 已经用插件卡装了本包（profiles/$Profile/package.json 的 dsh.profile.bundles）。" -ForegroundColor Red
     Write-Host '  再跑脚本会把同一个预设注册两次。二选一：'
-    Write-Host '    ① 只留插件卡：什么都不用做（插件卡已经带两个预设 + 旧 id 兼容 + 计划模式）'
+    Write-Host '    ① 只留插件卡：什么都不用做（插件卡已经带 v3.5 / v3.5 balance 预设 + 旧 id 兼容 + 计划模式）'
     Write-Host "    ② 只留脚本安装：dsh plugin --profile $Profile remove dsh-flash-presets"
     Write-Host "  确实要叠加（不推荐）：install.ps1 -Profile $Profile -Force"
     Restore-DshHome; exit 4
   }
-  $bakPath = Get-BackupPath
-  Copy-Item -LiteralPath $patch -Destination $bakPath
-  Write-Host "已备份 $patch → $(Split-Path -Leaf $bakPath)"
-  Invoke-Merge @()
-  Write-Host "已写入托管块：$patch"
-  if (Test-Path -LiteralPath $verifyYaml) {
-    $yr = Invoke-NodeSafe @($verifyYaml, $patch)
-    if ($yr.Code -eq 0) {
-      Write-Host 'YAML 校验通过。'
-    } elseif ($yr.Code -eq 2) {
-      Write-Host "⚠ YAML 校验已跳过（未安装 js-yaml）。安装后可用：node `"$verifyYaml`" `"$patch`""
-    } else {
-      if ($yr.Output) { [Console]::Error.WriteLine($yr.Output.Trim()) }
-      if (Test-Path -LiteralPath $bakPath) {
-        Copy-Item -LiteralPath $bakPath -Destination $patch -Force
-        Write-Warning "YAML 校验未通过：已回滚到安装前备份（$(Split-Path -Leaf $bakPath)）"
-        Write-Warning "回滚会保留原文件的编码。若 DSH 报 failed to parse overlay，请先运行 node scripts/doctor.mjs --profile $Profile 检查 BOM。"
-      }
-      throw "YAML 校验未通过，未完成安装。复查：node `"$verifyYaml`" `"$patch`""
+  foreach ($presetId in $Presets) {
+    if ($presetId -eq 'flash-lean-ptc-v3-5-balance' -or $presetId -eq 'flash-lean-ptc-v3-7') {
+      [Console]::Error.WriteLine("✖ 预设 ${presetId} 依赖组合包运行时插件（dsh-flash-presets/hybrid），不能通过脚本安装。")
+      [Console]::Error.WriteLine("  请改用插件管理器安装组合包：dsh plugin --profile $Profile add dsh-flash-presets")
+      Restore-DshHome; exit 2
     }
   }
+  Invoke-Merge @()
+  Write-Host "已写入托管块：$patch"
   # 旧会话的 preset id 由插件卡的「别名层」（lib/preset-alias.js，只 inject agentPresets）在解析时兜底；
-  # 脚本安装这条路没有别名层，升级时 merge-presets 会为旧托管块里出现过的 -lite 额外留一行兼容行。
+  # 脚本安装这条路没有别名层，升级时 merge-presets 会为旧托管块里出现过的 v3 / -lite / -balance 额外留一行 order:99 兼容行。
   Write-Host ''
   Write-Host '安装完成。web profile 是 live reload：无需重启，刷新 GUI 即可在预设列表看到'
-  Write-Host '  已写入：两行预设 —— 精简·PTC v3（lean-v3）/ 精简·PTC v3 balance。'
-  Write-Host '  升级须知：本脚本整块替换旧托管块 —— 0.2.5 时代的三卡（flash-lean-ptc-v1 / -v2）会被移除，'
-  Write-Host '  且这条路没有旧 id 兜底（别名层只随插件卡发行）。需要旧会话继续可打开，请改装插件卡。'
-  Write-Host '  未安装：计划模式组件、旧 id 兼容层、glob/grep 只读并发 —— 这三项只在插件管理器安装时才有：'
-  Write-Host "    dsh plugin --profile $Profile add github:LarryE135/dsh-flash-presets#v0.4.2"
+  $names = @{
+    'flash-lean-ptc-v3-5' = '精简·混合 v3.5（lean-v3.5）'
+  }
+  Write-Host ($names[$Presets] -join ' / ')
+  Write-Host '  已写入：独立纯 YAML 预设 v3.5（自动切为原生 PTC；旧托管块含 v3、v3 balance 或 v3-lite 时会自动保留 order:99 兼容行）。'
+  Write-Host '  本脚本会整块替换旧托管块，移除已退役的 v1、v2、v3.6、v3.7。'
+  Write-Host '  未安装：精简·混合 v3.5 balance、自适应混合展示层与 R2b 纠错、计划模式组件、旧 ID 兼容层、glob/grep 只读并发、fl-bash。'
+  Write-Host '  上述功能仅随插件卡提供，如需完整功能请先卸载脚本预设，再运行：'
+  Write-Host "    dsh plugin --profile $Profile add github:LarryE135/dsh-flash-presets#v0.4.3"
   Write-Host '    两者二选一：本脚本写过预设之后要改装插件卡，请先 -Uninstall（都装会被默认拒绝：预设会重复注册）。'
-  Write-Host "  自检：dsh --profile $Profile --dump-config | Select-String 'id: preset-flash-lean-ptc-v3'"
+  Write-Host "  自检：dsh --profile $Profile --dump-config | Select-String 'id: preset-flash-lean-ptc-v3-5'"
   Write-Host "  体检：node scripts\doctor.mjs --profile $Profile   （版本/重复行/!!js/解析 一次过）"
   Write-Host "  卸载：powershell -NoProfile -File scripts\install.ps1 -Uninstall -Profile $Profile"
   if ($WithRuntime) { Install-Runtime }
@@ -216,11 +199,11 @@ function Install-Runtime {
   Write-Host ""
   Write-Host "-- PTC 常驻运行时（profile 级）-----------------------"
   if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
-    Write-Host "  未找到 node，已跳过（不影响两个预设）。"
+    Write-Host "  未找到 node，已跳过（不影响预设安装）。"
     return
   }
   $tune = Join-Path $here 'scripts\tune-runtime.mjs'
-  if (-not (Test-Path -LiteralPath $tune)) { Write-Host "  未找到 tune-runtime.mjs，已跳过（不影响两个预设）。"; return }
+  if (-not (Test-Path -LiteralPath $tune)) { Write-Host "  未找到 tune-runtime.mjs，已跳过（不影响预设安装）。"; return }
   # --no-backup：Install-Modern 开头已经整份备份过，不必再留一份 .bak-tune-*
   # 必须看退出码：tune-runtime 做完 dump-config 校验才返回 0（与 install.sh 对齐）
   $tr = Invoke-NodeSafe @($tune, '--apply', '--profile', $Profile, '--no-backup')
@@ -229,21 +212,7 @@ function Install-Runtime {
     Write-Host "  已写入 ptc-runtime: persistent-in-memory（profile 级覆盖，对该 profile 的所有预设生效）"
     Write-Host "  改过配置需重启 dsh 才生效；卸载时会被一并撤掉。"
   } else {
-    Write-Host "  ⚠ 未能写入常驻运行时；两个预设不受影响，可手动跑 node scripts\tune-runtime.mjs --apply --profile $Profile"
-  }
-}
-
-# -Uninstall：先撤 tune-runtime 块，再删托管块（顺序同 bash 版，否则 `[]` 会丢，见 R1-2）。
-function Revert-Runtime {
-  if (-not (Select-String -LiteralPath $patch -Pattern '# >>> tune-runtime' -Quiet -ErrorAction SilentlyContinue)) { return }
-  $tune = Join-Path $here 'scripts\tune-runtime.mjs'
-  if ((Get-Command node -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath $tune)) {
-    $null = Invoke-NodeSafe @($tune, '--revert', '--profile', $Profile, '--no-backup')
-  }
-  if (Select-String -LiteralPath $patch -Pattern '# >>> tune-runtime' -Quiet -ErrorAction SilentlyContinue) {
-    Write-Host "  ⚠ 仍残留 tune-runtime 块，请手动检查 $patch"
-  } else {
-    Write-Host '  已一并撤掉 ptc-runtime 常驻运行时覆盖'
+    Write-Host "  ⚠ 未能写入常驻运行时；预设不受影响，可手动跑 node scripts\tune-runtime.mjs --apply --profile $Profile"
   }
 }
 
@@ -262,18 +231,9 @@ function Prune-Backups {
 
 function Uninstall-Modern {
   if (-not (Test-Path -LiteralPath $patch)) { Write-Host "缺少 ${patch}（无需卸载）"; return }
-  $bakPath = Get-BackupPath
-  Copy-Item -LiteralPath $patch -Destination $bakPath
-  Revert-Runtime
-  $only = ($Presets -join ',')
-  $mr = Invoke-NodeSafe @($merge, '--patch', $patch, '--only', $only, '--remove')
-  if ($mr.Code -ne 0) {
-    if ($mr.Output) { [Console]::Error.WriteLine($mr.Output.Trim()) }
-    if (Test-Path -LiteralPath $bakPath) { Copy-Item -LiteralPath $bakPath -Destination $patch -Force }
-    throw "移除托管块失败（exit $($mr.Code)），已从 $(Split-Path -Leaf $bakPath) 回滚"
-  }
+  Invoke-Merge @('--remove')
   Prune-Backups
-  Write-Host "已移除托管块（备份 $(Split-Path -Leaf $bakPath)）"
+  Write-Host '已移除托管块和安装器写入的常驻运行时覆盖'
 }
 
 if ($mode -eq 'modern') {

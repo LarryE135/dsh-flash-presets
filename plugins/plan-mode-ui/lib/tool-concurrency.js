@@ -291,21 +291,35 @@ export function installToolConcurrency(ctx, options) {
       const fastUntil = Date.now() + FAST_WINDOW_MS;
       let delayMs = sweepMs;
       let chainDisposed = false;
+      let currentHandle = null;
       const chain = () => {
         if (state.disposed || chainDisposed) return;
         const handle = setTimeout(() => {
+          if (currentHandle === handle) currentHandle = null;
           state.timers.delete(handle);
           if (state.disposed || chainDisposed) return;
           if (Date.now() > fastUntil) delayMs = Math.max(sweepMs, SLOW_SWEEP_MS);
           try { sweep(child, false); } catch (error) {}
           chain();
         }, delayMs);
+        currentHandle = handle;
         try { if (typeof handle.unref === "function") handle.unref(); } catch (error) {}
         state.timers.add(handle);
       };
       chain();
       if (typeof child.effect === "function") {
-        try { child.effect(() => () => { chainDisposed = true; clearTimeout(warmup); state.timers.delete(warmup); }, "tool-concurrency: child chain"); } catch (error) {}
+        try {
+          child.effect(() => () => {
+            chainDisposed = true;
+            clearTimeout(warmup);
+            state.timers.delete(warmup);
+            if (currentHandle !== null) {
+              clearTimeout(currentHandle);
+              state.timers.delete(currentHandle);
+              currentHandle = null;
+            }
+          }, "tool-concurrency: child chain");
+        } catch (error) {}
       }
       // 新会话挂载时立刻补标记（扫描只是兜底），会话销毁时回收强引用避免泄漏
       try {

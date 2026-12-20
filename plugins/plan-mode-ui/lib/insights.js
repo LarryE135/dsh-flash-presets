@@ -78,8 +78,12 @@ function createFold(evidence) {
       call.reads.push(target);
       const outer = inner && calls.get(d.rootCallId);
       if (outer) outer.reads.push(target);
-      const hit = recent.findIndex(entry => entry.targets.includes(target));
-      if (hit >= 0) { stats.rereads++; recent.splice(hit, 1); }
+      const hit = recent.findIndex(entry => entry.targets.has(target));
+      if (hit >= 0) {
+        stats.rereads++;
+        recent[hit].targets.delete(target);
+        if (recent[hit].targets.size === 0) recent.splice(hit, 1);
+      }
     }
     recent = recent.filter(entry => --entry.remaining > 0);
   }
@@ -94,7 +98,10 @@ function createFold(evidence) {
     const result = inner ? d : d.message ?? d;
     const value = evidence?.get(event.seq);
     const fact = value?.name === call.name ? value : undefined;
-    const text = result.content?.[0]?.text;
+    const textParts = Array.isArray(result.content)
+      ? result.content.filter(p => p?.type === "text" && typeof p.text === "string").map(p => p.text)
+      : [];
+    const text = textParts.length ? textParts.join("\n") : (typeof result.content?.[0]?.text === "string" ? result.content[0].text : undefined);
     const tail = typeof text === "string" ? text.slice(-512) : "";
     const shell = isShell(call.name);
     const marker = shell && /\[exit code: (?!0\])\-?\d+\]\s*$/.test(tail);
@@ -118,7 +125,7 @@ function createFold(evidence) {
     }
     // 同一连续失败只看稳定信号；外层成功的 run_code 不打断内层失败序列。
     if (failed) {
-      const redeclared = call.name === "run_code" && typeof text === "string"
+      const redeclared = (call.name === "run_code" || call.name === "cua_run_code") && typeof text === "string"
         && /Identifier .{1,160} has already been declared/.test(text.slice(0, 512) + "\n" + tail);
       if (redeclared) stats.redeclarations++;
       const identity = redeclared ? "redeclared" : d.error?.code ?? (shell ? call.args?.command : null);
@@ -156,12 +163,28 @@ function createFold(evidence) {
         if (d.error) stats.compactionErrors++;
         break;
       case "compaction/prune": {
-        const seq = d.shadowedSeqs?.[0] ?? d.shadowedRange?.start;
-        if (!count(seq) || pruned.has(seq)) break;
-        pruned.add(seq);
+        const seqs = [];
+        if (Array.isArray(d.shadowedSeqs)) {
+          for (const s of d.shadowedSeqs) if (count(s)) seqs.push(s);
+        } else if (d.shadowedRange && count(d.shadowedRange.start)) {
+          const rStart = d.shadowedRange.start;
+          const rEnd = count(d.shadowedRange.end) && d.shadowedRange.end >= rStart
+            ? Math.min(d.shadowedRange.end, rStart + 4096)
+            : rStart;
+          for (let s = rStart; s <= rEnd; s++) seqs.push(s);
+        }
+        const fresh = [];
+        for (const s of seqs) {
+          if (!pruned.has(s)) { pruned.add(s); fresh.push(s); }
+        }
+        if (fresh.length === 0) break;
         stats.prunes++;
-        const targets = reads.get(seq);
-        if (targets) recent.push({ targets, remaining: 4 });
+        const targetSet = new Set();
+        for (const s of fresh) {
+          const ts = reads.get(s);
+          if (ts) for (const t of ts) targetSet.add(t);
+        }
+        if (targetSet.size > 0) recent.push({ targets: targetSet, remaining: 4 });
         break;
       }
       case "tool/call": start(d, event, false); break;

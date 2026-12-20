@@ -1,37 +1,51 @@
 #!/usr/bin/env node
 // 跨平台 profile 补丁托管块合并器（install.sh 与 install.ps1 共用；--patch / --remove / --check；exit 3=非块状数组）。
+import { BUNDLE_ONLY_PRESET_IDS, PRESET_IDS, STANDALONE_PRESET_IDS } from '../lib/preset-catalog.js';
+import { readOptions } from './lib/cli-options.mjs';
+import { backupPatch, replacePatch } from './lib/patch-file.mjs';
+import { withoutRuntimeBlock } from './lib/runtime-block.mjs';
+import { spawnSync } from 'node:child_process';
+import { presetRows } from './lib/preset-profile.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolvePlatformTags } from './platform-tags.mjs';
+import { extractUserCompactionBasic, resolvePlatformTags } from './platform-tags.mjs';
 
 const BEGIN = '# >>> dsh-flash-presets: managed block (0.1.7+ plugin-row presets) >>>';
 const END = '# <<< dsh-flash-presets: managed block <<<';
-const ALL_FILES = ['flash-lean-ptc-v3.patch.yml', 'flash-lean-ptc-v3-balance.patch.yml'];
-// --only a,b：只合并指定预设（0.2.5 起默认只装 v3，安装器会显式指定）
-const onlyArg = (() => {
-  const i = process.argv.indexOf('--only');
-  const v = i >= 0 ? process.argv[i + 1] : undefined;
-  return typeof v === 'string' && v.length > 0 && !v.startsWith('--') ? v : null;
-})();
+const ALL_FILES = STANDALONE_PRESET_IDS.map(id => id + '.patch.yml');
+const BUNDLE_ONLY_SET = new Set(BUNDLE_ONLY_PRESET_IDS);
+// --only a,b：只合并指定预设（不传时安装全部独立纯 YAML 预设；v3.5 balance 仅随插件包安装，不走脚本合并）
+const opts = readOptions(['only', 'patch', 'presets-dir'], ['remove', 'check', 'installer', 'no-legacy-v3', 'no-legacy-lite', 'no-legacy-balance']);
+const onlyArg = opts.only ?? null;
 const FILES = onlyArg === null
   ? ALL_FILES
-  : onlyArg.split(',').map(s => s.trim()).filter(Boolean).map(id => (id.endsWith('.patch.yml') ? id : id + '.patch.yml'));
+  : onlyArg.split(',').map(s => s.trim()).filter(Boolean).map(id => {
+    const bare = id.replace(/\.patch\.yml$/, '');
+    if (BUNDLE_ONLY_SET.has(bare)) {
+      console.error('✖ 预设 ' + bare + ' 依赖组合包运行时插件（dsh-flash-presets/hybrid），不能通过脚本合并进独立补丁。');
+      console.error('  请改用插件管理器安装组合包：dsh plugin --profile <名称> add dsh-flash-presets');
+      process.exit(2);
+    }
+    return id.endsWith('.patch.yml') ? id : id + '.patch.yml';
+  });
+if (new Set(FILES).size !== FILES.length || FILES.some(file => /[/\\]/.test(file))) {
+  console.error('✖ --only 中不能包含重复 ID 或目录。');
+  process.exit(2);
+}
+if (onlyArg !== null && FILES.length === 0) {
+  console.error('✖ --only 未解析出任何有效预设 id。');
+  process.exit(2);
+}
 
 const here = path.dirname(fileURLToPath(import.meta.url)); // never URL.pathname on Windows
-const argv = process.argv.slice(2);
-const opt = (name, dflt = null) => {
-  const i = argv.indexOf(name);
-  return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : dflt;
-};
-const flag = name => argv.includes(name);
-
-const patchPath = opt('--patch');
+const flag = name => opts[name.slice(2)] === true;
+const patchPath = opts.patch;
 if (!patchPath) {
   console.error('用法: node scripts/merge-presets.mjs --patch <cordis.patch.yml> [--presets-dir <dir>] [--remove] [--check]');
   process.exit(1);
 }
-const presetsDir = path.resolve(opt('--presets-dir', path.join(here, '..', 'presets')));
+const presetsDir = path.resolve(opts['presets-dir'] ?? path.join(here, '..', 'presets'));
 
 function detectEol(s) {
   const crlf = (s.match(/\r\n/g) || []).length;
@@ -39,23 +53,56 @@ function detectEol(s) {
   return crlf > lf ? '\r\n' : '\n';
 }
 
-// 脚本安装无别名层：升级检测到旧 -lite 时追加 order:99 兼容行，全新安装不写
-function buildLiteCompatBody() {
-  const src = path.join(presetsDir, 'flash-lean-ptc-v3.patch.yml');
+// 脚本纯 YAML 安装不含本包 JS 运行时，将 dsh-flash-presets/hybrid 转为宿主原生 PTC 展示层。
+function resolveStandaloneToolPresentation(body) {
+  return body.replace(
+    /^([ \t]*)- id: tool-presentation\n\1  name: 'dsh-flash-presets\/hybrid'\s*$/m,
+    "$1- id: tool-presentation\n$1  name: '@deepseek-ai/dsh-agent-tool-presentation'\n$1  config:\n$1    mode: ptc",
+  );
+}
+
+// 脚本安装无别名层：升级检测到旧 v3 / -lite / -balance 时追加 order:99 兼容行，全新安装不写
+function buildCompatBody(id, name, desc, userBasicCfg = null) {
+  const src = path.join(presetsDir, 'flash-lean-ptc-v3-5.patch.yml');
   if (!fs.existsSync(src)) throw new Error('缺少兼容行源文件: ' + src);
-  const text = fs.readFileSync(src, 'utf8');
+  const text = fs.readFileSync(src, 'utf8').replace(/^\uFEFF+/, '').replace(/\r\n/g, '\n');
   const m = /^- insert:\n/m.exec(text);
-  if (!m) throw new Error('flash-lean-ptc-v3.patch.yml: 找不到行首的 - insert: 条目');
-  let body = resolvePlatformTags(text.slice(m.index + m[0].length).replace(/\s+$/, ''));
+  if (!m) throw new Error('flash-lean-ptc-v3-5.patch.yml: 找不到行首的 - insert: 条目');
+  let body = resolveStandaloneToolPresentation(
+    resolvePlatformTags(text.slice(m.index + m[0].length).replace(/\s+$/, ''), process.platform, process.env, userBasicCfg),
+  );
   const before = body;
-  body = body.replace(/^(\s*)- id: preset-flash-lean-ptc-v3\s*$/m, '$1- id: preset-flash-lean-ptc-v3-lite');
-  body = body.replace(/^(\s*)id: flash-lean-ptc-v3\s*$/m, '$1id: flash-lean-ptc-v3-lite');
-  body = body.replace(/^(\s*)name: "精简·PTC v3（lean-v3）"\s*$/m, '$1name: "兼容行 · 旧 lite 会话（flash-lean-ptc-v3-lite，勿选）"');
+  body = body.replace(/^(\s*)- id: preset-flash-lean-ptc-v3-5\s*$/m, '$1- id: preset-' + id);
+  body = body.replace(/^(\s*)id: flash-lean-ptc-v3-5\s*$/m, '$1id: ' + id);
+  body = body.replace(/^(\s*)name: "精简·混合 v3\.5（lean-v3\.5）"\s*$/m, '$1name: "' + name + '"');
   body = body.replace(/^(\s*)order: 27\s*$/m, '$1order: 99');
-  // 描述不能照抄 v3 的（这一行的 id 是 -lite）：写成它真正的用途
-  body = body.replace(/^(\s*)description: ".*"\s*$/m, '$1description: "兼容行：只为了让旧 lite 会话还能打开，规则与 精简·PTC v3 相同；新建会话请选「精简·PTC v3（lean-v3）」。"');
-  if (body === before || !body.includes('flash-lean-ptc-v3-lite')) throw new Error('兼容行生成失败：v3 源文件的结构变了');
+  body = body.replace(/^(\s*)description: ".*"\s*$/m, '$1description: "' + desc + '"');
+  if (body === before || !body.includes(id)) throw new Error('兼容行生成失败：v3.5 源文件的结构变了（' + id + '）');
   return body;
+}
+function buildV3CompatBody(userBasicCfg = null) {
+  return buildCompatBody(
+    'flash-lean-ptc-v3',
+    '兼容行 · 旧 v3 会话（flash-lean-ptc-v3，勿选）',
+    '兼容行：只为了让脚本安装用户的旧 v3 会话还能打开，规则与 精简·混合 v3.5（纯 PTC 版）相同；新建会话请选「精简·混合 v3.5（lean-v3.5）」。',
+    userBasicCfg,
+  );
+}
+function buildLiteCompatBody(userBasicCfg = null) {
+  return buildCompatBody(
+    'flash-lean-ptc-v3-lite',
+    '兼容行 · 旧 lite 会话（flash-lean-ptc-v3-lite，勿选）',
+    '兼容行：只为了让旧 lite 会话还能打开，规则与 精简·混合 v3.5（纯 PTC 版）相同；新建会话请选「精简·混合 v3.5（lean-v3.5）」。',
+    userBasicCfg,
+  );
+}
+function buildBalanceCompatBody(userBasicCfg = null) {
+  return buildCompatBody(
+    'flash-lean-ptc-v3-balance',
+    '兼容行 · 旧 balance 会话（flash-lean-ptc-v3-balance，勿选）',
+    '兼容行：只为了让脚本安装用户的旧 balance 会话还能打开，规则与 精简·混合 v3.5（纯 PTC 版）相同；建议换用插件包以获得 v3.5 balance 混合工具与无感别名兼容。',
+    userBasicCfg,
+  );
 }
 
 // 从一条预设正文里取出它的 preset id（"- id: preset-xxx"）。
@@ -67,18 +114,29 @@ function idOfBody(body) {
 // opts.skipIds：用户改过的那几条 id —— 不再写我们的一份，否则同 id 会有两张卡。
 function buildBlock(eol = '\n', opts = {}) {
   const skip = opts.skipIds instanceof Set ? opts.skipIds : new Set(opts.skipIds || []);
+  const userBasicCfg = opts.userBasicCfg ?? null;
   const bodies = FILES.map(name => {
     const file = path.join(presetsDir, name);
     if (!fs.existsSync(file)) throw new Error('缺少预设文件: ' + file);
-    const text = fs.readFileSync(file, 'utf8');
+    const text = fs.readFileSync(file, 'utf8').replace(/^\uFEFF+/, '').replace(/\r\n/g, '\n');
     const m = /^- insert:\n/m.exec(text);            // 只认行首的 - insert:（注释里也有这个词）
     if (!m) throw new Error(name + ': 找不到行首的 - insert: 条目');
-    // 落盘前把 !!js 平台标签解成布尔：用户机器上的补丁必须是普通 YAML
-    return resolvePlatformTags(text.slice(m.index + m[0].length).replace(/\s+$/, ''));
+    // 落盘前把 !!js 平台标签解成布尔，并将混合展示层转为宿主原生 PTC：用户机器上的独立补丁必须是普通 YAML
+    return resolveStandaloneToolPresentation(
+      resolvePlatformTags(text.slice(m.index + m[0].length).replace(/\s+$/, ''), process.platform, process.env, userBasicCfg),
+    );
   }).filter((body) => !skip.has(idOfBody(body)));
+  if (opts.legacyV3 === true) {
+    const v3 = buildV3CompatBody(userBasicCfg);
+    if (!skip.has(idOfBody(v3))) bodies.push(v3);
+  }
   if (opts.legacyLite === true) {
-    const lite = buildLiteCompatBody();
+    const lite = buildLiteCompatBody(userBasicCfg);
     if (!skip.has(idOfBody(lite))) bodies.push(lite);
+  }
+  if (opts.legacyBalance === true) {
+    const bal = buildBalanceCompatBody(userBasicCfg);
+    if (!skip.has(idOfBody(bal))) bodies.push(bal);
   }
   if (bodies.length === 0) return '';   // 全被 skipIds 跳过：不写空块，写出来是 insert: null
   return (BEGIN + '\n- insert:\n' + bodies.join('\n') + '\n' + END + '\n').replace(/\n/g, eol);
@@ -86,31 +144,40 @@ function buildBlock(eol = '\n', opts = {}) {
 
 function stripBlock(raw) {
   let skip = false;
-  let open = false;
+  let insertSeen = false;
   const out = [];
   for (const line of raw.split(/(?<=\n)/)) {
-    if (line.trim() === BEGIN) {
-      if (open) throw new Error('托管块嵌套或重复：BEGIN 标记出现两次且未闭合');
-      open = true;
+    if (line.trimEnd() === BEGIN) {
+      if (skip) throw new Error('托管块嵌套或重复：BEGIN 标记出现两次且未闭合');
+      insertSeen = false;
       skip = true;
       // 安装时我们在块前留了一个空行做间隔，卸载时一并去掉，才能逐字节还原
       if (out.length && out[out.length - 1].trim() === '') out.pop();
       continue;
     }
-    if (line.trim() === END) {
-      if (!open) throw new Error('托管块存在孤儿结束标记（' + END + '），已中止，请先检查补丁文件');
+    if (line.trimEnd() === END) {
+      if (!skip) throw new Error('托管块存在孤儿结束标记（' + END + '），已中止，请先检查补丁文件');
       skip = false;
-      open = false;
       continue;
+    }
+    if (skip && /^[^\s#]/.test(line)) {
+      if (insertSeen || !/^-\s+insert:\s*(?:#.*)?$/.test(line.trimEnd()))
+        throw new Error('托管块中存在其他顶层配置，取消写入以免误删。');
+      insertSeen = true;
     }
     if (!skip) out.push(line);
   }
-  if (open) throw new Error('托管块缺少结束标记（' + END + '），已中止，避免误删文件其余内容');
+  if (skip) throw new Error('托管块缺少结束标记（' + END + '），已中止，避免误删文件其余内容');
   return out.join('');
 }
 
-// 仅认领本安装器产出的行（v3 / balance / -lite 兼容行），不动用户自加的 v1/v2 等行
-const INSTALLER_IDS = new Set(['preset-flash-lean-ptc-v3', 'preset-flash-lean-ptc-v3-balance', 'preset-flash-lean-ptc-v3-lite']);
+// 仅认领本脚本安装器产出的独立行（v3.5 及升级期 v3 / -lite / -balance 兼容行），不动用户自加的行或仅组合包预设
+const INSTALLER_IDS = new Set([
+  ...STANDALONE_PRESET_IDS.map(id => 'preset-' + id),
+  'preset-flash-lean-ptc-v3',
+  'preset-flash-lean-ptc-v3-lite',
+  'preset-flash-lean-ptc-v3-balance',
+]);
 
 // 去行尾空白、去空行、抹掉公共缩进：用户复制粘贴常改缩进，语义一样就不该算「改过」。
 function normalizeEntry(text) {
@@ -141,18 +208,26 @@ function splitEntries(lines, indent) {
   return out;
 }
 
-// 逐行子集认领：条目所有行必须均为安装器已知行（保留用户手改过的预设行）
+// 逐行认领：条目所有行必须均为安装器已知行（保留用户手改/增删过的预设行）
 let installerEntries = null;
-function installerEntryMap() {
-  if (installerEntries !== null) return installerEntries;
+let installerEntriesKey = null;
+function installerEntryMap(userBasicCfg = null) {
+  const cacheKey = JSON.stringify(userBasicCfg ?? null);
+  if (installerEntries !== null && installerEntriesKey === cacheKey) return installerEntries;
   const map = new Map();
-  const block = buildBlock('\n', { legacyLite: keepLegacyLite === true });
+  const block = buildBlock('\n', {
+    legacyV3: keepLegacyV3 === true,
+    legacyLite: keepLegacyLite === true,
+    legacyBalance: keepLegacyBalance === true,
+    userBasicCfg,
+  });
   for (const e of splitEntries(block.split('\n'), 4)) map.set(e.id, normalizeEntry(e.text));
   installerEntries = map;
+  installerEntriesKey = cacheKey;
   return map;
 }
 
-// 两层判据：结构匹配 + 条目每行均属于安装器已知行集 + plugins 内每个 (id, disabled) 精确一致（防止改 disabled 布尔被误认领覆盖）
+// 两层判据：结构匹配 + 条目每行均属于安装器已知行集 + 含根级与嵌套子插件 disabled 状态栈精确一致
 function entryLineSet(text) {
   return new Set(normalizeEntry(text).split('\n').map((l) => l.replace(/\s+/g, ' ')));
 }
@@ -160,48 +235,56 @@ function entryLineSet(text) {
 function pluginDisabledMap(text) {
   const map = new Map();
   const lines = normalizeEntry(text).split('\n');
-  let curId = null;
-  let curIndent = -1;
+  // 维护 (indent, id, inConfig) 栈：同时捕获顶层预设 disabled: true（indent 0）与 config: 之后出现的同级 disabled: true
+  const stack = [];
   for (const line of lines) {
+    const ind = (line.match(/^(\s*)/) || ['', ''])[1].length;
+    while (stack.length > 0 && ind <= stack[stack.length - 1].indent) stack.pop();
     const mId = /^(\s*)-\s*id:\s*(\S+)\s*(?:#.*)?$/.exec(line);
     if (mId) {
-      if (mId[1].length > 0) {
-        curId = mId[2];
-        curIndent = mId[1].length;
-        if (!map.has(curId)) map.set(curId, null);
-      } else {
-        curId = null;
-        curIndent = -1;
-      }
+      const id = mId[2];
+      stack.push({ indent: mId[1].length, id });
+      if (!map.has(id)) map.set(id, null);
       continue;
     }
-    if (curId !== null) {
-      const ind = (line.match(/^(\s*)/) || ['', ''])[1].length;
-      if (ind <= curIndent) { curId = null; curIndent = -1; continue; }
-      const mDis = /^\s*disabled:\s*(.+?)\s*(?:#.*)?$/.exec(line);
-      if (mDis) map.set(curId, mDis[1]);
+    const mDis = /^\s*disabled:\s*(.+?)\s*(?:#.*)?$/.exec(line);
+    if (mDis && stack.length > 0) {
+      // 只有挂在某 - id: 直接子级缩进（indent + 2）的 disabled 才属于该插件/预设条目
+      for (let s = stack.length - 1; s >= 0; s--) {
+        if (ind === stack[s].indent + 2) {
+          map.set(stack[s].id, mDis[1]);
+          break;
+        }
+      }
     }
   }
   return map;
 }
 
-function isInstallerEntry(id, text) {
+function isInstallerEntry(id, text, userBasicCfg = null) {
   if (!INSTALLER_IDS.has(id)) return false;
   const bare = id.replace(/^preset-/, '');
   const body = String(text);
   if (!/^\s*name:\s*'@deepseek-ai\/dsh-agent-preset'\s*$/m.test(body)) return false;
   if (!new RegExp('^\\s*id:\\s*' + bare + '\\s*$', 'm').test(body)) return false;
-  const expect = installerEntryMap().get(id);
+  const expect = installerEntryMap(userBasicCfg).get(id);
   if (expect === undefined) return false;
   const theirs = entryLineSet(expect);
-  for (const line of entryLineSet(body)) if (!theirs.has(line)) return false;
-  // 若条目含 plugins 段落，每个子插件的 disabled 状态必须与安装器一致（防手改某行 disabled: true/false 被误覆盖）
+  const bodyLines = entryLineSet(body);
+  for (const line of bodyLines) if (!theirs.has(line)) return false;
   const bodyPlugins = pluginDisabledMap(body);
-  if (bodyPlugins.size > 0) {
-    const expectPlugins = pluginDisabledMap(expect);
+  const expectPlugins = pluginDisabledMap(expect);
+  // 根预设自身的 disabled 状态必须一致（防用户给整个预设加 disabled: true 被覆盖）
+  if ((bodyPlugins.get(id) ?? null) !== (expectPlugins.get(id) ?? null)) return false;
+  // 除 4 行精简存根（无 plugins/suffix/disabled）外，完整条目必须与安装器子插件数和行集完全一致，
+  // 避免用户删掉某个 disabled: true 插件或删掉部分规则后被静默认领覆盖。
+  const isMinimalStub = bodyPlugins.size <= 1 && !/^\s*(?:plugins|suffix|disabled|description):/m.test(body);
+  if (!isMinimalStub) {
+    if (bodyPlugins.size !== expectPlugins.size) return false;
     for (const [pid, dis] of bodyPlugins) {
       if (!expectPlugins.has(pid) || expectPlugins.get(pid) !== dis) return false;
     }
+    if (bodyLines.size !== theirs.size) return false;
   }
   return true;
 }
@@ -229,7 +312,7 @@ function entryRange(lines, start, indent) {
 }
 
 // 逐条认领托管块外的历史残留预设行（按缩进算边界，保留同数组内其他条目与注释）
-function adoptForeignRows(text) {
+function adoptForeignRows(text, userBasicCfg = null) {
   const lines = text.split(/(?<=\n)/);
   // 去掉行尾的 CRLF/LF 再匹配：CRLF 文件里 \r 会让 (?:#.*)?$ 失配，带行尾注释的包装行就漏认，
   // 结果是同 id 两份（第五轮审计 P1-1，Windows 用户直接命中）。
@@ -239,7 +322,7 @@ function adoptForeignRows(text) {
   const kept = [];
   const adoptOne = (start, indent, id) => {
     const end = entryRange(lines, start, indent);
-    if (!isInstallerEntry(id, lines.slice(start, end + 1).join(''))) {
+    if (!isInstallerEntry(id, lines.slice(start, end + 1).join(''), userBasicCfg)) {
       if (/^preset-flash-lean-ptc/.test(id)) kept.push(id);
       return false;
     }
@@ -317,24 +400,58 @@ function adoptForeignRows(text) {
   return { text: lines.filter((_, k) => !drop.has(k)).join(''), removed, kept };
 }
 
-let raw = fs.existsSync(patchPath) ? fs.readFileSync(patchPath, 'utf8') : '[]\n';
+const original = fs.existsSync(patchPath) ? fs.readFileSync(patchPath) : null;
+let raw;
+try {
+  raw = original === null ? '[]\n' : new TextDecoder('utf-8', { fatal: true }).decode(original);
+  // 两个安装器共用。先在内存中撤常驻块，再撤预设块，任何一步失败都不碰原文件。
+  if (opts.installer && opts.remove) raw = withoutRuntimeBlock(raw);
+} catch (error) {
+  console.error('✖ 无法处理原补丁，未写入。' + error.message);
+  process.exit(1);
+}
 // 第六轮审计 P1-C10：Windows 记事本等编辑器可能写入 UTF-8 BOM（\uFEFF），/^\s/ 会把 BOM 当缩进误拒（exit 3）。
 raw = raw.replace(/^\uFEFF+/, '');
 const eol = detectEol(raw);
-// 旧托管块 / 旧裸行里出现过 -lite → 这次升级要带一行兼容行（除非显式 --no-legacy-lite 或 --remove）
-const hadLegacyLite = /preset-flash-lean-ptc-v3-lite/.test(raw);
+// 旧托管块 / 旧裸行里出现过 -lite 或 -balance → 这次升级要带一行 order:99 兼容行（除非显式 --no-legacy-* 或 --remove）
+const legacyDefinitions = new Set();
+try {
+  for (const row of presetRows(raw)) {
+    if (row.name === '@deepseek-ai/dsh-agent-preset' && row.config?.id && row.id === 'preset-' + row.config.id)
+      legacyDefinitions.add(row.config.id);
+  }
+} catch {
+  // 其它插件可能使用额外 YAML 标签。仍只匹配已知预设行的直接子字段。
+  for (const m of raw.matchAll(/^([ \t]*)- id: preset-(flash-lean[\w-]+)[ \t]*(?:#.*)?\r?\n\1  name: ['"]?@deepseek-ai\/dsh-agent-preset['"]?[ \t]*\r?\n\1  config:\s*\r?\n\1    id: \2[ \t]*\r?$/gm))
+    legacyDefinitions.add(m[2]);
+}
+const hadLegacyV3 = legacyDefinitions.has('flash-lean-ptc-v3');
+const keepLegacyV3 = hadLegacyV3 && !flag('--no-legacy-v3');
+if (hadLegacyV3 && !flag('--remove')) {
+  console.log(keepLegacyV3
+    ? '检测到旧安装写过 flash-lean-ptc-v3：本次会额外写一行 order:99 兼容行（脚本安装没有别名层，否则那些会话会打不开）；建议换用插件包（dsh plugin add）以获得 v3.5 混合工具与无感隐藏兼容。'
+    : '检测到旧安装写过 flash-lean-ptc-v3，但已按 --no-legacy-v3 跳过兼容行');
+}
+const hadLegacyLite = legacyDefinitions.has('flash-lean-ptc-v3-lite');
 const keepLegacyLite = hadLegacyLite && !flag('--no-legacy-lite');
 if (hadLegacyLite && !flag('--remove')) {
   console.log(keepLegacyLite
     ? '检测到旧安装写过 flash-lean-ptc-v3-lite：本次会额外写一行兼容行（脚本安装没有别名层，否则那些会话会打不开）'
     : '检测到旧安装写过 flash-lean-ptc-v3-lite，但已按 --no-legacy-lite 跳过兼容行');
 }
+const hadLegacyBalance = legacyDefinitions.has('flash-lean-ptc-v3-balance');
+const keepLegacyBalance = hadLegacyBalance && !flag('--no-legacy-balance');
+if (hadLegacyBalance && !flag('--remove')) {
+  console.log(keepLegacyBalance
+    ? '检测到旧安装写过 flash-lean-ptc-v3-balance：本次会额外写一行 order:99 兼容行（脚本安装没有别名层，否则那些会话会打不开）；建议换用插件包（dsh plugin add）以获得 v3.5 balance 混合工具与无感隐藏兼容。'
+    : '检测到旧安装写过 flash-lean-ptc-v3-balance，但已按 --no-legacy-balance 跳过兼容行');
+}
 const isEmptyArray = s => /^\[\s*\](?:\s*#.*)?$/.test(s.trim());
 // 写盘前的结构闸：顶层只能是块状数组（每个顶层行都以 "-" 开头）或 "[]"。
 // 卸载路径以前没有任何兜底 —— 半条残留会被静默写回，profile 直接起不来（第四轮审计 P0）。
 const looksLikeYamlArray = (s) => {
   const rows = s.split(/\r?\n/).filter((l) => l.trim() !== '' && !l.trimStart().startsWith('#'));
-  if (rows.length === 0) return true;
+  if (rows.length === 0) return false;
   if (rows.length === 1 && isEmptyArray(rows[0])) return true;
   for (let i = 0; i < rows.length; i++) {
     const line = rows[i];
@@ -350,16 +467,17 @@ const looksLikeYamlArray = (s) => {
   return true;
 };
 
-// issue #25：脚本路径是整块替换旧托管块 —— 0.2.5 时代的三卡（v1/v2/v3）会被换成两张卡，
+// issue #25：脚本路径是整块替换旧托管块 —— 被移除的预设（v1/v2/v3.6/v3.7）会被换成现役预设，
 // 而这条路径没有别名层，引用被移除 id 的旧会话会打不开。安装前先把「会被丢掉哪些」记下来。
-const droppedLegacy = ['flash-lean-ptc-v1', 'flash-lean-ptc-v2']
-  .filter((id) => new RegExp('preset-' + id + '(?![\\w-])').test(raw));
+const droppedLegacy = ['flash-lean-ptc-v1', 'flash-lean-ptc-v2', 'flash-lean-ptc-v3-6', 'flash-lean-ptc-v3-7']
+  .filter(id => legacyDefinitions.has(id));
 let out;
 let adopted = [];
 let keptCustom = [];
 try {
   raw = stripBlock(raw);
-  const adopt = adoptForeignRows(raw);
+  const userBasicCfg = extractUserCompactionBasic(raw);
+  const adopt = adoptForeignRows(raw, userBasicCfg);
   raw = adopt.text;
   adopted = adopt.removed;
   keptCustom = adopt.kept;
@@ -373,11 +491,21 @@ try {
     }
   } else {
     const body = raw.split(/\r?\n/).filter(l => l.trim() && !l.trimStart().startsWith('#'));
-    const block = buildBlock(eol, { legacyLite: keepLegacyLite, skipIds: new Set(keptCustom) });
+    const block = buildBlock(eol, {
+      legacyV3: keepLegacyV3,
+      legacyLite: keepLegacyLite,
+      legacyBalance: keepLegacyBalance,
+      skipIds: new Set(keptCustom),
+      userBasicCfg,
+    });
     if (body.length === 0 || (body.length === 1 && isEmptyArray(body[0]))) {
       const kept = raw.split(/\r?\n/).filter(l => !isEmptyArray(l)).join(eol).replace(/\s+$/, '');
-      out = (kept.trim() ? kept + eol + eol : '') + block;
-      if (out.trim() === '') out = '[]' + eol;   // 全被 skipIds 跳过时别写出空文件
+      if (block === '') {
+        // 全被跳过或空块时必须保留合法空数组 []，避免写出纯注释（js-yaml 解析为 undefined）
+        out = (kept.trim() ? kept + eol : '') + '[]' + eol;
+      } else {
+        out = (kept.trim() ? kept + eol + eol : '') + block;
+      }
     } else if (/^-(?:\s|$)/.test(body[0].trimStart())) {
       out = block === '' ? raw.replace(/\s+$/, '') + eol : raw.replace(/\s+$/, '') + eol + eol + block;
     } else {
@@ -403,7 +531,7 @@ if (adopted.length > 0) {
   console.log('已认领托管块外的历史残留: ' + adopted.join(', ') + '（内容与安装器写入的一致，已由托管块取代）');
 }
 if (keptCustom.length > 0) {
-  const managed = keptCustom.filter((id) => /^preset-flash-lean-ptc-v3(-balance|-lite)?$/.test(id));
+  const managed = keptCustom.filter((id) => INSTALLER_IDS.has(id));
   const foreign = keptCustom.filter((id) => !managed.includes(id));
   if (managed.length > 0) {
     console.log('你改过这几条 → 本次不覆盖、也不另写一份（同 id 只留你的）：' + managed.join(', '));
@@ -418,14 +546,22 @@ if (flag('--check')) {
 }
 const absPatch = path.resolve(patchPath);
 fs.mkdirSync(path.dirname(absPatch), { recursive: true });
-const tmpPatch = absPatch + '.tmp.' + process.pid + '.' + Date.now();
-try {
-  fs.writeFileSync(tmpPatch, out, 'utf8');
-  fs.renameSync(tmpPatch, absPatch);
-} catch (err) {
-  try { fs.unlinkSync(tmpPatch); } catch {}
-  throw err;
+// 校验候选文本，绝不把尚未通过校验的配置暴露给热重载，也不用旧备份强制回滚。
+if (opts.installer) {
+  if (original === null) throw new Error('待安装的补丁不存在');
+  if (!opts.remove) {
+    const check = spawnSync(process.execPath, [path.join(here, 'verify-yaml.mjs'), '-', '--expect=' + FILES.join(',')],
+      { input: out, encoding: 'utf8', windowsHide: true });
+    if (check.status === 2) console.warn('⚠ YAML 校验已跳过（未安装 js-yaml）。');
+    else if (check.status !== 0) {
+      console.error('✖ YAML 校验未通过，未写入。', check.error?.message || '', check.stdout || '', check.stderr || '');
+      process.exit(1);
+    } else console.log('YAML 校验通过。');
+  }
+  const backup = backupPatch(absPatch, original);
+  console.log('已备份 ' + absPatch + ' → ' + path.basename(backup));
 }
+replacePatch(absPatch, original, out);
 console.log('预设行: ' + (rows.length ? rows.join(', ') : '（无）'));
 
 if (droppedLegacy.length > 0 && !flag('--remove')) {

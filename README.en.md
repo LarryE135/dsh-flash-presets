@@ -12,11 +12,12 @@
 
 An efficiency bundle for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH) tuned for DeepSeek V4.1 Flash. Ships as a single DSH bundle (`dsh.bundle`) containing **lean PTC agent presets**, **two-phase plan mode**, **read-only `glob` / `grep` concurrency**, and a **bundled Windows Bash tool (`fl_bash`)** — without modifying host source files.
 
-The premise is straightforward: default 25% early auto-compaction (with configurable `eager` / `late` / `off` modes and user-override preservation), trim oversized tool output, disable rarely used tools, batch calls through `run_code`, and replace slow PowerShell / Git Bash cold starts on Windows with a single-binary native Bash interpreter. None of this raises the model's reasoning ceiling; it cuts the tokens and wall time spent on tasks the model can already solve.
+The premise is straightforward: auto-compaction at 25% for efficiency-first adaptive hybrid `lean v3.5` and 40% for long-context `v3.5 balance` (formerly `v3.7`, both retaining 20k with configurable `eager` / `late` / `off` modes and user-override preservation), trim oversized tool output, disable rarely used tools, batch calls through `run_code` (both active presets lift `skill` and `cua_run_code` alongside R2b recovery when Computer Use is active, collapsing to pure PTC otherwise, while transparently routing all legacy `v3`, `v3.7`, `v3 balance` and earlier sessions in memory), and replace slow PowerShell / Git Bash cold starts on Windows with a single-binary native Bash interpreter. None of this raises the model's reasoning ceiling; it cuts the tokens and wall time spent on tasks the model can already solve.
 
-> Current version: 0.4.2 (stable) · presets `lean-v3` / `balance` · `plan-mode v1` (1.0.0) · requires DSH `>=0.2.1-rc.5`. CI covers `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.3`, `0.2.2-rc.5`, `0.2.3-alpha.4`, `0.3.0-alpha.1`, `0.3.0-rc.1` and `0.3.0-rc.2`. Compatibility with later releases depends on testing.
+> Current version: 0.4.3 · presets `lean v3.5` / `v3.5 balance` (retired `v3` / `v3.7` / `v3 balance` hidden from GUI and routed transparently via two-track aliases) · `plan-mode v1` (1.0.0) · requires DSH `>=0.2.1-rc.5` (falls back to native PTC if the hybrid registry is unavailable). CI covers `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.3`, `0.2.2-rc.5`, `0.2.3-alpha.4`, `0.3.0-alpha.1`, `0.3.0-rc.1`, `0.3.0-rc.2`, `0.3.0-rc.3` and `0.3.0-rc.4`. Compatibility with later releases depends on testing.
+> Windows x64 includes [fl-bash 1.0.10](https://github.com/LarryE135/fl-bash/releases/tag/v1.0.10). Both active Flash presets expose only `fl_bash` as their default shell. Set `DSH_FLASH_PRESETS_PREFER_FL_BASH=0` to restore `pwsh` alongside it. Switch sessions using `v3.5` / `v3.5 balance` before downgrading to 0.4.2.
 >
-> **Version pinning**: Always pin the exact version (`github:LarryE135/dsh-flash-presets#v0.4.2` or, once available on npm, `dsh-flash-presets@0.4.2`). Do not use a `^0.3` range (it may resolve to the deprecated `0.3.3`), and do not install `0.2.5` (cannot create sessions on DSH `0.2.2-rc.1`, #19). On release day, pnpm 11's default 24-hour `minimumReleaseAge` cooldown can silently pull the previous release for bare package names — use the GitHub tag or the release tarball if this happens.
+> **Version pinning**: Always pin the exact version (`github:LarryE135/dsh-flash-presets#v0.4.3` or, once available on npm, `dsh-flash-presets@0.4.3`). Do not use a `^0.3` range (it may resolve to the deprecated `0.3.3`), and do not install `0.2.5` (cannot create sessions on DSH `0.2.2-rc.1`, #19). On release day, pnpm 11's default 24-hour `minimumReleaseAge` cooldown can silently pull the previous release for bare package names — use the GitHub tag or the release tarball if this happens.
 
 ---
 
@@ -36,14 +37,14 @@ The premise is straightforward: default 25% early auto-compaction (with configur
 
 ## What Ships in One Bundle Card
 
-Installing this bundle adds **4 components** to the DSH Plugins page (streamlined from 6 in 0.3.4), alongside lean context defaults:
+The bundle adds **4 components** to the DSH Plugins page (GUI preset picker shows only `lean v3.5` and `v3.5 balance`; retired `v3`, `v3.7`, `v3 balance`, `v3.6` and earlier IDs are hidden and resolved transparently via two-track in-memory aliases).
 
 | Component | Row ID | Default | Role |
 |---|---|---|---|
-| **Lean PTC v3 (`lean-v3`)** | `preset-flash-lean-ptc-v3` | Enabled (default preset) | 13 behavioral rules + configurable compaction (default `0.25`, optional `late`/`off` & user overrides) + output trimming + PTC tool surface |
-| **Lean PTC v3 balance** | `preset-flash-lean-ptc-v3-balance` | Enabled | Same compaction/trimming/PTC framework, keeping only 3 core rules |
-| **Flash Lean Presets (runtime)** | `flash-presets` | Enabled (`deliveryGate` off) | Single row hosting 5 runtime features: `glob`/`grep` read-only concurrency, plan-mode host, prompt prefix-cache stabilizer, legacy preset-id alias layer, and opt-in delivery gate |
-| **fl-bash (Windows Bash)** | `fl-bash` | **On by default (Windows x64)** | Bundled `flash-sh.exe` (~1.7 MB) providing `fl_bash` with zero Git Bash / WSL dependency; gracefully skipped on other platforms |
+| **Lean Hybrid v3.5 (`lean-v3.5`)** | `preset-flash-lean-ptc-v3-5` | Enabled (default preset) | Efficiency-first (`0.25` / 20k): 13 rules preserving `3+` batch folding + adaptive hybrid tools (pure PTC when CUA is off) + R2b recovery |
+| **Lean Hybrid v3.5 balance (Adaptive + R2b)** | `preset-flash-lean-ptc-v3-5-balance` | Enabled (formerly `v3.7`) | Long-context balance (`0.40` / 20k): adaptive hybrid tools (direct `skill` & `cua_run_code` with CUA on; pure PTC otherwise) + R2b recovery |
+| **Flash Lean Presets (runtime)** | `flash-presets` | Enabled (`deliveryGate` off) | Read-only `glob`/`grep` concurrency, plan mode, prompt prefix caching, Windows shell isolation, adaptive hybrid guidance & R2b recovery, two-track legacy preset aliases (`v3` etc. → `v3.5`; `v3.7`/`v3 balance`/`v3.6` → `v3.5 balance`) and an opt-in delivery gate |
+| **fl-bash (Windows Bash)** | `fl-bash` | **On by default (Windows x64)** | Bundled `flash-sh.exe` (~1.9 MB) providing `fl_bash` with zero Git Bash / WSL dependency; gracefully skipped on other platforms |
 
 > **Profile-wide runtime effects**: Two features apply across the target profile, not only to this package's presets — `glob`/`grep` read-only concurrency (`DSH_FLASH_PRESETS_CONCURRENCY=0` disables it), and the in-memory legacy preset-id alias layer (`DSH_FLASH_PRESETS_ALIAS=0` disables it). Two input-side lean patches are also applied (`tool-skill.catalogDescriptionMaxLength: 60` and disabling two DeepSeek-specific upload rows).
 
@@ -53,22 +54,22 @@ Installing this bundle adds **4 components** to the DSH Plugins page (streamline
 
 ### Option 1: Plugin Manager (Recommended)
 
-Installs the full bundle card (presets + plan mode + `run_code` speed-ups + legacy-id layer + `fl-bash`):
+Choose one of these installation methods (the bundle includes adaptive hybrid `lean v3.5` and `v3.5 balance`, two-track legacy routing, plan mode, and `fl-bash`). On Windows, fully quit DSH and wait for its old shells to exit before upgrading from 0.4.2 or earlier.
 
 ```console
-# Install from the GitHub tag (choose one of the three methods)
-dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.2
+# Install from the GitHub tag
+dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.3
 
 # Or download the release tarball, run this in its directory and keep the file
-dsh plugin --profile web add ./dsh-flash-presets-0.4.2.tgz
+dsh plugin --profile web add ./dsh-flash-presets-0.4.3.tgz
 
-# Or pin the exact version once 0.4.2 is available on npm
-dsh plugin --profile web add dsh-flash-presets@0.4.2
+# Or pin the exact version once 0.4.3 is available on npm
+dsh plugin --profile web add dsh-flash-presets@0.4.3
 ```
 
 - `--profile` is typically `web` or `desktop` (entering the same spec in GUI **Plugins → Add plugin** is equivalent; presets do not activate under `headless`, and `acp` is untested).
 - **DSH `0.2.3-alpha.4`**: for 0.4.0 use the npm package (`<0.2.4-0`); the GitHub tag `v0.4.0` still requires `<0.2.3-0`.
-- **DSH `0.3.0-alpha.1` / `0.3.0-rc.1` / `0.3.0-rc.2`**: use [0.4.2](https://github.com/LarryE135/dsh-flash-presets/releases/tag/v0.4.2) or newer. No `allow-version` override is needed. These host versions require Node `^24.22.3` or `>=26.13.1`.
+- **DSH `0.3.0-alpha.1` and newer**: use [0.4.3](https://github.com/LarryE135/dsh-flash-presets/releases/tag/v0.4.3) or newer. No `allow-version` override is needed. These host versions require Node `^24.22.3` or `>=26.13.1`.
 - **Applying changes**: reload the page for `web`; **fully quit and restart** the app for `desktop` (profile patches are read at startup only).
 
 ### Option 2: Offline / Install Script (Presets Only)
@@ -76,19 +77,19 @@ dsh plugin --profile web add dsh-flash-presets@0.4.2
 Download an archive from [Releases](https://github.com/LarryE135/dsh-flash-presets/releases) or clone the tag (uses the DSH 0.1.7+ plugin-row patch mechanism; the pre-0.1.7 directory layout was removed in 0.2.6):
 
 ```bash
-git clone --depth 1 -b v0.4.2 https://github.com/LarryE135/dsh-flash-presets.git
+git clone --depth 1 -b v0.4.3 https://github.com/LarryE135/dsh-flash-presets.git
 cd dsh-flash-presets
 bash scripts/install.sh --profile web            # Windows: scripts\install.ps1 -Profile web
 ```
 
-- Writes a single managed block (the two preset rows) into `cordis.patch.yml` with automatic backup & pruning; pass `--with-runtime` (`-WithRuntime` in PowerShell) to also add `ptc-runtime: persistent-in-memory`.
-- Plan mode, legacy preset-id resolution, `glob`/`grep` concurrency, and `fl-bash` ship only via the plugin card.
+- Writes a single managed block (`v3.5` by default, converted to native PTC for standalone YAML, preserving existing `v3`, `Balance` and `v3-lite` compatibility rows on upgrade) into `cordis.patch.yml` with automatic backup & pruning; pass `--with-runtime` (`-WithRuntime` in PowerShell) to also add `ptc-runtime: persistent-in-memory`.
+- Plan mode, legacy preset-id resolution, `glob`/`grep` concurrency, `fl-bash`, and adaptive hybrid tools + `v3.5 balance` ship only via the plugin card.
 - **Either/or**: uninstall the script block (`--uninstall`) before switching to the plugin card to avoid duplicate preset rows (the installer refuses stacking with `exit 4` by default).
 
 ### Verify Installation
 
 ```bash
-dsh --profile web --dump-config | grep -c 'id: preset-'           # Expect 6 (4 built-in + 2 from this bundle)
+dsh --profile web --dump-config | grep -c 'id: preset-'           # Host defaults + 2 bundle presets (v3.5 and v3.5 balance)
 dsh --profile web --dump-config | grep -c '^- id: flash-presets$' # Expect 1
 dsh --profile web --dump-config | grep -c '^- id: fl-bash$'       # Expect 1
 node scripts/doctor.mjs --profile web                             # Version, duplicates, !!js, YAML & exe integrity check
@@ -199,23 +200,33 @@ Through the real DSH tool pipeline (`fl_bash` warm standby hits as low as **3 ms
 
 ## Components in Detail
 
-### 1. Lean Presets & Four Token-Saving Mechanisms
+### 1. Active Lean Presets & Four Token-Saving Mechanisms
 
 | Mechanism | When It Acts | Setting | Effect |
 |---|---|---|---|
-| **Turn compaction** | Stored context grows large | Default `eager` mode (`thresholdRatio: 0.25`, `retainTokens: 20000`), configurable via `eager` / `late` (`0.9`) / `off` or explicit ratio (preserves manual user overrides) | Keeps context peaks low by default; switch to `late` (`0.9`) for ultra-long sessions to avoid premature summaries while keeping `maxOverflowRetries` overflow rescue |
+| **Turn compaction** | Stored context grows large | Default thresholds of 0.25 for `v3.5` and 0.40 for `v3.5 balance`, with 20k retained, configurable via `eager` / `late` (`0.9`) / `off` or explicit ratio (preserves manual user overrides) | Keeps context peaks low by default; switch to `late` (`0.9`) for ultra-long sessions to avoid premature summaries while keeping `maxOverflowRetries` overflow rescue |
 | **Output trimming** | Tool result enters context | Threshold 8192, keeps first 4096 / last 1024 chars | Prevents one huge tool output from blowing context |
 | **Disabled plugins** | System prompt assembly | 6 rarely used plugins set to `disabled: true` | Drops fixed tool schema overhead |
-| **Behavioral rules** | Every model step | `lean-v3` (13 rules) / `balance` (3 rules) | Encourages cheap probes, batched calls, incremental edits, single-pass delivery |
+| **Behavioral rules** | Every model step | `lean v3.5` and `v3.5 balance` (13 rules each; `v3.5` retains 3+ batch folding in Rule 7 alongside hybrid desktop separation) | Encourages cheap probes, batched calls, incremental edits, single-pass delivery |
 
 | Preset | ID | Rules | Compaction | When to Use |
 |---|---|---:|---|---|
-| **Lean PTC v3 (`lean-v3`)** | `flash-lean-ptc-v3` | 13 | `0.25` / 20k (`late` 0.9 / `off` optional) | **Default.** Best token efficiency for day-to-day coding and scripting |
-| **Lean PTC v3 balance** | `flash-lean-ptc-v3-balance` | 3 | `0.25` / 20k (`late` 0.9 / `off` optional) | Minimal guardrails (scope/language, no secrets, switch after 2 failures) when the model needs more room |
+| **Lean Hybrid v3.5 (`lean-v3.5`)** | `flash-lean-ptc-v3-5` | 13 | `0.25` / 20k (`late` 0.9 / `off` optional) | **Default.** Efficiency-first (upgraded `lean-v3`): preserves 3+ batch folding and 0.25 compaction, with adaptive hybrid tools + R2b recovery when CUA is on |
+| **Lean Hybrid v3.5 balance (Adaptive + R2b)** | `flash-lean-ptc-v3-5-balance` | 13 | `0.40` / 20k | **Long-context balance** (formerly `v3.7`, bundle-only): direct `skill`/`cua_run_code` when CUA is active, automatic pure PTC fallback when CUA is off; see [adaptive hybrid guide](docs/lean-v3.7-hybrid.md) |
+
+**Retired & consolidated presets**: legacy efficiency IDs (`flash-lean-ptc-v3` and five earlier IDs) resolve transparently to `flash-lean-ptc-v3-5`, while retired `flash-lean-ptc-v3-7`, `flash-lean-ptc-v3-balance`, and `v3.6` resolve to `flash-lean-ptc-v3-5-balance` (falling back to `v3.5` only if unavailable), all hidden from the GUI picker without modifying session logs. Historical test notes remain archived in [early v3.5 experiment](docs/lean-v3.5.md) and [v3.6 test setup](docs/lean-v3.6-crossover.md).
+
+Leave shared compaction settings unset for per-preset defaults. Explicit `eager` or `default` selects 0.25 for both presets. Upgrade every client sharing a session before selecting `v3.5` / `v3.5 balance`. The adaptive hybrid runtime (`dsh-flash-presets/hybrid`) and `v3.5 balance` ship only in the bundle; standalone YAML script installs write `v3.5` converted to native PTC.
 
 > Implementation notes with source line references: [four mechanisms write-up](docs/技术文档-省token四机制.md) (Chinese). Compared to the official PTC preset, this bundle omits `time-context` (no current date/time) and `tool-schedule`, and sets 6 rarely used plugins (`tool-plugin-manager`, `tool-workflow`, `tool-ralph`, `workflow-ptc`, `tool-subagent-codex`, `tool-subagent-claude-code`) to `disabled: true`.
 
 ### 2. `fl-bash`: Built-In Windows x64 Bash Tool (On by Default)
+
+**Shell isolation** is enabled by default in both active Flash presets (`v3.5` and `v3.5 balance`, including resumed legacy sessions) on Windows x64. Once the bundled or standalone component registers `fl_bash`, DSH removes inherited `pwsh`, `pwsh7`, `powershell` and `powershell7` bindings from each Flash session’s `run_code` tools. The execution guard also rejects direct calls to those names. Other presets, file tools, approvals and sandbox rules stay unchanged.
+
+**To restore both shells**, start DSH with `DSH_FLASH_PRESETS_PREFER_FL_BASH=0` or set `config.preferFlBash.enabled` to `false` on the `flash-presets` row and restart. The environment variable takes precedence. Use `1` to enable isolation and `0` to disable it. The switch keeps its rc.2 name and preserves explicit opt-outs. Resumed sessions retire the old hint. A fresh session avoids PowerShell examples in previous messages.
+
+If the component never registers or is unloaded, sessions retain their original shell access. Restricting `fl_bash`, failing a command or denying approval never enables PowerShell or causes an automatic retry. Isolation applies to DSH tools. Scripts and other programs can still start PowerShell subprocesses. Importing preset YAML alone omits the bundle runtime that applies this policy.
 
 - **Self-contained**: `lib/fl-bash.js` and `vendor/win32-x64/flash-sh.exe` (~1.7 MB, single-binary Rust shell with built-in coreutils / `grep` / `sed` / `awk` / `jq` / `diff` / `find` / `xargs`; open-source at [`LarryE135/fl-bash`](https://github.com/LarryE135/fl-bash)) ship inside this package and never shadow `bash`, `pwsh`, or `run_code`.
 - **Platform behavior**: Registers `fl_bash` on Windows x64 only; macOS, Linux, and Windows ARM64 log one info line and skip gracefully. If the standalone `fl-bash` package is also installed, a process coordinator registers `fl_bash` only once (this bundle takes precedence).
@@ -233,7 +244,7 @@ Through the real DSH tool pipeline (`fl_bash` warm standby hits as low as **3 ms
 - **Read-only `glob` / `grep` concurrency**: keep native declarations and supply missing markers on older hosts. PTC-only bindings are inspected without modification. Example startup log:
 
 ```text
-[tool-concurrency] v0.4.2 生效｜targets=glob,grep｜sweep=500ms｜witness=glob=true grep=true｜scopes=1
+[tool-concurrency] v0.4.3 生效｜targets=glob,grep｜sweep=500ms｜witness=glob=true grep=true｜scopes=1
 ```
 
 > **Upgrading**: restart DSH to drop the old bundle override. Handwritten settings and managed blocks from `--with-runtime` are left intact. To remove only the latter, run `node scripts/tune-runtime.mjs --revert --profile web` from the package root (substitute your profile), then restart. `DSH_FLASH_PRESETS_CONCURRENCY=0` only affects read-only search concurrency, not PTC process lifetime.
@@ -265,7 +276,7 @@ The panel reads up to 20,000 events from the current branch on demand. It skips 
 
 ### 5. Legacy Preset-ID Alias Layer & Delivery Gate
 
-- **Legacy preset-id compatibility (`alias`)**: all 5 historical preset IDs (`flash-lean-ptc-v3-lite`, `flash-lean-ptc-v1`, `flash-lean-ptc-v2`, `flash-lean-ptc`, `flash-lean`) resolve in memory to `flash-lean-ptc-v3` (all marked `rulesDiffer: true`, logging a notice on first hit — including `-v3-lite` since rule 7 changed in 0.3.2). **No code in this package ever scans or rewrites `sessions/`**. See [preset ID contract](docs/预设-id-契约与升级.md) (Chinese) and [`presets/legacy-preset-map.json`](presets/legacy-preset-map.json).
+- **Legacy preset-id compatibility (`alias`)**: `v3.7`, `Balance` and `v3.6` prefer `v3.5 balance` (falling back to `v3.5` if unavailable). Retired `v3` and five earlier preset IDs (`flash-lean-ptc-v3`, `flash-lean-ptc-v3-lite`, `flash-lean-ptc-v1`, `flash-lean-ptc-v2`, `flash-lean-ptc`, `flash-lean`) resolve in memory to `flash-lean-ptc-v3-5` (entries with rule differences are marked `rulesDiffer: true`, logging a notice on first hit). **The runtime alias layer never scans or rewrites `sessions/`**. See [preset ID contract](docs/预设-id-契约与升级.md) (Chinese) and [`presets/legacy-preset-map.json`](presets/legacy-preset-map.json).
 - **Delivery gate (`deliveryGate`, off by default)**: when enabled, runs workspace-contained `verify.ps1` (Windows) or `verify.sh` (Linux/macOS) at turn stop (`realpath`-confined to workspace), steering failure exit codes and output tails back to the model (up to `maxRounds: 2`). Enable via `deliveryGate.enabled: true` or `DSH_DELIVERY_GATE=1`.
 
 ---
@@ -281,8 +292,10 @@ Override only the sections you need in `~/.dsh/profiles/<name>/cordis.patch.yml`
     alias:           { enabled: true }   # legacy preset IDs (env: DSH_FLASH_PRESETS_ALIAS=0)
     planMode:        { enabled: true }   # plan-mode host; todoSync / lagTurns go here too
     promptCache:     { enabled: true }   # plan-mode prefix-cache stabilizer (env: DSH_FLASH_PRESETS_PROMPT_CACHE=0)
-    compaction: {}                       # auto-compaction (default 0.25/20k; empty preserves top-level compaction-basic overrides; env: DSH_FLASH_PRESETS_COMPACTION=eager|late|off, _RATIO, _RETAIN)
-      # mode: eager                      # optional: eager (default 0.25) | late (0.9 safety net, keeps overflow rescue) | off (manual /compact only)
+    preferFlBash:    { enabled: true }   # isolate PowerShell tools on Windows x64 (DSH_FLASH_PRESETS_PREFER_FL_BASH=0/1)
+    hybridGuidance:  { enabled: true }   # v3.5 / v3.5 balance on-demand CUA examples & R2b tool recovery (env: DSH_FLASH_PRESETS_HYBRID_GUIDANCE=0)
+    compaction: {}                       # auto-compaction (v3.5 0.25, v3.5 balance 0.40, retain 20k; empty preserves top-level compaction-basic overrides; env: DSH_FLASH_PRESETS_COMPACTION=eager|late|off, _RATIO, _RETAIN)
+      # mode: eager                      # optional: eager (explicit 0.25) | late (0.9 safety net, keeps overflow rescue) | off (manual /compact only)
       # thresholdRatio: 0.8              # optional explicit threshold ratio in (0, 1]
       # retainTokens: 20000              # optional explicit retained-tail token budget
       # auto: false                      # optional explicit boolean (also disables maxOverflowRetries rescue)
@@ -304,8 +317,8 @@ Override only the sections you need in `~/.dsh/profiles/<name>/cordis.patch.yml`
 
 ## Upgrading from Older Releases
 
-- **Stable preset IDs**: the two active presets stay `flash-lean-ptc-v3` and `flash-lean-ptc-v3-balance`. All 5 historical IDs resolve in memory via the plugin card's alias layer (add your own profile row from tag `v0.2.5` if you need verbatim `v1`/`v2` rules).
-- **Script installs lack the alias layer**: if your old patch contained `flash-lean-ptc-v3-lite`, `merge-presets` keeps an `order: 99` compatibility row; for `v1`/`v2` sessions, switch to the plugin card.
+- **Stable preset IDs** include `flash-lean-ptc-v3-5` (default) and the bundle-only `flash-lean-ptc-v3-5-balance`. The runtime alias layer handles nine older IDs across both tracks (`v3` etc. → `v3.5`, `v3.7`/`balance`/`v3.6` → `v3.5 balance`). To keep the original `v1`, `v2`, or legacy `v3` rules, add a custom profile row.
+- **Script installs lack the alias layer**: if your old patch contained `flash-lean-ptc-v3`, `flash-lean-ptc-v3-lite`, or `flash-lean-ptc-v3-balance`, `merge-presets` keeps `order: 99` compatibility rows; for earlier sessions, switch to the plugin card.
 - **0.3.2 → 0.3.4**: plugin page rows consolidated from 6 to 4; if you previously wrote `config.enabled: false` on `plan-mode-ui` or `flash-presets-alias` (ignored in 0.3.2), it now takes effect — remove it if unintended.
 - **Sessions stuck in plan mode prior to 0.3.4 (#45)**: pre-0.3.4 sessions lack persisted ownership metadata; run `/plan off` once in that session to clear it.
 - Remove any standalone `dsh-plan-mode-ui` or legacy `dsh-flash-sh` packages before installing this bundle to avoid duplicate registration.
@@ -328,7 +341,7 @@ node scripts/diag-preset-load.mjs --profile desktop
 
 **Desktop startup fails with `failed to parse overlay` ([#124](https://github.com/LarryE135/dsh-flash-presets/issues/124))**
 
-If the error points to line 1, column 4 of `cordis.patch.yml`, run `node scripts/doctor.mjs --profile desktop`. DSH 0.3.0-rc.1 fails to parse a UTF-8 BOM immediately followed by `- id:`. If the check finds a BOM, close DSH completely and run `node scripts/doctor.mjs --profile desktop --fix-bom`. It saves a byte-for-byte backup alongside the file and removes only leading BOMs. Plugin manager installs do not need `install.ps1`. An installer rollback restores the original bytes, including any BOM.
+If the error points to line 1, column 4 of `cordis.patch.yml`, run `node scripts/doctor.mjs --profile desktop`. DSH 0.3.0-rc.1 fails to parse a UTF-8 BOM immediately followed by `- id:`. If the check finds a BOM, close DSH completely and run `node scripts/doctor.mjs --profile desktop --fix-bom`. It saves a byte-for-byte backup alongside the file and removes only leading BOMs. Plugin manager installs do not need `install.ps1`. The installer validates the proposed patch before writing it. A failed check leaves the original file and any BOM intact. If `js-yaml` is unavailable, the installer reports that it skipped YAML validation.
 
 **Desktop exits with `[preset-alias]` in the crash log ([#125](https://github.com/LarryE135/dsh-flash-presets/issues/125))**
 
@@ -359,7 +372,7 @@ If `hasHostDiagnostic` is `true`, inspect `--- host diagnostic` locally. Check t
 - macOS has not been tested on physical hardware; scripts follow bash 3.2 rules and pass CI across Ubuntu, Windows, and macOS.
 - Plan-mode state is visible to other plugins watching `planMode`; if a third-party plugin prompts during plan mode on pure Q&A turns, switch plan mode to `off`.
 - Raise the model output token limit (≥ 120K, ideally 384K) and use one problem per session for long-thinking models.
-- **DSH `0.3.0-alpha.1`**: the two lean presets carry their own compaction and plan mode. They default to a `0.25` threshold and `20000` retained tokens and respect manual overrides. Built-in `Standard` / `PTC` sessions use host defaults.
+- **DSH `0.3.0-alpha.1`**: the tested v3 and balance presets carry their own compaction and plan mode. They default to a `0.25` threshold and `20000` retained tokens and respect manual overrides. Built-in `Standard` / `PTC` sessions use host defaults.
 
 ### Using It from DSH Go (Mobile App)
 
@@ -377,16 +390,23 @@ npm run verify                             # 16 authoritative checks (sync-lib, 
 node plugins/flash-sh/test/unit.mjs        # fl-bash unit tests
 node plugins/flash-sh/test/adversarial.mjs # fl-bash adversarial security suite (376 adversarial + 33 benign + 64 read-only/memory bypass + 165 borrowing/sensitive-write/extraction/git-subcommand/dot-source + 50 memory-still-works + 8 pathological glob)
 bash scripts/selftest.sh                   # Installer / uninstall / merger / publish-guard E2E tests
-node scripts/verify-session-compat.mjs     # 10 synthetic legacy-session checks + negative controls
+node scripts/verify-session-compat.mjs     # 15 synthetic legacy-session checks + negative controls
 ```
 
-> These commands require a **full git clone** (`scripts/` contains 47 files in the repo; the npm tarball ships only runtime/diagnostic files per `package.json` `files`). `cordis.patch.yml` is generated via `npm run build` (`scripts/compose-bundle-patch.mjs`), and `lib/` / `vendor/` mirrors are synced by `sync-lib.mjs` and `sync-fl-bash.mjs` — never edit derived files by hand. See [CONTRIBUTING.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/CONTRIBUTING.md).
+> These commands require a **full git clone** (`scripts/` contains 48 files in the repo; the npm tarball ships only runtime/diagnostic files per `package.json` `files`). `cordis.patch.yml` is generated via `npm run build` (`scripts/compose-bundle-patch.mjs`), and `lib/` / `vendor/` mirrors are synced by `sync-lib.mjs` and `sync-fl-bash.mjs` — never edit derived files by hand. See [CONTRIBUTING.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/CONTRIBUTING.md).
 
 ---
 
 ## Version History
 
 Full changelog: [CHANGELOG](docs/CHANGELOG.md) (Chinese). Compatibility matrix: [versions & compatibility](docs/版本与兼容性.md) (Chinese).
+
+### v0.4.3 (2026-12-20)
+
+- **Two adaptive hybrid presets with R2b recovery ([details](docs/lean-v3.7-hybrid.md))**: upgraded and unified both active presets as **Lean Hybrid v3.5 (`flash-lean-ptc-v3-5`, default `0.25 / 20,000`, efficiency-first with `3+` batch folding)** and **Lean Hybrid v3.5 balance (`flash-lean-ptc-v3-5-balance`, default `0.40 / 20,000`, long-context balance)**. When Computer Use is active, both expose top-level `skill` and `cua_run_code` with R2b error recovery and on-demand desktop guidance; when CUA is off or the host lacks the hybrid registry, they collapse automatically to native pure PTC while keeping the host's default `maxParallelSubCalls` (10).
+- **Two-track legacy preset-id routing**: all nine legacy/retired IDs resolve transparently in memory without modifying session logs — efficiency track (`v3`, `v3-lite`, `v1`, `v2`, `flash-lean-ptc`, `flash-lean`) → `v3.5`; balance track (`v3.7`, `v3-balance`, `v3.6`) → `v3.5 balance` (falling back to `v3.5` if unavailable). Custom user presets with the same ID still take precedence.
+- **Windows `fl-bash` 1.0.10 & shell isolation**: updated bundled `flash-sh.exe` to [fl-bash 1.0.10](https://github.com/LarryE135/fl-bash/releases/tag/v1.0.10) with classifier and sandbox hardening; Flash sessions on Windows x64 isolate `pwsh` by default once `fl_bash` registers (`DSH_FLASH_PRESETS_PREFER_FL_BASH=0` restores both shells); launches the bundled shell from a staged copy to avoid upgrade file locks (fully quit DSH before upgrading from 0.4.2 or earlier).
+- **Two-round full-repo audit hardening**: fixed session-migration filtering, big-integer preservation, and rollback conflict safety; pre-write validation and concurrent-save protection in installers; split-pane state isolation and serialized setting saves; legacy-host fallback and alias diagnostics. Verified across 10 DSH versions (`0.2.1-rc.5` through `0.3.0-rc.4`).
 
 ### v0.4.2 (2026-12-15)
 

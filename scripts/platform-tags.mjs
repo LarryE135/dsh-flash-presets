@@ -11,7 +11,8 @@
  * 组合包安装时由 DSH 加载器在运行期动态求值（支持环境变量与 profile 层 `id: flash-presets` 覆写），
  * 脚本安装与医生工具在写盘前调用本模块，把 !!js 定型为普通 YAML 字面量。
  */
-import { COMPACTION_JS_EXPRESSIONS, resolveCompactionConfig } from '../lib/compaction-config.js';
+import { PRESET_IDS, defaultRatioFor } from '../lib/preset-catalog.js';
+import { COMPACTION_JS_EXPRESSIONS, resolveCompactionConfig, thresholdRatioExpression } from '../lib/compaction-config.js';
 
 function escapeRe(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -32,13 +33,15 @@ const PLATFORM_TAGS = [
   },
 ];
 
+// 同一表达式只登记一次。显式指定的档位和比例优先于表达式的回退值。
+const ratioDefaults = new Map(PRESET_IDS.map(id => [thresholdRatioExpression(id), defaultRatioFor(id)]));
 const COMPACTION_TAGS = [
-  {
-    re: new RegExp('^([ \\t]*)thresholdRatio: !!js ' + escapeRe(COMPACTION_JS_EXPRESSIONS.thresholdRatio) + '[ \\t]*(?=\\r?$)', 'gm'),
+  ...Array.from(ratioDefaults, ([expression, fallback]) => ({
+    re: new RegExp('^([ \\t]*)thresholdRatio: !!js ' + escapeRe(expression) + '[ \\t]*(?=\\r?$)', 'gm'),
     key: 'thresholdRatio',
-    want: (_platform, compaction) => compaction.thresholdRatio,
+    want: (_platform, compaction) => compaction.sources.thresholdRatio === 'default' ? fallback : compaction.thresholdRatio,
     note: "compaction-basic.thresholdRatio：按自动压缩档位/环境变量定型",
-  },
+  })),
   {
     re: new RegExp('^([ \\t]*)retainTokens: !!js ' + escapeRe(COMPACTION_JS_EXPRESSIONS.retainTokens) + '[ \\t]*(?=\\r?$)', 'gm'),
     key: 'retainTokens',
@@ -74,13 +77,98 @@ function stripQuotedAndComment(line) {
   return out;
 }
 
-export function resolvePlatformTags(text, platform = process.platform, env = process.env, userBasicCfg = null) {
-  let out = text;
-  const compaction = resolveCompactionConfig(null, env, userBasicCfg);
-  for (const tag of TAGS) {
-    out = out.replace(tag.re, (_m, indent) => indent + tag.key + ': ' + tag.want(platform, compaction));
+// 返回去掉块标量正文、引号字面量与注释后的非标量结构行，防多行字符串正文（suffix: |-）里的 !!js 被误判或改写
+function nonScalarStructureLines(text) {
+  const lines = String(text).replace(/^\uFEFF+/, '').split(/\r?\n/);
+  const out = [];
+  let scalarIndent = -1;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const ind = line.length - line.trimStart().length;
+    if (scalarIndent >= 0) {
+      if (trimmed === '' || ind > scalarIndent) { out.push(''); continue; }
+      scalarIndent = -1;
+    }
+    const stripped = stripQuotedAndComment(line);
+    out.push(stripped);
+    if (/:\s*[|>][0-9+-]*\s*$/.test(stripped)) scalarIndent = ind;
   }
-  const nonComment = out.split(/\r?\n/).map(stripQuotedAndComment).join('\n');
+  return out;
+}
+
+function parseCompactionKv(key, rawVal, target) {
+  const val = rawVal.trim().replace(/^['"]|['"]$/g, '');
+  if (val.startsWith('!!js')) return;
+  if (key === 'auto') {
+    if (val === 'true') target.auto = true;
+    else if (val === 'false') target.auto = false;
+  } else {
+    const num = Number(val);
+    if (Number.isFinite(num)) target[key] = num;
+  }
+}
+
+// 从用户 profile 补丁顶层抽取 `- id: compaction-basic` 的字面量配置（合并多块、后写覆盖前写；支持 BOM 与单行流式 config: {...}；跳过缩进嵌套行与 !!js）。
+export function extractUserCompactionBasic(rawText) {
+  if (typeof rawText !== 'string' || !rawText.includes('compaction-basic')) return null;
+  const lines = rawText.replace(/^\uFEFF+/, '').replace(/\r\n/g, '\n').split('\n');
+  let merged = null;
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^-\s+id:\s*['"]?compaction-basic['"]?\s*(?:#.*)?$/.exec(lines[i]);
+    if (!m) continue;
+    let inConfig = false;
+    let cfgIndent = -1;
+    const found = {};
+    for (let j = i + 1; j < lines.length; j++) {
+      const l = lines[j];
+      if (l.trim() === '' || l.trimStart().startsWith('#')) continue;
+      const ind = l.length - l.trimStart().length;
+      if (ind === 0) break;
+      if (!inConfig) {
+        const flow = /^\s+config:\s*\{([^}]*)\}\s*(?:#.*)?$/.exec(l);
+        if (flow) {
+          for (const part of flow[1].split(',')) {
+            const fkv = /^\s*['"]?(thresholdRatio|retainTokens|auto)['"]?\s*:\s*(.+?)\s*$/.exec(part);
+            if (fkv) parseCompactionKv(fkv[1], fkv[2], found);
+          }
+          continue;
+        }
+        if (/^\s+config:\s*(?:#.*)?$/.test(l)) { inConfig = true; cfgIndent = ind; }
+        continue;
+      }
+      if (ind <= cfgIndent) { inConfig = false; continue; }
+      const kv = /^\s+(thresholdRatio|retainTokens|auto):\s*([^\n#]+?)\s*(?:#.*)?$/.exec(l);
+      if (!kv) continue;
+      parseCompactionKv(kv[1], kv[2], found);
+    }
+    if (Object.keys(found).length > 0) merged = { ...(merged || {}), ...found };
+  }
+  return merged;
+}
+
+export function resolvePlatformTags(text, platform = process.platform, env = process.env, userBasicCfg = null) {
+  const compaction = resolveCompactionConfig(null, env, userBasicCfg);
+  // 逐行替换时跳过块标量正文（suffix: |- 等），避免误改多行字符串里的字面文本
+  const rawLines = String(text).split(/(?<=\n)/);
+  let scalarIndent = -1;
+  const out = rawLines.map((rawLine) => {
+    const eol = rawLine.endsWith('\r\n') ? '\r\n' : (rawLine.endsWith('\n') ? '\n' : '');
+    const line = eol ? rawLine.slice(0, -eol.length) : rawLine;
+    const trimmed = line.trim();
+    const ind = line.length - line.trimStart().length;
+    if (scalarIndent >= 0) {
+      if (trimmed === '' || ind > scalarIndent) return rawLine;
+      scalarIndent = -1;
+    }
+    let next = line;
+    for (const tag of TAGS) {
+      next = next.replace(tag.re, (_m, indent) => indent + tag.key + ': ' + tag.want(platform, compaction));
+    }
+    const stripped = stripQuotedAndComment(next);
+    if (/:\s*[|>][0-9+-]*\s*$/.test(stripped)) scalarIndent = ind;
+    return next + eol;
+  }).join('');
+  const nonComment = nonScalarStructureLines(out).join('\n');
   const leftover = nonComment.match(/(?:^|[\s:])(!!js(?:\/[^\s]*|\s+[^\n]*)?)/m);
   if (leftover) {
     throw new Error('遇到不认识的 !!js 表达式，未做平台解析：' + leftover[1].trim() +
@@ -90,7 +178,7 @@ export function resolvePlatformTags(text, platform = process.platform, env = pro
 }
 
 export function hasPlatformTags(text) {
-  return String(text).split(/\r?\n/).some((l) => /(?:^|[\s:])!!js(?:\/|\s|$)/.test(stripQuotedAndComment(l)));
+  return nonScalarStructureLines(text).some((l) => /(?:^|[\s:])!!js(?:\/|\s|$)/.test(l));
 }
 
 export function describeTags() {

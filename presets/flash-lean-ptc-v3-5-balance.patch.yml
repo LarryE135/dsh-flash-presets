@@ -1,13 +1,13 @@
 - insert:
-    # id 稳定为 flash-lean-ptc-v3：DSH 把 preset id 持久化在会话日志里，改 id 等于让旧会话失联。
-    # 规则文本可以随版本演进，但 id 不再变动（0.2.7–0.2.8 曾改成 -lite，0.2.9 起改回）。
-    - id: preset-flash-lean-ptc-v3
+    # lean v3.5 balance（原 v3.7 自适应混合工具 + R2b），仅随完整插件包（dsh plugin add）安装。
+    # 启用 Computer Use 时顶层暴露 run_code / skill / cua_run_code；未启用时自动退回纯 PTC。默认 0.40 / 20K。
+    - id: preset-flash-lean-ptc-v3-5-balance
       name: '@deepseek-ai/dsh-agent-preset'
       config:
-        id: flash-lean-ptc-v3
-        name: "精简·PTC v3（lean-v3）"
-        description: "效率最高的版本，适合绝大多数日常工作。"
-        order: 27
+        id: flash-lean-ptc-v3-5-balance
+        name: "精简·混合 v3.5 balance（自适应 + R2b）"
+        description: "长文均衡（0.40 / 20K）：自适应混合工具，启用桌面时直调 skill 与 cua_run_code 并附 R2b 纠错，无桌面自动退回纯 PTC。"
+        order: 30
         plugins:
           - id: persona
             name: '@deepseek-ai/dsh-persona'
@@ -34,12 +34,9 @@
                 5. Tool choice. Inspect files with read/glob/grep; never use the shell to browse a file
                    (no cat/head/tail/sed -n/find/ls -R); piping a command's own output through head is fine.
                 6. Output budget. Batch independent calls into one step. Pipe or redirect long output
-                   (| head -40; redirect to "$env:TEMP/out.log" in PowerShell, %TEMP%\out.log in cmd, /tmp/out.log on POSIX).
+                   (e.g. | head -40 or redirect to a temporary log using the active shell's syntax).
                    Never print a dump you could grep.
-                7. Programmatic tool mode, adaptively. Fold 3+ independent calls of one logical step into ONE
-                   run_code program; a step that needs a single call still goes through a (one-line) run_code program, because run_code is the only tool this surface exposes. Measured: folding pays off on
-                   multi-file/repo work (up to 8x fewer turns, 2-8x less wall clock) and is neutral on single-file
-                   algorithm tasks - there spend the budget on reasoning and testing, not on batching.
+                7. Batch independent file or coding calls in run_code using its SDK. Call tools supplied as separate schemas directly. Keep desktop access separate from coding work.
                 8. Context discipline (biggest measured lever). Read only what is new; rebuild derived
                    answers from files with grep/scripts instead of re-reading them into context. Keep NOTES
                    short and factual (<=60 lines).
@@ -116,13 +113,13 @@
             config:
               - id: compaction-basic
                 name: '@deepseek-ai/dsh-compaction-basic'
-                # FLASH TUNING：默认保持 eager（thresholdRatio 0.25 / retainTokens 20000 / auto true），不覆写用户手动配置。
+                # FLASH TUNING：默认 thresholdRatio 0.40 / retainTokens 20000 / auto true，不覆写用户手动配置。
                 # 优先级：环境变量（DSH_FLASH_PRESETS_COMPACTION=off|late|eager、_RATIO、_RETAIN）
                 #   > profile 补丁 `- id: flash-presets` 的 `config.compaction`
                 #   > profile 补丁顶层 `- id: compaction-basic` 的 `config`（用户手动配置）
-                #   > 预设默认 0.25 / 20000 / true，升级 dsh-flash-presets 永不丢失。
+                #   > v3.5 balance 预设默认 0.40 / 20000 / true，升级 dsh-flash-presets 永不丢失。
                 config:
-                  thresholdRatio: !!js ((c0,e)=>{let c,u;try{const l=c0?.get?.("loader")??c0?.root?.get?.("loader"),s=l?.store?.include?.subtree?.store??l?.store;if(s){const f=s["flash-presets"];if(f&&!f.disabled)c=f.options?.config?.compaction;u=s["compaction-basic"]?.options?.config}else{for(const x of l?.entries?.()||[]){const id=x?.options?.id;if(id==="flash-presets"&&!x.disabled&&c===undefined)c=x.options.config?.compaction;if(id==="compaction-basic"&&(!x.parent||x.parent===l.root)&&u===undefined)u=x.options.config}}}catch{}const n=v=>{if(typeof v!=="number"&&(typeof v!=="string"||v.trim()===""))return NaN;const x=Number(v);return Number.isFinite(x)&&x>0&&x<=1?x:NaN};const er=n(e.DSH_FLASH_PRESETS_COMPACTION_RATIO);if(er===er)return er;const em=String(e.DSH_FLASH_PRESETS_COMPACTION??"").trim().toLowerCase();if(em==="late"||em==="safe")return 0.9;if(em==="eager"||em==="early"||em==="default")return 0.25;const cr=n(c?.thresholdRatio);if(cr===cr)return cr;const cm=String(c?.mode??"").trim().toLowerCase();if(cm==="late"||cm==="safe")return 0.9;if(cm==="eager"||cm==="early"||cm==="default")return 0.25;const ur=n(u?.thresholdRatio);return ur===ur?ur:0.25})(ctx,process.env)
+                  thresholdRatio: !!js ((c0,e)=>{let c,u;try{const l=c0?.get?.("loader")??c0?.root?.get?.("loader"),s=l?.store?.include?.subtree?.store??l?.store;if(s){const f=s["flash-presets"];if(f&&!f.disabled)c=f.options?.config?.compaction;u=s["compaction-basic"]?.options?.config}else{for(const x of l?.entries?.()||[]){const id=x?.options?.id;if(id==="flash-presets"&&!x.disabled&&c===undefined)c=x.options.config?.compaction;if(id==="compaction-basic"&&(!x.parent||x.parent===l.root)&&u===undefined)u=x.options.config}}}catch{}const n=v=>{if(typeof v!=="number"&&(typeof v!=="string"||v.trim()===""))return NaN;const x=Number(v);return Number.isFinite(x)&&x>0&&x<=1?x:NaN};const er=n(e.DSH_FLASH_PRESETS_COMPACTION_RATIO);if(er===er)return er;const em=String(e.DSH_FLASH_PRESETS_COMPACTION??"").trim().toLowerCase();if(em==="late"||em==="safe")return 0.9;if(em==="eager"||em==="early"||em==="default")return 0.25;const cr=n(c?.thresholdRatio);if(cr===cr)return cr;const cm=String(c?.mode??"").trim().toLowerCase();if(cm==="late"||cm==="safe")return 0.9;if(cm==="eager"||cm==="early"||cm==="default")return 0.25;const ur=n(u?.thresholdRatio);return ur===ur?ur:0.4})(ctx,process.env)
                   retainTokens: !!js ((c0,e)=>{let c,u;try{const l=c0?.get?.("loader")??c0?.root?.get?.("loader"),s=l?.store?.include?.subtree?.store??l?.store;if(s){const f=s["flash-presets"];if(f&&!f.disabled)c=f.options?.config?.compaction;u=s["compaction-basic"]?.options?.config}else{for(const x of l?.entries?.()||[]){const id=x?.options?.id;if(id==="flash-presets"&&!x.disabled&&c===undefined)c=x.options.config?.compaction;if(id==="compaction-basic"&&(!x.parent||x.parent===l.root)&&u===undefined)u=x.options.config}}}catch{}const k=v=>{if(typeof v!=="number"&&(typeof v!=="string"||v.trim()===""))return NaN;const x=Number(v);return Number.isSafeInteger(x)&&x>=0?(x===0?0:x):NaN};const er=k(e.DSH_FLASH_PRESETS_COMPACTION_RETAIN);if(er===er)return er;const cr=k(c?.retainTokens);if(cr===cr)return cr;const ur=k(u?.retainTokens);return ur===ur?ur:20000})(ctx,process.env)
                   compactionRetries: 1
                   auto: !!js ((c0,e)=>{let c,u;try{const l=c0?.get?.("loader")??c0?.root?.get?.("loader"),s=l?.store?.include?.subtree?.store??l?.store;if(s){const f=s["flash-presets"];if(f&&!f.disabled)c=f.options?.config?.compaction;u=s["compaction-basic"]?.options?.config}else{for(const x of l?.entries?.()||[]){const id=x?.options?.id;if(id==="flash-presets"&&!x.disabled&&c===undefined)c=x.options.config?.compaction;if(id==="compaction-basic"&&(!x.parent||x.parent===l.root)&&u===undefined)u=x.options.config}}}catch{}const em=String(e.DSH_FLASH_PRESETS_COMPACTION??"").trim().toLowerCase();if(em==="0"||em==="false"||em==="off")return false;if(em==="1"||em==="true"||em==="late"||em==="eager"||em==="early"||em==="default"||em==="safe")return true;if(typeof c?.auto==="boolean")return c.auto;const cm=String(c?.mode??"").trim().toLowerCase();if(cm==="0"||cm==="false"||cm==="off")return false;if(cm==="late"||cm==="eager"||cm==="early"||cm==="default"||cm==="safe")return true;if(typeof u?.auto==="boolean")return u.auto;return true})(ctx,process.env)
@@ -195,9 +192,7 @@
               fetch: true
               searchTimeoutMs: 60000
           - id: tool-presentation
-            name: '@deepseek-ai/dsh-agent-tool-presentation'
-            config:
-              mode: ptc
+            name: 'dsh-flash-presets/hybrid'
           - id: present
             name: '@deepseek-ai/dsh-tool-present'
           - id: tool-plugin-manager

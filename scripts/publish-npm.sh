@@ -38,42 +38,30 @@ fi
 
 # README 口径守卫（第二轮审计 P1-1；第六轮补齐 README.en.md）：npm 包页面直接显示 README，里面的「当前版本」行与安装命令
 # 必须就是本次要发的版本；0.3.1 就在这里吃过亏 —— 包里的 README 还在叫用户装 0.3.0，且已发出、改不了。
-README_VER="$(sed -n 's/.*当前版本：v\([0-9][0-9.]*\).*/\1/p' README.md | head -1)"
+README_VER="$(sed -n 's/.*当前版本：v\([0-9][0-9A-Za-z.-]*\).*/\1/p' README.md | head -1)"
 [ "$README_VER" = "$VER" ] || fail "README 的「当前版本」是 ${README_VER}，与要发的 ${VER} 不一致" "先改 README 顶部再发"
 for rfile in README.md README.en.md; do
   [ -f "$rfile" ] || continue
   grep -qF "dsh-flash-presets@${VER}" "$rfile" || fail "${rfile} 里没有 dsh-flash-presets@${VER} 的安装命令" "npm 页面照抄会装到别的版本"
-  STALE="$(grep -oE 'dsh-flash-presets@[0-9]+\.[0-9]+\.[0-9]+' "$rfile" | sort -u | grep -v "@${VER}" || true)"
+  STALE="$(grep -oE 'dsh-flash-presets@[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?' "$rfile" | sort -u | grep -vxF "dsh-flash-presets@${VER}" || true)"
   [ -z "$STALE" ] || fail "${rfile} 里还留着旧版本安装命令：${STALE}" "只允许出现 @${VER}"
 done
 
 # 安装器与市场清单同理（第二轮审计 P1-1）：命令里的包号/tag 必须就是本次版本，
 # 否则用户照抄 install.sh 的输出会装回上一个版本。
-BADCMD="$(grep -hoE 'dsh-flash-presets[@#](v)?[0-9]+[.][0-9]+[.][0-9]+' scripts/install.sh scripts/install.ps1 marketplace/plugin.json | sort -u | grep -vE "^dsh-flash-presets[@#](v)?$VER$" || true)"
+BADCMD="$(grep -hoE 'dsh-flash-presets[@#](v)?[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?' scripts/install.sh scripts/install.ps1 marketplace/plugin.json | sort -u | grep -vxF "dsh-flash-presets@${VER}" | grep -vxF "dsh-flash-presets#v${VER}" || true)"
 [ -z "$BADCMD" ] || fail "安装器/市场清单里还留着旧版本引用：$BADCMD" "只允许 @$VER 与 #v$VER"
 
-# 版本序（第三轮全量审计 P2-2）：0.3.3 → 0.3.2 的倒挂当时只能靠临时 dist-tag 绕过，脚本自己
-# 发现不了。现在发之前直接问 registry：VER 必须严格大于已发布的最大版本，且不在已发布列表里。
-# 注意：npm view 的第一个参数是包名。0.3.4 审计 P1：这里曾写成 "$PKG_VER"（查的是名叫 0.3.4 的包），
-# E404 + set -e 让脚本在 npm publish 之前静默退出。
-PUBLISHED="$(npm view dsh-flash-presets versions --json 2>/dev/null || true)"
-if [ -z "$PUBLISHED" ]; then
-  [ "${ALLOW_UNKNOWN_CI:-0}" = "1" ] || fail "npm view 拿不到 $PKG_VER 的已发布版本列表" "先确认网络/npm 登录，或 ALLOW_UNKNOWN_CI=1 自担风险跳过"
-  echo "⚠ 拿不到已发布版本列表：已按 ALLOW_UNKNOWN_CI=1 跳过版本序检查"
-else
-  node -e '
-const raw = JSON.parse(process.argv[1] || "[]");
-const list = Array.isArray(raw) ? raw : (typeof raw === "string" ? [raw] : []);
-const ver = process.argv[2];
-const parts = (v) => v.split(/[.+-]/).slice(0, 3).map((x) => Number(x));
-const cmp = (a, b) => { const pa = parts(a); const pb = parts(b); for (let i = 0; i < 3; i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d !== 0) return d; } return 0; };
-const stable = list.filter((v) => /^[0-9]+[.][0-9]+[.][0-9]+$/.test(v));
-if (list.includes(ver)) { console.error("  ✖ " + ver + " 已经发布过：换一个更高的版本号（不能重发同一个版本）"); process.exit(3); }
-const max = stable.slice().sort(cmp).pop();
-if (max !== undefined && cmp(ver, max) <= 0) { console.error("  ✖ 要发的 " + ver + " 不高于 registry 上的最大版本 " + max + "：倒挂发不上去，还会让用户停在缺修复的版本上"); process.exit(4); }
-console.log("  registry 最大已发布版本：" + (max === undefined ? "（无）" : max) + "，本次 " + ver + " 更高");
-' "$PUBLISHED" "$VER" || fail "版本序检查未通过" "新版本号必须严格大于 registry 上的最大版本，且不能重复发布"
+DIST_TAG="${NPM_DIST_TAG:-}"
+if [ -z "$DIST_TAG" ]; then
+  case "$VER" in
+    *-*) DIST_TAG="next" ;;
+    *) DIST_TAG="latest" ;;
+  esac
 fi
+# CI 结果和版本顺序分别核对，不能用跳过 CI 的开关放行未知版本。
+PUBLISHED="$(npm view dsh-flash-presets versions dist-tags --json)" || fail "无法读取 npm 版本与标签" "检查网络或 npm 登录状态"
+printf '%s' "$PUBLISHED" | node scripts/check-publish-version.mjs "$VER" "$DIST_TAG" || fail "版本序检查未通过" "请核对 registry 版本和目标标签"
 
 # CI 守卫（与 publish.sh 同口径：支持 GH_PROXY 代理探测，任何已完成的 verify.yml run 红了就拦、最新已完成 run 须为绿）
 GH_PROXY="${GH_PROXY:-http://127.0.0.1:10808}"
@@ -148,10 +136,10 @@ else
   fail "没装 gh，无法核对本次提交的 CI 是否全绿" "装 gh（gh auth login）后重跑；或 ALLOW_UNKNOWN_CI=1 自担风险跳过（与 publish.sh 同一口径）"
 fi
 
-echo "发布 $PKG_VER 到 npm…"
-npm publish
+echo "发布 $PKG_VER 到 npm（dist-tag=${DIST_TAG}）…"
+npm publish --tag "$DIST_TAG"
 echo "复核 registry…"
-node scripts/verify-published.mjs --version "$VER"
+node scripts/verify-published.mjs --version "$VER" --tag "$DIST_TAG"
 # gitHead 复核（发版清单 §3.4）：registry 记录的提交必须就是 tag 指向的提交。
 WANT_HEAD="$(git rev-parse "$TAG^{commit}")"
 GOT_HEAD="$(npm view "dsh-flash-presets@$VER" gitHead 2>/dev/null || true)"

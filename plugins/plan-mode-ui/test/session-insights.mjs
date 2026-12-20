@@ -9,8 +9,10 @@ const presetCompaction = {
   auto: true, thresholdRatio: 0.25, retainTokens: 12000, warnings: ["PRIVATE"],
   sources: { auto: "default", thresholdRatio: "default", retainTokens: "compaction-basic" },
 };
+const v35Balance = { ...presetCompaction, thresholdRatio: 0.40, retainTokens: 20000 };
+const presetCompactionById = { "flash-lean-ptc-v3-5-balance": v35Balance };
 const services = {};
-const { session, call, fire } = await boot("off", { config: { presetCompaction }, services });
+const { session, call, fire } = await boot("off", { config: { presetCompaction, presetCompactionById }, services });
 const events = [];
 const defs = [{ name: "glob", isConcurrencySafe: () => true }, { name: "grep" }, { name: "fl_bash" }];
 const scoped = {
@@ -21,7 +23,7 @@ const scoped = {
 markConcurrencySafe({ get: () => defs[1] }, ["grep"]);
 const agent = { session, ctx: { get: key => scoped[key] } };
 fire("agent/created", { agent });
-session.header = { agentPreset: "flash-lean-ptc-v3" };
+session.header = { agentPreset: "flash-lean-ptc-v3-5" };
 session.readEvents = async (lo, hi) => events.slice(lo, hi);
 session.snapshotEvents = () => assert.fail("must prefer readEvents");
 session.seq = 0;
@@ -71,6 +73,13 @@ assert.equal(isolated.runtime.preset, "flash-lean-ptc-v3-balance");
 assert.equal(isolated.runtime.compaction.live, true);
 assert.equal(isolated.runtime.compaction.thresholdRatio, 0.25);
 assert.equal(isolated.runtime.compaction.sources.thresholdRatio, "default");
+// 旧 v3-balance 会话经别名层挂载至 v3.5 balance 后，效率面板按实际挂载的 v3.5 balance 展示 0.40 压缩配置
+services.agentPresets.composedPreset = () => "flash-lean-ptc-v3-5-balance";
+services.agentPresets.serviceFor = (_, key) => key === "compaction" ? { config: v35Balance } : undefined;
+const aliasedBal = await read();
+assert.equal(aliasedBal.runtime.preset, "flash-lean-ptc-v3-balance");
+assert.equal(aliasedBal.runtime.compaction.thresholdRatio, 0.40);
+assert.equal(aliasedBal.runtime.compaction.sources.thresholdRatio, "default");
 delete services.agentPresets;
 
 emit("assistant/message", { usage: { inputTokens: 900, outputTokens: 900 } });

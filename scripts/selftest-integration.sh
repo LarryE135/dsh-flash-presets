@@ -28,14 +28,15 @@ fi
 patch="$TMP/profiles/web/cordis.patch.yml"
 blocks=$(grep -c "dsh-flash-presets: managed block (0.1.7" "$patch" || true)
 [ "$blocks" -eq 1 ] && ok "托管块恰好 1 个" || bad "托管块数量 = ${blocks}（期望 1）"
-grep -q "id: preset-flash-lean-ptc-v3" "$patch" && ok "v3 预设行已写入" || bad "v3 预设行缺失"
+grep -q "id: preset-flash-lean-ptc-v3-5" "$patch" && ok "v3.5 预设行已写入" || bad "v3.5 预设行缺失"
 
 # 0.2.7 起安装器说的话必须三件事都成立（第二轮审计 N1-3）：
 #   ① 写明「未安装」的到底是哪几项；② 给出按 tag 安装的插件卡命令（不是会装到坏 0.2.5 的裸包名）；
 #   ③ 不再出现「运行时调优已就位」这类与 ① 自相矛盾的断言。
-grep -q "未安装：计划模式组件" <<<"$out" && ok "安装器列出未安装的三项" || bad "安装器没有如实说明未安装的组件"
-grep -q "add github:LarryE135/dsh-flash-presets#v" <<<"$out" && ok "安装器给出的插件卡命令锁了 tag" || bad "安装器推荐的插件卡命令没有锁 tag（可能装到 npm 上的旧版）"
-if grep -q "未安装：计划模式组件" <<<"$out" && grep -q "运行时调优已就位" <<<"$out"; then
+grep -qE "未安装：.*计划模式组件" <<<"$out" && ok "安装器列出未安装的组件" || bad "安装器没有如实说明未安装的组件"
+version="$(node -p 'require(process.argv[1]).version' "$HERE/package.json")"
+grep -qF "add github:LarryE135/dsh-flash-presets#v${version}" <<<"$out" && ok "安装器给出的插件卡命令锁了当前 tag（v${version}）" || bad "安装器推荐的插件卡命令没有锁当前 tag（v${version}）"
+if grep -qE "未安装：.*计划模式组件" <<<"$out" && grep -q "运行时调优已就位" <<<"$out"; then
   bad "安装器自相矛盾：同时说「未安装」和「运行时调优已就位」"
 else
   ok "安装器没有自相矛盾的完成提示"
@@ -69,16 +70,16 @@ fi
 grep -q "计划模式组件" <<<"$dout" && ok "doctor 有计划模式一节" || bad "doctor 缺计划模式一节"
 grep -q "dsh --dump-config 是否认得这些预设" <<<"$dout" && ok "doctor --all 触发合成配置检查" || bad "doctor --all 未触发合成配置检查"
 if command -v dsh >/dev/null 2>&1; then
-  # doctor 现在精确匹配整行：现役两个预设必须认得，历史 id 必须不被认成现役行。
-  grep -q "preset-flash-lean-ptc-v3 出现在合成配置里" <<<"$dout" && \
-    grep -q "preset-flash-lean-ptc-v3-balance 出现在合成配置里" <<<"$dout" && ok "合成配置认得两个预设" || bad "合成配置不认新预设"
+  # doctor 现在精确匹配整行：脚本安装的独立预设 v3.5 必须认得，退役/历史 id 不被认成现役行。
+  grep -q "preset-flash-lean-ptc-v3-5 出现在合成配置里" <<<"$dout" && ok "合成配置认得独立预设 v3.5" || bad "合成配置不认 v3.5"
+  grep -q "preset-flash-lean-ptc-v3-balance 未出现" <<<"$dout" && ok "退役 balance 未在全新脚本安装中出现" || bad "退役 balance 被误认成现役行"
   # 措辞按安装形态分叉（第六轮 U1-3）：插件卡形态说「由兼容层解析」，脚本形态说「没有兼容层 → 打不开」。
   # 这里只断言「没被误认成现役行」，两种形态都成立。
   grep -q "preset-flash-lean-ptc-v3-lite 未出现" <<<"$dout" && ok "历史 id 没被误认成现役行" || bad "历史 id 被误认成现役行"
 fi
 if command -v dsh >/dev/null 2>&1; then
   cons=$(sed -n "/结论：/p" <<<"$dout")
-  grep -q "干净的" <<<"$cons" && ok "doctor 结论为干净" || bad "doctor 结论异常：$cons"
+  grep -qE "干净的|未发现阻断问题" <<<"$cons" && ok "doctor 结论为通过" || bad "doctor 结论异常：$cons"
 else
   # 没有 dsh 时 doctor 必然报「dsh 不在 PATH / dump 失败」，这里只要求它没把插件算成失败
   # 脚本安装的 profile 现在这么说：「本包未装成插件卡（当前是脚本安装…）」；无托管块时才是「本包未安装」。

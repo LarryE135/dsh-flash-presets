@@ -48,15 +48,21 @@ const NAME_PATTERNS = [
 let files = [];
 let mode = "git";
 if (hasGit && git(["rev-parse", "--git-dir"]) !== null) {
-  const listed = (git(["ls-files", "-z"]) || "") + (git(["ls-files", "-z", "-o", "--exclude-standard"]) || "");
-  files = listed.split("\0").filter(Boolean).map((p) => join(REPO, p));
-  const staged = git(["ls-files", "-s", "-z"]) || "";
-  for (const entry of staged.split("\0").filter(Boolean)) {
-    const tab = entry.indexOf("\t");
-    const meta = entry.slice(0, tab);
-    const path = entry.slice(tab + 1);
-    if (meta.startsWith("120000") && path.startsWith("benchmarks/")) {
-      problems.push("软链接：" + path + "（git 存链接不存内容，会让字节扫描失明）");
+  const lsTracked = git(["ls-files", "-z"]);
+  const lsUntracked = git(["ls-files", "-z", "-o", "--exclude-standard"]);
+  const staged = git(["ls-files", "-s", "-z"]);
+  if (lsTracked === null || lsUntracked === null || staged === null) {
+    problems.push("git ls-files 执行失败或超缓冲，无法完整采集待入库文件（fail-closed）");
+  } else {
+    const listed = lsTracked + lsUntracked;
+    files = listed.split("\0").filter(Boolean).map((p) => join(REPO, p));
+    for (const entry of staged.split("\0").filter(Boolean)) {
+      const tab = entry.indexOf("\t");
+      const meta = entry.slice(0, tab);
+      const path = entry.slice(tab + 1);
+      if (meta.startsWith("120000") && path.startsWith("benchmarks/")) {
+        problems.push("软链接：" + path + "（git 存链接不存内容，会让字节扫描失明）");
+      }
     }
   }
 } else {
@@ -88,11 +94,12 @@ if (existsSync(OFFICE)) {
     }
   }
 }
+const normCsvHeader = (line) => line.split(",").map((s) => s.trim().replace(/^"(.*)"$/, "$1").trim()).join("|");
 const readHeader = (p) => {
   const buf = readFileSync(p);
   if (buf.length > 4 * 1024 * 1024) return null;
   const line = buf.toString("utf8").replace(/^\uFEFF/, "").split(/\r?\n/)[0] || "";
-  return line.split(",").map((s) => s.trim()).join("|");
+  return normCsvHeader(line);
 };
 
 const TABULAR = /\.(csv|tsv|xlsx?)$/i;
@@ -140,7 +147,7 @@ for (const file of files) {
       }
     }
   }
-  if (rel.startsWith("benchmarks/office/") && extname(rel) === ".py") {
+  if (rel.startsWith("benchmarks/office/") && extname(rel).toLowerCase() === ".py") {
     problems.push("benchmarks/office 下不应出现 Python：" + rel + "（公开侧只放 check.mjs）");
   }
   if (isCatalogCsv(rel)) {
@@ -176,12 +183,12 @@ if (hasGit) {
         problems.push("历史 blob 命中私有指纹：" + (path || sha.slice(0, 8)) + " ← " + fingerprints.get(h));
         return;
       }
-      const text = buf.toString("latin1");
-      if (!/\n/.test(text)) return;
-      // latin1 解码后 UTF-8 BOM 变成三个字节字符，必须一起剥掉，否则真值表头比对会因 BOM 首次失配。
-      const firstLine = text.replace(/^\uFEFF/, "").replace(/^\u00EF\u00BB\u00BF/, "").split("\n")[0].replace(/\r$/, "");
+      // 按 UTF-8 解码首行（支持中文表头与单行压缩 JSON；不再因缺少换行提前 return）
+      const nlIdx = buf.indexOf(0x0a);
+      const headSlice = nlIdx >= 0 ? buf.subarray(0, Math.min(nlIdx, 8192)) : buf.subarray(0, Math.min(buf.length, 8192));
+      const firstLine = headSlice.toString("utf8").replace(/^\uFEFF/, "").replace(/\r$/, "");
       if (firstLine.includes(",") && firstLine.length < 4000) {
-        const hv = firstLine.split(",").map((s) => s.trim()).join("|");
+        const hv = normCsvHeader(firstLine);
         for (const t of taskDirs) {
           if (t.outHeaders.has(hv)) {
             problems.push("历史 blob 是交付件形状的表格：" + (path || sha.slice(0, 8)) + " 表头等于 " + t.rel + " 的交付表头");
@@ -189,10 +196,8 @@ if (hasGit) {
           }
         }
       }
-      // 真值 JSON：必须真的能解析成对象且带 tables/task_id/input_files 三个键。
-      // 只做子串匹配会误伤守卫自己的源码（里面就写着这几个键名）。
-      const jtext = text.replace(/^\u00EF\u00BB\u00BF/, "").trim();
-      if (jtext.startsWith("{") && jtext.length < 8 * 1024 * 1024) {
+      // 真值 JSON（含单行压缩格式）：必须能解析成对象且带 tables/task_id/input_files 三个键。
+      if (buf.length < 8 * 1024 * 1024 && /^\s*\{/.test(firstLine)) {
         try {
           const obj = JSON.parse(buf.toString("utf8").replace(/^\uFEFF/, ""));
           if (obj && typeof obj === "object" && obj.tables && obj.task_id && Array.isArray(obj.input_files)) {
@@ -272,7 +277,10 @@ if (hasGit) {
         child.on("error", reject);
         child.on("close", (code) => {
           if (code !== 0) reject(new Error("git cat-file --batch exited " + code + ": " + stderr.trim()));
-          else resolve();
+          else if (state !== "header" || scanned !== blobShas.length) {
+            problems.push("历史闸 git cat-file --batch 输出不完整（已扫 " + scanned + "/" + blobShas.length + "）");
+            resolve();
+          } else resolve();
         });
         child.stdin.end(blobShas.join("\n") + "\n");
       });

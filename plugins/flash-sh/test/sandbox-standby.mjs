@@ -15,6 +15,7 @@ import { PassThrough } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+const { version } = JSON.parse(fs.readFileSync(path.join(here, "..", "package.json"), "utf8"));
 const mod = await import(pathToFileURL(path.join(here, "..", "lib", "index.js")).href);
 
 let passed = 0;
@@ -41,7 +42,7 @@ const fakeRunner = path.join(tmp, "fake-standby-runner.mjs");
 fs.writeFileSync(fakeBin, `import { readFileSync } from "node:fs";
 const args = process.argv.slice(2);
 if (args[0] === "--version") {
-  process.stdout.write("flash-sh 1.0.6\\n");
+  process.stdout.write("flash-sh ${version}\\n");
   process.exit(0);
 }
 if (args[0] === "--standby") {
@@ -344,6 +345,29 @@ console.log("fl-bash 沙箱待命池（SandboxedStandbyPool）单元测试");
   ok(okRes.exitCode === 0 && okRes.sandbox?.mode === "workspace-write" && !sbState102.broken,
     "Issue #102（跨平台）：workdir 报错后下一条命令照常在沙箱内执行", JSON.stringify({ exitCode: okRes.exitCode, sandbox: okRes.sandbox }));
   fs.rmSync(asar102, { force: true });
+}
+
+// ── 第十轮审计 A-P2-5：evict() 取消在途 warm()，不遗留孤儿槽位 ──
+{
+  let releaseConfine;
+  const slowSandbox = {
+    async confine(argv, policy) {
+      await new Promise((r) => { releaseConfine = r; });
+      return {
+        argv: [process.execPath, fakeRunner, "--workspace", policy.workspaceRoot, "--temp", path.join(tmp, "priv-evict"), "--mode", policy.mode, "--write-sid", "S-1-4-ws", "--temp-write-sid", "S-1-4-evict", "--", ...argv],
+        enforcement: "partial",
+        denialSignatures: [],
+        runnerFailureRules: [],
+      };
+    },
+  };
+  const poolEv = new mod.SandboxedStandbyPool(fakeBin, { isBundled: true, idleMs: 30000, readyTimeoutMs: 5000 });
+  const warmP = poolEv.warm({ sandbox: slowSandbox, policy: { mode: "workspace-write", workspaceRoot: ws, sessionId: "s-ev" }, sessionId: "s-ev" });
+  poolEv.evict(false);
+  releaseConfine();
+  const warmed = await warmP;
+  ok(warmed === false && poolEv.slots.size === 0, "第十轮 A-P2-5：evict() 取消在途 warm()，不写入孤儿槽位", JSON.stringify({ warmed, slots: poolEv.slots.size }));
+  poolEv.dispose(true);
 }
 
 try { fs.rmSync(ws, { recursive: true, force: true }); } catch {}

@@ -215,9 +215,10 @@ export class Capture {
       this.pre.push(take);
       this.preSize += take.length;
     }
-    this.tail.push(buf);
-    this.tailSize += buf.length;
     const keep = Math.ceil(this.limit / 2);
+    const tailBuf = buf.length > keep ? buf.subarray(buf.length - keep) : buf;
+    this.tail.push(tailBuf);
+    this.tailSize += tailBuf.length;
     while (this.tail.length > 1 && this.tailSize - this.tail[0].length >= keep) this.tailSize -= this.tail.shift().length;
     if (before <= this.limit && this.total > this.limit) {
       if (this.fd === undefined && this.file === undefined && this.spillError === undefined) this.openSpill();

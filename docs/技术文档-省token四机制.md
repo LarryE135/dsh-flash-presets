@@ -23,13 +23,14 @@
 
 ### 配置（`presets/flash-lean-ptc-v3.patch.yml`）
 
-两个预设的 `compaction-basic` 均使用 `!!js` 动态表达式按「环境变量 > `flash-presets.config.compaction` > 顶层手写 `compaction-basic` > 默认 `0.25`」解析（由 `lib/compaction-config.js` 定义规范口径并通过 `verify-yaml.mjs` 双向校验），默认保留 `0.25` 且不覆盖用户手动配置：
+两个预设的 `compaction-basic` 均使用 `!!js` 动态表达式按「环境变量 > `flash-presets.config.compaction` > 顶层手写 `compaction-basic` > 各卡默认值」解析（由 `lib/compaction-config.js` 定义规范口径并通过 `verify-yaml.mjs` 双向校验），v3 默认 0.25，v3.7 默认 0.40。手动配置优先。
 
 | 档位（`mode` / `DSH_FLASH_PRESETS_COMPACTION`） | `auto` | `thresholdRatio` | `retainTokens` | 适用场景 |
 |---|---:|---:|---:|---|
-| **`eager`（默认）** | `true` | **`0.25`**（1M 窗口约 250k） | `20000` | 默认口径：常规任务零触发、重任务尽早压低上下文峰值 |
+| **`eager`（v3 默认）** | `true` | **`0.25`**（1M 窗口约 250k） | `20000` | 默认口径：常规任务零触发、重任务尽早压低上下文峰值 |
 | `late` | `true` | `0.9`（受窗口与 `headroomTokens` 封顶） | `20000` | 超长开发会话：避免 25% 过早摘要打断缓存，同时保留 `maxOverflowRetries` 溢出救援 |
-| `off` | `false` | `0.25` | `20000` | 仅保留手动 `/compact`，关闭自动压缩与溢出救援 |
+| v3.7 未指定档位 | `true` | `0.40` | `20000` | [v3.7 自适应混合](lean-v3.7-hybrid.md) |
+| `off` | `false` | 各卡阈值 | `20000` | 仅保留手动 `/compact`，关闭自动压缩与溢出救援 |
 
 支持通过 `DSH_FLASH_PRESETS_COMPACTION_RATIO`（`(0, 1]`）、`DSH_FLASH_PRESETS_COMPACTION_RETAIN`（`>= 0`）、profile 中 `flash-presets.config.compaction` 或顶层 `- id: compaction-basic` 手动覆盖（升级不丢失）。
 
@@ -44,7 +45,7 @@ if (retainTokens >= thresholdTokens) throw 配置错误
 ```
 
 - 到达阈值后，把较早轮次交给模型摘要，仅保留最近 `retainTokens`（默认 20,000）的近期轮次；`compactionRetries: 1` 表示摘要失败最多重试一次，避免卡死会话。
-- **为什么默认保持 `0.25` 并提供 `late (0.9)` 档及手动覆写保留**：
+- **为什么 v3 默认保持 `0.25` 并提供 `late (0.9)` 档及手动覆写保留**：
   - 在 109 次常规基准运行中，上下文峰值中位 20k、最大 126.5k（见 [实测证据](实测证据.md)），默认 `0.25`（250k）在普通任务中几乎不触发，同时能在普通重任务中守住上下文预算上限；
   - 对于超长开发会话（2,000+ 步），若希望避免在 250k 摘要清零前缀缓存，可在 profile 中切为 `late (0.9)`、自定义 `thresholdRatio`，或直接保留顶层 `compaction-basic` 手动配置，升级不再覆盖。
 

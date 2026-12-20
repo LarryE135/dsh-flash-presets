@@ -18,8 +18,9 @@ function executableOnPosix(file) {
   } catch { return false; }
 }
 
-function pathDirs() {
-  return (process.env.PATH || process.env.Path || '')
+function pathDirs(env = process.env) {
+  const src = env && typeof env === 'object' ? env : process.env;
+  return (src.PATH || src.Path || '')
     .split(delimiter)
     .map((d) => d.trim().replace(/^"+|"+$/g, ''))
     .filter(Boolean);
@@ -32,8 +33,8 @@ function isRegularFile(file) {
 // 解析出要执行的命令形态：
 //   POSIX  → PATH 里第一个可执行的 dsh（拿绝对路径，找不到就交给 shell 兜底）
 //   Windows→ 按 PATH 目录优先、同目录内按 dsh.exe / dsh.cmd / dsh.bat 顺序解析；.cmd/.bat 必须走 shell（CVE-2024-27980）
-export function resolveDsh() {
-  const dirs = pathDirs();
+export function resolveDsh(env = process.env) {
+  const dirs = pathDirs(env);
   if (!IS_WIN) {
     for (const dir of dirs) {
       const candidate = join(dir, 'dsh');
@@ -52,15 +53,21 @@ export function resolveDsh() {
 
 export const quoteWin = (value) => {
   const s = String(value);
-  if (/[\r\n]/.test(s)) throw new Error('quoteWin: argument cannot contain CR or LF');
+  if (/[\r\n\0]/.test(s)) throw new Error('quoteWin: argument cannot contain CR, LF or NUL');
   if (s.length === 0) return '""';
-  if (!/[\s"&|<>^()%]/.test(s)) return s;
-  return '"' + s.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1').replace(/%/g, '"^%"') + '"';
+  if (!/[\s"&|<>^()%!,;=]/.test(s)) return s;
+  // cmd.exe 不认 \"，用 "" 保证双引号成对闭合（&|<>^ 等不会落到引号外被 cmd.exe 执行），
+  // 同时兼顾 CommandLineToArgvW 反斜杠倍增与 % 展开隔离。
+  return '"'
+    + s.replace(/(\\*)"/g, '$1$1""')
+      .replace(/(\\+)$/, '$1$1')
+      .replace(/(\\*)(%)/g, '$1$1"^%"')
+    + '"';
 };
 
 // 与 execFileSync 同签名（第一个参数是参数数组，不是命令）。
 export function runDsh(args, options = {}) {
-  const { file, shell } = resolveDsh();
+  const { file, shell } = resolveDsh(options.env);
   const opts = { encoding: 'utf8', ...options };
   if (!shell) return execFileSync(file, args, opts);
   const line = [quoteWin(file), ...args.map(quoteWin)].join(' ');
@@ -70,7 +77,7 @@ export function runDsh(args, options = {}) {
 // 需要同时拿到 stdout 和 stderr 时用它（execFileSync 只回 stdout，而 dsh 的
 // 「disabling profile plugin row …」告警只写在 stderr 上）。返回 { status, stdout, stderr }，不抛。
 export function runDshCapture(args, options = {}) {
-  const { file, shell } = resolveDsh();
+  const { file, shell } = resolveDsh(options.env);
   const opts = { encoding: 'utf8', ...options };
   if (!shell) return spawnSync(file, args, opts);
   const line = [quoteWin(file), ...args.map(quoteWin)].join(' ');
@@ -78,9 +85,11 @@ export function runDshCapture(args, options = {}) {
 }
 
 // 只想知道「CLI 在不在、能不能调起来」时用它：拿不到就返回 null，不抛。
-export function tryDshVersion() {
+export function tryDshVersion(options = {}) {
   try {
-    return runDsh(['--version'], { stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    const raw = runDsh(['--version'], { stdio: ['ignore', 'pipe', 'ignore'], ...options }).trim();
+    const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    return lines.length > 0 ? lines[lines.length - 1] : null;
   } catch {
     return null;
   }

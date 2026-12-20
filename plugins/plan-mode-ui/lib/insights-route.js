@@ -40,7 +40,18 @@ function configuration(ctx, agent, config, settings) {
   if (typeof registry?.presetForSession === "function") {
     try { preset = registry.presetForSession(agent.session); } catch {}
   }
-  const flash = preset === "flash-lean-ptc-v3" || preset === "flash-lean-ptc-v3-balance";
+  let composed = null;
+  if (typeof registry?.composedPreset === "function" && agent.ctx) {
+    try { composed = registry.composedPreset(agent.ctx) ?? null; } catch {}
+  }
+  // 别名挂载的会话（如旧 v3 → v3.5、v3.7 / v3 balance → v3.5 balance）优先按实际挂载的预设 ID 查压缩配置；
+  // 旧组合包只传了 v3 与 balance 共用的 presetCompaction。
+  const effectivePreset = (typeof composed === "string" && Object.hasOwn(config.presetCompactionById ?? {}, composed))
+    ? composed
+    : preset;
+  const legacy = effectivePreset === "flash-lean-ptc-v3-5" || effectivePreset === "flash-lean-ptc-v3" || effectivePreset === "flash-lean-ptc-v3-balance";
+  const presetConfig = Object.hasOwn(config.presetCompactionById ?? {}, effectivePreset)
+    ? config.presetCompactionById[effectivePreset] : (legacy ? config.presetCompaction : null);
   return {
     preset: typeof preset === "string" ? preset.slice(0, 100) : null,
     plan: { tier: settings.tier, source: settings.source, autoApprove: settings.autoApprove },
@@ -53,7 +64,7 @@ function configuration(ctx, agent, config, settings) {
     ptcMode: format === "function-body" ? "per-call"
       : format === "repl" || format === "scoped-repl" ? "persistent-in-memory"
       : format === "script" ? "vm-script" : null,
-    compaction: compactionView(service("compaction")?.config, flash ? config.presetCompaction : null),
+    compaction: compactionView(service("compaction")?.config, presetConfig),
   };
 }
 
@@ -62,7 +73,7 @@ export function createInsightsHandler(ctx, { config, evidence, agents, isSafeSes
   const inFlight = new WeakMap();
   function find(id) {
     const registry = optional(ctx, "agents");
-    const agent = registry?.get ? registry.get(id) : agents.get("id:" + id);
+    const agent = registry?.get?.(id) ?? agents.get("id:" + id);
     const s = agent?.session;
     if (!s || s.id !== id || s.delegationDepth > 0 || s.header?.delegationDepth > 0 || s.header?.origin === "subagent") return null;
     return agent;

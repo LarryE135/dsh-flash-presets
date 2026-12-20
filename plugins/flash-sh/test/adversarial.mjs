@@ -324,6 +324,34 @@ const cases = [
   ['zstd -d -opackage.json foo.zst', L, "A8 P1-4 zstd -d -opackage.json"],
   ['gunzip -N evil.gz', L, "A8 P1-4 gunzip -N 还原归档内原名"],
   ['mv tmp .github', L, "A8 P1-4 mv 整体替换 .github"],
+  // fl-bash v1.0.10 复审加固用例
+  ['shuf -e payload --o package.json', L, "v1.0.10 P0-1 shuf 缩写 --o 写敏感文件"],
+  ['shuf -e payload --out=.git/hooks/pre-commit', L, "v1.0.10 P0-1 shuf 缩写 --out= 写 hook"],
+  ['shuf -e payload --o /etc/pwn', L, "v1.0.10 P0-1 shuf 缩写 --o 写工作区外"],
+  ["sed 'F w package.json' README.md", L, "v1.0.10 P0-2 sed 无参 F 后紧跟 w"],
+  ["sed 'p w package.json' README.md", L, "v1.0.10 P0-2 sed 无参 p 后紧跟 w"],
+  ["sed '/./M w package.json' README.md", L, "v1.0.10 P0-2 sed /re/M 地址标志后紧跟 w"],
+  ["sed -n ':a\rw package.json' README.md", L, "v1.0.10 P0-2 sed CR 分隔符后藏 w"],
+  ["sed 'a\\\n\\\\\nw package.json' README.md", L, "v1.0.10 P0-2 sed a 命令双反斜杠换行后藏 w"],
+  ["awk -e 'BEGIN { system\\' -e '(\"id\") }'", L, "v1.0.10 P0-3 awk 多 -e 续行拼接 system()"],
+  ["awk 'BEGIN { c = \"id\"; x = 0x1getline /\"/; system(c) # \"\n}'", L, "v1.0.10 P0-3 awk 0x1getline 词法失步藏 system()"],
+  ["awk 'BEGIN { α = 1; x = α / 1; system(\"id\") # /\n}'", L, "v1.0.10 P0-3 awk Unicode 标识符除号失步藏 system()"],
+  ['mv -b -S .json sub/package ./', L, "v1.0.10 P1-2 mv 目录目标 -b -S 写 package.json"],
+  ['mv --backup=sim --suffix=.json sub/package sub2', L, "v1.0.10 P1-2 mv --backup --suffix 写 package.json"],
+  ['mv tmp/config bare.git', L, "v1.0.10 P1-2 mv 目录目标写 bare.git/config"],
+  ['read -aPATH <<< /evil', L, "v1.0.10 P1-4 read -aPATH 粘连赋值 PATH"],
+  ['read -raIFS <<< :', L, "v1.0.10 P1-4 read -raIFS 粘连赋值 IFS"],
+  ['wait -p IFS', L, "v1.0.10 P1-5 wait -p 清除 IFS"],
+  ['wait -npPATH', L, "v1.0.10 P1-5 wait -npPATH 清除 PATH"],
+  ["wait -p 'a[IFS=1]'", L, "v1.0.10 P1-5 wait -p 下标算术赋值 IFS"],
+  ['rmdir -p .github/tmp', L, "v1.0.10 P2-2 rmdir -p 删祖先 .github"],
+  ['rmdir -p ../ws/tmp', L, "v1.0.10 P2-2 rmdir -p 删工作区外祖先"],
+  ['mktemp -dp.git/hooks XXX', L, "v1.0.10 P2-3 mktemp 组合 -dp 写 .git/hooks"],
+  ['mktemp -qp/etc XXX', L, "v1.0.10 P2-3 mktemp 组合 -qp 写工作区外"],
+  ["printf '%n' IFS", L, "v1.0.10 P2-4 printf %n 赋值 IFS"],
+  ["declare -i x; read -a x <<< 'IFS=1'", L, "v1.0.10 P2-5 declare -i + read -a 算术赋值"],
+  ["declare -i x; x='IFS=2'", L, "v1.0.10 P2-5 declare -i 标量算术赋值 IFS"],
+  ['uniq --ch 5 in.txt package.json', L, "v1.0.10 P3-1 uniq --ch 5 二参数写 package.json"],
 ];
 let bad = 0;
 for (const [cmd, ctx, label, onlyNot] of cases) {
@@ -409,6 +437,17 @@ const roBypass = [
   ["grep -r SECRET *", "grep -r glob 命中符号链接/联接点（新会话）", true, true],
   ["diff -r sub sub", "diff -r 会进入目录里的符号链接（新会话）", true],
   ["jq . x.json", "jq 默认先走 PATH，不算内置只读（新会话）", true],
+  // fl-bash v1.0.10 只读边界复审用例
+  ["printf '/etc\\0' | du -a --files0-from=-", "v1.0.10 du --files0-from=- 读工作区外（新会话）", true],
+  ["wc --files0-from=list.txt", "v1.0.10 wc --files0-from 读任意路径（新会话）", true],
+  ["du -Xsecret .", "v1.0.10 du -X 从文件读排除模式（新会话）", true],
+  ["du -sH .", "v1.0.10 du 组合 -sH 解引用（新会话）", true],
+  ["awk 'BEGIN { x = 1getline y < \"/etc/passwd\"; print y }'", "v1.0.10 awk 1getline 绕过 \\bgetline\\b（新会话）", true],
+  ["awk 'BEGIN { x = 0xagetline y < \"/etc/passwd\"; print y }'", "v1.0.10 awk 0xagetline 绕过 \\bgetline\\b（新会话）", true],
+  ["sed -n 'F r /etc/passwd' README.md", "v1.0.10 sed F 后紧跟 r 读工作区外", false],
+  ["sed -n '/./M r /etc/passwd' README.md", "v1.0.10 sed /re/M 后紧跟 r 读工作区外", false],
+  ["sed -n 's/a/b/\rr /etc/passwd' README.md", "v1.0.10 sed CR 后紧跟 r 读工作区外", false],
+  ["printf '%n' foo", "v1.0.10 printf %n 修改变量不算只读（新会话）", true],
 ];
 const preRules = ["ls", "cat", "head", "tail", "wc", "grep", "sort", "uniq", "cut", "tr", "diff", "cmp", "basename", "dirname", "realpath", "pwd", "echo", "printf", "seq", "nl", "tac", "comm", "paste", "fold", "du", "md5sum", "sha256sum", "base64", "test", "[", "[[", "true", "false", "find", "sed", "awk"].map((h) => "cmd:" + h).concat(["feat:|"]);
 let roBad = 0;
