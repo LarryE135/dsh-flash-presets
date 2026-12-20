@@ -45,9 +45,9 @@ function unquoteYaml(raw) {
 }
 
 // 无 js-yaml 时只识别发行补丁与 dump 使用的块状行（含标准 Cordis before/after/delete），跳过标量正文及嵌套工具。
-export function blockRows(text) {
+function blockItems(text) {
   const rows = [];
-  let row, indent, insert = false, deleting = false, scalar = -1, section, sub;
+  let row, indent, wrapper, deleting = false, scalar = -1, section, sub;
   for (const line of text.split(/\r?\n/)) {
     const n = line.length - line.trimStart().length;
     const value = stripInlineComment(line.trim());
@@ -57,9 +57,14 @@ export function blockRows(text) {
     if (!n) {
       row = undefined;
       indent = undefined;
-      insert = /^-\s+(?:insert:|(?:before|after):\s*.+)$/.test(value);
+      wrapper = undefined;
       deleting = /^-\s+delete:(?:\s+.*)?$/.test(value);
-      if (insert || value === '[]') continue;
+      if (/^\[\s*\]$/.test(value)) continue;
+      if (/^-\s+(?:insert:|(?:before|after):\s*.+)$/.test(value)) {
+        wrapper = { insert: [] };
+        rows.push(wrapper);
+        continue;
+      }
       if (deleting) {
         const delVal = value.replace(/^-\s+delete:\s*/, '');
         rows.push({ delete: delVal ? unquoteYaml(delVal) : true });
@@ -67,15 +72,20 @@ export function blockRows(text) {
       }
     }
     if (deleting && n > 0) continue;
-    if (insert && n === 2 && /^(?:insert:|(?:before|after):\s*.+)$/.test(value)) {
+    if (n === 2 && value === 'insert:' && indent === 0) {
+      wrapper = row;
+      wrapper.insert = [];
+    }
+    if (wrapper && n === 2 && /^(?:insert:|(?:before|after|id):\s*.+)$/.test(value)) {
+      if (value.startsWith('id:')) wrapper.id = unquoteYaml(value.slice(3).trim());
       row = undefined;
       indent = undefined;
       section = sub = undefined;
       continue;
     }
-    if ((!n || (insert && !row) || n === indent) && /^-\s+id:\s+/.test(value)) {
+    if ((!n || (wrapper && !row) || n === indent) && /^-\s+id:\s+/.test(value)) {
       row = { id: unquoteYaml(value.replace(/^-\s+id:\s*/, '')) };
-      rows.push(row);
+      (wrapper?.insert ?? rows).push(row);
       indent = n;
       section = sub = undefined;
       continue;
@@ -89,8 +99,11 @@ export function blockRows(text) {
       section = key;
       sub = undefined;
       if (key === 'config' && !raw) row.config = {};
-      else if (key === 'name' || key === 'disabled') row[key] = val;
-      else if (key === 'config' && raw.includes('alias')) throw new Error('需要 js-yaml 解析行内配置');
+      else if (key === 'name' || key === 'disabled' || key === 'group') row[key] = val;
+      else if (key === 'config' && row.id === 'ptc-runtime') {
+        if (!/^(?:\{\s*\}|null|~)$/.test(raw)) throw new Error('需要 js-yaml 解析 ptc-runtime 行内配置');
+        row.config = {};
+      } else if (key === 'config' && raw.includes('alias')) throw new Error('需要 js-yaml 解析行内配置');
     } else if (section === 'config' && row.config && n === indent + 4) {
       sub = key;
       if (key === 'id' || key === 'enabled' || key === 'executionMode') row.config[key] = val;
@@ -105,15 +118,63 @@ export function blockRows(text) {
   return rows;
 }
 
-export function presetRows(text) {
+function readItems(text) {
+  text = text.replace(/^\uFEFF/, '');
   if (!text.trim()) return [];
-  if (!yaml) return blockRows(text);
+  if (!yaml) return blockItems(text);
   const schema = yaml.DEFAULT_SCHEMA.extend([new yaml.Type('tag:yaml.org,2002:js', {
     kind: 'scalar', construct: value => ({ __jsExpr: value }),
   })]);
   const items = yaml.load(text, { schema }) ?? [];
   if (!Array.isArray(items)) throw new Error('补丁应是 YAML 数组');
-  return items.flatMap(item => Array.isArray(item?.insert) ? item.insert : [item]).filter(Boolean);
+  return items.filter(Boolean);
+}
+
+const flatten = items => items.flatMap(item => Array.isArray(item.insert) ? item.insert : [item]).filter(Boolean);
+export const blockRows = text => flatten(blockItems(text));
+export const presetRows = text => flatten(readItems(text));
+
+// 只递归展开 group 的子行，预设 config 内的工具列表不属于顶层插件。
+function indexRows(entries, skipDisabledGroups = false) {
+  const rows = new Map();
+  const seen = new Set();
+  function visit(list) {
+    for (const row of list) {
+      if (!row || seen.has(row)) continue;
+      seen.add(row);
+      if (row.id) rows.set(row.id, row);
+      if (skipDisabledGroups && row.disabled) continue;
+      if (row.group === true && Array.isArray(row.config)) visit(row.config);
+    }
+  }
+  visit(entries);
+  return rows;
+}
+
+// 对齐 Cordis 的覆盖顺序。未命中的覆盖不创建行，定向 insert 只允许挂到已有组。
+function applyProfilePatches(entries, patches) {
+  let rows = indexRows(entries);
+  for (const patch of patches) {
+    const base = rows.get(patch.id);
+    if (Array.isArray(patch.insert)) {
+      if (!patch.id) entries.push(...patch.insert);
+      else if (base?.group === true) base.config = [...(Array.isArray(base.config) ? base.config : []), ...patch.insert];
+      else continue;
+      rows = indexRows(entries);
+    } else if (base && (!patch.name || patch.name === base.name)) {
+      for (const key of ['disabled', 'config', 'group']) if (Object.hasOwn(patch, key)) base[key] = patch[key];
+      if (base.group || Object.hasOwn(patch, 'group')) rows = indexRows(entries);
+    }
+  }
+  return indexRows(entries, true);
+}
+
+// dump 是已合成的行。离线时从宿主的内建行开始，按顺序应用补丁。
+export function resolveProfileRow(base, { dump, patches = [] }) {
+  const rows = dump === undefined
+    ? applyProfilePatches([{ ...base }], patches.flatMap(readItems))
+    : indexRows(readItems(dump), true);
+  return rows.get(base.id);
 }
 
 export function inspectProfile({ home, profile, dumpFile, offline = false, forceAlias, patchFile }) {
@@ -122,18 +183,21 @@ export function inspectProfile({ home, profile, dumpFile, offline = false, force
   const bundles = parseJson(path.join(dir, 'package.json'))?.dsh?.profile?.bundles;
   const registered = Array.isArray(bundles) && bundles.includes(pkg);
   const installed = registered && parseJson(path.join(root, 'package.json'));
-  const bundled = installed && read(path.join(root, 'cordis.patch.yml'));
+  let bundled, error = null;
+  try { bundled = installed && read(path.join(root, 'cordis.patch.yml')); }
+  catch (err) { error = err.message; }
   const localMap = loadAliasMap();
   const installedMap = installed && loadAliasMap(root);
   const map = installedMap || localMap;
   const ids = new Set();
   const confirmedIds = new Set();
-  const rows = new Map();
-  let dump = null, error = null;
+  let rows = new Map();
+  let dump = null;
   let source = 'profiles/' + profile + '（离线配置）';
   if (dumpFile) {
-    dump = fs.readFileSync(dumpFile, 'utf8');
     source = 'dump:' + dumpFile;
+    try { dump = fs.readFileSync(dumpFile, 'utf8'); }
+    catch (err) { error = err.message; dump = ''; }
   } else if (!offline && fs.existsSync(dir)) {
     try {
       dump = runDsh(['--profile', profile, '--dump-config'], { timeout: 120000, maxBuffer: 64 * 1024 * 1024,
@@ -144,20 +208,15 @@ export function inspectProfile({ home, profile, dumpFile, offline = false, force
   const patches = [];
   const patchPaths = new Set([patchFile || path.join(dir, 'cordis.patch.yml'), path.join(home, 'cordis.patch.yml')]);
   try {
+    const entries = [];
     if (dump === null) {
       // 没有导出配置时只把各代共有的内建项作诊断基线，不能据此授权 --to 写入。
       for (const id of ['standard', 'minimal', 'ptc', 'cordis'])
-        rows.set('preset-' + id, { id: 'preset-' + id, name: '@deepseek-ai/dsh-agent-preset', config: { id }, inferred: true });
+        entries.push({ id: 'preset-' + id, name: '@deepseek-ai/dsh-agent-preset', config: { id }, inferred: true });
     }
-    for (const file of patchPaths) patches.push(...presetRows(read(file)));
-    const input = dump !== null ? presetRows(dump) :
-      [...presetRows(read(path.join(dir, 'cordis.yml'))), ...presetRows(bundled || ''), ...patches];
-    for (const row of input) {
-      if (!row.id) continue;
-      const base = rows.get(row.id);
-      if (base && row.name && row.name !== base.name) continue;
-      rows.set(row.id, { ...base, ...row, inferred: base?.inferred && !row.name });
-    }
+    for (const file of patchPaths) patches.push(...readItems(read(file)));
+    entries.push(...readItems(dump ?? read(path.join(dir, 'cordis.yml'))));
+    rows = applyProfilePatches(entries, dump === null ? [...readItems(bundled || ''), ...patches] : []);
   } catch (err) { error = err.message; }
   const fileExists = rel => {
     try { return fs.statSync(path.join(root, rel)).isFile(); } catch { return false; }

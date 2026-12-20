@@ -26,8 +26,8 @@ export function withoutRuntimeBlock(original) {
       throw new Error('常驻块结构已改变，未写入');
     i = j + 2;
     if (lines[i + 1]?.trimEnd() === MARK_END) i++;
-    else if (lines.slice(i + 1).find(line => line.trim() && !line.trimStart().startsWith('#'))?.match(/^\s/))
-      throw new Error('旧常驻块含自定义配置，未写入');
+    if (lines.slice(i + 1).find(line => line.trim() && !line.trimStart().startsWith('#'))?.match(/^\s/))
+      throw new Error('常驻块含自定义配置，未写入');
     removed++;
   }
   if (!removed) return original;

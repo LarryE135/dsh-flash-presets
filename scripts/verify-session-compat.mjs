@@ -146,13 +146,14 @@ const ghost = path.join(SESS, 'S' + String(1).padStart(3, '0'), 'session.v4.json
 const saved = fs.readFileSync(ghost, 'utf8');
 fs.writeFileSync(ghost, [
   JSON.stringify({ type: 'session', id: 'SGHOST', agentPreset: 'ghost-preset-x' }),
-  JSON.stringify({ type: 'user/message', data: { text: 'SECRET_PROMPT_LEAK_GUARD' } }),
+  JSON.stringify({ type: 'user/message', data: { content: [{ type: 'text', text: 'SECRET_PROMPT_LEAK_GUARD' }] } }),
 ].join('\n') + '\n');
 const orph = auditExit();
 check(orph.code === 1, '孤儿 id → exit 1', 'exit=' + orph.code);
 check(Object.keys((orph.json || {}).orphanBy || {}).includes('ghost-preset-x'), '孤儿 id 出现在 orphanBy',
   JSON.stringify(Object.keys((orph.json || {}).orphanBy || {})));
-check(!JSON.stringify(orph.json).includes('SECRET_PROMPT_LEAK_GUARD') && !JSON.stringify(orph.json).includes(home),
+check(!JSON.stringify(orph.json).includes('SECRET_PROMPT_LEAK_GUARD') && !JSON.stringify(orph.json).includes(home)
+    && orph.json.orphanSessions[0].project.startsWith('<project-'),
   'P2-18：audit-compat 默认不泄露用户首条提示词与本机绝对路径');
 const orphPriv = auditExit(['--include-private']);
 check(orphPriv.code === 1 && JSON.stringify(orphPriv.json).includes('SECRET_PROMPT_LEAK_GUARD'),

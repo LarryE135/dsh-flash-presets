@@ -13,14 +13,14 @@
  *   node scripts/audit-compat.mjs --json
  *   node scripts/audit-compat.mjs --limit 20          # 每类列出的样本数
  *
- * 退出码：存在「孤儿 id」（既不在 roster、也不在 alias 表）时为 1。
+ * 退出码：存在孤儿或不可解析的预设、配置错误、损坏或不可读的会话时为 1。
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { readEffectivePreset } from './lib/session-scan.mjs';
+import { readEffectivePreset, sessionGenerations } from './lib/session-scan.mjs';
 import { inspectProfile } from './lib/preset-profile.mjs';
-import { auditOptions } from './lib/cli-options.mjs';
+import { auditDisplay, auditOptions } from './lib/cli-options.mjs';
 
 const opts = auditOptions();
 const HOME = opts['dsh-home'] ?? (process.env.DSH_HOME || path.join(os.homedir(), '.dsh'));
@@ -28,31 +28,31 @@ const PROFILE = opts.profile ?? 'web';
 const AS_JSON = !!opts.json;
 const LIMIT = opts.limit;
 const INCLUDE_PRIVATE = !!opts.includePrivate;
+const display = auditDisplay(INCLUDE_PRIVATE);
+const sessionsRoot = path.join(HOME, 'sessions');
 const redactPath = (p) => {
   if (INCLUDE_PRIVATE || typeof p !== 'string') return p;
-  const rel = path.relative(HOME, p);
-  return rel && !rel.startsWith('..') && !path.isAbsolute(rel)
-    ? '<DSH_HOME>/' + rel.split(path.sep).join('/')
-    : '<redacted-path>';
-};
-const redactSource = (src) => {
-  if (INCLUDE_PRIVATE || typeof src !== 'string') return src;
-  return src.startsWith('dump:') ? 'dump:<redacted-path>' : src;
+  return '<DSH_HOME>/sessions/' + display.relative(path.relative(sessionsRoot, p)).split(path.sep).join('/');
 };
 const roster = inspectProfile({ home: HOME, profile: PROFILE, dumpFile: opts.dump, forceAlias: opts.forceAlias });
 const { aliasLayer, targets, map } = roster;
-if (roster.error) console.error('无法核实预设配置：' + roster.error);
+if (roster.error) console.error('无法核实预设配置：' + display.configError(roster.error));
 const defined = roster.ids;
 const rows = [];
 const damaged = [];
 let files = 0;
 
 function walk(dir) {
-  let entries; try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { damaged.push({ file: dir, issue: 'unreadable-directory' }); return; }
-  for (const e of entries) {
-    const p = path.join(dir, e.name);
-    if (e.isDirectory()) { walk(p); continue; }
-    if (!/^session(\.[vV]\d+)?\.jsonl(\.zstd)?$/.test(e.name)) continue;
+  let entries;
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); }
+  catch (error) {
+    if (dir !== sessionsRoot || error.code !== 'ENOENT') damaged.push({ file: dir, issue: 'unreadable-directory' });
+    return;
+  }
+  for (const ent of entries) if (ent.isDirectory()) walk(path.join(dir, ent.name));
+  const [selected] = sessionGenerations(entries.filter(e => !e.isDirectory()));
+  if (selected) {
+    const p = path.join(dir, selected.name);
     files++;
     let st, info;
     try {
@@ -60,14 +60,14 @@ function walk(dir) {
       if (!st.isFile()) throw new Error('非普通会话文件');
       info = readEffectivePreset(p);
     } catch (error) {
-      damaged.push({ file: p, issue: error.message });
-      continue;
+      damaged.push({ file: p, issue: !INCLUDE_PRIVATE && error.path ? error.code : error.message });
+      return;
     }
     const { header, headerPreset, lastSelection, effective, events, title, firstUser } = info;
     const row = {
       id: header.id,
       file: redactPath(p),
-      project: path.basename(path.dirname(path.dirname(p))),
+      project: display.project(path.relative(sessionsRoot, p).split(path.sep)[0]),
       events,
       kb: Math.round(st.size / 1024),
       date: new Date(st.mtimeMs).toISOString().slice(0, 10),
@@ -80,8 +80,7 @@ function walk(dir) {
     rows.push(row);
   }
 }
-const sessionsRoot = path.join(HOME, 'sessions');
-if (fs.existsSync(sessionsRoot)) walk(sessionsRoot);
+walk(sessionsRoot);
 
 const buckets = { none: [], defined: [], aliased: [], unresolved: [], orphan: [] };
 for (const r of rows) {
@@ -103,13 +102,13 @@ const result = {
   home: INCLUDE_PRIVATE ? HOME : '<DSH_HOME>',
   sessionFiles: files,
   roster: [...defined].sort(),
-  rosterSource: redactSource(roster.source),
+  rosterSource: display.source(roster.source),
   aliasCanonical: map?.canonical,
   aliasTargets: targets,
   aliasIds: Object.keys(targets).sort(),
   counts: { none: buckets.none.length, defined: buckets.defined.length, aliased: buckets.aliased.length, unresolved: buckets.unresolved.length, orphan: buckets.orphan.length },
   aliasLayer,
-  configError: roster.error,
+  configError: display.configError(roster.error),
   headerVsEffectiveMismatch: headerVsEffective,
   definedBy: groupBy(buckets.defined),
   aliasedBy: groupBy(buckets.aliased),
@@ -161,4 +160,4 @@ if (AS_JSON) {
     console.log('✓ 首帧单行 header、帧链可解');
   }
 }
-process.exit(roster.error || buckets.orphan.length || buckets.unresolved.length || damaged.length ? 1 : 0);
+process.exitCode = roster.error || buckets.orphan.length || buckets.unresolved.length || damaged.length ? 1 : 0;
