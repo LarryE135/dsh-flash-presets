@@ -849,7 +849,9 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   const where = { cwd: ws, workspace: ws };
   for (const command of [
     'set -a; : "${GIT_CONFIG_PARAMETERS:=test}"', 'set -o allexport; echo ok', ': "${CDPATH=.git}"', ': "${GIT_WORK_TREE:=tmp}"',
-    '[[ IFS=1 -eq 1 ]]', 'echo "${a[IFS=1]}"', 'echo "${PWD:IFS=1:1}"', 'declare -i x; for x in IFS=1; do true; done',
+    ': <<EOF\n${CDPATH:=.git}\nEOF\ncd hooks && echo x > pre-commit', ': <<EOF\n${a[IFS=1]}\nEOF',
+    '[[ IFS=1 -eq 1 ]]', 'echo "${a[IFS=1]}"', 'echo "${a[IFS=1]:-ok}"', 'echo "${a[b[IFS=1]]}"',
+    'echo "${PWD:IFS=1:1}"', 'echo "${PWD:${x:-0}:IFS=1}"', 'declare -i x; for x in IFS=1; do true; done',
     'declare -i x; printf -v x %s IFS=1', 'declare -i x; echo "${x:=IFS=1}"',
     ...["TMPDIR", "TEMP", "TMP", "PIP_TARGET", "CURL_HOME", "WGETRC", "TAR_OPTIONS", "MFLAGS", "YARN_YARN_PATH", "AWKPATH", "APPDATA", "LOCALAPPDATA", "SUDO_ASKPASS"].map((k) => k + "=.git/hooks echo test"),
     "git grep --op=echo test", "git push --m origin", "git push --e=echo origin", "git push --rece=echo", "git init --tem=x",
@@ -866,7 +868,14 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   for (const cmd of ["md5sum -c -", "sha256sum --check list", "for x in ../*; do echo hi; done", "select x in a; do echo hi; done"]) {
     ok(!mod.classifyCommand(cmd, where).readOnly, "不授予只读 " + cmd);
   }
-  for (const cmd of ["curl -fsSL --user-agent sample --max-time 5 https://example.org", "echo '${CDPATH:=.git}'", 'echo "${PWD:0:1}"']) {
+  for (const cmd of [
+    "curl -fsSL --user-agent sample --max-time 5 https://example.org",
+    "echo '${CDPATH:=.git}'",
+    'echo "${PWD:0:1}"',
+    'echo "${a[0]:-ok}"',
+    "cat <<'EOF'\n${CDPATH:=.git}\nEOF",
+    "cat <<EOF\n\\${CDPATH:=.git}\nEOF",
+  ]) {
     ok(!mod.sandboxAskReasons(cmd, where).length, "正常参数 " + cmd);
   }
 }

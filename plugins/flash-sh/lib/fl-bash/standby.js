@@ -305,6 +305,12 @@ export class StandbyPool {
     const stopChild = (ch) => {
       if (!ch || ch.exitCode !== null || ch.signalCode !== null) return;
       if (sync) {
+        if (process.platform === "win32" && Number.isInteger(ch.pid) && ch.pid > 0) {
+          const { file, args } = taskkillCommand(ch.pid);
+          try {
+            if (spawnSync(file, args, { windowsHide: true, stdio: "ignore", timeout: 1500, killSignal: "SIGKILL" }).status === 0) return;
+          } catch {}
+        }
         if (process.platform !== "win32" && typeof ch.pid === "number") {
           try { process.kill(-ch.pid, "SIGKILL"); return; } catch (error) {}
         }

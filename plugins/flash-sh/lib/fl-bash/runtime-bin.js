@@ -14,7 +14,10 @@ function cleanup(dir) {
   try {
     if (!fs.lstatSync(dir).isDirectory()) return;
     const bin = path.join(dir, "flash-sh.exe");
-    if (fs.existsSync(bin) && fs.lstatSync(bin).isFile()) fs.unlinkSync(bin);
+    if (fs.existsSync(bin) && fs.lstatSync(bin).isFile()) {
+      try { fs.chmodSync(bin, 0o600); } catch {}
+      fs.unlinkSync(bin);
+    }
     fs.rmdirSync(dir);
   } catch {}
 }
