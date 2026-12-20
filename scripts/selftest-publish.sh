@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# 离线演练发版，在独立目录用函数替代远端与发布命令。解包和逐文件比对走真实实现。
+set -euo pipefail
+cd "$(dirname "$0")/.."
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/scripts" "$work/marketplace" "$work/package" "$work/temp dir"
+cp scripts/{publish.sh,publish-npm.sh,check-release-ci.mjs,check-publish-version.mjs} "$work/scripts/"
+echo '{"name":"dsh-flash-presets","version":"1.2.3","publishedVersion":"1.2.3"}' > "$work/package.json"
+echo '当前版本：v1.2.3 dsh-flash-presets@1.2.3' > "$work/README.md"
+touch "$work/scripts/install.sh" "$work/scripts/install.ps1" "$work/marketplace/plugin.json"
+cp "$work/package.json" "$work/package/"
+tar -czf - -C "$work" package > "$work/fixture.tgz"
+asset=dsh-flash-presets-1.2.3.tgz
+green='[{"status":"completed","event":"push","conclusion":"success"}]'
+runs="$green"
+unset NPM_TOKEN NPM_TOKEN_FILE ALLOW_RELEASE_DIFF ALLOW_UNKNOWN_CI NPM_DIST_TAG TAG RELEASE_NOTES
+export GH_PROXY=disabled TMPDIR="$work/temp dir"
+
+git() {
+  case "$1" in
+    rev-parse) echo stub ;;
+    ls-remote) printf 'stub\trefs/tags/v1.2.3\n' ;;
+    rev-list) echo 0 ;;
+    status|merge-base|fetch|remote) : ;;
+    archive) echo zip > "$4" ;;
+    push) test -s "dist/$asset" && echo push >> "$work/steps" ;;
+    *) return 80 ;;
+  esac
+}
+gh() {
+  case "$1 $2" in
+    "run list") echo "$runs" ;;
+    "auth status"|"repo view") : ;;
+    "release view") echo query >> "$work/steps"; echo "$asset" ;;
+    "release download")
+      [ "$6" = -D ] && [ "$5" = "$asset" ] || return 81
+      cp "$work/fixture.tgz" "$7/$asset" ;;
+    "release create")
+      [ -s "$4" ] && [ -s "$5" ] && [ "$5" = "dist/$asset" ] && [[ "$*" != *--prerelease* ]] || return 82
+      echo release >> "$work/steps" ;;
+    *) return 83 ;;
+  esac
+}
+npm() {
+  if [ "$1" = --userconfig ]; then
+    [ "$3 $4" = '--registry https://registry.npmjs.org/' ] || return 84
+    grep -qF '_authToken=fixture' "$2" || return 85
+    if env | grep -qE '^(NPM_TOKEN|TOKEN_VAL|NPM_TOKEN_FILE)='; then return 86; fi
+    echo "$2" > "$work/config"
+    shift 4
+  fi
+  case "$1" in
+    whoami) echo tester ;;
+    view) echo '{"versions":["1.0.0"],"dist-tags":{"latest":"1.0.0"}}' ;;
+    pack)
+      [ "$2 $3" = '--ignore-scripts --pack-destination' ] || return 87
+      tar -czf - package > "$4/$asset" ;;
+    publish) [ "$2" = --dry-run ] && echo dry-run >> "$work/steps" ;;
+    *) return 88 ;;
+  esac
+}
+# 单独启动子 shell，让被测脚本自身的 set -e 和 EXIT trap 正常生效。
+exercise() {
+  : > "$work/steps"
+  set +e
+  (
+    set --
+    if [ "$script" = publish-npm ]; then export NPM_TOKEN=fixture; set -- --dry-run; fi
+    export ALLOW_MISSING_NPM=1 DRY_RUN=0
+    source "$work/scripts/$script.sh"
+  ) > "$work/log" 2>&1
+  result=$?
+  set -e
+  if [ "$1" = pass ]; then
+    [ "$result" = 0 ] || { cat "$work/log"; exit 1; }
+  else
+    [ "$result" != 0 ] && grep -qF "$1" "$work/log" || { cat "$work/log"; exit 1; }
+  fi
+  if [ -s "$work/config" ]; then test ! -e "$(cat "$work/config")"; fi
+  test -z "$(ls -A "$TMPDIR")"
+}
+
+script=publish-npm
+exercise pass
+grep -q '逐文件一致' "$work/log"
+grep -qx dry-run "$work/steps"
+echo changed > "$work/package/extra"
+exercise extra-local
+ALLOW_RELEASE_DIFF=1 exercise pass
+test "$(cat "$work/steps")" = dry-run
+NPM_TOKEN_FILE="$work" exercise '普通文件'
+for script in publish-npm publish; do
+  runs='[{"event":"pull_request","status":"completed","conclusion":"success"}]'
+  exercise 'no successful push'
+  runs='[{"status":"queued"},{"status":"completed","conclusion":"failure"}]'
+  ALLOW_UNKNOWN_CI=1 exercise 'bad:failure'
+done
+runs="$green"
+script=publish
+exercise pass
+test "$(cat "$work/steps")" = $'push\nrelease'
+printf '{"workflow_runs":[{"status":"completed","event":"workflow_dispatch","conclusion":"success"}]}' |
+  node scripts/check-release-ci.mjs | grep -qx 1
+
+# 模拟官方 registry 先返回新版本、再刷新 dist-tag。
+cat > "$work/registry.cjs" <<'EOF'
+const cp = require('node:child_process');
+let polls = 0;
+cp.execFileSync = (file, args) => {
+  const cmd = Array.isArray(args) ? args.join(' ') : file;
+  if (!cmd.includes('--registry=https://registry.npmjs.org/')) throw Error('registry');
+  if (cmd.includes('dist-tags.latest') && ++polls === 1) return '"1.0.0"';
+  return '"1.2.3"';
+};
+require('node:module').syncBuiltinESMExports();
+process.on('exit', () => { if (polls !== 2) process.exitCode = 1; });
+EOF
+node -r "$work/registry.cjs" scripts/verify-published.mjs --version 1.2.3 --tag latest --timeout 2 --quiet

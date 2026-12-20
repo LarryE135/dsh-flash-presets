@@ -102,50 +102,15 @@ try {
     } else { & gh @args }
   }
 
-  # ③b 标签提交在 verify.yml 上的 CI 必须是绿的（fail-closed；与 publish.sh 同口径，原生 ConvertFrom-Json 兼容 PS 5.1）
+  # ③b 标签提交在 verify.yml 上的 CI 必须是绿的（fail-closed；与 publish.sh 同口径，共用 Node 检查器，兼容 PS 5.1）
   $gh = Get-Command gh -ErrorAction SilentlyContinue
   if ($gh) {
     $runsRaw = (Invoke-NativeQuiet { Invoke-Gh run list --workflow verify.yml --commit $tagCommit --limit 30 --json conclusion,status,event,name,createdAt,databaseId }) -join "`n"
     if ($LASTEXITCODE -eq 0 -and $runsRaw.Trim().Length -gt 0) {
-      $ciRc = 0
-      $ciMsg = ''
-      try {
-        $parsedRuns = $runsRaw | ConvertFrom-Json
-        $runs = if ($null -eq $parsedRuns) { @() } elseif ($parsedRuns -is [System.Array]) { $parsedRuns } else { @($parsedRuns) }
-        if ($runs.Count -eq 0) {
-          $ciRc = 3; $ciMsg = 'empty'
-        } else {
-          $pending = @($runs | Where-Object { $_.status -ne 'completed' })
-          if ($pending.Count -gt 0) {
-            $statuses = @($pending | ForEach-Object { [string]$_.status } | Select-Object -Unique)
-            $ciRc = 4; $ciMsg = 'pending:' + ($statuses -join ',')
-          } else {
-            $sorted = @($runs | Sort-Object @{ Expression = {
-              if ($_.createdAt -is [DateTime]) { ([DateTimeOffset]$_.createdAt).ToUnixTimeMilliseconds() }
-              elseif ($_.createdAt) { [DateTimeOffset]::Parse([string]$_.createdAt, [System.Globalization.CultureInfo]::InvariantCulture).ToUnixTimeMilliseconds() }
-              else { 0 }
-            }; Descending = $true }, @{ Expression = { [long]$_.databaseId }; Descending = $true })
-            # [P2-3] 任何一个已完成的 run 红了都拦（与 publish.sh 同口径）：不能让后来一次更绿的 run 盖掉它；偶发的红 run 在 Actions 里 Re-run 变绿再发
-            $red = $sorted | Where-Object { @('failure', 'timed_out', 'startup_failure', 'action_required', 'stale') -contains [string]$_.conclusion } | Select-Object -First 1
-            $decisive = $sorted | Where-Object { @('skipped', 'neutral', 'cancelled') -notcontains [string]$_.conclusion } | Select-Object -First 1
-            if ($null -ne $red) {
-              $ciRc = 5; $ciMsg = 'bad:' + [string]$red.conclusion + ' (run ' + [string]$red.databaseId + ')'
-            } elseif ($null -eq $decisive) {
-              $ciRc = 6; $ciMsg = 'no-success'
-            } elseif ([string]$decisive.conclusion -ne 'success') {
-              $c = if ($decisive.conclusion) { [string]$decisive.conclusion } else { 'null' }
-              $ciRc = 5; $ciMsg = 'bad:' + $c
-            } else {
-              $okRuns = @($sorted | Where-Object { [string]$_.conclusion -eq 'success' })
-              $ciRc = 0; $ciMsg = [string]$okRuns.Count
-            }
-          }
-        }
-      } catch {
-        $ciRc = 2; $ciMsg = 'invalid-json'
-      }
+      $ciMsg = ($runsRaw | & node scripts/check-release-ci.mjs) -join "`n"
+      $ciRc = $LASTEXITCODE
       if ($ciRc -eq 0) {
-        Write-Host "标签提交的 CI（verify.yml）：$($ciMsg.Trim()) 个 run 已通过（无红 run，最新已完成 run 为绿）"
+        Write-Host "标签提交的 CI（verify.yml）：$($ciMsg.Trim()) 个全平台 run 已通过（无失败或进行中的 run）"
       } elseif ($ciRc -eq 5) {
         throw "标签提交的 verify.yml CI 有未通过的 run（$ciMsg）：等 CI 全绿再发；偶发的红 run 请在 Actions 里 Re-run 变绿"
       } elseif ($AllowUnknownCi) {
@@ -239,27 +204,29 @@ try {
 
     $null = Invoke-NativeQuiet { Invoke-Gh repo view "$GhUser/$Repo" }
     if ($LASTEXITCODE -ne 0) {
-      Invoke-Gh repo create "$GhUser/$Repo" "--$Visibility" --description 'DSH agent presets tuned for token efficiency (精简·PTC v3 十三条 / v3 balance 三条)'
+      Invoke-Gh repo create "$GhUser/$Repo" "--$Visibility" --description 'DSH agent presets tuned for token efficiency (v3.5 / v3.5 balance)'
       if ($LASTEXITCODE -ne 0) { throw 'gh repo create 失败' }
     }
 
-    git push origin $Tag
-    if ($LASTEXITCODE -ne 0) { throw "git push $Tag 失败" }
-
     New-Item -ItemType Directory -Force -Path dist | Out-Null
-    # 每次重打并清理旧附件，避免旧 zip 混入 Release
-    Get-ChildItem -LiteralPath dist -Filter 'dsh-flash-presets-*.zip' -File -ErrorAction SilentlyContinue | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
     $zip = "dist\dsh-flash-presets-$Tag.zip"
     git archive --format=zip -o $zip $Tag
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $zip)) { throw "git archive 生成 $zip 失败" }
 
+    $tgz = "dist\dsh-flash-presets-$pkgVer.tgz"
+    $npmCommand = if ($env:OS -eq 'Windows_NT') { 'npm.cmd' } else { 'npm' }
+    & $npmCommand pack --ignore-scripts --pack-destination dist | Out-Null
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $tgz -PathType Leaf)) { throw "npm pack 生成 $tgz 失败" }
+    git push origin $Tag
+    if ($LASTEXITCODE -ne 0) { throw "git push $Tag 失败" }
+
     $releaseTitle = if ($Title) { $Title } else { $Tag }
     $preArgs = if ($Tag -like '*-*') { @('--prerelease') } else { @() }
     if ($NotesFile) {
-      Invoke-Gh release create $Tag $zip -R "$GhUser/$Repo" --title $releaseTitle --notes-file $NotesFile @preArgs
+      Invoke-Gh release create $Tag $zip $tgz -R "$GhUser/$Repo" --title $releaseTitle --notes-file $NotesFile @preArgs
     } else {
       Write-Host '⚠ 没给 -NotesFile，Release 正文只写「见 README 版本历史」；发版后可在网页上补'
-      Invoke-Gh release create $Tag $zip -R "$GhUser/$Repo" --title $releaseTitle --notes '见 README 版本历史' @preArgs
+      Invoke-Gh release create $Tag $zip $tgz -R "$GhUser/$Repo" --title $releaseTitle --notes '见 README 版本历史' @preArgs
     }
     if ($LASTEXITCODE -ne 0) { throw 'gh release create 失败' }
     Write-Host "完成：https://github.com/$GhUser/$Repo"

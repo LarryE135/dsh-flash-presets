@@ -1,7 +1,7 @@
 {
   "version": 1,
   "files": {
-    "cordis.patch.yml": "2ee5121a23674713b8fecc773dc2a04171d7185d021c236917b33f3c5ee5c6b9",
+    "cordis.patch.yml": "e93584931816fd7d683f739bdcf03bdf690f065e21b720a933e7b977e8a2c6f9",
     "lib/acceptance.js": "84a4366986e8fb9ffdb21816bb15a1ec856f3ad2bddbcc664c685bb7f5cba8ca",
     "lib/alias-plugin.js": "82ee57d5db82410eb3ef8e7072b5a1861a69c74ac5e3fa5515a537ec62676ce7",
     "lib/bundle.js": "ecf2587b2d42b178417efda6b73a502c4611f53dafddf7e898c28154ba506214",

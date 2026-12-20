@@ -140,8 +140,9 @@ for (const project of projectDirs) {
 }
 
 // ── 分层结论
-const isVisibleRow = (row) => (workspace.listed.has(row.sid) || workspace.listed.has(row.dirSid))
-  && !workspace.archived.has(row.sid) && !workspace.archived.has(row.dirSid);
+const isListed = (row) => workspace.listed.has(row.sid) || workspace.listed.has(row.dirSid);
+const isArchived = (row) => workspace.archived.has(row.sid) || workspace.archived.has(row.dirSid);
+const isVisibleRow = (row) => isListed(row) && !isArchived(row);
 const bucketOf = (id) => {
   if (id === null) return 'none';
   if (roster.ids.has(id)) return 'defined';
@@ -181,11 +182,11 @@ const report = {
   visibility: {
     workspaceFound: workspace.found,
     listed: visible.length,
-    unlisted: rows.length - visible.length,
-    unlistedWithContent: rows.filter((row) => !workspace.listed.has(row.sid) && row.events >= 2).length,
-    archived: rows.filter((row) => workspace.archived.has(row.sid)).length
+    unlisted: rows.filter((row) => !isListed(row)).length,
+    unlistedWithContent: rows.filter((row) => !isListed(row) && row.events >= 2).length,
+    archived: rows.filter(isArchived).length
   },
-  titles: { missing: noTitle.length, missingVisible: noTitle.filter((row) => workspace.listed.has(row.sid)).length },
+  titles: { missing: noTitle.length, missingVisible: noTitle.filter(isVisibleRow).length },
   rows
 };
 const broken = storage.versionMismatch.length + storage.identityMismatch.length + storage.ghosts.length + storage.legacyFlat.length;
@@ -242,7 +243,7 @@ if (noneRows.length > 0) {
 }
 console.log('');
 console.log('⑤ 可见性与标题');
-console.log('   侧栏可见 ' + visible.length + '｜不在任何工作区 ' + (rows.length - visible.length) + '（其中 ≥2 事件 ' + report.visibility.unlistedWithContent + '）｜已归档 ' + report.visibility.archived);
+console.log('   侧栏可见 ' + visible.length + '｜不在任何工作区 ' + report.visibility.unlisted + '（其中 ≥2 事件 ' + report.visibility.unlistedWithContent + '）｜已归档 ' + report.visibility.archived);
 console.log('   有内容但没有 session/title 事件：' + noTitle.length + '（可见 ' + report.titles.missingVisible + '）→ 首次打开时由 DSH 用首句回填');
 console.log('');
 console.log(failed ? '结论：存在需要处理的问题（见 ①② 的 ✗）' : '结论：四层不变量全部成立；历史 ID 可保留');

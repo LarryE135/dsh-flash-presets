@@ -37,19 +37,24 @@ if (!/^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/.test(String(pkg.
   process.exit(2);
 }
 const budget = Number(opt("--timeout", process.env.PUBLISH_VERIFY_TIMEOUT || 120));
+if (!Number.isFinite(budget) || budget < 0) {
+  console.error("✖ --timeout 必须是非负秒数");
+  process.exit(2);
+}
 const quiet = argv.includes("--quiet");
 
 const view = (spec, field) => {
   try {
-    const npmArgs = ["view", spec, field, "--json"];
+    const npmArgs = ["view", spec, field, "--json", "--registry=https://registry.npmjs.org/", "--prefer-online", "--fetch-retries=0"];
+    const timeout = Math.max(1, Math.ceil(deadline - Date.now()));
     const out = (IS_WIN
       ? execFileSync(["npm.cmd", ...npmArgs.map(quoteWin)].join(" "), {
-        encoding: "utf8",
+        timeout, encoding: "utf8",
         shell: true,
         stdio: ["ignore", "pipe", "pipe"],
       })
       : execFileSync("npm", npmArgs, {
-        encoding: "utf8",
+        timeout, encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
       })).trim();
     return JSON.parse(out);
@@ -61,26 +66,30 @@ const view = (spec, field) => {
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const say = (...a) => { if (!quiet) console.log(...a); };
 const started = Date.now();
+const deadline = started + budget * 1000;
 let last = null;
+let tagVal = null;
+const requireTag = want === pkg.version || argv.includes("--tag");
 
 while (true) {
   last = view(pkg.name + "@" + want, "version");
   if (last === want) {
-    const tagVal = view(pkg.name, "dist-tags." + wantTag);
-    if (want === pkg.version && tagVal !== want) {
-      say("✖ registry 上有 " + want + "，但 dist-tags." + wantTag + " = " + String(tagVal) + "（未指向本次发布版本）");
-      say("  修法：npm dist-tag add " + pkg.name + "@" + want + " " + wantTag);
-      process.exit(1);
+    tagVal = view(pkg.name, "dist-tags." + wantTag);
+    if (!requireTag || tagVal === want) {
+      say("✓ registry 已生效：" + pkg.name + "@" + want + "（" + wantTag + " = " + String(tagVal) + "）");
+      process.exit(0);
     }
-    say("✓ registry 已生效：" + pkg.name + "@" + want + "（" + wantTag + " = " + String(tagVal) + "）");
-    process.exit(0);
   }
-  if (Date.now() - started >= budget * 1000) {
-    say("✖ 已等 " + budget + " 秒，registry 上仍查不到 " + pkg.name + "@" + want);
-    say("  当前 npm view 返回：" + JSON.stringify(last));
-    say("  若确认发布没落地：重试 npm publish（版本已存在会明确报 E403 cannot publish over）");
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) {
+    if (last === want) {
+      say("✖ 已查到 " + want + "，但 dist-tags." + wantTag + " 仍为 " + String(tagVal) + "。请核实标签，勿重复发布。");
+    } else {
+      say("✖ 已等 " + budget + " 秒，registry 上仍查不到 " + pkg.name + "@" + want);
+      say("  当前 npm view 返回：" + JSON.stringify(last));
+    }
     process.exit(1);
   }
   say("… 等待 registry 生效（" + Math.round((Date.now() - started) / 1000) + "s / " + budget + "s）");
-  sleep(10000);
+  sleep(Math.min(5000, Math.max(100, Math.floor(remaining / 3))));
 }

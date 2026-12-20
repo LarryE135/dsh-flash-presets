@@ -60,6 +60,10 @@ try {
   const apply = ['--apply', '--force', '--yes'];
   run('migrate-legacy-preset-ids', 3, '--apply');
   run('migrate-legacy-preset-ids', 3, '--revert=unused');
+  const plain = path.join(path.dirname(files[0].file), 'session.v5.jsonl');
+  fs.writeFileSync(plain, '{}\n');
+  assert.match(run(script, 0), /跳过（未压缩 .jsonl）：1/);
+  fs.unlinkSync(plain);
   const dry = run(script, 0);
   for (const { file, before, preset, target } of files) {
     assert.ok(dry.includes(preset + ' → ' + target));
@@ -104,7 +108,20 @@ try {
   fs.unlinkSync(entry);
   assert.equal(JSON.parse(run('audit-compat', 1, '--json')).aliasLayer, false);
   fs.copyFileSync(path.join(repo, 'lib', 'alias-plugin.js'), entry);
-  const ids = JSON.parse(run('audit-align', 0, '--json')).aliases;
+  const workspace = path.join(home, 'workspace.json');
+  const escaped = path.basename(path.dirname(files[7].file));
+  fs.writeFileSync(workspace, JSON.stringify({ sessionIds: [escaped, 's0'], archived: ['s0'] }));
+  const audit = JSON.parse(run('audit-align', 0, '--json'));
+  assert.equal(audit.visibility.listed, 1);
+  assert.equal(audit.visibility.unlisted, files.length - 2);
+  assert.equal(audit.visibility.unlistedWithContent, audit.rows.filter(r => r.events >= 2 && ![escaped, 's0'].includes(r.dirSid)).length);
+  assert.equal(audit.titles.missingVisible, 1);
+  fs.writeFileSync(workspace, JSON.stringify({ sessionIds: ['文~😀'], archived: [escaped] }));
+  const archived = JSON.parse(run('audit-align', 0, '--json'));
+  assert.equal(archived.visibility.archived, 1);
+  assert.equal(archived.titles.missingVisible, 0);
+  fs.unlinkSync(workspace);
+  const ids = audit.aliases;
   for (const { preset, target } of files) assert.equal(ids[preset], target);
   const first = files[0].preset;
   const head = frame({ type: 'session', id: 's0', cwd: '/fixture', version: 4, agentPreset: map.canonical });

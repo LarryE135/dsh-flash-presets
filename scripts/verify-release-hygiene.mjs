@@ -55,7 +55,7 @@ if (tagOut === null) {
 // ③ 文档里不许出现插件 Release 的可下载链接
 const walk = (dir, acc = []) => {
   for (const e of readdirSync(dir, { withFileTypes: true })) {
-    if (e.name === ".git" || e.name === "node_modules") continue;
+    if (e.name === ".git" || e.name === "node_modules" || (dir === REPO && e.name === "dist")) continue;
     const p = join(dir, e.name);
     if (e.isDirectory()) walk(p, acc);
     else if (/\.(md|txt|json|ya?ml)$/i.test(e.name)) acc.push(p);

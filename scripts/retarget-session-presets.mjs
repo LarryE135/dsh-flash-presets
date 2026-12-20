@@ -312,6 +312,7 @@ const targets = [];
 const conflicts = [];
 const skipped = [];
 let staleSkipped = 0;
+let plainSkipped = 0;
 // 与 DSH 的选取规则一致：同一个会话目录里只认世代号最大的那份日志（audit-align 用同一口径）。
 // 历史世代的文件永远读不到，改写它们只会放大备份体积、并在报告里制造重复行。
 const walk = (dir) => {
@@ -329,7 +330,7 @@ const walk = (dir) => {
     Number(b.file.endsWith('.zstd')) - Number(a.file.endsWith('.zstd')));
   staleSkipped += generations.length - 1;
   const selected = generations[0];
-  if (!selected.file.endsWith('.zstd')) return;
+  if (!selected.file.endsWith('.zstd')) { plainSkipped++; return; }
   const info = analyze(fs.readFileSync(selected.file));
   if (!info.ok) { skipped.push({ file: selected.file, reason: info.reason }); return; }
   if (!info.edits.length) return;
@@ -348,7 +349,8 @@ walk(sessionsRoot);
 
 console.log('DSH home：' + HOME);
 console.log('目标 id：' + (OVERRIDE ?? '按逐项映射') + '（参与迁移的历史 id：' + WANTED.length + ' 个）');
-console.log('待改写会话：' + targets.length + '   跳过（结构异常）：' + skipped.length + (staleSkipped > 0 ? '   历史世代文件（不动）：' + staleSkipped : ''));
+console.log('待改写会话：' + targets.length + '   跳过（结构异常）：' + skipped.length +
+  '   跳过（未压缩 .jsonl）：' + plainSkipped + (staleSkipped > 0 ? '   历史世代文件（不动）：' + staleSkipped : ''));
 const shown = LIMIT > 0 ? targets.slice(0, LIMIT) : targets;
 for (const t of shown) {
   const id = path.basename(path.dirname(t.file));

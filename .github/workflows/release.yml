@@ -94,30 +94,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          RUNS_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/verify.yml/runs?head_sha=${TAG_SHA}&per_page=30")"
-          node -e '
-            const data = JSON.parse(process.argv[1]);
-            const runs = Array.isArray(data.workflow_runs) ? data.workflow_runs : [];
-            if (runs.length === 0) { console.error("✖ 目标提交没有任何 verify.yml run"); process.exit(1); }
-            const pending = runs.filter((r) => r.status !== "completed");
-            if (pending.length > 0) {
-              console.error("✖ 存在尚未完成的 verify.yml run：" + pending.map((r) => `${r.id}(${r.status})`).join(", "));
-              process.exit(1);
-            }
-            const bad = new Set(["failure", "timed_out", "startup_failure", "action_required", "stale"]);
-            const failed = runs.filter((r) => bad.has(r.conclusion));
-            if (failed.length > 0) {
-              console.error("✖ 发现失败的 verify.yml run：" + failed.map((r) => `${r.id}(${r.conclusion})`).join(", "));
-              process.exit(1);
-            }
-            // 必须存在至少一次含全平台矩阵（push / workflow_dispatch）且成功的 run，防止仅凭跳过 macOS 的 PR run 放行
-            const fullOk = runs.filter((r) => r.conclusion === "success" && (r.event === "push" || r.event === "workflow_dispatch"));
-            if (fullOk.length === 0) {
-              console.error("✖ 缺少 main push / workflow_dispatch 的全平台（含 macOS）成功 verify.yml run");
-              process.exit(1);
-            }
-            console.log(`✓ verify.yml CI 闸门通过（${fullOk.length} 个全平台 run 成功，0 失败/进行中 run）`);
-          ' "$RUNS_JSON"
+          gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/verify.yml/runs?head_sha=${TAG_SHA}&per_page=30" \
+            | node scripts/check-release-ci.mjs
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -182,5 +160,6 @@ jobs:
           node scripts/verify-published.mjs --version "$PKG_VER" --tag "${NPM_DIST_TAG:-latest}"
           PUB_HEAD="$(npm view "dsh-flash-presets@${PKG_VER}" gitHead)"
           [ "$PUB_HEAD" = "$TAG_SHA" ] || { echo "✖ registry gitHead ($PUB_HEAD) != tag ($TAG_SHA)" >&2; exit 1; }
-          npm view "dsh-flash-presets@${PKG_VER}" dist.attestations --json
+          npm view "dsh-flash-presets@${PKG_VER}" dist.attestations --json --registry=https://registry.npmjs.org/ \
+            | node -e 'const a = JSON.parse(require("node:fs").readFileSync(0, "utf8")); if (!a?.provenance?.predicateType || !a?.url) throw new Error("missing npm provenance attestation")'
           echo "✓ dsh-flash-presets@${PKG_VER} 已带 provenance 发布且 gitHead 一致（${TAG_SHA}）"

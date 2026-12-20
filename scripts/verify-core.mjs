@@ -773,6 +773,8 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
     check(extracted?.thresholdRatio === 0.65 && extracted?.retainTokens === 28000,
       "第十轮 C-P1-2：extractUserCompactionBasic 支持 BOM、流式对象与多块合并", JSON.stringify(extracted));
     const scalarYaml = "- id: test\n  config:\n    suffix: |-\n      example: !!js process.platform\n";
+    check(pt.platformTagLines(scalarYaml + '    enabled: !!js process.platform\n').join() === "5",
+      "doctor 按完整文档识别 !!js 行号，跳过块标量正文");
     check(pt.hasPlatformTags(scalarYaml) === false && pt.resolvePlatformTags(scalarYaml) === scalarYaml,
       "第十轮 C-P2-4：hasPlatformTags / resolvePlatformTags 跳过 YAML 块标量正文中的 !!js");
 

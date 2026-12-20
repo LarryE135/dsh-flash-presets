@@ -177,8 +177,12 @@ export function resolvePlatformTags(text, platform = process.platform, env = pro
   return out;
 }
 
+export function platformTagLines(text) {
+  return nonScalarStructureLines(text).flatMap((l, i) => /(?:^|[\s:])!!js(?:\/|\s|$)/.test(l) ? [i + 1] : []);
+}
+
 export function hasPlatformTags(text) {
-  return nonScalarStructureLines(text).some((l) => /(?:^|[\s:])!!js(?:\/|\s|$)/.test(l));
+  return platformTagLines(text).length > 0;
 }
 
 export function describeTags() {

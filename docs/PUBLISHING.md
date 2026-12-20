@@ -4,7 +4,7 @@
 
 ## 发版前必跑：`npm run verify:full`
 
-`npm run verify` 是第一步（16 个检查串联：sync-lib / sync-fl-bash / compose-bundle-patch / verify-fl-bash-release / 核心行 / 会话兼容 / YAML / 结构 / 文本审计 / 基准防泄漏 / 版本一致 / 兼容闸门 / 基准表 / bash 3.2 / ps1 / 包完整性清单）。CI 还会跑 `selftest.sh`（断言 README 必须有 `### v<当前版本>` 小节）、`selftest-integration.sh`、装完再校验的 `verify-presets`、`alias-vs-config`、`verify-release-hygiene` 等
+`npm run verify` 是第一步（17 个检查串联：sync-lib / sync-fl-bash / compose-bundle-patch / verify-fl-bash-release / 核心行 / 会话兼容 / 升级与回滚 / YAML / 结构 / 文本审计 / 基准防泄漏 / 版本一致 / 兼容闸门 / 基准表 / bash 3.2 / ps1 / 包完整性清单）。CI 还会跑 `selftest.sh`（断言 README 必须有 `### v<当前版本>` 小节）、`selftest-integration.sh`、装完再校验的 `verify-presets`、`alias-vs-config`、`verify-release-hygiene` 等
 —— 0.3.2 就因只跑 `verify` 而两次「本地绿、CI 红」。
 
 两步容易混：`lint-presets.mjs` 查的是**预设文本**（规则编号 / 缩进 / 自相矛盾 / 平台路径）加**代码块里的版本引用**与 `marketplace/plugin.json` 的版本；`package.json` / lock / 版本表 / 各文件 git tag 引用这类「版本真源」对账在 `verify-versions.mjs` 里。
@@ -20,27 +20,10 @@ Windows/macOS 专属步骤、plugin-tests 矩阵、装 DSH 后的 bundle-install
 
 ## 0. 前置
 
-- 仓库在 WSL 的 `~/Common/dsh-flash-presets`；**npm 发布只能在 WSL 做**（凭据在 `~/.npmrc`，profile 在 `~/.dsh`），
-  **GitHub 推送 / Release 只能在 Windows 侧做**（凭据在 Windows 钥匙串，见下一条）。两半各在各的地方，别指望一条命令跑完。
-- Node ≥ 22.15（与 `package.json#engines.node` 对齐）、npm ≥ 10（当前实测 node 24.x / npm 11.x）。
-- 推 GitHub / 建 Release 的**凭据只存在于 Windows 侧**：`C:\Users\<你>\.gitconfig` 里写着
-  `credential.helper = !'C:\Program Files\GitHub CLI\gh.exe' auth git-credential`，走 Windows 钥匙串。
-  **本机实测**：WSL 里没装 `gh`，git 也没有可用凭据 —— 在 WSL 内直接 `git push` 或跑 `scripts/publish.sh` 会卡在认证。
-  可行路径是把仓库（**要带 `.git`**）复制到 Windows 临时目录，再用 `git.exe` / `gh.exe`：
-
-  ```bash
-  DEST=/mnt/c/Users/<你>/AppData/Local/Temp/dshpush
-  rm -rf "$DEST" && mkdir -p "$DEST"
-  tar -cf - --exclude=node_modules . | tar -xf - -C "$DEST"
-  "/mnt/c/Program Files/Git/cmd/git.exe" -C C:/Users/<你>/AppData/Local/Temp/dshpush push origin HEAD:refs/heads/main
-  "/mnt/c/Program Files/Git/cmd/git.exe" -C C:/Users/<你>/AppData/Local/Temp/dshpush push origin refs/tags/vX.Y.Z
-  "/mnt/c/Program Files/GitHub CLI/gh.exe" release create vX.Y.Z "C:/.../dsh-flash-presets-vX.Y.Z.zip" \
-    --verify-tag --latest --notes-file "C:/.../notes.md"
-  ```
-
-  实测（0.2.9）：`main` 推到 `77a3dbe`、tag `v0.2.9` 推送成功、Release 附件 1856659 B 与本地 `sha256` 一致。
-
-  **不要把 token 写进仓库或贴在聊天里**。
+- 使用包含完整 Git 历史和标签的工作区，先经 PR 合入 `main`，再把本地 `main` 与 `origin/main` 对齐。
+- Node ≥ 22.15（与 `package.json#engines.node` 对齐）、npm ≥ 10。Bash 脚本支持 Git Bash、WSL 和 macOS。Windows 也可用 `scripts/publish.ps1` 发布 GitHub Release。
+- 在运行脚本的环境分别确认 Git、GitHub CLI 和 npm 的凭据。跨 Windows 与 WSL 操作时，两边的凭据和路径可能不同。请勿把 token 写进仓库或聊天记录。
+- 本地发布和 Actions 都检查标签提交的 `verify.yml` 记录。至少要有一次成功的 `push` 或 `workflow_dispatch` 全平台检查，且没有未完成或失败的运行。仅通过 PR 检查不足以发布。本地 `ALLOW_UNKNOWN_CI=1` 可跳过缺失或未完成的记录，已知失败始终拦截。
 
 ## 0.5 历史发布状态（0.3.0 / 0.3.1 / 0.3.2 / 0.3.3）
 
@@ -114,11 +97,11 @@ git checkout main
 ```bash
 npm run build      # 由 presets/* 重新合成 cordis.patch.yml
 npm run check      # 断言合成结果与 presets/ 一致（CI 同款）
-npm run verify     # verify-yaml + verify-presets --repo-only
+npm run verify     # 执行 17 项校验
 bash scripts/selftest.sh
 ```
 
-上面几步全绿再往下走。`prepublishOnly` 会把整条链（`npm run verify` 的 16 步 + `compose-bundle-patch --check` + `bench-release-checklist` + `verify-release-hygiene` + `selftest.sh`）再跑一遍，**任何一步失败都会中止发布**。
+上面几步全绿再往下走。`prepublishOnly` 会把整条链（`npm run verify` 的 17 步 + `compose-bundle-patch --check` + `bench-release-checklist` + `verify-release-hygiene` + `selftest.sh`）再跑一遍，**任何一步失败都会中止发布**。
 
 另外**人工过一遍文档陈述**：README 与 `docs/` 都在包里，脚本查不出"这句话还与事实相反"。发布前对照实测核一遍安装渠道、版本号、依赖写法、已知限制——0.2.2 → 0.2.3 就是因为 `docs/版本与兼容性.md` 还写着"npm 未发布"才需要重发。
 
@@ -172,6 +155,8 @@ NPM_TOKEN_FILE="/path/to/npm-token.txt" bash scripts/publish-npm.sh
 ## 4. 发布
 
 **先按 §5 打 tag 并 `git push origin $TAG`** —— `scripts/publish-npm.sh` 会断言「tag 已推到 origin 且等于 HEAD」，否则直接 fail。推荐整条用 `bash scripts/publish-npm.sh`（= 本节 + `npm whoami` 前置校验 + 若 GitHub Release `vX.Y.Z` 已先发则自动逐文件比对 `.tgz` 一致性 + `verify-published` 复核）。
+
+使用 `NPM_TOKEN` 或 `NPM_TOKEN_FILE` 时，脚本会将令牌写入本次发布专用的临时 npm 配置，移除子进程环境中的令牌变量，并在退出时清理配置。若已有同版 Release 附件，先用 `npm pack --ignore-scripts` 比对内容，避免提前改写生成文件。只有显式设置 `ALLOW_RELEASE_DIFF=1` 才会跳过附件查询、下载和比对。发布后脚本会在同一超时窗口内轮询 npm 官方 registry 的版本和 dist-tag。
 
 先跑一次试发布（不改 registry，但会执行全部前置守卫与 `prepublishOnly` 整条链）：
 
@@ -228,27 +213,25 @@ npm deprecate dsh-flash-presets@0.0.0-stage "staging placeholder; install <lates
 ## 5. 打标签 + 推送
 
 ```bash
-git add -A
-git commit -m "feat|fix: ..."
-git tag -a vX.Y.Z -m "vX.Y.Z：一句话说明"
-# main 受分支保护（ruleset「protect main」）：不能直推，改动必须走 PR 并通过
-#   verify (ubuntu-24.04) / plugin-tests (24) / integration / pack-doctor 四个检查。
-# 发版顺序：先合并 PR → 本地 main 与 origin/main 一致 → 再只推 tag：
-git push origin "$TAG"                       # 用一个好的凭据助手推 tag
+# 先经 PR 合并，确认 main 上的全平台检查通过
+git switch main
+git pull --ff-only origin main
+TAG=vX.Y.Z
+git tag -a "$TAG" -m "$TAG 版本说明"
+git push origin "$TAG"
 ```
 
 远端确认：`git ls-remote --tags origin | grep vX.Y.Z`。
 
 ## 6. 建 GitHub Release
 
-标签推上去后，用 API 建（正文取 `docs/CHANGELOG.md` 对应段落）：
+从 `docs/CHANGELOG.md` 提取本次版本说明并保存到工作区外。默认先确认 npm 已生效。若先建 GitHub Release，设置 `ALLOW_MISSING_NPM=1` 或传入 PowerShell 的 `-AllowMissingNpm`，再按 §4 完成 npm 发布与附件比对。
 
 ```bash
-T=$(printf 'protocol=https\nhost=github.com\n\n' | git credential fill | sed -n 's/^password=//p')
-curl -s -X POST -H "Authorization: token $T" -H 'Accept: application/vnd.github+json' \
-  https://api.github.com/repos/LarryE135/dsh-flash-presets/releases \
-  -d '{"tag_name":"vX.Y.Z","name":"vX.Y.Z — 摘要","body":"...","draft":false}'
+RELEASE_NOTES=/tmp/notes.md bash scripts/publish.sh
 ```
+
+脚本随同一个 Release 上传 `git archive` 生成的 `dsh-flash-presets-vX.Y.Z.zip` 和 `npm pack --ignore-scripts` 生成的 `dsh-flash-presets-X.Y.Z.tgz`。
 
 ### 插件（`dsh-plan-mode-ui`）不单独建 Release
 
@@ -286,7 +269,7 @@ npm token revoke <id>                   # 实测 403：CLI 删不掉
 ```bash
 # 0) 打包插件 + 自检（lib/ 下全部同步模块 + cordis.patch.yml、README.md、LICENSE、NOTICE.md、package.json）
 node scripts/pack-plugin.mjs            # → dist/dsh-plan-mode-ui-A.B.C.tgz
-npm test --prefix plugins/plan-mode-ui  # 41 个测试文件全跑（test/run.sh 遍历 test/*.mjs）
+npm test --prefix plugins/plan-mode-ui  # 46 个测试文件全跑（test/run.sh 遍历 test/*.mjs）
 
 # 1) 插件先上 npm（需要 OTP；两个包用同一个 OTP 窗口内连发）
 npm publish plugins/plan-mode-ui --otp <code> --access public
@@ -295,8 +278,7 @@ npm publish plugins/plan-mode-ui --otp <code> --access public
 npm publish --otp <code>
 
 # 3) 主版本 Release（正文写「插件 dsh-plan-mode-ui vA.B.C 见附件」）
-gh release create vX.Y.Z dist/dsh-flash-presets-vX.Y.Z.zip --title "vX.Y.Z" --notes-file /tmp/notes.md
-# 附件是 **zip**（`git archive --format=zip`，见 `scripts/publish.sh` 的 Release 段），不是 tgz
+RELEASE_NOTES=/tmp/notes.md bash scripts/publish.sh
 
 # 4) 插件 zip 作为同一 Release 的附件（不单独建 Release、不打 plan-mode-ui-* tag）
 gh release upload vX.Y.Z ~/.dsh/artifacts/dsh-plan-mode-ui-vA.B.C.zip

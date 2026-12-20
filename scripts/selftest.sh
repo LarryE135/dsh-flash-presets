@@ -329,6 +329,7 @@ fi
 grep -q -- '--userconfig' scripts/publish-npm.sh && grep -q 'umask 077' scripts/publish-npm.sh \
   && ok "publish-npm.sh 临时凭据使用 0600 隔离 --userconfig（不改写 ~/.npmrc）" \
   || bad "publish-npm.sh 缺少隔离 userconfig / umask 077 守卫"
+bash scripts/selftest-publish.sh && ok "离线发版演练通过（CI / 附件 / 凭据隔离 / registry）" || bad "离线发版演练失败"
 
 printf '\n自测结果：%d 项通过，%d 项跳过，%d 项失败（版本口径 %s）\n' "$PASS" "$SKIP" "$FAIL" "$EXPECT"
 [ "$FAIL" -eq 0 ] || exit 1
