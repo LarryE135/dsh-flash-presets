@@ -157,6 +157,11 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
     "row-overrides：采集顶层 compaction-basic 手动配置（后写替换前写）", JSON.stringify(cb.compactionBasic));
 }
 {
+  const os = await import("node:os");
+  const isoHome = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-core-bundle-"));
+  const prevHome = process.env.DSH_HOME;
+  process.env.DSH_HOME = isoHome;
+  try {
   const bundle = await import("../lib/bundle.js");
   check(Array.isArray(bundle.inject) && bundle.inject.length === 0, "flash-presets 行本身 inject 为空（桌面端缺 webServer 也立即运行）");
   const mounted = [];
@@ -236,6 +241,11 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
   await bundle.apply(legacyCtx, ro.BUNDLE_DEFAULTS);
   check(bundle.bundleState().compaction.thresholdRatio === 0.6, "loader.entries 只取旧宿主顶层的 compaction-basic");
   for (const fn of cleanupsBasic) fn();
+  } finally {
+    if (prevHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = prevHome;
+    fs.rmSync(isoHome, { recursive: true, force: true });
+  }
 }
 
 // 运行时的限制要同时覆盖 SDK 和执行，不能污染其他预设或放宽宿主权限。
@@ -973,6 +983,158 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
       check(symRejected && travRejected, "第十一轮 P1-16：tar-parity 拒绝符号链接与目录穿越条目");
     } finally {
       fs.rmSync(tdir, { recursive: true, force: true });
+    }
+  }
+
+  // 统一设置存储、按预设上下文滑块 API、安全鉴权与运行期热同步回归
+  {
+    const os = await import("node:os");
+    const { EventEmitter } = await import("node:events");
+    const ss = await import("../lib/settings-store.js");
+    const sr = await import("../lib/settings-route.js");
+    const cc = await import("../lib/compaction-config.js");
+
+    const sHome = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-settings-hub-"));
+    try {
+      const env = { DSH_HOME: sHome };
+      const store = ss.createSettingsStore({ env });
+      check(Object.keys(store.getState().context.presets).length === 0, "settings-store：初始为空配置");
+
+      // 校验器：拒绝非法预设、原型污染、越界比例、非法 retainTokens 与互斥字段
+      check(!ss.validateContextPatch({ context: { presets: { unknown: { thresholdRatio: 0.5 } } } }).ok, "settings-store：拒绝未知 preset id");
+      check(!ss.validateContextPatch({ context: { presets: { __proto__: { thresholdRatio: 0.5 } } } }).ok, "settings-store：拒绝原型污染键");
+      check(!ss.validateContextPatch({ context: { presets: { "flash-lean-ptc-v3-5": { thresholdRatio: 0.05 } } } }).ok, "settings-store：拒绝低于 0.10 的滑块值");
+      check(!ss.validateContextPatch({ context: { presets: { "flash-lean-ptc-v3-5": { thresholdRatio: 0.99 } } } }).ok, "settings-store：拒绝高于 0.95 的滑块值");
+      check(!ss.validateContextPatch({ context: { presets: { "flash-lean-ptc-v3-5": { retainTokens: -1 } } } }).ok, "settings-store：拒绝负 retainTokens");
+      check(!ss.validateContextPatch({ context: { resetAll: true, presets: { "flash-lean-ptc-v3-5": { auto: false } } } }).ok, "settings-store：拒绝 resetAll 与 presets 混用");
+
+      // 写入磁盘并保留未知未来 features 命名空间
+      fs.mkdirSync(path.join(sHome, "flash-presets"), { recursive: true });
+      fs.writeFileSync(ss.settingsPath(env), JSON.stringify({
+        schemaVersion: 1,
+        context: { presets: {} },
+        features: { futureFlag: { enabled: true } },
+      }), "utf8");
+      const v1 = ss.validateContextPatch({ context: { presets: { "flash-lean-ptc-v3-5": { thresholdRatio: 0.36, retainTokens: 40000 } } } });
+      check(v1.ok === true, "settings-store：合法单预设补丁通过校验");
+      store.update((base) => ss.applyContextPatch(base, v1));
+      const reloaded = ss.createSettingsStore({ env }).getState();
+      check(reloaded.context.presets["flash-lean-ptc-v3-5"]?.thresholdRatio === 0.36
+        && reloaded.context.presets["flash-lean-ptc-v3-5"]?.retainTokens === 40000
+        && reloaded.context.presets["flash-lean-ptc-v3-5-balance"] === undefined
+        && reloaded.features?.futureFlag?.enabled === true,
+        "settings-store：原子落盘按预设隔离并保留未来 features 命名空间", JSON.stringify(reloaded));
+
+      // compaction-config 优先级：env > panel > profile > compaction-basic > default
+      const rPanel = cc.resolveCompactionConfig({ mode: "late", retainTokens: 12000 }, {}, { thresholdRatio: 0.8 }, "flash-lean-ptc-v3-5", reloaded);
+      check(rPanel.thresholdRatio === 0.36 && rPanel.sources.thresholdRatio === "panel" && rPanel.retainTokens === 40000 && rPanel.sources.retainTokens === "panel",
+        "compaction-config：面板设置优先于 profile 与 compaction-basic", JSON.stringify(rPanel));
+      const rOther = cc.resolveCompactionConfig({}, {}, null, "flash-lean-ptc-v3-5-balance", reloaded);
+      check(rOther.thresholdRatio === 0.40 && rOther.sources.thresholdRatio === "default",
+        "compaction-config：未覆盖预设不受另一预设面板滑块影响", JSON.stringify(rOther));
+      const rEnvLock = cc.resolveCompactionConfig({}, { DSH_FLASH_PRESETS_COMPACTION_RATIO: "0.75" }, null, "flash-lean-ptc-v3-5", reloaded);
+      check(rEnvLock.thresholdRatio === 0.75 && rEnvLock.sources.thresholdRatio === "env" && rEnvLock.retainTokens === 40000 && rEnvLock.sources.retainTokens === "panel",
+        "compaction-config：环境变量仅锁定对应字段且优先级高于面板", JSON.stringify(rEnvLock));
+      const locks = cc.compactionEnvLocks({ DSH_FLASH_PRESETS_COMPACTION_RATIO: "0.75" });
+      check(locks.any === true && locks.thresholdRatio === true && locks.auto === false && locks.retainTokens === false && locks.vars.length === 1,
+        "compactionEnvLocks：精确识别字段级锁定状态", JSON.stringify(locks));
+
+      // settings-route HTTP 鉴权 + GET/POST + 运行期热同步（含历史别名会话与只读配置回退）
+      const byId = {
+        "flash-lean-ptc-v3-5": { auto: true, thresholdRatio: 0.36, retainTokens: 40000, sources: { auto: "default", thresholdRatio: "panel", retainTokens: "panel" } },
+        "flash-lean-ptc-v3-5-balance": { auto: true, thresholdRatio: 0.40, retainTokens: 20000, sources: { auto: "default", thresholdRatio: "default", retainTokens: "default" } },
+      };
+      const liveCfgV35 = { auto: true, thresholdRatio: 0.25, retainTokens: 20000 };
+      const frozenCfgBal = Object.freeze({ auto: true, thresholdRatio: 0.40, retainTokens: 20000 });
+      const otherCfg = { auto: true, thresholdRatio: 0.90, retainTokens: 20000 };
+      const agentV35 = { id: "a1", session: { id: "s1", header: { agentPreset: "flash-lean-ptc-v3" } }, ctx: {} };
+      const agentBal = { id: "a2", session: { id: "s2", header: { agentPreset: "flash-lean-ptc-v3-5-balance" } }, ctx: {} };
+      const agentStd = { id: "a3", session: { id: "s3", header: { agentPreset: "standard" } }, ctx: {} };
+      const fakeCtx = {
+        get: (name) => {
+          if (name === "agents") return { list: () => [agentV35, agentBal, agentStd] };
+          if (name === "agentPresets") return {
+            composedPreset: (c) => c === agentBal.ctx ? "flash-lean-ptc-v3-5-balance" : null,
+            serviceFor: (ag, svc) => {
+              if (svc !== "compaction") return undefined;
+              if (ag === agentV35) return { config: liveCfgV35 };
+              if (ag === agentBal) return { config: frozenCfgBal };
+              return { config: otherCfg };
+            },
+          };
+          if (name === "connection") return { admit: () => ({ peer: { principal: { kind: "owner" } } }) };
+          return undefined;
+        },
+      };
+      const syncer = sr.createCompactionSynchronizer(fakeCtx, { getPresetCompactionById: () => byId });
+      const handler = sr.createSettingsHandler({
+        version: pkgJ.version,
+        store,
+        profileCompactionCfg: {},
+        userBasicCfg: null,
+        env,
+        onSettingsChanged: (nextState, opts) => {
+          for (const id of Object.keys(byId)) {
+            const r = cc.resolveCompactionConfig({}, env, null, id, nextState);
+            byId[id] = { auto: r.auto, thresholdRatio: r.thresholdRatio, retainTokens: r.retainTokens, sources: r.sources };
+          }
+          return opts.sync ? syncer.syncAll() : null;
+        },
+        getRuntimeInfo: () => ({ features: { planMode: "mounted", core: "mounted", promptCache: "mounted", alias: "mounted" }, deliveryGateEnabled: false, preferFlBash: true, flBashPlatform: true, modifiedFilesCount: 0, legacyOverridesCount: 0 }),
+      });
+
+      const callRoute = async (method, body, opts = {}) => {
+        const req = new EventEmitter();
+        req.method = method;
+        req.url = sr.SETTINGS_API_PATH;
+        req.headers = {
+          host: "127.0.0.1:3081",
+          ...(opts.origin ? { origin: opts.origin } : {}),
+          ...(opts.client === false ? {} : { "x-plan-mode-client": "1" }),
+          ...(method === "POST" ? { "content-type": opts.ctype ?? "application/json" } : {}),
+        };
+        let status = 0;
+        let text = "";
+        const res = {
+          writeHead: (s) => { status = s; },
+          end: (t) => { text = String(t || ""); },
+        };
+        const p = handler(req, res, fakeCtx, opts.peer);
+        if (body !== undefined) {
+          req.emit("data", Buffer.from(typeof body === "string" ? body : JSON.stringify(body)));
+        }
+        req.emit("end");
+        await p;
+        return { status, body: text ? JSON.parse(text) : null };
+      };
+
+      const rNoOwner = await callRoute("GET", undefined, { peer: { principal: { kind: "guest" } } });
+      check(rNoOwner.status === 403, "settings-route：非 owner 拒绝（403）", String(rNoOwner.status));
+      const rNoHdr = await callRoute("GET", undefined, { client: false, peer: { principal: { kind: "owner" } } });
+      check(rNoHdr.status === 403, "settings-route：缺 x-plan-mode-client 拒绝（403）", String(rNoHdr.status));
+      const rBadOrigin = await callRoute("POST", { context: { resetAll: true } }, { origin: "https://evil.example", peer: { principal: { kind: "owner" } } });
+      check(rBadOrigin.status === 403, "settings-route：跨站 Origin 拒绝（403）", String(rBadOrigin.status));
+      const rBadType = await callRoute("POST", "{}", { ctype: "text/plain", peer: { principal: { kind: "owner" } } });
+      check(rBadType.status === 415, "settings-route：非 JSON Content-Type 拒绝（415）", String(rBadType.status));
+
+      const rGet = await callRoute("GET", undefined, { peer: { principal: { kind: "owner" } } });
+      check(rGet.status === 200 && rGet.body?.ok === true && rGet.body?.capabilities?.context === true && rGet.body?.context?.presets?.length === 2,
+        "settings-route：GET 返回完整 capabilities 与动态预设列表", JSON.stringify(rGet.body?.capabilities));
+
+      const rPost = await callRoute("POST", { context: { presets: { "flash-lean-ptc-v3-5": { thresholdRatio: 0.52, auto: false } } } }, { peer: { principal: { kind: "owner" } } });
+      check(rPost.status === 200 && rPost.body?.ok === true
+        && liveCfgV35.thresholdRatio === 0.52 && liveCfgV35.auto === false
+        && otherCfg.thresholdRatio === 0.90
+        && rPost.body?.liveSync?.syncedAgents === 1 && rPost.body?.liveSync?.readOnlyAgents === 1,
+        "settings-route：POST 原子保存并热同步活跃 Flash 会话（含历史别名），不影响原生预设且安全识别只读配置",
+        JSON.stringify({ liveCfgV35, otherCfg, liveSync: rPost.body?.liveSync }));
+
+      const rReset = await callRoute("POST", { context: { resetAll: true } }, { peer: { principal: { kind: "owner" } } });
+      check(rReset.status === 200 && liveCfgV35.thresholdRatio === 0.25 && liveCfgV35.auto === true
+        && rReset.body.context.presets.every((p) => p.modified === false),
+        "settings-route：resetAll 清空面板覆盖并同步恢复出厂默认", JSON.stringify(liveCfgV35));
+    } finally {
+      fs.rmSync(sHome, { recursive: true, force: true });
     }
   }
 }

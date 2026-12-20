@@ -80,6 +80,15 @@ const aliasedBal = await read();
 assert.equal(aliasedBal.runtime.preset, "flash-lean-ptc-v3-balance");
 assert.equal(aliasedBal.runtime.compaction.thresholdRatio, 0.40);
 assert.equal(aliasedBal.runtime.compaction.sources.thresholdRatio, "default");
+// 面板设置覆盖（settings.json）透传 source="panel" 至效率快照
+const panelOverride = { auto: true, thresholdRatio: 0.55, retainTokens: 40000, sources: { auto: "default", thresholdRatio: "panel", retainTokens: "panel" } };
+presetCompactionById["flash-lean-ptc-v3-5-balance"] = panelOverride;
+services.agentPresets.serviceFor = (_, key) => key === "compaction" ? { config: { auto: true, thresholdRatio: 0.55, retainTokens: 40000 } } : undefined;
+const panelView = await read();
+assert.equal(panelView.runtime.compaction.thresholdRatio, 0.55);
+assert.equal(panelView.runtime.compaction.sources.thresholdRatio, "panel");
+assert.equal(panelView.runtime.compaction.sources.retainTokens, "panel");
+presetCompactionById["flash-lean-ptc-v3-5-balance"] = v35Balance;
 delete services.agentPresets;
 {
   const old = await boot("off", { config: { presetCompactionById } });

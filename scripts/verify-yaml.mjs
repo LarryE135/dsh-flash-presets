@@ -26,7 +26,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { resolvePlatformTags } from './platform-tags.mjs';
-import { COMPACTION_JS_EXPRESSIONS, resolveCompactionConfig, thresholdRatioExpression } from '../lib/compaction-config.js';
+import { autoExpression, resolveCompactionConfig, retainTokensExpression, thresholdRatioExpression } from '../lib/compaction-config.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..');
@@ -108,7 +108,7 @@ const jsTagSchema = yaml.DEFAULT_SCHEMA.extend([
   new yaml.Type('tag:yaml.org,2002:js', { kind: 'scalar', construct: () => '__JS__' }),
 ]);
 const parseYaml = text => yaml.load(text, { schema: jsTagSchema });
-const evalJsTag = (expr, ctx, env) => new Function('ctx', 'process', 'return (' + expr + ')')(ctx, { env });
+const evalJsTag = (expr, ctx, env, procExtra) => new Function('ctx', 'process', 'return (' + expr + ')')(ctx, { env, ...(procExtra || {}) });
 const makeLoaderCtx = (compaction, basicCfg = undefined, opts = {}) => {
   const { disabled = false, useStore = true, subtreeBasic = { thresholdRatio: 0.11, retainTokens: 9999, auto: false } } = opts;
   const rootGroup = { kind: 'root' };
@@ -212,9 +212,9 @@ function checkPatchFile(file, exp) {
   const autoM = /^\s*auto:\s*!!js\s+([^\r\n]+)$/m.exec(rawText);
   check(!!ratioM && ratioM[1].trim() === thresholdRatioExpression(exp.preset),
     '压缩阈值 thresholdRatio 使用规范 !!js 三档表达式（默认 ' + exp.thresholdRatio + '）');
-  check(!!retainM && retainM[1].trim() === COMPACTION_JS_EXPRESSIONS.retainTokens,
+  check(!!retainM && retainM[1].trim() === retainTokensExpression(exp.preset),
     '保留预算 retainTokens 使用规范 !!js 表达式（默认 ' + exp.retainTokens + '）');
-  check(!!autoM && autoM[1].trim() === COMPACTION_JS_EXPRESSIONS.auto,
+  check(!!autoM && autoM[1].trim() === autoExpression(exp.preset),
     '自动压缩 auto 使用规范 !!js 表达式（默认 true）');
   if (ratioM && retainM && autoM) {
     for (const [env, ratio] of [
@@ -268,6 +268,46 @@ function checkPatchFile(file, exp) {
       }
     }
     if (allMatch) check(true, 'compaction !!js 全部 ' + cases.length + ' 组用例与 resolveCompactionConfig() 逐分支一致');
+
+    // 按预设分桶的面板设置（$DSH_HOME/flash-presets/settings.json）：验证 !!js 与 resolveCompactionConfig() 逐分支等价
+    const panelHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-yaml-panel-'));
+    try {
+      const panelDir = path.join(panelHome, 'flash-presets');
+      fs.mkdirSync(panelDir, { recursive: true });
+      const panelDoc = {
+        schemaVersion: 1,
+        context: {
+          presets: {
+            'flash-lean-ptc-v3-5': { auto: false, thresholdRatio: 0.33, retainTokens: 15000 },
+            'flash-lean-ptc-v3-5-balance': { auto: true, thresholdRatio: 0.62, retainTokens: 40000 },
+          },
+        },
+      };
+      fs.writeFileSync(path.join(panelDir, 'settings.json'), JSON.stringify(panelDoc, null, 2), 'utf8');
+      const procReal = { getBuiltinModule: process.getBuiltinModule };
+      const panelCases = [
+        { label: '面板按预设覆盖压过 profile 与 compaction-basic', env: { DSH_HOME: panelHome }, cfg: { mode: 'late', retainTokens: 25000, auto: true }, basic: { thresholdRatio: 0.8, retainTokens: 32000, auto: true }, panel: panelDoc },
+        { label: 'env 压过面板设置', env: { DSH_HOME: panelHome, DSH_FLASH_PRESETS_COMPACTION: '1', DSH_FLASH_PRESETS_COMPACTION_RATIO: '0.77', DSH_FLASH_PRESETS_COMPACTION_RETAIN: '12000' }, cfg: {}, basic: undefined, panel: panelDoc },
+        { label: 'flash-presets disabled 时忽略面板设置并回退 compaction-basic', env: { DSH_HOME: panelHome }, cfg: { mode: 'late' }, basic: { thresholdRatio: 0.78, retainTokens: 28000, auto: false }, opts: { disabled: true }, resolveCfg: undefined, panel: null },
+      ];
+      let panelOk = true;
+      for (const tc of panelCases) {
+        const ctx = makeLoaderCtx(tc.cfg, tc.basic, tc.opts);
+        const got = {
+          thresholdRatio: evalJsTag(ratioM[1].trim(), ctx, tc.env, procReal),
+          retainTokens: evalJsTag(retainM[1].trim(), ctx, tc.env, procReal),
+          auto: evalJsTag(autoM[1].trim(), ctx, tc.env, procReal),
+        };
+        const want = resolveCompactionConfig('resolveCfg' in tc ? tc.resolveCfg : tc.cfg, tc.env, tc.basic, exp.preset, tc.panel);
+        if (got.thresholdRatio !== want.thresholdRatio || got.retainTokens !== want.retainTokens || got.auto !== want.auto) {
+          panelOk = false;
+          check(false, 'compaction 面板 !!js [' + tc.label + '] 不一致: got=' + JSON.stringify(got) + ' want=' + JSON.stringify(want));
+        }
+      }
+      if (panelOk) check(true, 'compaction !!js 按预设面板设置（settings.json）与 resolveCompactionConfig() 完全一致');
+    } finally {
+      fs.rmSync(panelHome, { recursive: true, force: true });
+    }
   }
   check(cc.compactionRetries === exp.compactionRetries, '压缩重试 compactionRetries = ' + cc.compactionRetries + '（期望 ' + exp.compactionRetries + '）');
   const pc = (flat.find(p => p.id === 'tool-result-pruner') || {}).config || {};
