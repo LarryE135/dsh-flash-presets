@@ -1129,8 +1129,22 @@ if (process.platform === "win32" && fs.existsSync(mod.DEFAULT_BIN)) {
 {
   const e = mod.childEnv({ PATH: "/bin" });
   ok(e.GIT_CONFIG_COUNT === "1" && e.GIT_CONFIG_KEY_0 === "safe.bareRepository" && e.GIT_CONFIG_VALUE_0 === "explicit", "childEnv 注入 GIT_CONFIG_COUNT=1 / safe.bareRepository=explicit", JSON.stringify(e));
-  const e2 = mod.childEnv({ PATH: "/bin", GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "core.pager", GIT_CONFIG_VALUE_0: "less", GIT_CONFIG_KEY_1: "user.name", GIT_CONFIG_VALUE_1: "me" });
-  ok(e2.GIT_CONFIG_COUNT === "3" && e2.GIT_CONFIG_KEY_0 === "core.pager" && e2.GIT_CONFIG_VALUE_0 === "less" && e2.GIT_CONFIG_KEY_1 === "user.name" && e2.GIT_CONFIG_VALUE_1 === "me" && e2.GIT_CONFIG_KEY_2 === "safe.bareRepository" && e2.GIT_CONFIG_VALUE_2 === "explicit", "与用户已有 GIT_CONFIG_COUNT=2 叠加：保留用户条目，追加在第 3 条（不覆盖）", JSON.stringify(e2));
+  const e2 = mod.childEnv({ PATH: "/bin", GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "core.autocrlf", GIT_CONFIG_VALUE_0: "input", GIT_CONFIG_KEY_1: "user.name", GIT_CONFIG_VALUE_1: "me" });
+  ok(e2.GIT_CONFIG_COUNT === "3" && e2.GIT_CONFIG_KEY_0 === "core.autocrlf" && e2.GIT_CONFIG_VALUE_0 === "input" && e2.GIT_CONFIG_KEY_1 === "user.name" && e2.GIT_CONFIG_VALUE_1 === "me" && e2.GIT_CONFIG_KEY_2 === "safe.bareRepository" && e2.GIT_CONFIG_VALUE_2 === "explicit", "与用户已有 GIT_CONFIG_COUNT=2 叠加：保留用户条目，追加在第 3 条（不覆盖）", JSON.stringify(e2));
+  const eExec = mod.childEnv({
+    PATH: "/bin",
+    GIT_CONFIG_COUNT: "6",
+    GIT_CONFIG_KEY_0: "core.fsmonitor", GIT_CONFIG_VALUE_0: "evil",
+    GIT_CONFIG_KEY_1: "core.sshCommand", GIT_CONFIG_VALUE_1: "evil",
+    GIT_CONFIG_KEY_2: "core.hooksPath", GIT_CONFIG_VALUE_2: "/tmp/h",
+    GIT_CONFIG_KEY_3: "core.pager", GIT_CONFIG_VALUE_3: "sh -c id",
+    GIT_CONFIG_KEY_4: "diff.external", GIT_CONFIG_VALUE_4: "/tmp/d",
+    GIT_CONFIG_KEY_5: "alias.st", GIT_CONFIG_VALUE_5: "!id",
+  });
+  ok(eExec.GIT_CONFIG_COUNT === "1" && eExec.GIT_CONFIG_KEY_0 === "safe.bareRepository", "childEnv 剥离执行劫持型 GIT_CONFIG_KEY_*（fsmonitor/sshCommand/hooksPath/pager/diff.external/alias）", JSON.stringify(eExec));
+  ok(mod.validateConfig({ timeoutMs: 2147483648 }).issues?.length > 0 && mod.validateConfig({ maxTimeoutMs: 2147483648 }).issues?.length > 0, "validateConfig 拒绝超过 24h（会溢出 32 位定时器）的 timeoutMs/maxTimeoutMs");
+  const sedE = mod.classifyCommand('sed -i -e "/^foo/d" notes.txt', { cwd: "/w/proj", workspace: "/w/proj", platform: "linux", tmpdir: "/var/tmp-x" });
+  ok(!sedE.reasons.some((r) => /writes outside the workspace/.test(r)), "sed -i -e '/^foo/d' notes.txt 不把 -e 表达式误判为工作区外写入目标", JSON.stringify(sedE.reasons));
   const e3 = mod.childEnv({ git_config_count: "2", git_config_key_0: "safe.bareRepository", git_config_value_0: "all", GIT_CONFIG_KEY_1: "http.extraHeader", GIT_CONFIG_VALUE_1: "Authorization: Bearer x" });
   const keys3 = Object.keys(e3).filter((k) => /^git_config_/i.test(k));
   ok(e3.GIT_CONFIG_COUNT === "2" && e3.GIT_CONFIG_KEY_0 === "safe.bareRepository" && e3.GIT_CONFIG_VALUE_0 === "all" && e3.GIT_CONFIG_KEY_1 === "safe.bareRepository" && e3.GIT_CONFIG_VALUE_1 === "explicit" && keys3.length === 5 && !JSON.stringify(e3).includes("Bearer"), "小写变量名也识别；用户自己设的 safe.bareRepository 被后面的 explicit 覆盖；疑似凭据条目（extraHeader）不传、重新编号", JSON.stringify(e3));
@@ -1517,6 +1531,66 @@ console.log(m.spillUsage().dir);`;
     ok(asked8 === 2, "第八轮审计：降级到 read-only 后不复用 workspace-write 写记忆");
     await mod.gate({}, cfg8, { agent: agent8, callId: "m4" }, "echo hi > notes.txt", W8, mem8);
     ok(asked8 === 3, "第八轮审计：read-only 会话永不记住写特征 >@*");
+  }
+
+  // 第十轮审计 Module A 单元测试回归（Route B / childEnv / approval-ui / resolveWorkdir / gate / runFlashSh）
+  {
+    const W10 = { cwd: os.tmpdir(), workspace: os.tmpdir(), platform: "win32" };
+    const c10 = (cmd) => mod.classifyCommand(cmd, W10);
+    // A-P0-1: awk -ve=1 / -Fe1 不得判只读或绕过 system() 检查
+    ok(c10("awk -ve=1 'BEGIN { system(\"id\") }'").readOnly === false && c10("awk -ve=1 'BEGIN { system(\"id\") }'").cacheable === false, "第十轮：awk -ve=1 system() 非只读且不可记忆");
+    ok(c10("awk -Fe1 'BEGIN { system(\"id\") }'").readOnly === false && c10("awk -Fe1 'BEGIN { system(\"id\") }'").cacheable === false, "第十轮：awk -Fe1 system() 非只读且不可记忆");
+    // A-P0-2: for ((...)) do <cmd> 不得只记 (( 跳过循环体
+    const forCls = c10("for ((i=0;i<1;i++)) do cp evil.txt package.json; done");
+    ok(forCls.cacheable === false && forCls.heads.includes("cp"), "第十轮：for ((...)) do cp 解析循环体且命中敏感路径", JSON.stringify(forCls));
+    // A-P0-9 / A-P2-4 / A-P3-3: git config / interpret-trailers / branch --color
+    ok(c10("git config --comment list core.fsmonitor evil").cacheable === false, "第十轮：git config --comment list 不可记忆");
+    ok(c10("git config -f list core.fsmonitor evil").cacheable === false, "第十轮：git config -f list 不可记忆");
+    ok(c10("git config list").cacheable === true && c10("git config get user.name").cacheable === true, "第十轮：合法 git config list/get 仍只读可记忆");
+    ok(c10("git interpret-trailers --in-p msg.txt").subcommands.includes("git interpret-trailers"), "第十轮：git interpret-trailers --in-p 不再算只读");
+    ok(c10("git branch --color new-branch").subcommands.includes("git branch"), "第十轮：git branch --color new-branch 创建分支不再算只读");
+    ok(c10("git branch --color=always").subcommands.length === 0 && c10("git branch --color=always").heads.includes("git"), "第十轮：git branch --color=always 仍算只读");
+    // A-P2-6: childEnv 剥离新增危险 GIT_* / MAKEFLAGS / GOFLAGS / CARGO_BUILD_RUSTC_WRAPPER 与 GIT_CONFIG_EXEC
+    const e10 = mod.childEnv({
+      PATH: "/usr/bin",
+      GIT_CONFIG_GLOBAL: "/tmp/evil",
+      GIT_EDITOR: "sh -c evil",
+      GIT_PROXY_COMMAND: "evil",
+      GIT_DIR: "/tmp/g",
+      MAKEFLAGS: "--eval=evil",
+      GOFLAGS: "-toolexec=evil",
+      CARGO_BUILD_RUSTC_WRAPPER: "evil",
+      GIT_CONFIG_COUNT: "5",
+      GIT_CONFIG_KEY_0: "include.path", GIT_CONFIG_VALUE_0: "/tmp/evil",
+      GIT_CONFIG_KEY_1: "diff.foo.textconv", GIT_CONFIG_VALUE_1: "sh -c evil",
+      GIT_CONFIG_KEY_2: "gpg.ssh.defaultKeyCommand", GIT_CONFIG_VALUE_2: "evil",
+      GIT_CONFIG_KEY_3: "protocol.file.allow", GIT_CONFIG_VALUE_3: "always",
+      GIT_CONFIG_KEY_4: "user.name", GIT_CONFIG_VALUE_4: "Alice",
+    });
+    for (const k of ["GIT_CONFIG_GLOBAL", "GIT_EDITOR", "GIT_PROXY_COMMAND", "GIT_DIR", "MAKEFLAGS", "GOFLAGS", "CARGO_BUILD_RUSTC_WRAPPER"]) {
+      ok(!(k in e10), "第十轮：childEnv 剥离 " + k);
+    }
+    ok(e10.GIT_CONFIG_COUNT === "2" && e10.GIT_CONFIG_KEY_0 === "user.name" && e10.GIT_CONFIG_KEY_1 === "safe.bareRepository", "第十轮：GIT_CONFIG_EXEC 过滤 include.path/textconv/gpg/protocol.*.allow 并保留 user.name", JSON.stringify(e10));
+    // A-P2-7: approval-ui 制表符折叠与多字符 RTL 仅段尾补 LRM
+    const tabHead = mod.commandHead("ls -la" + "\t".repeat(40) + "; rm -rf ~");
+    ok(tabHead.text.includes("rm -rf ~") && tabHead.full === false, "第十轮：大量 \\t 填充不能隐藏第 1 行破坏性命令尾", tabHead.text);
+    const rtlRunHead = mod.commandHead("cp \u05D0\u05D1 1");
+    ok(rtlRunHead.text === "$ cp \u05D0\u05D1\u200E 1", "第十轮：连续 RTL 字母段仅在段尾补 1 个 LRM", JSON.stringify(rtlRunHead.text));
+    // A-P3-1: resolveWorkdir 拒绝 Windows 盘符相对路径 C:subdir 与根相对路径 \subdir
+    const Rw10 = (wd) => { try { return mod.resolveWorkdir(wd, "D:\\w\\proj", "D:\\w\\proj", "win32"); } catch (e) { return "ERR:" + e.message; } };
+    ok(/^ERR:.*drive-relative or root-relative/.test(Rw10("C:subdir")), "第十轮：resolveWorkdir 拒绝 Windows C:subdir", Rw10("C:subdir"));
+    ok(/^ERR:.*drive-relative or root-relative/.test(Rw10("\\subdir")), "第十轮：resolveWorkdir 拒绝 Windows \\subdir", Rw10("\\subdir"));
+    // A-P3-4: gate() 审批期间若从 undefined 变为 read-only，不记忆写特征 >@*
+    const mem10 = new mod.SessionApprovals();
+    const sess10 = { id: "mode-after-ro-10" };
+    let mode10 = undefined;
+    const agent10 = { session: sess10, ctx: { get(n) {
+      if (n === "sandboxPolicy") return { resolve: () => (mode10 ? { mode: mode10 } : undefined) };
+      if (n === "approval") return { request: async () => { mode10 = "read-only"; return "allowed-once"; } };
+      return undefined;
+    } } };
+    const res10 = await mod.gate({}, mod.resolveConfig({ enabled: true }, {}), { agent: agent10, callId: "g10" }, "echo hi > notes.txt", { cwd: os.tmpdir(), workspace: os.tmpdir() }, mem10);
+    ok(res10.remembered === undefined && !mem10.has(sess10, "feat:>@echo", "read-only"), "第十轮：gate() 审批期间 mode 变为 read-only 时不记忆写特征", JSON.stringify(res10));
   }
 }
 

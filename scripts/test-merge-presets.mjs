@@ -61,68 +61,106 @@ function run(text, args = [], label = "case") {
   return { code, err, verifyCode, after: readFileSync(file, "utf8") };
 }
 
-// 造「裸行完整条目」：先让安装器写出标准块，再把 v3 那段搬到顶层（等价于用户手工粘贴原文）
+for (const [tag, input] of [
+  ['comment', '# previously used preset-flash-lean-ptc-v3-balance and preset-flash-lean-ptc-v3\n[]\n'],
+  ['override', '- id: preset-flash-lean-ptc-v3-lite\n  disabled: true\n'],
+  ['description', '- id: user\n  config:\n    description: |-\n      preset-flash-lean-ptc-v3-balance\n'],
+]) {
+  const result = run(input, [], tag);
+  check(tag + ' 不生成兼容定义', result.code === 0 && !/order: 99/.test(result.after), result.err);
+}
+
+// 全新安装（仅 v3.5，且脚本路径自动转为原生 PTC）、幂等重装、旧 v3/balance 托管块升级保留 order:99 兼容行与 --no-legacy-* 跳过。
+{
+  const fresh = run("[]\n", [], "fresh");
+  check("全新安装只写 v3.5 一行且转为原生 PTC", fresh.code === 0 && idCount(fresh.after, "flash-lean-ptc-v3-5") === 1
+    && idCount(fresh.after, "flash-lean-ptc-v3") === 0
+    && idCount(fresh.after, "flash-lean-ptc-v3-balance") === 0
+    && !/^\s*name:\s*['"]?dsh-flash-presets\/hybrid/m.test(fresh.after) && fresh.after.includes("mode: ptc"), fresh.err);
+  const rerun = run(fresh.after, [], "rerun");
+  check("全新安装后重装不改内容", rerun.code === 0 && rerun.after === fresh.after, rerun.err);
+  const oldBalanceBlock = "# >>> dsh-flash-presets: managed block (0.1.7+ plugin-row presets) >>>\n- insert:\n"
+    + "    - id: preset-flash-lean-ptc-v3\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: flash-lean-ptc-v3\n"
+    + "    - id: preset-flash-lean-ptc-v3-balance\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: flash-lean-ptc-v3-balance\n"
+    + "# <<< dsh-flash-presets: managed block <<<\n";
+  const upgraded = run(oldBalanceBlock, [], "upgrade-balance");
+  check("旧 v3/balance 托管块升级保留 v3.5 + order:99 v3/balance 兼容行", upgraded.code === 0
+    && idCount(upgraded.after, "flash-lean-ptc-v3-5") === 1
+    && idCount(upgraded.after, "flash-lean-ptc-v3") === 1
+    && idCount(upgraded.after, "flash-lean-ptc-v3-balance") === 1
+    && !/^\s*name:\s*['"]?dsh-flash-presets\/hybrid/m.test(upgraded.after)
+    && /order: 99/.test(upgraded.after) && /勿选/.test(upgraded.after), upgraded.err);
+  const upgradedRerun = run(upgraded.after, [], "upgrade-balance-rerun");
+  check("带 v3/balance 兼容行重装幂等", upgradedRerun.code === 0 && upgradedRerun.after === upgraded.after, upgradedRerun.err);
+  const noCompat = run(oldBalanceBlock, ["--no-legacy-v3", "--no-legacy-balance"], "no-legacy-balance");
+  check("--no-legacy-v3 --no-legacy-balance 跳过兼容行", noCompat.code === 0
+    && idCount(noCompat.after, "flash-lean-ptc-v3-5") === 1
+    && idCount(noCompat.after, "flash-lean-ptc-v3") === 0
+    && idCount(noCompat.after, "flash-lean-ptc-v3-balance") === 0, noCompat.err);
+}
+
+// 造「裸行完整条目」：先让安装器写出标准块，再把 v3.5 那段搬到顶层（等价于用户手工粘贴原文）
 const base = run("[]\n", [], "base");
 const blockText = managedBlock(base.after) || "";
-const v3 = /(^    - id: preset-flash-lean-ptc-v3\n[\s\S]*?)(?=^    - id: preset-flash-lean-ptc-v3-balance)/m.exec(blockText);
-const v3Bare = (v3 === null ? "" : v3[1]).replace(/^    /gm, "");
+const v35 = /(^    - id: preset-flash-lean-ptc-v3-5\n[\s\S]+)/m.exec(blockText);
+const v35Bare = (v35 === null ? "" : v35[1]).replace(/^    /gm, "");
 
 /* ① 裸行完整条目 */
 {
-  const r = run(v3Bare, [], "bare");
+  const r = run(v35Bare, [], "bare");
   check("裸行完整条目：exit 0", r.code === 0, "exit=" + r.code + " " + r.err.trim().slice(0, 60));
   check("裸行完整条目：YAML 合法", verifyOk(r.verifyCode), "verify=" + r.verifyCode);
-  check("裸行完整条目：只有一张 v3 卡", idCount(r.after, "flash-lean-ptc-v3") === 1, "count=" + idCount(r.after, "flash-lean-ptc-v3"));
+  check("裸行完整条目：只有一张 v3.5 卡", idCount(r.after, "flash-lean-ptc-v3-5") === 1, "count=" + idCount(r.after, "flash-lean-ptc-v3-5"));
   check("裸行完整条目：托管块里是完整条目", /suffix/.test(managedBlock(r.after) || ""), "");
 }
 
 /* ①+② 前面还有用户行；卸载路径同样不许写坏 */
 {
-  const text = "- id: keep-me\n  name: '@me/keep'\n\n" + v3Bare;
+  const text = "- id: keep-me\n  name: '@me/keep'\n\n" + v35Bare;
   const r = run(text, [], "bare2");
   check("用户行在前：exit 0", r.code === 0, "exit=" + r.code);
   check("用户行在前：YAML 合法", verifyOk(r.verifyCode), "verify=" + r.verifyCode);
   check("用户行在前：用户行还在", /id: keep-me/.test(r.after), "");
-  check("用户行在前：v3 只有一张", idCount(r.after, "flash-lean-ptc-v3") === 1, "count=" + idCount(r.after, "flash-lean-ptc-v3"));
+  check("用户行在前：v3.5 只有一张", idCount(r.after, "flash-lean-ptc-v3-5") === 1, "count=" + idCount(r.after, "flash-lean-ptc-v3-5"));
   const rm = run(text, ["--remove"], "remove");
   check("--remove：exit 0", rm.code === 0, "exit=" + rm.code);
   check("--remove：YAML 合法", verifyOk(rm.verifyCode), "verify=" + rm.verifyCode);
   check("--remove：用户行还在", /id: keep-me/.test(rm.after), "");
-  check("--remove：v3 残留清掉", !/preset-flash-lean-ptc-v3/.test(rm.after), rm.after.trim().slice(0, 60));
+  check("--remove：v3.5 残留清掉", !/preset-flash-lean-ptc-v3-5/.test(rm.after), rm.after.trim().slice(0, 60));
 }
 
 /* ③ 包装行带行尾注释 */
 {
-  const text = "- insert:\n    - id: preset-flash-lean-ptc-v3  # x\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: flash-lean-ptc-v3\n";
+  const text = "- insert:\n    - id: preset-flash-lean-ptc-v3-5  # x\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: flash-lean-ptc-v3-5\n";
   const r = run(text, [], "cmt");
   check("包装行带注释：exit 0", r.code === 0, "exit=" + r.code);
-  check("包装行带注释：v3 只有一张", idCount(r.after, "flash-lean-ptc-v3") === 1, "count=" + idCount(r.after, "flash-lean-ptc-v3"));
+  check("包装行带注释：v3.5 只有一张", idCount(r.after, "flash-lean-ptc-v3-5") === 1, "count=" + idCount(r.after, "flash-lean-ptc-v3-5"));
 }
 
 /* ④ 数组里混别人的条目 + 数组内注释 */
 {
-  const text = "- insert:\n    # 我的备注\n    - id: preset-flash-lean-ptc-v3\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: flash-lean-ptc-v3\n    - id: preset-flash-lean-ptc-v3b\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: flash-lean-ptc-v3b\n";
+  const text = "- insert:\n    # 我的备注\n    - id: preset-flash-lean-ptc-v3-5\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: flash-lean-ptc-v3-5\n    - id: preset-flash-lean-ptc-v3b\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: flash-lean-ptc-v3b\n";
   const r = run(text, [], "mixed");
   check("混合数组：exit 0", r.code === 0, "exit=" + r.code);
   check("混合数组：YAML 合法", verifyOk(r.verifyCode), "verify=" + r.verifyCode);
   check("混合数组：别人的条目还在", /preset-flash-lean-ptc-v3b/.test(r.after), "");
   check("混合数组：注释还在", /我的备注/.test(r.after), "");
-  check("混合数组：v3 是完整卡", /name: "精简·PTC v3（lean-v3）"/.test(r.after), "");
+  check("混合数组：v3.5 是完整卡", /name: "精简·混合 v3\.5（lean-v3\.5）"/.test(r.after), "");
 }
 
-/* ⑤ 两条都被改过 → 不写空托管块 */
+/* ⑤ 全部被改过 → 不写空托管块 */
 {
-  const text = "- insert:\n    - id: preset-flash-lean-ptc-v3\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: flash-lean-ptc-v3\n        order: 99\n- insert:\n    - id: preset-flash-lean-ptc-v3-balance\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: flash-lean-ptc-v3-balance\n        order: 98\n";
-  const r = run(text, [], "empty-block");
+  const text = "- insert:\n    - id: preset-flash-lean-ptc-v3-5\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: flash-lean-ptc-v3-5\n        order: 99\n- insert:\n    - id: preset-flash-lean-ptc-v3-balance\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: flash-lean-ptc-v3-balance\n        order: 98\n";
+  const r = run(text, ["--only", "flash-lean-ptc-v3-5"], "empty-block");
   check("全被保留：exit 0", r.code === 0, "exit=" + r.code);
   check("全被保留：不写空托管块", !/^- insert:\s*$/m.test(managedBlock(r.after) || ""), "");
-  check("全被保留：用户的表还在", /order: 99/.test(r.after), "");
+  check("全被保留：用户的表还在", /order: 99/.test(r.after) && /order: 98/.test(r.after), "");
 }
 
 /* ⑥ --check 不写盘 */
 {
   const file = join(dir, "check.yml");
-  writeFileSync(file, "- insert:\n    - id: preset-flash-lean-ptc-v3\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: flash-lean-ptc-v3\n");
+  writeFileSync(file, "- insert:\n    - id: preset-flash-lean-ptc-v3-5\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: flash-lean-ptc-v3-5\n");
   const before = readFileSync(file, "utf8");
   let code = 0;
   try {
@@ -138,12 +176,12 @@ const v3Bare = (v3 === null ? "" : v3[1]).replace(/^    /gm, "");
 {
   const CR = String.fromCharCode(13);
   const LF = String.fromCharCode(10);
-  const text = ["- insert:", "    - id: preset-flash-lean-ptc-v3  # 我自己加的注释",
-    "      name: '@deepseek-ai/dsh-agent-preset'", "      config:", "        id: flash-lean-ptc-v3", ""].join(CR + LF);
+  const text = ["- insert:", "    - id: preset-flash-lean-ptc-v3-5  # 我自己加的注释",
+    "      name: '@deepseek-ai/dsh-agent-preset'", "      config:", "        id: flash-lean-ptc-v3-5", ""].join(CR + LF);
   const r = run(text, [], "crlf-comment");
   const lf = r.after.split(CR + LF).join(LF);
   check("CRLF+注释：exit 0", r.code === 0, "exit=" + r.code);
-  check("CRLF+注释：只有一张 v3 卡", idCount(lf, "flash-lean-ptc-v3") === 1, "count=" + idCount(lf, "flash-lean-ptc-v3"));
+  check("CRLF+注释：只有一张 v3.5 卡", idCount(lf, "flash-lean-ptc-v3-5") === 1, "count=" + idCount(lf, "flash-lean-ptc-v3-5"));
   const lfOnly = r.after.split(LF).slice(0, -1).some((s) => !s.endsWith(CR));
   check("CRLF+注释：没有混入裸 LF 行", lfOnly === false, "");
   check("CRLF+注释：YAML 合法", verifyOk(r.verifyCode), "verify=" + r.verifyCode);
@@ -152,8 +190,8 @@ const v3Bare = (v3 === null ? "" : v3[1]).replace(/^    /gm, "");
 /* ⑧ 第五轮审计 P1-3：根序列整体缩进 = YAML 非法，宁可拒绝也不写半个文件 */
 {
   const LF = String.fromCharCode(10);
-  const text = ["  - id: preset-flash-lean-ptc-v3", "    name: '@deepseek-ai/dsh-agent-preset'",
-    "    config:", "      id: flash-lean-ptc-v3", ""].join(LF);
+  const text = ["  - id: preset-flash-lean-ptc-v3-5", "    name: '@deepseek-ai/dsh-agent-preset'",
+    "    config:", "      id: flash-lean-ptc-v3-5", ""].join(LF);
   const r = run(text, [], "indented-root");
   check("缩进根序列：明确拒绝（exit 3）", r.code === 3, "exit=" + r.code);
   check("缩进根序列：文件一字未改", r.after === text, "");
@@ -172,7 +210,7 @@ const v3Bare = (v3 === null ? "" : v3[1]).replace(/^    /gm, "");
   const bomText = "\uFEFF# win notepad bom\r\n[]\r\n";
   const r = run(bomText, [], "utf8-bom");
   check("UTF-8 BOM：exit 0", r.code === 0, "exit=" + r.code + " " + r.err.trim().slice(0, 60));
-  check("UTF-8 BOM：写入 v3 预设", idCount(r.after.replace(/\r\n/g, "\n"), "flash-lean-ptc-v3") === 1, "");
+  check("UTF-8 BOM：写入 v3.5 预设", idCount(r.after.replace(/\r\n/g, "\n"), "flash-lean-ptc-v3-5") === 1, "");
   check("UTF-8 BOM：YAML 合法", verifyOk(r.verifyCode), "verify=" + r.verifyCode);
   check("写入预设后不带 BOM", !r.after.startsWith("\uFEFF"));
   const double = run("\uFEFF\uFEFF- id: ui-settings-account\r\n", [], "double-bom");
@@ -204,7 +242,7 @@ const v3Bare = (v3 === null ? "" : v3[1]).replace(/^    /gm, "");
 /* ⑪ 第六轮审计 P2：--check 也必须走 looksLikeYamlArray 结构闸 */
 {
   const file = join(dir, "check-bad.yml");
-  const badText = "  - id: preset-flash-lean-ptc-v3\n    name: '@deepseek-ai/dsh-agent-preset'\n";
+  const badText = "  - id: preset-flash-lean-ptc-v3-5\n    name: '@deepseek-ai/dsh-agent-preset'\n";
   writeFileSync(file, badText);
   let code = 0;
   try {
@@ -220,8 +258,8 @@ const v3Bare = (v3 === null ? "" : v3[1]).replace(/^    /gm, "");
 {
   const CR = String.fromCharCode(13);
   const LF = String.fromCharCode(10);
-  const text = ["- insert:", "    # 独立注释", "    - id: preset-flash-lean-ptc-v3",
-    "      name: '@deepseek-ai/dsh-agent-preset'", "      config:", "        id: flash-lean-ptc-v3", ""].join(CR + LF);
+  const text = ["- insert:", "    # 独立注释", "    - id: preset-flash-lean-ptc-v3-5",
+    "      name: '@deepseek-ai/dsh-agent-preset'", "      config:", "        id: flash-lean-ptc-v3-5", ""].join(CR + LF);
   const r = run(text, ["--remove"], "crlf-hoist-comment");
   const lfOnly = r.after.split(LF).slice(0, -1).some((s) => !s.endsWith(CR));
   check("CRLF 注释提升：没有混入裸 LF", lfOnly === false, "");
@@ -231,6 +269,82 @@ const v3Bare = (v3 === null ? "" : v3[1]).replace(/^    /gm, "");
   writeFileSync(liteFile, "- insert:\n    - id: preset-flash-lean-ptc-v3-lite\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: flash-lean-ptc-v3-lite\n");
   const out = execFileSync(process.execPath, [MERGE, "--patch", liteFile, "--presets-dir", PRESETS, "--remove"], { encoding: "utf8" });
   check("--remove 不误报会写兼容行", !/本次会额外写一行兼容行/.test(out), out.trim().slice(0, 80));
+}
+
+/* ⑬ 第九轮审计回归：拒绝脚本合并仅组合包预设 v3.5 balance，并保留用户顶层 compaction-basic 覆盖 */
+{
+  const f1 = join(dir, "reject-v35b.yml");
+  writeFileSync(f1, "[]\n");
+  let code = 0;
+  try {
+    execFileSync(process.execPath, [MERGE, "--patch", f1, "--presets-dir", PRESETS, "--only", "flash-lean-ptc-v3-5-balance"], { stdio: ["ignore", "pipe", "pipe"] });
+  } catch (e) {
+    code = e.status === null ? -1 : e.status;
+  }
+  check("--only flash-lean-ptc-v3-5-balance 被拒绝（exit 2）", code === 2, "exit=" + code);
+  check("--only flash-lean-ptc-v3-5-balance 不改动原文件", readFileSync(f1, "utf8") === "[]\n", "");
+
+  const rBasic = run("- id: compaction-basic\n  config:\n    thresholdRatio: 0.72\n    retainTokens: 32000\n", [], "preserve-compaction-basic");
+  check("脚本安装保留用户顶层 compaction-basic 的 thresholdRatio 与 retainTokens",
+    rBasic.after.includes("thresholdRatio: 0.72") && rBasic.after.includes("retainTokens: 32000"),
+    "");
+}
+
+/* ⑭ 第十轮审计 Module C 回归：用户 disabled:true/删除子插件保留、空 --only 拒绝、CRLF 预设源、doctor 不误报纯覆盖 */
+{
+  // C-P0-2a: 给根预设加 disabled: true 绝不被误认领覆盖
+  const v35Disabled = v35Bare.replace(/^- id: preset-flash-lean-ptc-v3-5\n/, "- id: preset-flash-lean-ptc-v3-5\n  disabled: true\n");
+  const rDis = run(v35Disabled, [], "root-disabled");
+  check("C-P0-2 根预设 disabled: true 保留不被覆盖",
+    rDis.code === 0 && /^\s*disabled:\s*true$/m.test(rDis.after) && idCount(rDis.after, "flash-lean-ptc-v3-5") === 1,
+    rDis.err);
+
+  // C-P0-2b: 用户从完整条目中删掉某个插件行，绝不被子集判据误认领覆盖
+  const v35Trimmed = v35Bare.replace(/\n\s*- id: tool-bash\n\s*disabled:.*\n/, "\n");
+  const rTrim = run(v35Trimmed, [], "removed-plugin");
+  check("C-P0-2 完整条目删掉子插件后被保留而不覆盖",
+    rTrim.code === 0 && idCount(rTrim.after, "flash-lean-ptc-v3-5") === 1 && !/preset-flash-lean-ptc-v3-5[\s\S]*tool-bash/.test(rTrim.after.split("# >>>")[0]),
+    rTrim.err);
+
+  // C-P1-1: 空 --only 拒绝（exit 2）
+  const fEmptyOnly = join(dir, "empty-only.yml");
+  writeFileSync(fEmptyOnly, "[]\n");
+  let codeEmpty = 0;
+  try {
+    execFileSync(process.execPath, [MERGE, "--patch", fEmptyOnly, "--presets-dir", PRESETS, "--only", ","], { stdio: ["ignore", "pipe", "pipe"] });
+  } catch (e) { codeEmpty = e.status === null ? -1 : e.status; }
+  check("C-P1-1 空 --only 拒绝（exit 2）", codeEmpty === 2, "exit=" + codeEmpty);
+
+  // C-P1-1: CRLF 预设源文件正常合并，不产生 \r\r\n
+  const crlfPresets = join(dir, "crlf-presets");
+  mkdirSync(crlfPresets, { recursive: true });
+  for (const name of readdirSync(PRESETS)) {
+    if (!name.endsWith(".patch.yml")) continue;
+    const txt = readFileSync(join(PRESETS, name), "utf8").replace(/\r?\n/g, "\r\n");
+    writeFileSync(join(crlfPresets, name), "\uFEFF" + txt);
+  }
+  const fCrlfOut = join(dir, "crlf-preset-src.yml");
+  writeFileSync(fCrlfOut, "[]\n");
+  let crlfCode = 0;
+  try {
+    execFileSync(process.execPath, [MERGE, "--patch", fCrlfOut, "--presets-dir", crlfPresets], { stdio: ["ignore", "pipe", "pipe"] });
+  } catch (e) { crlfCode = e.status === null ? -1 : e.status; }
+  const crlfAfter = readFileSync(fCrlfOut, "utf8");
+  check("C-P1-1 CRLF+BOM 预设源文件正常合并且无 \\r\\r\\n",
+    crlfCode === 0 && !crlfAfter.includes("\r\r\n") && idCount(crlfAfter, "flash-lean-ptc-v3-5") === 1,
+    "code=" + crlfCode);
+
+  // C-P1-3: doctor.mjs 不把顶层纯覆盖 `- id: preset-flash-lean-ptc-v3-5`（无 name）误报为块外残留定义
+  const docHome = join(dir, "doctor-override");
+  const docProf = join(docHome, "profiles", "web");
+  mkdirSync(docProf, { recursive: true });
+  writeFileSync(join(docProf, "package.json"), JSON.stringify({ dsh: { profile: { bundles: ["dsh-flash-presets"] } } }));
+  const docPatch = join(docProf, "cordis.patch.yml");
+  writeFileSync(docPatch, "- id: preset-flash-lean-ptc-v3-5\n  disabled: true\n");
+  const docOut = execFileSync(process.execPath, [join(here, "doctor.mjs"), "--profile", "web", "--warn-only"], {
+    encoding: "utf8", env: { ...process.env, DSH_HOME: docHome }, stdio: ["ignore", "pipe", "pipe"],
+  });
+  check("C-P1-3 doctor 不把顶层纯覆盖误报为块外残留定义", !docOut.includes("块外残留 1 份") && !docOut.includes("块外残留 1 行"), docOut.slice(0, 200));
 }
 
 const pass = rows.filter((r) => r.ok).length;

@@ -102,9 +102,11 @@ for (const doc of DOCS) {
   if (!fs.existsSync(full)) continue;
   const text = fs.readFileSync(full, 'utf8');
   const fences = fenceRanges(text);
-  for (const m of text.matchAll(/dsh-flash-presets(?:@|\^)?(\d+\.\d+\.\d+)(?![-\w])/g)) {
+  for (const m of text.matchAll(/dsh-flash-presets(?:@|\^|-)(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?=[^\w.-]|$)/g)) {
     if (!inFence(fences, m.index)) continue;
-    if (!ACCEPTED.has(m[1])) problems.push(doc + ': 代码块里的安装命令引用了 ' + m[1] + '，当前版本是 ' + VERSION + '、已发布版本是 ' + PUBLISHED + '（照抄会踩空）');
+    const ver = m[1].replace(/\.(?:tgz|zip)$/i, '');
+    if (ver === '0.0.0-stage') continue;
+    if (!ACCEPTED.has(ver)) problems.push(doc + ': 代码块里的安装命令引用了 ' + ver + '，当前版本是 ' + VERSION + '、已发布版本是 ' + PUBLISHED + '（照抄会踩空）');
   }
   if (/^##+\s*未发布/m.test(text)) {
     problems.push(doc + ': 仍有「未发布」章节；若该版本已放弃发布，请删除或改标题');
@@ -131,7 +133,7 @@ for (const doc of DOCS.filter((d) => d !== 'docs/CHANGELOG.md')) {
   text.split(/\r?\n/).forEach((line, i) => {
     const no = i + 1;
     if (/lite\s*[（(]\s*(默认|default)\s*[）)]/i.test(line)) {
-      problems.push(doc + ':' + no + ': 把 lite 说成默认卡 —— 默认卡是 精简·PTC v3（flash-lean-ptc-v3）');
+      problems.push(doc + ':' + no + ': 把 lite 说成默认卡 —— 默认卡是 精简·混合 v3.5（flash-lean-ptc-v3-5）');
     }
     if (PUBLISHED === VERSION && /(待发|未发布|not yet published)/i.test(line) && line.includes(VERSION) &&
         // 2026-11-12 审计 D4：整句说了「npm 已发布」就放过 —— Release 在 npm 之后发是正常流程，

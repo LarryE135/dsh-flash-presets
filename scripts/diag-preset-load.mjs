@@ -46,6 +46,9 @@ for (const f of presets) {
   const text = fs.readFileSync(path.join(presetDir, f), 'utf8');
   for (const m of text.matchAll(/name:\s*'(@deepseek-ai\/[^']+)'/g)) names.add(m[1]);
   for (const m of text.matchAll(/name:\s*"(@deepseek-ai\/[^"]+)"/g)) names.add(m[1]);
+  if (/name:\s*['"]dsh-flash-presets\/hybrid['"]/.test(text)) {
+    names.add('@deepseek-ai/dsh-tool-registry-ptc');
+  }
 }
 say('预设引用插件数 : ' + names.size + '（来自 ' + presets.length + ' 个预设文件）');
 

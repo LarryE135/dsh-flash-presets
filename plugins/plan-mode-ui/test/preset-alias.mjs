@@ -1,39 +1,71 @@
-// preset-alias 回归测试：别名层的行为契约（第五轮审计 T0-2 / T1-1 / T1-2 / T2-1 / T2-2 / T3-2 都钉在这里）。
+// preset-alias 回归测试：别名层的行为契约（含分目标 target + 旧宿主 fallback 自动回落）。
 //
 // 这里用假 registry，不依赖 DSH 运行时：CI 与本地都能跑。
-//   - 历史 id（含 -lite / v1 / v2 / flash-lean / flash-lean-ptc）都必须解析到 canonical；
-//   - resolve(id) / resolve()（默认 id 本身是历史 id）都要能出来 —— T1-2 的场景；
-//   - mount/select 只有在 id **真的没定义**时才换成 canonical（T2-2：不许劫持用户自己建的同名预设）；
+//   - 效率轨历史 id（v3 / -lite / v1 / v2 / flash-lean / flash-lean-ptc）解析到 canonical（v3.5）；
+//   - 均衡轨历史/退役 id（v3.7 / v3-balance / v3-6）定向解析到 v3.5 balance，且在目标缺失/invalid/broken 时自动回落 v3.5；
+//   - resolve(id) / resolve() / mount(ctx)（默认 id 本身是历史/退役 id）都要能出来 —— T1-2；
+//   - mount/select 只有在 id **真的没定义**时才替换（T2-2：不许劫持用户自己建的同名预设）；
 //   - 完全陌生的 id 必须照原样抛 not-found；
 //   - 上游同步函数必须仍然同步返回（返回 Promise 会把调用方全打坏）；
-//   - rulesDiffer 的别名首次命中要打印提示（T0-2：规则变化必须可见），且措辞不能给走不通的办法（A7）。
+//   - rulesDiffer 的别名首次命中要打印 info 提示（T0-2：规则变化必须可见），且措辞不能给走不通的办法（A7）。
 import assert from 'node:assert/strict';
 import { loadAliasMap, installPresetAliases } from '../lib/preset-alias.js';
 
 const map = loadAliasMap();
 assert.ok(map !== null, 'legacy-preset-map.json 必须能被读到');
-assert.equal(map.canonical, 'flash-lean-ptc-v3');
-for (const id of ['flash-lean-ptc-v3-lite', 'flash-lean-ptc-v1', 'flash-lean-ptc-v2', 'flash-lean-ptc', 'flash-lean']) {
+assert.equal(map.canonical, 'flash-lean-ptc-v3-5');
+for (const id of ['flash-lean-ptc-v3', 'flash-lean-ptc-v3-lite', 'flash-lean-ptc-v1', 'flash-lean-ptc-v2', 'flash-lean-ptc', 'flash-lean']) {
   assert.ok(Object.prototype.hasOwnProperty.call(map.aliases, id), '别名表必须含 ' + id);
+  assert.equal(map.aliases[id].target, 'flash-lean-ptc-v3-5');
 }
-// 0.3.2 起 v3 的规则 7 措辞调整，lite 已不再与 canonical 逐字相同 → 首次命中会提示（契约 5）
+for (const id of ['flash-lean-ptc-v3-7', 'flash-lean-ptc-v3-balance', 'flash-lean-ptc-v3-6']) {
+  assert.ok(Object.prototype.hasOwnProperty.call(map.aliases, id), '别名表必须含 ' + id);
+  assert.equal(map.aliases[id].target, 'flash-lean-ptc-v3-5-balance');
+  assert.equal(map.aliases[id].fallback, 'flash-lean-ptc-v3-5');
+}
+assert.equal(map.aliases['flash-lean-ptc-v3-7'].rulesDiffer, false);
+assert.equal(map.aliases['flash-lean-ptc-v3-balance'].rulesDiffer, true);
+assert.equal(map.aliases['flash-lean-ptc-v3-6'].rulesDiffer, true);
+assert.equal(map.aliases['flash-lean-ptc-v3'].rulesDiffer, true);
 assert.equal(map.aliases['flash-lean-ptc-v3-lite'].rulesDiffer, true);
 assert.equal(map.aliases['flash-lean-ptc-v1'].rulesDiffer, true);
 assert.equal(map.aliases['flash-lean-ptc-v2'].rulesDiffer, true);
 
 const notFound = (id) => Object.assign(new Error('Unknown agent preset: ' + id), { code: 'agent-preset/not-found' });
+const invalid = (id, reason = 'missing ptc') => Object.assign(new Error(reason), { code: 'agent-preset/invalid', agentPreset: id });
 
-function makeService() {
-  const definitions = new Map([['flash-lean-ptc-v3', {}], ['flash-lean-ptc-v3-balance', {}]]);
+function makeService({ defs = ['flash-lean-ptc-v3-5', 'flash-lean-ptc-v3-5-balance'], brokenIds = new Set(), defaultId = 'flash-lean-ptc-v3-lite' } = {}) {
+  const definitions = new Map(defs.map((k) => [k, {}]));
   const mounted = [];
   const service = {
-    defaultId: 'flash-lean-ptc-v3-lite',
+    defaultId,
     definitions,
-    resolve(id) { const key = id === undefined ? this.defaultId : id; if (!definitions.has(key)) throw notFound(key); return { id: key }; },
-    retain(id) { return this.resolve(id); },
-    mount(ctx, id) { mounted.push(id); return this.resolve(id); },
-    select(agent, id) { mounted.push(id); return this.resolve(id); },
-    readDocument(id) { return this.resolve(id); },
+    resolve(id) {
+      const key = id === undefined ? this.defaultId : id;
+      if (!definitions.has(key)) throw notFound(key);
+      return brokenIds.has(key) ? { id: key, broken: 'missing ptc' } : { id: key };
+    },
+    retain(id) {
+      const key = id === undefined ? this.defaultId : id;
+      if (!definitions.has(key)) throw notFound(key);
+      if (brokenIds.has(key)) throw invalid(key);
+      return { id: key };
+    },
+    acquireScope(id) { return this.retain(id); },
+    mount(ctx, id) {
+      const key = id === undefined ? this.defaultId : id;
+      mounted.push(key);
+      return this.retain(key);
+    },
+    select(agent, id) {
+      mounted.push(id);
+      return this.retain(id);
+    },
+    readDocument(id) {
+      if (!definitions.has(id)) throw notFound(id);
+      // 真实宿主可读取已声明但未激活的文档。
+      return { id };
+    },
   };
   return { service, mounted, definitions };
 }
@@ -53,59 +85,117 @@ assert.ok(status.methods.includes('readDocument'), 'readDocument 也必须被包
 
 // ① 历史 id → canonical（同步返回，不是 Promise）
 const r = service.resolve('flash-lean-ptc-v3-lite');
-assert.equal(r.id, 'flash-lean-ptc-v3');
+assert.equal(r.id, 'flash-lean-ptc-v3-5');
 assert.equal(typeof r.then, 'undefined', '上游同步，包装后必须仍然同步');
+assert.equal(service.resolve('flash-lean-ptc-v3').id, 'flash-lean-ptc-v3-5', '旧 v3 → v3.5');
 
 // ② 无参调用：默认 id 本身是历史 id（T1-2）
-assert.equal(service.resolve().id, 'flash-lean-ptc-v3');
+assert.equal(service.resolve().id, 'flash-lean-ptc-v3-5');
 assert.equal(notices.filter(s => s.includes('flash-lean-ptc-v3-lite')).length, 1, '首次兼容提示仅一条');
 assert.equal(warnings.length, 0, '正常兼容提示不写入 stderr');
 
-// ③ 现役 id 原样
-assert.equal(service.resolve('flash-lean-ptc-v3-balance').id, 'flash-lean-ptc-v3-balance');
+// ③ 现役 id 原样，均衡轨历史/退役 id（v3.7 / balance / v3.6）定向映射至 v3.5 balance
+assert.equal(service.resolve('flash-lean-ptc-v3-5').id, 'flash-lean-ptc-v3-5');
+assert.equal(service.resolve('flash-lean-ptc-v3-5-balance').id, 'flash-lean-ptc-v3-5-balance');
+for (const retired of ['flash-lean-ptc-v3-7', 'flash-lean-ptc-v3-balance', 'flash-lean-ptc-v3-6']) {
+  assert.equal(service.resolve(retired).id, 'flash-lean-ptc-v3-5-balance', retired + ' resolve → v3.5 balance');
+  assert.equal(service.retain(retired).id, 'flash-lean-ptc-v3-5-balance', retired + ' retain → v3.5 balance');
+  assert.equal(service.acquireScope(retired).id, 'flash-lean-ptc-v3-5-balance', retired + ' acquireScope → v3.5 balance');
+  assert.equal(service.readDocument(retired).id, 'flash-lean-ptc-v3-5-balance', retired + ' readDocument → v3.5 balance');
+  service.mount({}, retired);
+  assert.equal(mounted.at(-1), 'flash-lean-ptc-v3-5-balance', retired + ' mount → v3.5 balance');
+  service.select({}, retired);
+  assert.equal(mounted.at(-1), 'flash-lean-ptc-v3-5-balance', retired + ' select → v3.5 balance');
+}
 
-// ④ 用户自己定义的同名预设不许被劫持（T2-2）
+// ③b 默认预设曾设为 flash-lean-ptc-v3-balance 时，无参 resolve / mount 均自动落到 v3.5 balance
+{
+  const defBal = makeService({ defaultId: 'flash-lean-ptc-v3-balance' });
+  installPresetAliases({ effect: () => {} }, defBal.service, map, { verbose: false });
+  assert.equal(defBal.service.resolve().id, 'flash-lean-ptc-v3-5-balance', 'defaultId=balance 时无参 resolve → v3.5 balance');
+  defBal.service.mount({}, undefined);
+  assert.equal(defBal.mounted.at(-1), 'flash-lean-ptc-v3-5-balance', 'defaultId=balance 时 mount(ctx, undefined) → v3.5 balance');
+}
+
+// ③c 异常目标场景：v3.5 balance 缺失或 broken/invalid 时，v3.7/balance/v3.6 自动回落至 v3.5
+{
+  const brokenHost = makeService({ defs: ['flash-lean-ptc-v3-5', 'flash-lean-ptc-v3-5-balance'], brokenIds: new Set(['flash-lean-ptc-v3-5-balance']) });
+  const stBroken = installPresetAliases({ effect: () => {} }, brokenHost.service, map, { verbose: false });
+  assert.equal(brokenHost.service.resolve('flash-lean-ptc-v3-balance').id, 'flash-lean-ptc-v3-5', 'v3.5 balance broken 时 resolve(balance) 自动回落 v3.5');
+  assert.equal(brokenHost.service.resolve('flash-lean-ptc-v3-7').id, 'flash-lean-ptc-v3-5', 'v3.5 balance broken 时 resolve(v3.7) 自动回落 v3.5');
+  assert.equal(brokenHost.service.retain('flash-lean-ptc-v3-balance').id, 'flash-lean-ptc-v3-5', 'v3.5 balance invalid 时 retain(balance) 自动回落 v3.5');
+  brokenHost.service.mount({}, 'flash-lean-ptc-v3-balance');
+  assert.equal(brokenHost.mounted.at(-1), 'flash-lean-ptc-v3-5', 'v3.5 balance invalid 时 mount(balance) 自动回落 v3.5');
+  assert.equal(brokenHost.service.readDocument('flash-lean-ptc-v3-balance').id, map.canonical);
+  assert.equal(brokenHost.service.readDocument('flash-lean-ptc-v3-5-balance').id, 'flash-lean-ptc-v3-5-balance');
+  // 异步 Promise 形态同样自动回落
+  const asyncBroken = makeService({ defs: ['flash-lean-ptc-v3-5', 'flash-lean-ptc-v3-5-balance'], brokenIds: new Set(['flash-lean-ptc-v3-5-balance']) });
+  const syncResolve = asyncBroken.service.resolve.bind(asyncBroken.service);
+  const syncRetain = asyncBroken.service.retain.bind(asyncBroken.service);
+  const read = asyncBroken.service.readDocument.bind(asyncBroken.service);
+  asyncBroken.service.readDocument = async (id) => read(id);
+  asyncBroken.service.resolve = async (id) => syncResolve(id);
+  asyncBroken.service.retain = async (id) => syncRetain(id);
+  asyncBroken.service.mount = async (ctx, id) => { asyncBroken.mounted.push(id); return syncRetain(id); };
+  installPresetAliases({ effect: () => {} }, asyncBroken.service, map, { verbose: false });
+  assert.equal((await asyncBroken.service.resolve('flash-lean-ptc-v3-balance')).id, 'flash-lean-ptc-v3-5', '异步 resolve(balance) 遇 broken 回落 v3.5');
+  assert.equal((await asyncBroken.service.retain('flash-lean-ptc-v3-balance')).id, 'flash-lean-ptc-v3-5', '异步 retain(balance) 遇 invalid 回落 v3.5');
+  assert.equal((await asyncBroken.service.mount({}, 'flash-lean-ptc-v3-balance')).id, 'flash-lean-ptc-v3-5', '异步 mount(balance) 遇 invalid 回落 v3.5');
+  assert.equal((await asyncBroken.service.readDocument('flash-lean-ptc-v3-balance')).id, map.canonical);
+  // v3.5 balance 完全缺失时同样回落 v3.5
+  const missingBal = makeService({ defs: ['flash-lean-ptc-v3-5'] });
+  installPresetAliases({ effect: () => {} }, missingBal.service, map, { verbose: false });
+  assert.equal(missingBal.service.resolve('flash-lean-ptc-v3-balance').id, 'flash-lean-ptc-v3-5', 'v3.5 balance 缺失时 resolve(balance) 自动回落 v3.5');
+  await new Promise((res) => setTimeout(res, 20));
+  assert.equal(stBroken.selfCheck, 'ok', 'v3.5 balance broken 但 fallback v3.5 可用时自检仍为 ok');
+}
+
+// ④ 用户自己定义的同名预设（含自定义 balance）不许被劫持（T2-2）
 definitions.set('flash-lean-ptc-v2', {});
+definitions.set('flash-lean-ptc-v3-balance', {});
 service.mount({}, 'flash-lean-ptc-v2');
 assert.equal(mounted.at(-1), 'flash-lean-ptc-v2');
+service.mount({}, 'flash-lean-ptc-v3-balance');
+assert.equal(mounted.at(-1), 'flash-lean-ptc-v3-balance', '用户自建同名 balance 时绝不劫持');
+definitions.delete('flash-lean-ptc-v3-balance');
 
 // ⑤ 没定义的历史 id：mount 才换成 canonical
 service.mount({}, 'flash-lean');
-assert.equal(mounted.at(-1), 'flash-lean-ptc-v3');
+assert.equal(mounted.at(-1), 'flash-lean-ptc-v3-5');
 
 // ⑥ 读取类
-assert.equal(service.readDocument('flash-lean-ptc-v3-lite').id, 'flash-lean-ptc-v3');
+assert.equal(service.readDocument('flash-lean-ptc-v3-lite').id, 'flash-lean-ptc-v3-5');
 
 // ⑦ 陌生 id 照常抛错
 assert.throws(() => service.resolve('totally-unknown'), (e) => e.code === 'agent-preset/not-found');
 
 // ⑦b 上游 readDocument 的真实形态是「返回被拒绝的 Promise」（Promise.reject，不是同步 throw）：
-//     别名层必须走 .catch 分支也照样重试（同步 try/catch 抓不到它）。
 {
   const p = makeService();
   p.service.readDocument = (id) => (p.definitions.has(id) ? Promise.resolve({ id })
     : Promise.reject(notFound(id)));
   installPresetAliases({ effect: () => {} }, p.service, map, { verbose: false });
   const doc = await p.service.readDocument('flash-lean-ptc-v3-lite');
-  assert.equal(doc.id, 'flash-lean-ptc-v3', 'Promise.reject 形态也要能被别名层救回');
+  assert.equal(doc.id, 'flash-lean-ptc-v3-5', 'Promise.reject 形态也要能被别名层救回');
+  const docBal = await p.service.readDocument('flash-lean-ptc-v3-balance');
+  assert.equal(docBal.id, 'flash-lean-ptc-v3-5-balance', 'Promise.reject 形态 balance → v3.5 balance');
   await assert.rejects(() => p.service.readDocument('totally-unknown'), (e) => e.code === 'agent-preset/not-found');
 }
 
 // ⑧ 规则变化使用 info，真实挂载故障仍使用 warn
 const ruleWarnings = notices.filter((w) => w.includes('规则与'));
-assert.ok(ruleWarnings.length >= 1, 'rulesDiffer 的别名必须打印过提示');
+assert.ok(ruleWarnings.length >= 2, 'rulesDiffer 的别名必须打印过提示');
 assert.equal(warnings.length, 0);
 installPresetAliases(null, {}, map);
 assert.ok(warnings.some(s => s.includes('缺少必需入口')), '缺少实际入口仍应警告');
-// ⑨ 警告不能给一个走不通的办法（第七轮审计 A7）：v1/v2 的原行在 DSH 0.2.2 上加载不了，
-//    「加回那一行」等于空话；必须给出「留在 0.2.8 以前」这条真能走的路。
+// ⑨ 警告措辞不给走不通的「加回那一行」，且动态标明对应版本（v0.2.8 / v0.4.2）
 for (const w of ruleWarnings) {
   assert.ok(!/加回/.test(w), 'rulesDiffer 警告不该再让人「加回那一行」：' + w.slice(0, 80));
-  assert.ok(/0\.2\.8/.test(w), 'rulesDiffer 警告要写明「继续用 0.2.8 或更早版本」这条退路：' + w.slice(0, 80));
+  assert.ok(/v0\.(2\.8|2\.5|1\.0|4\.2)|0\.5\.0-rc/.test(w), 'rulesDiffer 警告要标明可回退的历史版本：' + w.slice(0, 80));
 }
 
 await new Promise((resolve) => setTimeout(resolve, 30));
-assert.equal(status.selfCheck, 'ok', '自检必须把别名解析到 canonical（T2-1）');
+assert.equal(status.selfCheck, 'ok', '多目标自检必须为 ok（T2-1）');
 
 // ⑩ Audit 8：Cordis Proxy 解包安装与 dispose 完整恢复原方法并清除 STATUS
 {
@@ -120,15 +210,17 @@ assert.equal(status.selfCheck, 'ok', '自检必须把别名解析到 canonical�
   });
   let cleanup = null;
   const st = installPresetAliases({ effect: (fn) => { cleanup = fn(); } }, proxySvc, map, { verbose: false });
-  assert.equal(p.service.resolve('flash-lean-ptc-v3-lite').id, 'flash-lean-ptc-v3');
+  assert.equal(p.service.resolve('flash-lean-ptc-v3-lite').id, 'flash-lean-ptc-v3-5');
+  assert.equal(p.service.resolve('flash-lean-ptc-v3-balance').id, 'flash-lean-ptc-v3-5-balance');
   assert.ok(typeof cleanup === 'function', 'installPresetAliases 必须返回 effect 清理函数');
   cleanup();
   assert.equal(p.service.resolve, origResolve, 'dispose 后真实服务上的 resolve 必须恢复原方法');
   assert.throws(() => p.service.resolve('flash-lean-ptc-v3-lite'), (e) => e.code === 'agent-preset/not-found');
+  assert.throws(() => p.service.resolve('flash-lean-ptc-v3-balance'), (e) => e.code === 'agent-preset/not-found');
   assert.equal(st.aliases, Object.keys(map.aliases).length);
   assert.equal(p.service[Symbol.for('dsh-flash-presets.alias-status')], undefined, 'dispose 后清除 STATUS 标记');
 }
 
 console.warn = realWarn;
 console.info = realInfo;
-console.log('preset-alias: 11 组断言全部通过（含 Promise.reject 形态、rulesDiffer 措辞与 Cordis Proxy 清理）');
+console.log('preset-alias: 全套断言通过（含双轨 v3.5 / v3.5 balance 映射、broken/invalid 自动回落与 Cordis Proxy 清理）');

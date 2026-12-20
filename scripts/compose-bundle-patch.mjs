@@ -1,25 +1,23 @@
 #!/usr/bin/env node
 // 将 presets/*.patch.yml 合成为单文件 cordis.patch.yml（加 --check 仅校验一致）。
+import { PRESET_IDS } from '../lib/preset-catalog.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..');
-// 发行包仅含两个冻结预设（id 不随版本变动；历史 id 走运行时别名）
-const SOURCES = [
-  'presets/flash-lean-ptc-v3.patch.yml',
-  'presets/flash-lean-ptc-v3-balance.patch.yml',
-];
+const SOURCES = PRESET_IDS.map(id => 'presets/' + id + '.patch.yml');
 const TARGET = 'cordis.patch.yml';
 const HEADER = [
   '# dsh-flash-presets —— 组合包补丁层（bundle patch）',
-  '# 本文件叠加两个预设行（发行包的全部内容）：',
-  '#   精简·PTC v3（lean-v3，flash-lean-ptc-v3，13 条，默认）、精简·PTC v3 balance（flash-lean-ptc-v3-balance，3 条）。',
-  '#   id 固定为 flash-lean-ptc-v3 / flash-lean-ptc-v3-balance，不再随版本改名；',
-  '#   历史 id（v3-lite / v1 / v2 / flash-lean-ptc / flash-lean，共 5 个）由 lib/preset-alias.js 运行时映射到 flash-lean-ptc-v3；',
-  '#   v1 / v2 / v3b / v3e 不随包发行，需要的人在自己的 profile 补丁里加行。',
-  '#   node scripts/compose-bundle-patch.mjs          # 两个预设都进 bundle',
+  '# 本文件叠加两个现役预设行（GUI 预设列表只显示这两张卡）：',
+  '#   精简·混合 v3.5（lean-v3.5，flash-lean-ptc-v3-5，13 条，0.25 / 20k，效率优先，自适应混合工具 + R2b，无桌面自动退回纯 PTC）。',
+  '#   精简·混合 v3.5 balance（flash-lean-ptc-v3-5-balance，原 v3.7，13 条，0.40 / 20k，长文均衡，自适应混合工具 + R2b，无桌面自动退回纯 PTC）。',
+  '#   退役预设 flash-lean-ptc-v3（以及 v3-lite / v1 / v2 / flash-lean-ptc / flash-lean）不注册、不显示在 GUI 与插件页，',
+  '#   由 lib/preset-alias.js 运行时定向映射至 flash-lean-ptc-v3-5；',
+  '#   原 flash-lean-ptc-v3-7 / flash-lean-ptc-v3-balance / flash-lean-ptc-v3-6 定向映射至 flash-lean-ptc-v3-5-balance（目标不可用时回落 flash-lean-ptc-v3-5）。',
+  '#   node scripts/compose-bundle-patch.mjs          # 两个现役预设进 bundle',
   '# CI 会断言本文件与合成结果一致，请勿手工编辑。',
   '',
 ].join('\n');
@@ -28,12 +26,13 @@ const HEADER = [
 // 单一运行时行（默认值须与 lib/row-overrides.js BUNDLE_DEFAULTS 一致）
 const BUNDLE_ROW = [
   '',
-  '# 运行时功能（一行）：run_code 优化 A、计划模式宿主、前缀缓存稳定、历史 preset id 兼容、自动压缩调参、交付门，',
+  '# 运行时功能（一行）：run_code 优化 A、计划模式宿主、前缀缓存稳定、Shell 隔离、v3.5 / v3.5 balance 混合按需提示与 R2b 纠错、历史 preset id 兼容、自动压缩调参、交付门，',
   '# 都挂在这一行下面，各自按需要的宿主服务启动，缺哪个服务只影响对应功能。0.3.2 及以前它们是 4 行',
   '# （flash-presets-core / plan-mode-ui / flash-presets-alias / delivery-gate），按旧 id 写的覆盖仍会被读回生效。',
   '# 环境变量优先于这里：DSH_FLASH_PRESETS_CONCURRENCY=0、DSH_FLASH_PRESETS_ALIAS=0、DSH_FLASH_PRESETS_PROMPT_CACHE=0、',
-  '# DSH_FLASH_PRESETS_COMPACTION=off|late|eager（及 _RATIO/_RETAIN）、DSH_DELIVERY_GATE=0/1。',
-  '# 自动压缩默认保留 0.25（eager，250k / 保留 20k）；compaction: {} 留空以优先尊重用户顶层 compaction-basic 手动配置。',
+  '# DSH_FLASH_PRESETS_HYBRID_GUIDANCE=0、DSH_FLASH_PRESETS_COMPACTION=off|late|eager（及 _RATIO/_RETAIN）、DSH_DELIVERY_GATE=0/1。',
+  '# Windows x64 的 Flash 会话在 fl_bash 注册后隐藏并禁止 PowerShell 工具。DSH_FLASH_PRESETS_PREFER_FL_BASH=0 可恢复双 Shell。',
+  '# 自动压缩默认阈值 v3.5 为 0.25、v3.5 balance 为 0.40，均保留 20k；compaction: {} 留空以优先尊重用户顶层 compaction-basic 手动配置。',
   '# 交付门默认关闭（deliveryGate.enabled: false）—— 它会执行工作区里的验收脚本，要用户显式打开。',
   '- insert:',
   '    - id: flash-presets',
@@ -46,6 +45,10 @@ const BUNDLE_ROW = [
   '        planMode:',
   '          enabled: true',
   '        promptCache:',
+  '          enabled: true',
+  '        preferFlBash:',
+  '          enabled: true',
+  '        hybridGuidance:',
   '          enabled: true',
   '        compaction: {}',
   '        deliveryGate:',

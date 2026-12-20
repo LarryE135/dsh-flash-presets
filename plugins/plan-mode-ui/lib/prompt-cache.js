@@ -46,7 +46,9 @@ export function resolvePlanProtocolOrder(systemPrompt) {
 }
 
 export function isPromptCacheEnabled(config, env = process.env) {
-  const raw = env && env.DSH_FLASH_PRESETS_PROMPT_CACHE;
+  const raw = typeof env?.DSH_FLASH_PRESETS_PROMPT_CACHE === "string"
+    ? env.DSH_FLASH_PRESETS_PROMPT_CACHE.trim().toLowerCase()
+    : "";
   if (raw === "0" || raw === "false" || raw === "off") return false;
   if (raw === "1" || raw === "true" || raw === "on") return true;
   if (config && typeof config === "object" && config.enabled === false) return false;
@@ -193,6 +195,10 @@ export function stabilizePlanPromptAssembly(assembly, opts = {}) {
       stable.push(sec);
       continue;
     }
+    if (sec.retire === true) {
+      stable.push(sec);
+      continue;
+    }
     if (sec.name === "plan:policy") {
       if (inactive) continue;
       planPolicy.push(sec);
@@ -213,10 +219,30 @@ export function stabilizePlanPromptAssembly(assembly, opts = {}) {
     stable.push(sec);
   }
 
+  // DSH 0.3 在 waterfall 后按 order 重新排序 sections；把置尾节的 order 提升到 stable 最大 order 之后
+  let maxStableOrder = -Infinity;
+  for (let i = 0; i < stable.length; i += 1) {
+    const s = stable[i];
+    if (s && typeof s.order === "number" && Number.isFinite(s.order) && s.order > maxStableOrder) {
+      maxStableOrder = s.order;
+    }
+  }
+  const bumpTailOrder = (list) => list.map((sec) => {
+    if (Number.isFinite(maxStableOrder) && typeof sec.order === "number" && Number.isFinite(sec.order) && sec.order <= maxStableOrder) {
+      maxStableOrder += 1;
+      changed = true;
+      return { ...sec, order: maxStableOrder };
+    }
+    if (typeof sec.order === "number" && Number.isFinite(sec.order) && sec.order > maxStableOrder) {
+      maxStableOrder = sec.order;
+    }
+    return sec;
+  });
+
   let nextSections;
   let nextContexts = assembly.contexts;
   if (relocate && (planPolicy.length > 0 || (inactive && assembly.contexts.some(c => c?.name === "plan:policy")))) {
-    nextSections = [...stable, ...planProtocol];
+    nextSections = [...stable, ...bumpTailOrder(planProtocol)];
     changed = true;
     const baseContexts = assembly.contexts.filter((c) => !c || typeof c !== "object" || c.name !== "plan:policy");
     const activePolicies = planPolicy.filter((sec) => typeof sec.text === "string" && sec.text.length > 0);
@@ -237,7 +263,7 @@ export function stabilizePlanPromptAssembly(assembly, opts = {}) {
       nextContexts = baseContexts;
     }
   } else {
-    nextSections = [...stable, ...planPolicy, ...planProtocol];
+    nextSections = [...stable, ...bumpTailOrder([...planPolicy, ...planProtocol])];
   }
 
   if (!changed) {
@@ -261,7 +287,7 @@ function extractPlanPolicyText(assembly) {
   for (let i = 0; i < assembly.sections.length; i += 1) {
     const sec = assembly.sections[i];
     if (isInactivePlanStatus(sec)) return "";
-    if (sec && typeof sec === "object" && sec.name === "plan:policy") {
+    if (sec && typeof sec === "object" && sec.retire !== true && sec.name === "plan:policy") {
       found = true;
       if (typeof sec.text === "string" && sec.text.length > 0) parts.push(sec.text);
     }
@@ -298,16 +324,11 @@ export function attachPromptCacheStabilizer(ctx, config, opts = {}) {
     try { sp = ctx.systemPrompt; } catch (error) { sp = undefined; }
   }
   const spKey = resolvePromptKey(sp);
+  const holder = { ctx, config, opts, released: false };
   if (spKey && ATTACHED_PROMPTS.has(spKey)) {
     const entry = ATTACHED_PROMPTS.get(spKey);
-    entry.refs += 1;
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      entry.refs -= 1;
-      if (entry.refs <= 0) entry.dispose();
-    };
+    entry.holders.push(holder);
+    return () => entry.releaseHolder(holder);
   }
   // 同一 ID 的事件与装配可能拿到不同的 session 包装对象。只存一份，避免退出后从旧对象取回规则。
   const policyBySession = new WeakMap(); // 无 ID 的会话
@@ -333,95 +354,133 @@ export function attachPromptCacheStabilizer(ctx, config, opts = {}) {
     return (sid === undefined ? policyBySession.get(sess) : policyById.get(sid)) ?? "";
   };
 
+  let owner = null;
   let offContext;
-  if (sp && typeof sp.context === "function") {
-    try {
-      offContext = sp.context({
-        name: "plan:policy",
-        order: PLAN_POLICY_CONTEXT_ORDER,
-        required: true,
-        text: (context) => {
-          if (!isPromptCacheEnabled(config)) return "";
-          return readPolicy(context?.agent?.session);
-        },
-      });
-    } catch (error) {
-      offContext = undefined;
-    }
-  }
-  const ownContext = typeof offContext === "function";
   let off;
   let offSessionEvent;
   let offAgentDisposed;
-  try {
-    off = ctx.on("system-prompt/assemble", async (assembly, context, next) => {
-      const out = await next();
-      if (!isPromptCacheEnabled(config)) return out;
-      try {
-        const policyText = extractPlanPolicyText(out);
-        const sess = context?.agent?.session;
-        let nextOut = out;
-        if (sess && typeof sess === "object") {
-          if (policyText !== null && policyText.length > 0) {
-            setPolicy(sess, policyText);
-          } else if (readPolicy(sess).length > 0) {
-            clearPolicy(sess);
-            // 若 plan:policy section 被热卸载（policyText === null），仅当由本实例注册了 plan:policy context 时才清掉旧缓存
-            if (ownContext && policyText === null && nextOut && Array.isArray(nextOut.contexts) && nextOut.contexts.some((c) => c && c.name === "plan:policy")) {
-              nextOut = { ...nextOut, contexts: nextOut.contexts.filter((c) => !c || c.name !== "plan:policy") };
-            }
-          }
-        }
-        return stabilizePlanPromptAssembly(nextOut);
-      } catch (error) {
-        return out;
-      }
-    });
-    // 仅在独立 Cordis 子插件（registerLifecycleListeners: true）里直接订阅 session/event 与 agent/disposed，
-    // 避免复用同一 ctx 时覆盖极简测试桩里单槽位的 ctx.on("session/event")；plan-mode-ui 宿主改由自身事件处理器调用 clearPromptCachePolicy。
-    if (opts && opts.registerLifecycleListeners === true) {
-      try {
-        offSessionEvent = ctx.on("session/event", (session, event) => {
-          if (!event || event.type !== "plan/mode") return;
-          const active = event.data && typeof event.data.active === "boolean" ? event.data.active : event.active;
-          if (active === false) clearPolicy(session);
-        });
-      } catch (error) { offSessionEvent = undefined; }
-      try {
-        offAgentDisposed = ctx.on("agent/disposed", (payload) => {
-          const sess = payload?.agent?.session;
-          if (sess) clearPolicy(sess);
-        });
-      } catch (error) { offAgentDisposed = undefined; }
-    }
-  } catch (error) {
-    if (typeof offContext === "function") { try { offContext(); } catch (e2) {} }
-    if (typeof off === "function") { try { off(); } catch (e2) {} }
-    if (typeof offSessionEvent === "function") { try { offSessionEvent(); } catch (e2) {} }
-    if (typeof offAgentDisposed === "function") { try { offAgentDisposed(); } catch (e2) {} }
-    throw error;
-  }
 
-  let tornDown = false;
-  const realDispose = () => {
-    if (tornDown) return;
-    tornDown = true;
-    if (spKey) ATTACHED_PROMPTS.delete(spKey);
-    policyById.clear();
+  const teardownListeners = () => {
     if (typeof offContext === "function") { try { offContext(); } catch (error) {} }
     if (typeof off === "function") { try { off(); } catch (error) {} }
     if (typeof offSessionEvent === "function") { try { offSessionEvent(); } catch (error) {} }
     if (typeof offAgentDisposed === "function") { try { offAgentDisposed(); } catch (error) {} }
+    offContext = off = offSessionEvent = offAgentDisposed = undefined;
   };
-  const entry = { refs: 1, dispose: realDispose, clearPolicy };
+
+  const bindHolder = (h) => {
+    teardownListeners();
+    owner = h;
+    let hSp;
+    try { hSp = typeof h.ctx.get === "function" ? h.ctx.get("systemPrompt") : undefined; } catch (error) { hSp = undefined; }
+    if (hSp === undefined) {
+      try { hSp = h.ctx.systemPrompt; } catch (error) { hSp = undefined; }
+    }
+    const targetSp = hSp ?? sp;
+    if (targetSp && typeof targetSp.context === "function") {
+      try {
+        offContext = targetSp.context({
+          name: "plan:policy",
+          order: PLAN_POLICY_CONTEXT_ORDER,
+          required: true,
+          interpolate: false,
+          text: (context) => {
+            if (!isPromptCacheEnabled(h.config)) return "";
+            return readPolicy(context?.agent?.session);
+          },
+        });
+      } catch (error) {
+        offContext = undefined;
+      }
+    }
+    const ownContext = typeof offContext === "function";
+    try {
+      off = h.ctx.on("system-prompt/assemble", async (assembly, context, next) => {
+        const out = await next();
+        if (!isPromptCacheEnabled(h.config)) return out;
+        try {
+          const policyText = extractPlanPolicyText(out);
+          const sess = context?.agent?.session;
+          let nextOut = out;
+          if (sess && typeof sess === "object") {
+            if (policyText !== null && policyText.length > 0) {
+              setPolicy(sess, policyText);
+            } else if (readPolicy(sess).length > 0) {
+              clearPolicy(sess);
+              // 若 plan:policy section 被热卸载（policyText === null），仅当由本实例注册了 plan:policy context 时才清掉旧缓存
+              if (ownContext && policyText === null && nextOut && Array.isArray(nextOut.contexts) && nextOut.contexts.some((c) => c && c.name === "plan:policy")) {
+                nextOut = { ...nextOut, contexts: nextOut.contexts.filter((c) => !c || c.name !== "plan:policy") };
+              }
+            }
+          }
+          return stabilizePlanPromptAssembly(nextOut);
+        } catch (error) {
+          return out;
+        }
+      });
+      // 仅在独立 Cordis 子插件（registerLifecycleListeners: true）里直接订阅 session/event 与 agent/disposed，
+      // 避免复用同一 ctx 时覆盖极简测试桩里单槽位的 ctx.on("session/event")；plan-mode-ui 宿主改由自身事件处理器调用 clearPromptCachePolicy。
+      if (h.opts && h.opts.registerLifecycleListeners === true) {
+        try {
+          offSessionEvent = h.ctx.on("session/event", (session, event) => {
+            if (!event || event.type !== "plan/mode") return;
+            const active = event.data && typeof event.data.active === "boolean" ? event.data.active : event.active;
+            if (active === false) clearPolicy(session);
+          });
+        } catch (error) { offSessionEvent = undefined; }
+        try {
+          offAgentDisposed = h.ctx.on("agent/disposed", (payload) => {
+            const sess = payload?.agent?.session;
+            if (sess) clearPolicy(sess);
+          });
+        } catch (error) { offAgentDisposed = undefined; }
+      }
+    } catch (error) {
+      teardownListeners();
+      throw error;
+    }
+  };
+
+  bindHolder(holder);
+
+  const holders = [holder];
+  let tornDown = false;
+  const realDispose = () => {
+    if (tornDown) return;
+    tornDown = true;
+    holders.length = 0;
+    owner = null;
+    if (spKey && ATTACHED_PROMPTS.get(spKey) === entry) ATTACHED_PROMPTS.delete(spKey);
+    policyById.clear();
+    teardownListeners();
+  };
+  const releaseHolder = (h) => {
+    if (h.released) return;
+    h.released = true;
+    const idx = holders.indexOf(h);
+    if (idx >= 0) holders.splice(idx, 1);
+    if (holders.length === 0) {
+      realDispose();
+      return;
+    }
+    // 首挂载 fiber 销毁时立即把监听所有权移交给下一个存活持有者，避免僵尸条目
+    if (owner === h) {
+      let rebound = false;
+      while (holders.length > 0) {
+        try {
+          bindHolder(holders[0]);
+          rebound = true;
+          break;
+        } catch (error) {
+          holders.shift();
+        }
+      }
+      if (!rebound) realDispose();
+    }
+  };
+  const entry = { holders, dispose: realDispose, clearPolicy, releaseHolder };
   if (spKey) ATTACHED_PROMPTS.set(spKey, entry);
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    entry.refs -= 1;
-    if (entry.refs <= 0) entry.dispose();
-  };
+  return () => releaseHolder(holder);
 }
 
 export const name = "dsh-flash-presets/prompt-cache";

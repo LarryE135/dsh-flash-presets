@@ -5,28 +5,45 @@
 // 本脚本按 .github/workflows/verify.yml 的 ubuntu 分支顺序串起所有**不依赖 Windows/macOS、
 // 不依赖安装 DSH** 的步骤；矩阵/装 DSH/Windows-cli 那几步本地跑不了，不在此列（见文末说明）。
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { quoteWin } from "./lib/run-dsh.mjs";
 
+const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const IS_WIN = process.platform === "win32";
 const NPM_BIN = IS_WIN ? "npm.cmd" : "npm";
-const hasBash = spawnSync("bash", ["-c", "true"]).status === 0;
+// Windows 上优先选用 Git Bash（避免命中有路径语义差异的 System32/bash.exe WSL 包装器）
+const BASH_BIN = (() => {
+  if (!IS_WIN) return spawnSync("bash", ["-c", "true"], { cwd: REPO }).status === 0 ? "bash" : null;
+  for (const cand of ["C:\\Program Files\\Git\\bin\\bash.exe", "C:\\Program Files (x86)\\Git\\bin\\bash.exe"]) {
+    if (existsSync(cand) && spawnSync(cand, ["-c", "true"], { cwd: REPO }).status === 0) return cand;
+  }
+  const probe = spawnSync("bash", ["-c", "uname -s"], { cwd: REPO, encoding: "utf8" });
+  if (probe.status === 0 && /MINGW|MSYS|CYGWIN/i.test(probe.stdout || "")) return "bash";
+  return null;
+})();
+const hasBash = BASH_BIN !== null;
 const results = [];
 
 const run = (label, cmd, args, env) => {
   process.stdout.write("\n\u001b[36m▶ " + label + "\u001b[0m\n");
-  const r = spawnSync(cmd, args, {
+  const isWinBatch = IS_WIN && /\.(cmd|bat)$/i.test(cmd);
+  const opts = {
+    cwd: REPO,
     stdio: "inherit",
-    shell: IS_WIN && /\.(cmd|bat)$/i.test(cmd),
     env: { ...process.env, ...(env || {}) },
-  });
+  };
+  const r = isWinBatch
+    ? spawnSync([quoteWin(cmd), ...args.map(quoteWin)].join(" "), { ...opts, shell: true })
+    : spawnSync(cmd, args, opts);
   const ok = r.status === 0;
   results.push({ label, ok });
   return ok;
 };
 
-// 1) 权威闸门（16 个检查串联：sync-lib / sync-fl-bash / compose-bundle-patch / verify-fl-bash-release --offline / 核心行 / 会话兼容 / YAML / 结构 / 文本审计 / 基准防泄漏 / 版本 / 兼容闸门 / 基准表 / bash3.2 / ps1 / checksums）
+// 1) 权威闸门（17 个检查串联：sync-lib / sync-fl-bash / compose-bundle-patch / verify-fl-bash-release --offline / 核心行 / 会话兼容 / 升级回归 / YAML / 结构 / 文本审计 / 基准防泄漏 / 版本 / 兼容闸门 / 基准表 / bash3.2 / ps1 / checksums）
 run("npm run verify", NPM_BIN, ["run", "verify"]);
 
 // 1b) fl-bash 单元测试、安全对抗与沙箱回归（与 CI 对齐）
@@ -50,10 +67,10 @@ try {
     // install.sh 会走 legacy 目录分支并直接拒绝（exit 3），后面的结构校验也无从谈起。
     mkdirSync(join(home, "profiles", "web"), { recursive: true });
     writeFileSync(join(home, "profiles", "web", "cordis.patch.yml"), "# verify:full profile patch\n[]\n");
-    run("安装（bash，全新 DSH_HOME）", "bash", ["scripts/install.sh"], { DSH_HOME: home });
+    run("安装（bash，全新 DSH_HOME）", BASH_BIN, ["scripts/install.sh"], { DSH_HOME: home });
     run("全新安装后结构校验", "node", ["scripts/verify-presets.mjs"], { DSH_HOME: home });
   } else {
-    console.log("\n(跳过 bash 安装步骤：当前环境没有 bash)");
+    console.log("\n(跳过 bash 安装步骤：当前环境没有可用的 POSIX/Git Bash)");
     results.push({ label: "安装与结构校验（需要 bash）", ok: process.env.CI !== "true", skipped: true });
   }
 } finally {
@@ -65,10 +82,10 @@ run("组合包补丁层与 presets 同步", "node", ["scripts/compose-bundle-pat
 
 // 6) 端到端自测（含「README 必须有当前版本小节」这类断言，CI 里挂在 Self-test 步）
 if (hasBash) {
-  run("Self-test（bash 端到端）", "bash", ["scripts/selftest.sh"]);
-  run("整体组合自测", "bash", ["scripts/selftest-integration.sh"]);
+  run("Self-test（bash 端到端）", BASH_BIN, ["scripts/selftest.sh"]);
+  run("整体组合自测", BASH_BIN, ["scripts/selftest-integration.sh"]);
 } else {
-  console.log("\n(跳过 bash 自测：当前环境没有 bash)");
+  console.log("\n(跳过 bash 自测：当前环境没有可用的 POSIX/Git Bash)");
   results.push({ label: "bash 端到端自测（需要 bash）", ok: process.env.CI !== "true", skipped: true });
 }
 

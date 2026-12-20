@@ -1,10 +1,87 @@
 # 变更日志
 
-> **版本口径（2026-12-15 整理）**：对外发布过 **0.2.6**（GitHub tag）、**0.2.7**（GitHub tag，npm 跳过）、
-> **0.2.8**（GitHub tag + npm）、**0.2.9**（GitHub tag + Release + npm，2026-11-07 02:23 CST 发布）、**0.3.0**（GitHub tag + Release + npm，2026-11-07 发布；原计划名为 0.2.10）、**0.3.1**（GitHub tag `04b889e` + Release + npm，2026-11-12 发布）、**0.3.2**（GitHub tag `ea8c3d8` + Release + npm，2026-11-17 发布）、**0.3.3**（2026-11-17 **误发**：`npm publish` 已发出，现已 `npm deprecate`，不是正式版；**内容与 0.3.2 不同** —— 0.3.3 缺第四轮 6 项修复，详见下方 0.3.3 段）、**0.3.4**（GitHub tag + Release + npm，2026-11-27 发布）、**0.3.5**（GitHub tag + Release + npm，2026-12-05 发布）、**0.4.0**（2026-12-10 发布）、**0.4.1**（2026-12-12，GitHub 和 npm）。0.2.6 定稿时并入的迭代号 0.2.7–0.2.14 从未单独发布，与 0.2.7
+> **版本口径（2026-12-20 整理）**：对外发布过 **0.2.6**（GitHub tag）、**0.2.7**（GitHub tag，npm 跳过）、
+> **0.2.8**（GitHub tag + npm）、**0.2.9**（GitHub tag + Release + npm，2026-11-07 02:23 CST 发布）、**0.3.0**（GitHub tag + Release + npm，2026-11-07 发布；原计划名为 0.2.10）、**0.3.1**（GitHub tag `04b889e` + Release + npm，2026-11-12 发布）、**0.3.2**（GitHub tag `ea8c3d8` + Release + npm，2026-11-17 发布）、**0.3.3**（2026-11-17 **误发**：`npm publish` 已发出，现已 `npm deprecate`，不是正式版；**内容与 0.3.2 不同** —— 0.3.3 缺第四轮 6 项修复，详见下方 0.3.3 段）、**0.3.4**（GitHub tag + Release + npm，2026-11-27 发布）、**0.3.5**（GitHub tag + Release + npm，2026-12-05 发布）、**0.4.0**（2026-12-10 发布）、**0.4.1**（2026-12-12，GitHub 和 npm）、**0.4.2**（2026-12-15，GitHub 和 npm）、**0.4.3**（2026-12-20，整合本地候选 0.5.0-rc.1–rc.8 后以 0.4.3 正式发布）。0.2.6 定稿时并入的迭代号 0.2.7–0.2.14 从未单独发布，与 0.2.7
 > 这个正式版本号无关 —— 那批内容现已改名为 `0.2.6-iterN`，仍作为「同日迭代」下的四级标题保留。
+
+## 0.4.3（2026-12-20，正式版）自适应混合预设 `lean v3.5` / `v3.5 balance`、双轨兼容、fl-bash 1.0.10 与安全加固
+
+> 本正式版整合了本地测试候选 `0.5.0-rc.1`–`rc.8` 的全部改动与两轮全仓审计修复，最终以 `0.4.3` 正式发布。
+
+### 预设与自适应混合工具
+
+- **两张现役卡定名并统一接入自适应混合工具与 R2b 纠错**：
+  - **精简·混合 v3.5（`flash-lean-ptc-v3-5`，`order: 27`，默认 `0.25 / 20,000`）**：承接原 `lean-v3` 效率轨，保留 `0.25` 压缩阈值与规则 7 的 `3+` 批量折叠，接入自适应混合工具（启用 Computer Use 时顶层直调 `skill` / `cua_run_code`，无桌面时自动退回纯 PTC）与 R2b 纠错。
+  - **精简·混合 v3.5 balance（`flash-lean-ptc-v3-5-balance`，`order: 30`，默认 `0.40 / 20,000`）**：原实验候选 `v3.7` 更名，定位长文均衡压缩阈值与自适应混合 + R2b 配置。
+- **并发上限与旧宿主回退**：`lib/hybrid.js` 不再将 `maxParallelSubCalls` 硬编码压低至 3（沿用宿主默认 10）；在缺少混合工具注册表的旧宿主（如 DSH `0.2.1-rc.5` / `0.2.2-rc.5`）上自动退回宿主原生 PTC，同时完整保留两张预设的自身规则与压缩参数。
+- **R2b 纠错与按需桌面提示（`lib/guidance.js`）**：覆盖读技能前后 `cua` / `tools.cua_run_code`、`tools.skill`、反向 `cua_run_code` 内 `tools` 误用与 `listWindows`，同时覆盖 `v3.5` 与 `v3.5 balance`；无桌面会话与成功路径零开销，支持 `DSH_FLASH_PRESETS_HYBRID_GUIDANCE=0` 关闭。
+- **旧预设 ID 双轨无感承接（9 个历史/退役 ID）**：运行时别名层在不改写任何会话文件、绝不劫持自定义同名预设的前提下，将效率轨（`v3`、`v3-lite`、`v1`、`v2`、`flash-lean-ptc`、`flash-lean`）映射至 `v3.5`，将均衡轨（`v3.7`、`v3-balance`、`v3.6`）映射至 `v3.5 balance`（目标不可用时自动回落 `v3.5`）。
+
+### Windows `fl-bash` 1.0.10 与 Shell 隔离
+
+- **随包升级至 [fl-bash 1.0.10](https://github.com/LarryE135/fl-bash/releases/tag/v1.0.10)**（`44c0275`，2,038,272 B；同步整合 1.0.8 / 1.0.9 / 1.0.10 修复，含 `xargs` Windows 命令行预算分批、`awk` / `jq` / `xargs` 性能优化及 gawk 扩展等），并基于 1.0.10 全量变更完成 `fl_bash` 分类器与沙箱安全复审加固。
+- **Windows Flash 会话默认隔离 `pwsh`**：`fl_bash` 注册成功后在 Flash 预设会话内隐藏继承的 PowerShell 工具并由执行守卫拦截同名调用；设 `DSH_FLASH_PRESETS_PREFER_FL_BASH=0` 或 `preferFlBash.enabled: false` 可恢复双 Shell。
+- **升级文件锁缓解**：Windows 随包 `flash-sh.exe` 改为从独立运行副本启动，避免待机进程在后续升级时锁死 `node_modules` 原文件（首次从 0.4.2 或更早版本升级前请先完全退出相关 DSH 进程并等待旧 Shell 退出）。
+
+### 两轮全仓审计安全与稳定性加固
+
+- **会话迁移与日志检查**：修复 `--from=` 筛选参数忽略、元数据大整数截断与相邻会话缓存误删；回滚前核对会话、世代与备份并拒绝覆盖已续写的新消息；审计工具连续读取跨帧 zstd 会话事件并在遇损坏记录时 fail-closed 报错；日常升级无需执行迁移。
+- **安装器与配置保护**：Bash 和 PowerShell 安装器在写入前先校验候选补丁并复核原文件，避免并发保存被回滚覆盖；卸载同步处理预设块与常驻块，遇损坏块整份保留原文件；脚本式纯 YAML 安装默认写入 `v3.5` 并自动切为原生 PTC，升级时为旧 `v3` / `v3-balance` / `v3-lite` 保留 `order: 99` 兼容行。
+- **计划模式与诊断**：修复分屏多会话首次加载状态混用与连续修改同一开关的乱序保存；修复关闭别名层后的诊断误报、手写压缩参数校验及体检备份漏存新增包文件；发布版本门禁拦截预发布版误写 `latest` 与版本号倒退。
+- **兼容性验证**：DSH 要求仍为 `>=0.2.1-rc.5`（不设上限），已在 10 个 DSH 版本（`0.2.1-rc.5` 至 `0.3.0-rc.4`）完成启动检查与计划模式回归，并在 DSH `0.3.0-rc.4` 与 `0.2.2-rc.5` 真实 Web 宿主上验证两张预设、CUA 开关自适应切换、R2b 纠错、5 路并行 `glob` 与 `0.4.2 → 0.4.3` 升级。
+
+### 本地候选迭代记录（0.5.0-rc.1–rc.8，均已整合入 0.4.3）
+
+以下保留本地候选验证阶段的分批变更记录（未单独公开发布）：
+
+#### 0.5.0-rc.8（2026-12-20，本地候选包）
+
+- 现役两张预设正式更名并统一启用自适应混合工具与 R2b 纠错：
+  - **精简·混合 v3.5（`flash-lean-ptc-v3-5`，`order: 27`，默认 `0.25 / 20,000`）**：承接原 `lean-v3` 效率轨，保留 0.25 压缩与规则 7 的 `3+` 批量折叠，同时接入自适应混合工具（有桌面时直调 `skill` / `cua_run_code`，无桌面自动退回纯 PTC）与 R2b 纠错。
+  - **精简·混合 v3.5 balance（`flash-lean-ptc-v3-5-balance`，`order: 30`，默认 `0.40 / 20,000`）**：原 `v3.7` 更名，保留长文均衡压缩阈值与自适应混合 + R2b 配置。
+- `lib/hybrid.js` 取消硬编码的 `maxParallelSubCalls: 3` 限制（透传可选配置，默认沿用宿主 `10`），避免压低效率预设高并发只读批量的上限；`lib/guidance.js` 按现役预设列表同时覆盖 `v3.5` 与 `v3.5 balance`（无桌面会话零开销不触发）。
+- 更新 `presets/legacy-preset-map.json` 双轨无感路由（9 个历史/退役 ID，不改写会话文件）：效率轨（`flash-lean-ptc-v3`、`v3-lite`、`v1`、`v2`、`flash-lean-ptc`、`flash-lean`）→ `flash-lean-ptc-v3-5`；均衡轨（`flash-lean-ptc-v3-7`、`v3-balance`、`v3-6`）→ `flash-lean-ptc-v3-5-balance`（目标不可用时自动回落 `flash-lean-ptc-v3-5`）。
+- 独立脚本安装器（`merge-presets.mjs` / `install.sh` / `install.ps1`）默认写入 `flash-lean-ptc-v3-5` 并将 `dsh-flash-presets/hybrid` 自动转换为宿主原生 `mode: ptc`；升级旧托管块时为 `v3`、`v3-balance`、`v3-lite` 自动保留 `order: 99` 兼容行。
+
+#### 0.5.0-rc.7（2026-12-20，本地候选包）
+
+- 旧 Balance、v3.5 和 v3.6 会话继续使用 v3.7。缺少混合工具注册表时，v3.7 使用宿主原生 PTC，保留自身规则和压缩设置。
+- 手动迁移逐项选择目标。回滚前校验会话、世代和备份，跳过已续写、已删除或校验失败的会话。日常升级无需迁移。
+- Windows 随包 Shell 从独立副本启动。首次从 rc.6 或更早版本升级前，请完全退出相关 DSH 进程，等待旧 Shell 关闭。
+- 修正分屏保存失败提示、别名诊断、手写压缩设置校验和发布版本检查。
+- 审计会连续读取跨帧的会话事件。手动迁移遇到损坏或跨帧的记录会跳过并报告错误，保留原始数字和无关缓存。写入命令拒绝未知、重复或缺值的参数。
+- Bash 和 PowerShell 安装器写入前校验候选补丁并复核原文件，避免回滚覆盖用户同时保存的内容。卸载会一起处理预设块和常驻块，发现块损坏就保留原文件。体检工具备份包含本地新增的包文件，连续备份使用独立目录。
+- 同一会话中对同一设置的连续修改按顺序保存。发布脚本拒绝将预发布版本标记为 `latest`。
+
+#### 0.5.0-rc.6（2026-12-19，本地候选包）
+
+- 新增自适应混合工具预设 **精简·混合 v3.7（自适应 + R2b）**（`flash-lean-ptc-v3-7`，默认 `0.40 / 20,000`）：启用 Computer Use 时顶层暴露 `cua_run_code`、`run_code`、`skill`；未启用或受 `restrict` 限制时自动退回纯 PTC（`run_code` + `PTC_ONLY`），消除非桌面纯编程任务的 `skill` 拆分回归。
+- 集成 **R2b 显式并列工具纠错**与收紧版按需示例（`lib/guidance.js`）：覆盖读技能前/后 `cua` 与 `tools.cua_run_code`、`tools.skill`、反向 `cua_run_code` 内 `tools` 误用与 `listWindows`；按需示例强化单查权限、无等待不轮询、还原截图后不重新最小化。可通过 `DSH_FLASH_PRESETS_HYBRID_GUIDANCE=0` 或 `flash-presets.config.hybridGuidance.enabled: false` 关闭。
+- 脚本式纯 YAML 安装器（`install.sh` / `install.ps1` / `merge-presets.mjs`）显式区分独立纯 YAML 预设与仅随插件包安装的 `v3.7`，避免未装包时写出缺失运行时依赖的破损行；修复 `selftest.sh` 在 4 独立预设下的旧行数断言。
+- Windows x64 升级至 [fl-bash 1.0.10](https://github.com/LarryE135/fl-bash/releases/tag/v1.0.10)（`44c0275`，2,038,272 B；Linux 测试锁定同一标签源码），并基于 1.0.10 全量 Rust 变更完成 `fl_bash` 分类器与沙箱复审加固（修复 `shuf` 缩写 `--o`/`--out`、`sed` 无参命令 `F`/`p` 与 `/re/M`/`\r`/`a` 续行、`awk` 多 `-e` 续行/十六进制数字粘连/Unicode 标识、`du`/`wc --files0-from`、`du -X`/`-sH`、`mv` 目录目标 `-b`/`-S`、`cd` 物理路径回退、`read -a<VAR>`、`wait -p`、`printf %n`、`declare -i` 算术、`rmdir -p` 祖先目录、`mktemp` 组合 `-p`、`uniq` 缩写选项与 `xargs --replace=`）。新增 6 条 1.0.10 实机回归用例。
+- 预设收束为两张现役卡（`lean-v3` 与 `lean-v3.7`）：删除冗余候选 `v3.5` 与 `v3.6`，正式以 `v3.7` 作为 `v3 balance` 上位替代并不再在 GUI/插件页注册 `v3 balance`（插件页组件行 7 → 4）。升级 `lib/preset-alias.js` 支持按别名独立 `target` 与旧宿主 `fallback`（`v3 balance` / `v3.5` / `v3.6` 无感定向映射至 `v3.7`，在 DSH `<0.3.0-rc.3` 遇 `not-found`/`invalid`/`broken` 自动回落 `v3`，不改写会话文件，绝不劫持自定义同名预设）；效率面板 `insights-route.js` 优先按 `composedPreset` 展示压缩配置；脚本安装器全新安装仅写 `v3`，升级遇旧 `v3 balance` 自动保留 `order: 99` 兼容行。
+
+#### 0.5.0-rc.4（2026-12-18，本地交叉测试候选包）
+
+- 新增可选预设 Lean v3.6，使用独立 ID `flash-lean-ptc-v3-6`，沿用 v3 的 13 条规则，默认压缩阈值为 `0.40`，保留 20,000 tokens。v3、balance、v3.5 和手动配置保持原值。
+
+#### 0.5.0-rc.3（2026-12-17，本地候选包）
+
+- Windows x64 的三个 Flash 预设在 `fl_bash` 注册后移除继承的 PowerShell 工具绑定，并通过执行守卫拒绝同名调用。`DSH_FLASH_PRESETS_PREFER_FL_BASH=0` 或 `preferFlBash.enabled: false` 可恢复双 Shell。原有手动关闭设置继续生效。
+- 撤回 rc.2 的偏好提示，v3 使用通用重定向示例。卸载 Bash 组件时只解除本插件的限制，命令失败或审批被拒不会切换 Shell。隔离范围限于 DSH 工具。
+
 >
 > **日期口径**：本文件的日期是本机时区（UTC+8）的日期；npm registry 的 `time` 是 UTC，因此 0.2.1 / 0.2.3 / 0.2.4 三个版本在两边会差一天，属正常，不是笔误。
+
+#### 0.5.0-rc.2（2026-12-17，本地候选包）
+
+- Windows x64 内置 [fl-bash 1.0.9](https://github.com/LarryE135/fl-bash/releases/tag/v1.0.9)。组合包和独立组件使用相同的上游二进制文件，Linux 测试锁定同一标签的源码。新增 `[[ -R ]]`、`sort -n`、`awk`、`sed`、`grep` 和 `split` 回归用例。
+- 保留双 Shell 试用包的固定提示。v3、balance 和 v3.5 在两个工具都可用时，建议通用命令优先使用 `fl_bash`，PowerShell 专用操作直接用 `pwsh`。设置 `DSH_FLASH_PRESETS_PREFER_FL_BASH=0` 可关闭提示。三个预设的默认压缩配置保持不变。
+
+#### 0.5.0-rc.1（2026-12-16，本地候选包）
+
+- 新增可选的 [Lean v3.5](lean-v3.5.md)。它使用独立 ID `flash-lean-ptc-v3-5`，默认阈值为 `0.36`，保留 20,000 tokens。v3 和 balance 的默认值不变，手动设置优先。降级前请将使用 v3.5 的会话切回 v3。
+- Windows x64 随包更新至 [fl-bash 1.0.8](https://github.com/LarryE135/fl-bash/releases/tag/v1.0.8)。更新组合包、独立组件、PowerShell 校验值和 Linux 测试源码版本。新增 `tee`、`cmp`、`base64` 和 `printf -v` 回归测试。
 
 ## 0.4.2（2026-12-15）会话效率与计划验收、Desktop 诊断、fl-bash 1.0.6
 

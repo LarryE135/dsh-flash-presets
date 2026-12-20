@@ -74,8 +74,9 @@ const mSha = ps1.match(/\$ExpectedSha256\s*=\s*'([0-9a-f]{64})'/i);
 if (!mSha || mSha[1].toLowerCase() !== localSha) {
   fail("check-flash-sh.ps1 中 $ExpectedSha256 不匹配（期望 " + localSha + "，实际 " + (mSha ? mSha[1] : "未找到") + "）");
 }
-if (!ps1.includes("fl-bash " + version)) {
-  fail("check-flash-sh.ps1 未包含版本号 fl-bash " + version);
+const escRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+if (!new RegExp("fl-bash\\s+" + escRe(version) + "(?![0-9A-Za-z.-])").test(ps1)) {
+  fail("check-flash-sh.ps1 未包含精确版本号 fl-bash " + version);
 }
 ok(`本地五处一致（fl-bash ${version}，${rootExe.length} B，sha256=${localSha}）`);
 
@@ -87,17 +88,12 @@ if (offline) {
 // ── 2. 远端 LarryE135/fl-bash Release 核对 ──
 const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || "";
 async function fetchWithTimeout(url, accept = "application/vnd.github+json") {
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
-  try {
-    const headers = { "user-agent": "dsh-flash-presets-verify-fl-bash", accept };
-    if (token && url.startsWith("https://api.github.com/")) headers.authorization = "Bearer " + token;
-    const res = await fetch(url, { headers, signal: ac.signal, redirect: "follow" });
-    if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
-    return res;
-  } finally {
-    clearTimeout(timer);
-  }
+  const headers = { "user-agent": "dsh-flash-presets-verify-fl-bash", accept };
+  if (token && url.startsWith("https://api.github.com/")) headers.authorization = "Bearer " + token;
+  // AbortSignal.timeout 同时覆盖响应头与后续 body（.json()/.text()/.arrayBuffer()）读取，避免流式挂死
+  const res = await fetch(url, { headers, signal: AbortSignal.timeout(TIMEOUT_MS), redirect: "follow" });
+  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+  return res;
 }
 
 const apiUrl = `https://api.github.com/repos/${UPSTREAM_REPO}/releases/tags/${encodeURIComponent(tag)}`;
@@ -128,8 +124,8 @@ if (typeof exeAsset.digest === "string" && exeAsset.digest.startsWith("sha256:")
 
 if (shaAsset && typeof shaAsset.browser_download_url === "string") {
   const res = await fetchWithTimeout(shaAsset.browser_download_url, "application/octet-stream");
-  const txt = (await res.text()).trim();
-  const m = txt.match(/^([0-9a-f]{64})\s+/i);
+  const txt = (await res.text()).replace(/^\uFEFF+/, "").trim();
+  const m = txt.match(/^([0-9a-f]{64})(?:\s+|$)/i);
   if (!m || m[1].toLowerCase() !== localSha) {
     fail(`上游 flash-sh.exe.sha256 不一致：${txt}`);
   }

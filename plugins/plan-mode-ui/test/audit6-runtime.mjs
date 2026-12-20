@@ -382,7 +382,7 @@ async function bootHost(opts = {}) {
   ok("P1-R11: client.js 写 global 时只在 S.source === 'default' 时镜像到 S[k]", clientSrc.includes('if (S.source === "default")'));
   ok("P2 client.js: dispose 置 disposed=true 并清理 HUD", clientSrc.includes("disposed = true;") && clientSrc.includes("hud(false)"));
   ok("P2 client.js: Entry 点击递增 closeToken", clientSrc.includes("S.closeToken += 1;"));
-  ok("R7-P3 client.js: commit 收尾仅在 !disposed 时 pull()", clientSrc.includes("if (!disposed) pull();"));
+  // POST 在 dispose 后返回时不再 pull 的行为由 client-split-pane.mjs 实测。
 }
 
 // ── R7-P2-1: 跨回合 assess 档批准（Turn 1 产出计划、Turn 2 批准退出）正常进入 executing 且无冗余 PHASE 2 ──

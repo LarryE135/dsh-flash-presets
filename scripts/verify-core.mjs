@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import path from "node:path";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const pkgJ = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 
 const problems = [];
 const check = (ok, label, detail) => {
@@ -48,7 +49,7 @@ check(!(core.inject || []).some((n) => n === "webServer" || n === "systemPrompt"
 // ② 装上即生效
 delete process.env.DSH_FLASH_PRESETS_CONCURRENCY;
 const okLogs = mount(toolsWith(["glob", "grep", "read"]));
-const line = okLogs.find((l) => /\[tool-concurrency\] v\d+\.\d+\.\d+ 生效/.test(l)) || "";
+const line = okLogs.find((l) => l.includes(`[tool-concurrency] v${pkgJ.version} 生效`)) || "";
 check(line.length > 0, "装上即打出一行带版本的「生效」日志", okLogs.join(" | ").slice(0, 160));
 check(/targets=glob,grep/.test(line), "日志里写明 targets=glob,grep", line);
 check(/witness=glob=true grep=true/.test(line), "日志里 witness 为 true（调度器判据）", line);
@@ -82,10 +83,13 @@ const composedPath = fileURLToPath(new URL("../cordis.patch.yml", import.meta.ur
 const composed = (await readFile(composedPath, "utf8")).replace(/\r\n/g, "\n");
 const rowBlocks = composed.split(/\n(?=- insert:)/);
 const rowOf = (id) => rowBlocks.find((b) => new RegExp("^(?:\\s*)- id: " + id.replace(/[-]/g, "\\-") + "$", "m").test(b));
-for (const id of ["flash-presets", "preset-flash-lean-ptc-v3", "preset-flash-lean-ptc-v3-balance"]) {
+for (const id of ["flash-presets", "preset-flash-lean-ptc-v3-5", "preset-flash-lean-ptc-v3-5-balance"]) {
   const b = rowOf(id);
   check(!!b, "组合配置里有 " + id + " 这一行");
   if (b) check(!/^ {6}disabled: true/m.test(b), id + " 不是 disabled（行级）");
+}
+for (const retired of ["preset-flash-lean-ptc-v3", "preset-flash-lean-ptc-v3-7", "preset-flash-lean-ptc-v3-balance", "preset-flash-lean-ptc-v3-6"]) {
+  check(!rowOf(retired), "组合配置里不再注册已退役/删除的预设行 " + retired + "（不显示在 GUI）");
 }
 
 // ⑥ 单行组合（flash-presets）与旧行覆盖换算断言
@@ -129,9 +133,21 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
   check(fsOffThenFalse.legacy.flashSh?.enabled === false, "flash-sh 先 config.enabled:false 再 disabled:false 保持关闭", JSON.stringify(fsOffThenFalse.legacy.flashSh));
   // Audit 8：磁盘 !!js 占位节点不得覆盖 Cordis 已求值的 received 字段
   const jsKeep = ro.effectiveConfig(
-    { deliveryGate: { enabled: true, maxRounds: 3 } },
-    ro.collectRowOverrides([{ id: "flash-presets", config: { deliveryGate: { enabled: { __jsExpr: "process.env.X === '1'" }, maxRounds: 3 } } }]),
+    { deliveryGate: { enabled: true, maxRounds: 3, scripts: ["custom.sh"] } },
+    ro.collectRowOverrides([
+      { id: "delivery-gate", disabled: true, config: { enabled: false, maxRounds: 9 } },
+      { id: "flash-presets", config: { deliveryGate: { enabled: { __jsExpr: "process.env.X === '1'" }, scripts: [{ __jsExpr: "'custom.sh'" }], maxRounds: 3 } } },
+    ]),
   );
+  check(jsKeep.deliveryGate.enabled === true && jsKeep.deliveryGate.maxRounds === 3 && jsKeep.deliveryGate.scripts?.[0] === "custom.sh",
+    "row-overrides：新行 !!js 字段（含数组内节点）压过旧行且不覆盖 Cordis 已求值的 received", JSON.stringify(jsKeep.deliveryGate));
+  // D1-P1-1：同 id: flash-presets 后层 patch 整段替换前层（对齐 Cordis applyPatches，不复活已删键）
+  const ownReplace = ro.collectRowOverrides([
+    { id: "flash-presets", config: { deliveryGate: { enabled: true }, compaction: { mode: "late" } } },
+    { id: "flash-presets", config: { compaction: { mode: "eager" } } },
+  ]);
+  check(ownReplace.own.compaction?.mode === "eager" && ownReplace.own.deliveryGate === undefined,
+    "row-overrides：后层 flash-presets patch 按 Cordis 语义整段替换前层", JSON.stringify(ownReplace.own));
   // 用户顶层 compaction-basic 手动配置采集（按 Cordis patch 语义后写覆写前写）
   const cb = ro.collectRowOverrides([
     { id: "compaction-basic", config: { thresholdRatio: 0.7, retainTokens: 30000 } },
@@ -153,12 +169,20 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
   check(st.features.alias === "mounted" && st.features.core === "mounted" && st.features.promptCache === "mounted", "别名层、优化 A 与前缀缓存稳定器不受其他子模块加载失败影响", JSON.stringify(st.features));
   check(st.compaction && st.compaction.mode === "eager" && st.compaction.auto === true && st.compaction.thresholdRatio === 0.25 && st.compaction.retainTokens === 20000 && st.compaction.source === "default", "默认自动压缩配置为 eager（auto=true, 0.25, 20000）", JSON.stringify(st.compaction));
   check(logs.some((l) => /没能读取 profile 补丁/.test(l)), "读不到 profile 补丁时显性告警（不静默跳过旧覆盖）");
+  const effectiveById = st.presetCompactionById;
+  check(effectiveById['flash-lean-ptc-v3-5'].thresholdRatio === 0.25 &&
+    effectiveById['flash-lean-ptc-v3-5-balance'].thresholdRatio === 0.40 &&
+    Object.keys(effectiveById).length === 2 &&
+    Object.values(effectiveById).every(x => x.retainTokens === 20000 && x.sources.thresholdRatio === 'default'),
+    '组合包按会话预设区分默认压缩配置（v3.5=0.25 / v3.5 balance=0.40）');
   const aliasMount = mounted.find((m) => m.name === "dsh-flash-presets/alias");
   check(!!aliasMount && JSON.stringify(aliasMount.inject) === '["agentPresets"]', "别名层作为子插件只 inject agentPresets");
   const coreMount = mounted.find((m) => m.name === "flash-presets-core");
   check(!!coreMount && coreMount.cfg.toolConcurrency.enabled === true, "优化 A 子插件拿到 toolConcurrency 配置");
   const pcMount = mounted.find((m) => m.name === "dsh-flash-presets/prompt-cache");
   check(!!pcMount && JSON.stringify(pcMount.inject) === '["systemPrompt"]', "前缀缓存稳定器作为子插件只 inject systemPrompt（CLI/Web/桌面通用）");
+  const shellMount = mounted.find((m) => m.name === "dsh-flash-presets/shell-preference");
+  check(shellMount && typeof shellMount.cfg.enabled === "boolean", "组合行独立挂载 Shell 隔离，关闭时仍能撤回旧指令");
   for (const [k, v] of Object.entries(st.features)) {
     if (k === "planMode" || k === "deliveryGate") check(v === "mounted" || /^load-failed/.test(v), k + " 已挂载或明确记为 load-failed", v);
   }
@@ -172,23 +196,162 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
   };
   const saved2 = { info: console.info, warn: console.warn, error: console.error };
   console.info = console.warn = console.error = () => {};
-  try { await bundle.apply(fakeCtxFalse, { ...ro.BUNDLE_DEFAULTS, planMode: false, alias: false }); } finally { Object.assign(console, saved2); }
+  try { await bundle.apply(fakeCtxFalse, { ...ro.BUNDLE_DEFAULTS, planMode: false, alias: false, preferFlBash: false }); } finally { Object.assign(console, saved2); }
   const stFalse = bundle.bundleState();
   check(stFalse.features.planMode === "off" && stFalse.features.alias === "off",
     "bundle.js：布尔 false 子功能开关被安全识别为 off", JSON.stringify(stFalse.features));
+  if (process.env.DSH_FLASH_PRESETS_PREFER_FL_BASH !== "1") {
+    check(stFalse.features.preferFlBash === "off" && mountedFalse.some(m =>
+      m.name === "dsh-flash-presets/shell-preference" && m.cfg.enabled === false), "关闭 Shell 隔离仍保留撤回通道");
+  }
+  for (const fn of cleanups) fn();
+  check(bundle.bundleState() === null, "bundle.js：dispose 当前实例后清空 lastState");
   // loader.store 中存在用户手动 compaction-basic 配置时，bundle 启动状态保留用户手动配置而不被默认 0.25 覆盖
+  const cleanupsBasic = [];
   const fakeCtxBasic = {
     get: (name) => (name === "loader" ? { store: { "compaction-basic": { disabled: true, options: { id: "compaction-basic", config: { thresholdRatio: 0.8, retainTokens: 35000 } } } } } : undefined),
+    effect: (fn) => { const d = fn(); if (typeof d === "function") cleanupsBasic.push(d); },
     plugin: () => {},
   };
   const saved3 = { info: console.info, warn: console.warn, error: console.error };
   console.info = console.warn = console.error = () => {};
   try { await bundle.apply(fakeCtxBasic, ro.BUNDLE_DEFAULTS); } finally { Object.assign(console, saved3); }
   const stBasic = bundle.bundleState();
+  check(Object.values(stBasic.presetCompactionById).every(x => x.thresholdRatio === 0.8 &&
+    x.retainTokens === 35000 && x.sources.thresholdRatio === 'compaction-basic'), '顶层手动压缩参数对两张现役卡都有效');
   check(stBasic.compaction && stBasic.compaction.mode === "custom" && stBasic.compaction.thresholdRatio === 0.8 && stBasic.compaction.retainTokens === 35000 && stBasic.compaction.source === "compaction-basic",
     "bundle.js：保留用户顶层 compaction-basic 手动配置（即使宿主行 disabled:true）", JSON.stringify(stBasic.compaction));
+  // 重叠热重载场景：旧实例重复 dispose 不得擦掉新实例的 lastState；销毁当前实例才清空
   for (const fn of cleanups) fn();
-  check(bundle.bundleState() === null, "bundle.js：dispose 后清空 lastState");
+  check(bundle.bundleState() === stBasic, "bundle.js：旧实例延迟 dispose 不擦除新实例 lastState");
+  for (const fn of cleanupsBasic) fn();
+  check(bundle.bundleState() === null, "bundle.js：dispose 新实例后清空 lastState");
+}
+
+// 运行时的限制要同时覆盖 SDK 和执行，不能污染其他预设或放宽宿主权限。
+{
+  const shell = await import("../lib/shell-preference.js");
+  const { coordinator } = await import("../lib/fl-bash/coordinator.js");
+  const { PRESET_IDS } = await import("../lib/preset-catalog.js");
+  const on = ro.BUNDLE_DEFAULTS.preferFlBash;
+  const off = { enabled: false };
+  const force = { DSH_FLASH_PRESETS_PREFER_FL_BASH: "1" };
+  check(shell.isEnabled(on, {}, "win32", "x64") && !shell.isEnabled(off, {}, "win32", "x64")
+    && shell.isEnabled(off, force, "win32", "x64")
+    && !shell.isEnabled(on, { DSH_FLASH_PRESETS_PREFER_FL_BASH: "0" }, "win32", "x64"),
+    "Shell 隔离默认开，环境开关优先于配置");
+  check(!shell.isEnabled(on, force, "linux", "x64") && !shell.isEnabled(on, force, "win32", "arm64"),
+    "环境开关不越过 Windows x64 限制");
+
+  for (const modern of [false, true]) {
+    const host = modern ? "0.3" : "0.2";
+    const events = new Map();
+    const installed = new Map([["pwsh", { name: "pwsh" }], ["read", { name: "read" }]]);
+    const bash = { name: "fl_bash" };
+    const listeners = [];
+    let guard, section;
+    let added = 0, lifted = 0;
+    const change = () => events.get("tools/change")?.();
+    const settle = async () => { change(); await Promise.resolve(); await Promise.resolve(); };
+    const visible = (name, agent) => agent?.deny.has(name) ? undefined : installed.get(name);
+    const make = preset => {
+      const agent = { ctx: { preset }, deny: new Set() };
+      agent.ctx.tools = {
+        restrict({ deny }) {
+          if (!modern && deny.some(n => !installed.has(n))) throw Error("unknown inherited tool");
+          for (const n of deny) agent.deny.add(n);
+          added++;
+          change();
+          return () => {
+            for (const n of deny) agent.deny.delete(n);
+            lifted++;
+            change();
+          };
+        },
+      };
+      return agent;
+    };
+    const agents = [make(PRESET_IDS[0]), make("other")];
+    const [first, control] = agents;
+    const ctx = {
+      agents: { list: () => agents.slice() },
+      agentPresets: { composedPreset: c => c.preset },
+      on: (name, fn) => events.set(name, fn),
+      effect: fn => { listeners.push(fn()); },
+      systemPrompt: {
+        getSectionOrder: () => 100,
+        section: s => { section = s; },
+      },
+      tools: {
+        get: modern ? () => undefined : visible,
+        guard: fn => { guard = fn; },
+        selectBaseRoot: modern ? () => ({
+          bindings: (agent, step) => {
+            if (step !== undefined) throw Error("premature step snapshot");
+            return [...installed.values()].filter(t => visible(t.name, agent));
+          },
+        }) : undefined,
+      },
+      logger: { warn: m => { throw Error(m); } },
+    };
+    shell.apply(ctx, on);
+    check(section.name === "flash-presets:prefer-fl-bash" && section.text === "", host + " 撤回旧指令，无偏好正文");
+    check(!first.deny.size && !guard({ agent: first, name: "pwsh" }), host + " 缺少 Bash 时保留原生工具");
+    installed.set("fl_bash", { name: "fl_bash" });
+    await settle();
+    check(!first.deny.size, host + " 同名第三方 Bash 不触发隔离");
+    installed.set("fl_bash", bash);
+    change(); // DSH 先发事件，注册返回后组件才认领工具。
+    coordinator().ours.add(bash);
+    await Promise.resolve();
+    for (const id of PRESET_IDS.slice(1)) {
+      const agent = make(id);
+      agents.push(agent);
+      events.get("agent/created")({ agent });
+    }
+    const flash = agents.filter(a => a !== control);
+    check(flash.every(a => !visible("pwsh", a) && visible("fl_bash", a) === bash && visible("read", a))
+      && !control.deny.size, host + " 现役预设首次绑定即隔离，其他预设和非 Shell 工具不变");
+    installed.set("pwsh7", { name: "pwsh7" });
+    await settle();
+    check(flash.every(a => !visible("pwsh7", a)) && visible("pwsh7", control), host + " 限制后注册的 pwsh7");
+    const count = added;
+    await settle();
+    check(count === added && added === PRESET_IDS.length * (modern ? 1 : 2), host + " tools/change 不重复创建限制");
+    check(["pwsh", "pwsh7", "powershell", "powershell7"].every(name =>
+      guard({ name, agent: first }) && !guard({ name, agent: control }))
+      && !guard({ name: "fl_bash", agent: first }) && !guard({ name: "read", agent: first }),
+      host + " 执行守卫仅阻止目标会话的 PowerShell 调用");
+    first.deny.add("fl_bash");
+    await settle();
+    check(!visible("pwsh", first) && !visible("fl_bash", first), host + " 宿主禁止 Bash 不会开放 PowerShell");
+    first.ctx.preset = "other";
+    await settle();
+    check(visible("pwsh", first) && !visible("fl_bash", first) && !guard({ name: "pwsh", agent: first }),
+      host + " 切出预设仅解除自身限制");
+    const removed = make(PRESET_IDS[0]);
+    agents.push(removed);
+    events.get("agent/created")({ agent: removed });
+    await settle();
+    check(!visible("pwsh", removed), host + " 新建会话立即隔离");
+    agents.pop();
+    events.get("agent/disposed")({ agent: removed });
+    check(!removed.deny.size && !guard({ name: "pwsh", agent: removed }), host + " 会话回收清理限制");
+    installed.delete("fl_bash");
+    await settle();
+    check(agents.every(a => visible("pwsh", a)) && lifted === added, host + " 卸载 Bash 时各限制精确撤回一次");
+    installed.set("fl_bash", bash);
+    await settle();
+    check(!visible("pwsh", agents.at(-1)), host + " 重装后恢复隔离");
+    change();
+    for (const dispose of listeners) dispose();
+    await Promise.resolve();
+    check(added === lifted && agents.every(a => visible("pwsh", a)), host + " 待处理事件不会在插件卸载后重新限制");
+    section = undefined;
+    events.clear();
+    shell.apply(ctx, off);
+    check(!events.size && section.text === "", host + " 开关关闭只撤回旧提示");
+  }
 }
 
 // ⑥b 自动压缩配置与包内完整性检查（默认 0.25，不覆盖用户手动配置）
@@ -258,7 +421,6 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
 
 // ⑦ fl-bash 独立组件行断言（随包副本、默认开启、跨平台跳过、旧写法换算、协调器意向）
 {
-  const pkgJ = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
   // 随包发行（用户决定：8 MB 不算负担，从 npm 装 presets 就能直接启用）：实现与 exe 在包里，不再依赖单独的 fl-bash 包
   check(!pkgJ.optionalDependencies?.["fl-bash"] && !pkgJ.dependencies?.["fl-bash"] && !pkgJ.optionalDependencies?.["dsh-flash-sh"], "不依赖单独的 fl-bash 包（随包发行）", JSON.stringify(pkgJ.optionalDependencies ?? {}));
   check(pkgJ.files.includes("vendor/") && pkgJ.files.includes("lib/") && !pkgJ.files.some((f) => /^plugins/.test(f)), "files 带 vendor/（flash-sh.exe）与 lib/（lib/fl-bash.js），不带 plugins/", JSON.stringify(pkgJ.files));
@@ -294,6 +456,18 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
   check(ro.BUNDLE_DEFAULTS.flashSh === undefined && !/flashSh:/.test(composed), "flash-presets 行不再有 flashSh 子功能");
   const flRow = rowOf("fl-bash") || "";
   check(/- id: fl-bash\n\s+name: 'dsh-flash-presets\/fl-bash'\n\s+config:\n\s+enabled: true/.test(composed), "组合配置里有单独的 fl-bash 组件行（默认 enabled: true）", flRow.slice(0, 200));
+  for (const lang of ["zh", "en"]) {
+    const m = JSON.parse(fs.readFileSync(path.join(root, "locale", lang + ".json"), "utf8"));
+    const d = String(m?.meta?.description || "");
+    check(d.length > 0 && !/v3\.6|v3\.7|0\.36|Five presets|五个预设/.test(d) && /v3\.5/.test(d) && /balance/.test(d),
+      "locale/" + lang + ".json：插件页主简介仅宣传现役两张预设（v3.5 / v3.5 balance），不残留 v3.6/v3.7", d.slice(0, 120));
+  }
+  {
+    const mp = JSON.parse(fs.readFileSync(path.join(root, "marketplace", "plugin.json"), "utf8"));
+    const combined = String(mp?.description || "") + "\n" + String(mp?.descriptionZh || "");
+    check(!/v3\.6|v3\.7|0\.36|Five DSH/.test(combined) && /v3\.5/.test(combined) && /balance/.test(combined),
+      "marketplace/plugin.json：中英简介与现役两张预设（v3.5 / v3.5 balance）口径一致", combined.slice(0, 120));
+  }
   for (const lang of ["zh", "en"]) {
     const m = JSON.parse(fs.readFileSync(path.join(root, "locale", "fl-bash", lang + ".json"), "utf8"));
     check(m.meta && m.meta.title === "fl-bash" && typeof m.meta.description === "string" && !/默认关|[Oo]ff by default/.test(m.meta.description) && /默认开启|[Oo]n by default/.test(m.meta.description), "locale/fl-bash/" + lang + ".json：插件页标题 fl-bash，简介写默认开启");
@@ -405,6 +579,189 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
   check(!/import\(\s*['"]fl-bash|dsh-flash-sh['"]|createPlugin/.test(bundleSrc), "lib/bundle.js 不再加载 fl-bash（它是单独的组件）");
   const real = await import("../plugins/flash-sh/lib/index.js");
   check(typeof real.createPlugin === "function" && real.OWNERS["dsh-flash-presets"].priority > real.OWNERS["fl-bash"].priority && real.TOOL_NAME === "fl_bash" && real.name === "fl-bash", "fl-bash 导出 createPlugin、工具名 fl_bash，presets 的组件行优先于单独安装那一行");
+}
+
+// ⑩ v3.5 / v3.5 balance 混合按需提示与 R2b 显式并列工具纠错单测（不依赖 DSH 宿主）
+{
+  const g = await import("../lib/guidance.js");
+  const ht = await import("../lib/hybrid-text.js");
+  check(g.isHybridGuidanceEnabled({ enabled: true }, {}) === true &&
+    g.isHybridGuidanceEnabled({ enabled: false }, {}) === false &&
+    g.isHybridGuidanceEnabled({ enabled: true }, { DSH_FLASH_PRESETS_HYBRID_GUIDANCE: "0" }) === false &&
+    g.isHybridGuidanceEnabled({ enabled: true }, { DSH_FLASH_PRESETS_HYBRID_GUIDANCE: " OFF " }) === false &&
+    g.isHybridGuidanceEnabled({ enabled: false }, { DSH_FLASH_PRESETS_HYBRID_GUIDANCE: "1" }) === true,
+    "guidance：环境开关与配置开关优先级正确（含大小写与空白归一化）");
+  // 文案约束：纠错文案不得含 JS 函数调用括号（防 Flash 留在 run_code 探测）
+  for (const [k, text] of [["cuePreSkill", ht.cuePreSkill], ["cuePostSkill", ht.cuePostSkill], ["cueSkill", ht.cueSkill], ["cueReverse", ht.cueReverse]]) {
+    check(!/\b(?:skill|cua_run_code)\s*\(\s*\{/.test(text), "hybrid-text：" + k + " 不含 JS 函数调用括号");
+  }
+  {
+    const handlers = new Map();
+    const contexts = [];
+    const fakeCtx = {
+      agentPresets: { composedPreset: (c) => c.presetId },
+      on(ev, fn) { handlers.set(ev, fn); },
+      systemPrompt: { context(spec) { contexts.push(spec); } },
+    };
+    g.apply(fakeCtx, { enabled: true });
+    const onResult = handlers.get("tools/result");
+    const onSession = handlers.get("session/event");
+    const onPost = handlers.get("tools/post-execute");
+    const noteProv = contexts.find((c) => c.name === "flash-presets:hybrid-cua");
+    check(typeof onResult === "function" && typeof onPost === "function" && typeof onSession === "function" && (process.platform !== "win32" || !!noteProv),
+      "guidance：注册 tools/result、session/event、tools/post-execute（win32 附注册 context）");
+    const makeAgent = (presetId, names, bindingNames = ["read", "read_image"], session = null) => ({
+      session: session ?? { id: "sess-" + presetId + "-" + Math.random().toString(36).slice(2) },
+      ctx: {
+        presetId,
+        tools: {
+          getAll: () => names.map((name) => ({ name })),
+          selectBaseRoot: () => ({ bindings: () => bindingNames.map((name) => ({ name })) }),
+        },
+      },
+      model: { current: () => ({ provider: "opencodego", model: "deepseek-v4.1-flash" }) },
+    });
+    const a35 = makeAgent("flash-lean-ptc-v3-5", ["run_code", "skill", "cua_run_code"]);
+    const a35b = makeAgent("flash-lean-ptc-v3-5-balance", ["run_code", "skill", "cua_run_code"]);
+    const a36 = makeAgent("flash-lean-ptc-v3-6", ["run_code"]);
+    const post = async (agent, name, text, extra = {}) => onPost(
+      { agent, name, ...extra },
+      { isError: true, content: [{ type: "text", text }] },
+      async () => ({ kind: "accept" }),
+    );
+    const rPreCua35 = await post(a35, "run_code", "ReferenceError: cua is not defined");
+    const rPreCua = await post(a35b, "run_code", "ReferenceError: cua is not defined");
+    const rPreCuaBare = await post(a35b, "run_code", "ReferenceError: cua_run_code is not defined");
+    const rSkill35 = await post(a35, "run_code", "TypeError: tools.skill is not a function");
+    const rSkill = await post(a35b, "run_code", "TypeError: tools.skill is not a function");
+    const rSkillBare = await post(a35b, "run_code", "ReferenceError: skill is not defined");
+    const rRev = await post(a35b, "cua_run_code", "ReferenceError: tools is not defined");
+    const rRevProp = await post(a35b, "cua_run_code", "TypeError: tools.read is not a function");
+    const rListWin = await post(a35b, "cua_run_code", "TypeError: app.listWindows is not a function");
+    const rListWinBare = await post(a35b, "cua_run_code", "ReferenceError: listWindows is not defined");
+    const rOther = await post(a35b, "run_code", "ReferenceError: foo is not defined");
+    const rCapturedFp = await post(a35b, "run_code", "ReferenceError: foo is not defined\nCaptured output:\ncua is not defined");
+    const r36 = await post(a36, "run_code", "ReferenceError: cua is not defined");
+    check(rPreCua35.content?.some((x) => x.text === ht.cuePreSkill) && rPreCua.content?.some((x) => x.text === ht.cuePreSkill) && rPreCuaBare.content?.some((x) => x.text === ht.cuePreSkill), "R2b：v3.5 与 v3.5 balance 读技能前 cua / cua_run_code is not defined 均附 cuePreSkill");
+    check(rSkill35.content?.some((x) => x.text === ht.cueSkill) && rSkill.content?.some((x) => x.text === ht.cueSkill) && rSkillBare.content?.some((x) => x.text === ht.cueSkill), "R2b：v3.5 与 v3.5 balance tools.skill / bare skill 误用均附 cueSkill");
+    check(rRev.content?.some((x) => x.text === ht.cueReverse) && rRevProp.content?.some((x) => x.text === ht.cueReverse), "R2b：cua_run_code 反向误用 tools 附 cueReverse");
+    check(rListWin.content?.some((x) => x.text === ht.cueListWindows) && rListWinBare.content?.some((x) => x.text === ht.cueListWindows), "R2b：listWindows 误用附 cueListWindows");
+    check(!("content" in rOther) && !("content" in r36) && !("content" in rCapturedFp), "R2b：无关报错、非现役预设与 Captured output 日志不误触发");
+    if (noteProv) {
+      // 完整读取可信 computer-use 技能后，directNote 激活且 cua 报错升级为 cuePostSkill（v3.5 与 v3.5 balance 均覆盖）
+      check(noteProv.text({ agent: a35, modelSelection: { provider: "opencodego", model: "deepseek-v4.1-flash" } }) === ""
+        && noteProv.text({ agent: a35b, modelSelection: { provider: "opencodego", model: "deepseek-v4.1-flash" } }) === "", "读技能前不注入 directNote");
+      for (const a of [a35, a35b]) {
+        onResult({ agent: a, name: "skill", arguments: { name: "computer-use" } }, {
+          isError: false,
+          value: { provider: "dsh-cua", name: "computer-use", content: "RULES_BODY" },
+          content: [{ type: "text", text: "prefix\nRULES_BODY\nsuffix" }],
+        });
+      }
+      check(noteProv.text({ agent: a35, modelSelection: { provider: "opencodego", model: "deepseek-v4.1-flash" } }) === ht.directNote
+        && noteProv.text({ agent: a35b, modelSelection: { provider: "opencodego", model: "deepseek-v4.1-flash" } }) === ht.directNote, "读完可信技能后 v3.5 与 v3.5 balance 均注入 directNote");
+      check(noteProv.text({ agent: a35b, modelSelection: { provider: "other", model: "deepseek-v4.1-flash" } }) === "", "非 OpenCode Go 路由不注入 directNote");
+      // selectBaseRoot 抛异常时 context 安全降级不崩溃
+      const aThrowingRoot = {
+        ...a35b,
+        ctx: { presetId: "flash-lean-ptc-v3-5-balance", tools: { getAll: () => ["run_code", "skill", "cua_run_code"].map((name) => ({ name })), selectBaseRoot: () => { throw new Error("ToolRegistryUnavailableError"); } } },
+      };
+      const degradedNote = noteProv.text({ agent: aThrowingRoot, modelSelection: { provider: "opencodego", model: "deepseek-v4.1-flash" } });
+      check(degradedNote === ht.directNote.slice(0, ht.directNote.lastIndexOf("\n")), "guidance：selectBaseRoot 抛错时安全降级不中断装配");
+      // compaction/summary 清掉 ready；/computer-use skill-invocation 重新激活 ready
+      onSession(a35b.session, { type: "compaction/summary" });
+      check(noteProv.text({ agent: a35b, modelSelection: { provider: "opencodego", model: "deepseek-v4.1-flash" } }) === "", "guidance：compaction/summary 清掉陈旧 ready 状态");
+      onSession(a35b.session, { type: "user/message", data: { source: { kind: "skill-invocation", name: "computer-use" } } });
+      check(noteProv.text({ agent: a35b, modelSelection: { provider: "opencodego", model: "deepseek-v4.1-flash" } }) === ht.directNote, "guidance：/computer-use 斜杠调用激活 ready");
+    } else {
+      for (const a of [a35, a35b]) {
+        onResult({ agent: a, name: "skill", arguments: { name: "computer-use" } }, {
+          isError: false,
+          value: { provider: "dsh-cua", name: "computer-use", content: "RULES_BODY" },
+          content: [{ type: "text", text: "prefix\nRULES_BODY\nsuffix" }],
+        });
+      }
+    }
+    const rPostCua35 = await post(a35, "run_code", "TypeError: tools.cua_run_code is not a function");
+    const rPostCua = await post(a35b, "run_code", "TypeError: tools.cua_run_code is not a function");
+    check(rPostCua35.content?.some((x) => x.text === ht.cuePostSkill) && rPostCua.content?.some((x) => x.text === ht.cuePostSkill), "R2b：读技能后 v3.5 与 v3.5 balance 均附 cuePostSkill");
+    // 无 CUA 工具时不提示 cua_run_code
+    const aNoCua = makeAgent("flash-lean-ptc-v3-5", ["run_code"]);
+    const rNoCua = await post(aNoCua, "run_code", "ReferenceError: cua is not defined");
+    check(!("content" in rNoCua), "R2b：无 CUA 工具时不误提示 cua_run_code");
+    // 非 accept 或已含 content 的下游决策不被覆盖
+    const rBlocked = await onPost({ agent: a35b, name: "run_code" }, { isError: true, content: [{ type: "text", text: "cua is not defined" }] }, async () => ({ kind: "reject" }));
+    check(rBlocked.kind === "reject" && !("content" in rBlocked), "R2b：尊重下游 reject 决策，不覆写");
+  }
+  // fl-bash-row 回归：id: fl-bash 仅改 timeoutMs 时保留旧行 enabled:false 且剥离旧行 !!js
+  {
+    const fbr = await import("../lib/fl-bash-row.js");
+    const e1 = fbr.effective({ enabled: true, timeoutMs: 30000 }, [
+      { id: "flash-sh", disabled: true },
+      { id: "fl-bash", config: { timeoutMs: 30000 } },
+    ]);
+    check(e1.cfg.enabled === false && e1.cfg.timeoutMs === 30000, "fl-bash-row：仅配置 timeoutMs 时不覆写旧行 flash-sh 的关闭状态", JSON.stringify(e1.cfg));
+    const e2 = fbr.effective({ enabled: true }, [
+      { id: "flash-sh", config: { timeoutMs: { __jsExpr: "1000" }, approval: "read-only" } },
+    ]);
+    check(e2.cfg.timeoutMs === undefined && e2.cfg.approval === "read-only", "fl-bash-row：旧行 !!js 节点已剥离且非覆盖字段保留", JSON.stringify(e2.cfg));
+  }
+  // package-integrity 回归：空 files:{} 判 empty-manifest
+  {
+    const os = await import("node:os");
+    const pi = await import("../lib/package-integrity.js");
+    const tmpEmpty = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-pi-empty-"));
+    try {
+      fs.writeFileSync(path.join(tmpEmpty, "package-checksums.json"), JSON.stringify({ version: 1, files: {} }));
+      const res = pi.checkPackageIntegrity(tmpEmpty);
+      check(res.ok === false && res.skipped === "empty-manifest", "package-integrity：空 files:{} 判为 empty-manifest", JSON.stringify(res));
+    } finally {
+      fs.rmSync(tmpEmpty, { recursive: true, force: true });
+    }
+  }
+  // 第十轮审计 Module C 核心库回归：run-dsh quoteWin / zstd-frames 截断抛错 / platform-tags BOM+流式+块标量 / desktop-crash
+  {
+    const { quoteWin } = await import("./lib/run-dsh.mjs");
+    const q1 = quoteWin('x"&echo INJECTED&rem ');
+    check(q1 === '"x""&echo INJECTED&rem "', "第十轮 C-P0-1：quoteWin 使用成对双引号防 cmd.exe 注入", q1);
+    const q2 = quoteWin("a%PATH%b");
+    check(q2 === '"a"^%"PATH"^%"b"', "第十轮 C-P0-1：quoteWin 隔离 % 环境变量展开", q2);
+    let rejNul = false;
+    try { quoteWin("a\0b"); } catch { rejNul = true; }
+    check(rejNul, "第十轮 C-P0-1：quoteWin 拒绝 NUL 字节");
+
+    const { decompressZstdBuffer } = await import("./lib/zstd-frames.mjs");
+    const zlib = await import("node:zlib");
+    const validZ = zlib.zstdCompressSync(Buffer.from("ok\n"));
+    let threwTrunc = false;
+    try { decompressZstdBuffer(Buffer.concat([validZ, Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x00])])); } catch { threwTrunc = true; }
+    check(threwTrunc, "第十轮 C-P1-6：decompressZstdBuffer 对截断尾部帧抛错（fail-closed）");
+
+    const pt = await import("./platform-tags.mjs");
+    const extracted = pt.extractUserCompactionBasic("\uFEFF- id: compaction-basic\n  config: { thresholdRatio: 0.65 }\n- id: compaction-basic\n  config:\n    retainTokens: 28000\n");
+    check(extracted?.thresholdRatio === 0.65 && extracted?.retainTokens === 28000,
+      "第十轮 C-P1-2：extractUserCompactionBasic 支持 BOM、流式对象与多块合并", JSON.stringify(extracted));
+    const scalarYaml = "- id: test\n  config:\n    suffix: |-\n      example: !!js process.platform\n";
+    check(pt.hasPlatformTags(scalarYaml) === false && pt.resolvePlatformTags(scalarYaml) === scalarYaml,
+      "第十轮 C-P2-4：hasPlatformTags / resolvePlatformTags 跳过 YAML 块标量正文中的 !!js");
+
+    const dc = await import("./lib/desktop-crash.mjs");
+    const sampleCrash = [
+      "source: host",
+      "phase: startup",
+      "--- error ---",
+      "Error: dsh desktop host exited with 1: failed to parse overlay",
+      "--- host diagnostic (as reported by the Host process) ---",
+      "FATAL ERROR: test",
+      "--- renderer console ---",
+      "ignored",
+      "--- extra ---",
+      "ignored2",
+    ].join("\n");
+    const sum = dc.summarizeDesktopCrash(sampleCrash);
+    check(sum?.phase === "startup" && sum?.markers?.overlayParseError === true && sum?.markers?.fatalError === true,
+      "第十轮 C-P3-1：summarizeDesktopCrash 正确解析含 5+ 节的报告", JSON.stringify(sum));
+  }
 }
 
 if (problems.length > 0) {

@@ -10,7 +10,7 @@ cd "$HERE"
 GH_USER="${GH_USER:-LarryE135}"
 REPO="${REPO:-dsh-flash-presets}"
 VISIBILITY="${VISIBILITY:-public}"          # public | private
-TAG="${TAG:-$(sed -n 's/.*当前版本：\(v[0-9][0-9.]*\).*/\1/p' README.md | head -1)}"
+TAG="${TAG:-$(sed -n 's/.*当前版本：\(v[0-9][0-9A-Za-z.-]*\).*/\1/p' README.md | head -1)}"
 if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
   echo "✖ 本地没有标签 $TAG —— 请先提交并打标签" >&2
   exit 1
@@ -185,24 +185,28 @@ if [ "$DRY_RUN" = "1" ]; then echo "DRY_RUN=1：全部前置守卫通过（含 C
 
 if command -v gh >/dev/null 2>&1 && gh_ auth status >/dev/null 2>&1; then
   gh_ repo view "$GH_USER/$REPO" >/dev/null 2>&1 || \
-    gh_ repo create "$GH_USER/$REPO" --"$VISIBILITY" --description "DSH agent presets tuned for token efficiency (lite 13 rules / balance 3 rules)"
+    gh_ repo create "$GH_USER/$REPO" --"$VISIBILITY" --description "DSH agent presets tuned for token efficiency (v3 / v3.7 hybrid)"
   # 不再 `git push -u origin main`（main 受分支保护，只经 PR 合入；上面已核对 tag 在 origin/main 上）。
   git push origin "$TAG"
   mkdir -p dist
   # 打 tag 而不是 HEAD：HEAD 与 tag 不一致时附件就对不上（第三轮审计 R1-1 之⑤）。
   # 每次重打：复用 dist/ 里的旧附件会让 Release 内容与 tag 悄悄不一致（第六轮审计 U3-7）。
-rm -f dist/dsh-flash-presets-*.zip   # dist/ 只放本次附件，免得旧包混进 Release
+  rm -f dist/dsh-flash-presets-*.zip   # dist/ 只放本次附件，免得旧包混进 Release
   git archive --format=zip -o "dist/dsh-flash-presets-$TAG.zip" "$TAG"
   # Release 正文：RELEASE_NOTES=<文件> 或第一个参数给出说明文件（建议写 pnpm 24 小时冷却、行为变化、已知遗留）；
-  # 不给时退回固定一句。标题可用 RELEASE_TITLE 覆盖（默认就是 tag 名）。
+  # 不给时退回固定一句。标题可用 RELEASE_TITLE 覆盖（默认就是 tag 名）；预发布 tag 自动带 --prerelease。
   NOTES_FILE="${RELEASE_NOTES:-${1:-}}"
   TITLE="${RELEASE_TITLE:-$TAG}"
+  PRE_ARGS=()
+  case "$TAG" in
+    *-*) PRE_ARGS=(--prerelease) ;;
+  esac
   if [ -n "$NOTES_FILE" ]; then
     [ -s "$NOTES_FILE" ] || fail "Release 说明文件不存在或为空：$NOTES_FILE" "RELEASE_NOTES=<非空的 markdown 文件> bash scripts/publish.sh"
-    gh_ release create "$TAG" "dist/dsh-flash-presets-$TAG.zip" -R "$GH_USER/$REPO" --title "$TITLE" --notes-file "$NOTES_FILE"
+    gh_ release create "$TAG" "dist/dsh-flash-presets-$TAG.zip" -R "$GH_USER/$REPO" --title "$TITLE" --notes-file "$NOTES_FILE" "${PRE_ARGS[@]}"
   else
     echo "⚠ 没给 RELEASE_NOTES，Release 正文只写「见 README 版本历史」；发版后可在网页上补"
-    gh_ release create "$TAG" "dist/dsh-flash-presets-$TAG.zip" -R "$GH_USER/$REPO" --title "$TITLE" --notes "见 README 版本历史"
+    gh_ release create "$TAG" "dist/dsh-flash-presets-$TAG.zip" -R "$GH_USER/$REPO" --title "$TITLE" --notes "见 README 版本历史" "${PRE_ARGS[@]}"
   fi
   echo "完成：https://github.com/$GH_USER/$REPO"
 else

@@ -1,9 +1,9 @@
 {
   "id": "dsh-flash-presets",
   "name": "DSH Flash 精简预设",
-  "version": "0.4.2",
-  "description": "Two DSH agent presets tuned for token efficiency on flash-tier routes: PTC tool surface, configurable 3-mode compaction (default 0.25, preserves manual overrides), and tool output trimming. 精简·PTC v3 (lean-v3, flash-lean-ptc-v3) keeps 13 rules (default); 精简·PTC v3 balance (flash-lean-ptc-v3-balance) keeps only the 3 rules the harness cannot enforce.",
-  "descriptionZh": "面向 flash 级路由的 token 效率预设，只发两个：精简·PTC v3（lean-v3，flash-lean-ptc-v3，13 条规则，默认）与 精简·PTC v3 balance（flash-lean-ptc-v3-balance，3 条规则）。旧 id 由运行时兼容层解析到 flash-lean-ptc-v3，不改写任何会话文件。",
+  "version": "0.4.3",
+  "description": "Two active DSH Flash presets with adaptive hybrid PTC tools and plan mode: lean v3.5 (0.25, efficiency-first) and v3.5 balance (0.40, long-context balance), both retaining 20k. Both adapt direct skill and cua_run_code calls with R2b recovery when Computer Use is enabled and collapse to pure PTC otherwise. Legacy sessions resolve transparently via two-track runtime aliases; manual settings take precedence.",
+  "descriptionZh": "DSH Flash 精简预设组合包，现役仅保留精简·混合 v3.5（默认 0.25，效率优先）与精简·混合 v3.5 balance（默认 0.40，长文均衡），均保留 20k。两者均在启用桌面时直调 skill 与 cua_run_code 并附 R2b 纠错，无桌面时自动退回纯 PTC。旧预设会话由运行时别名层双轨无感承接，不在 GUI 重复建卡，手动配置优先。",
   "author": {
     "name": "LarryE135",
     "url": "https://github.com/LarryE135"
@@ -30,9 +30,9 @@
   },
   "install": {
     "target": "npm",
-    "spec": "dsh-flash-presets@0.4.2",
-    "command": "dsh plugin --profile {profile} add dsh-flash-presets@0.4.2",
-    "git": "dsh plugin --profile {profile} add github:LarryE135/dsh-flash-presets#v0.4.2"
+    "spec": "dsh-flash-presets@0.4.3",
+    "command": "dsh plugin --profile {profile} add dsh-flash-presets@0.4.3",
+    "git": "dsh plugin --profile {profile} add github:LarryE135/dsh-flash-presets#v0.4.3"
   },
   "verified": false,
   "maintainers": [

@@ -1,0 +1,307 @@
+#!/usr/bin/env node
+// 离线合成会话。所有写入只发生在本次的临时目录。
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { aliasCandidates, loadAliasMap } from '../lib/preset-alias.js';
+import { readEffectivePreset } from './lib/session-scan.mjs';
+import { replacePatch } from './lib/patch-file.mjs';
+import { computePackageChecksums } from '../lib/package-integrity.js';
+import { checkVersion, compareVersions } from './check-publish-version.mjs';
+import { stageRuntimeBinary } from '../plugins/flash-sh/lib/fl-bash/runtime-bin.js';
+import { sha256File } from '../plugins/flash-sh/lib/fl-bash/env.js';
+
+const repo = fileURLToPath(new URL('../', import.meta.url));
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fp-upgrade-'));
+const profile = path.join(home, 'profiles', 'web');
+const patch = path.join(profile, 'cordis.patch.yml');
+const installed = path.join(profile, 'node_modules', 'dsh-flash-presets');
+const map = loadAliasMap(undefined, { extraFile: null });
+const frame = obj => zlib.zstdCompressSync(Buffer.from(JSON.stringify(obj) + '\n'));
+const env = { ...process.env, PATH: '', DSH_HOME: home };
+delete env.Path;
+delete env.DSH_FLASH_PRESETS_ALIAS;
+delete env.DSH_FLASH_PRESETS_ALIAS_EXTRA;
+for (const key of Object.keys(env)) if (key.startsWith('DSH_FLASH_PRESETS_COMPACTION')) delete env[key];
+
+function run(script, expected, ...args) {
+  const result = spawnSync(process.execPath, [path.join(repo, 'scripts', script + '.mjs'), ...args],
+    { cwd: home, env, encoding: 'utf8', timeout: 30000, windowsHide: true });
+  assert.equal(result.status, expected, script + ' ' + result.stdout + result.stderr);
+  return result.stdout;
+}
+function session(id, preset, select, folder = id) {
+  const dir = path.join(home, 'sessions', '--fixture--', folder);
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'session.v4.jsonl.zstd');
+  const data = [frame({ type: 'session', id, cwd: '/fixture', version: 4, agentPreset: select ? map.canonical : preset,
+    meta: { agentPreset: preset } }), frame({ type: 'user/message', data: { text: 'keep' } })];
+  if (select) data.push(frame({ type: 'agent-preset/selected', data: { agentPreset: preset } }));
+  fs.writeFileSync(file, Buffer.concat(data));
+  return file;
+}
+
+try {
+  for (const f of ['package.json', 'cordis.patch.yml', 'presets/legacy-preset-map.json', 'lib/preset-alias.js', 'lib/bundle.js', 'lib/hybrid.js', 'lib/hybrid-text.js', 'lib/alias-plugin.js']) {
+    fs.mkdirSync(path.dirname(path.join(installed, f)), { recursive: true });
+    fs.copyFileSync(path.join(repo, f), path.join(installed, f));
+  }
+  fs.writeFileSync(path.join(profile, 'package.json'), JSON.stringify({ dsh: { profile: { bundles: ['dsh-flash-presets'] } } }));
+  fs.writeFileSync(patch, '[]\n');
+  const files = Object.keys(map.aliases).map((preset, i) => {
+    const file = i === 7 ? session('文~😀', preset, true, '~6587~007E~D83D~DE00') : session('s' + i, preset, i % 2 === 1);
+    return { file, preset, target: aliasCandidates(map, preset)[0], before: fs.readFileSync(file) };
+  });
+  const script = 'retarget-session-presets';
+  const apply = ['--apply', '--force', '--yes'];
+  run('migrate-legacy-preset-ids', 3, '--apply');
+  run('migrate-legacy-preset-ids', 3, '--revert=unused');
+  const dry = run(script, 0);
+  for (const { file, before, preset, target } of files) {
+    assert.ok(dry.includes(preset + ' → ' + target));
+    assert.deepEqual(fs.readFileSync(file), before);
+  }
+  run(script, 2, ...apply, '--to', map.canonical);
+  run(script, 2, ...apply, '--revert');
+  run(script, 2, ...apply, '--ids', '--force');
+  run(script, 2, ...apply, '--revert', home);
+  run(script, 2, ...apply, '--id', files[0].preset);
+  run(script, 2, ...apply, '--ids=unknown');
+  run(script, 2, ...apply, '--ids', files[0].preset, '--ids', files[1].preset);
+  run(script, 2, ...apply, '--profile');
+  run(script, 2, ...apply, '--dump=   ');
+  run('doctor', 2, '--fix', '--patch');
+  run('tune-runtime', 2, '--apply', '--revert');
+  run('tune-runtime', 2, '--profile', 'web', '--profile', 'other');
+  run('merge-presets', 2, '--patch', patch, '--only', map.canonical + ',' + map.canonical);
+  assert.ok(!fs.existsSync(path.join(home, 'backups')));
+  fs.writeFileSync(patch, '- id: flash-presets\n  config:\n    alias: true\n');
+  assert.equal(JSON.parse(run('audit-compat', 0, '--json')).counts.aliased, files.length);
+  fs.writeFileSync(patch, '- id: flash-presets\n  config:\n    alias:\n      enabled: false\n');
+  for (const audit of ['audit-align', 'audit-compat']) {
+    const report = JSON.parse(run(audit, 1, '--json'));
+    assert.equal(report.aliasLayer, false);
+    assert.equal((report.counts ?? report.preset.buckets).unresolved, files.length);
+  }
+  assert.match(run('doctor', 1, '--sessions'), /未确认可用的会话预设.*balance/);
+  fs.writeFileSync(patch, '[]\n');
+  env.DSH_FLASH_PRESETS_ALIAS = '0';
+  assert.equal(JSON.parse(run('audit-compat', 1, '--json')).counts.unresolved, files.length);
+  delete env.DSH_FLASH_PRESETS_ALIAS;
+  for (const rel of ['lib/bundle.js', 'lib/hybrid.js']) {
+    const mod = path.join(installed, rel);
+    fs.unlinkSync(mod);
+    for (const audit of ['audit-align', 'audit-compat']) run(audit, 1, '--json');
+    assert.match(run('doctor', 1, '--sessions'), /无法核实/);
+    run(script, 1, ...apply);
+    fs.copyFileSync(path.join(repo, rel), mod);
+  }
+  const entry = path.join(installed, 'lib', 'alias-plugin.js');
+  fs.unlinkSync(entry);
+  assert.equal(JSON.parse(run('audit-compat', 1, '--json')).aliasLayer, false);
+  fs.copyFileSync(path.join(repo, 'lib', 'alias-plugin.js'), entry);
+  const ids = JSON.parse(run('audit-align', 0, '--json')).aliases;
+  for (const { preset, target } of files) assert.equal(ids[preset], target);
+  const first = files[0].preset;
+  const head = frame({ type: 'session', id: 's0', cwd: '/fixture', version: 4, agentPreset: map.canonical });
+  const event = Buffer.from(JSON.stringify({ type: 'agent-preset/selected', data: { agentPreset: first, label: '中文' } }) + '\n');
+  const cut = event.indexOf('中') + 1;
+  const split = Buffer.concat([head, zlib.zstdCompressSync(event.subarray(0, cut)), zlib.zstdCompressSync(event.subarray(cut))]);
+  fs.writeFileSync(files[0].file, split);
+  assert.equal(readEffectivePreset(files[0].file).effective, first);
+  for (const audit of ['audit-align', 'audit-compat']) {
+    run(audit, 0, '--json', '--profile=web', '--dsh-home=' + home);
+    run(audit, 2, '--no-alias', '--alias-layer');
+    run(audit, 2, '--profile');
+  }
+  run(script, 1, ...apply, '--ids', first);
+  assert.deepEqual(fs.readFileSync(files[0].file), split);
+  const unfinished = Buffer.concat([head, zlib.zstdCompressSync(event.subarray(0, -1))]);
+  fs.writeFileSync(files[0].file, unfinished);
+  for (const audit of ['audit-align', 'audit-compat']) run(audit, 1, '--json');
+  run(script, 1, ...apply, '--ids', first);
+  assert.deepEqual(fs.readFileSync(files[0].file), unfinished);
+  const corrupt = Buffer.concat([files[0].before, zlib.zstdCompressSync(Buffer.from('{"type":"agent-preset/selected",\n'))]);
+  fs.writeFileSync(files[0].file, corrupt);
+  for (const audit of ['audit-align', 'audit-compat']) run(audit, 1, '--json');
+  assert.match(run('doctor', 1, '--sessions'), /无法读取 1 个会话/);
+  run(script, 1, ...apply, '--ids', first);
+  assert.deepEqual(fs.readFileSync(files[0].file), corrupt);
+  fs.writeFileSync(files[0].file, frame({ type: 'session', id: 's0', cwd: '/elsewhere', version: 4, agentPreset: first }));
+  run(script, 1, ...apply, '--ids', first);
+  const misplaced = frame({ type: 'session', id: 'other', version: 4, agentPreset: first });
+  fs.writeFileSync(files[0].file, misplaced);
+  run(script, 1, ...apply, '--ids', first);
+  assert.deepEqual(fs.readFileSync(files[0].file), misplaced);
+  fs.writeFileSync(files[0].file, files[0].before);
+  fs.writeFileSync(patch, "- insert:\n    - id: user-row\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: " + first + "\n");
+  run(script, 1, ...apply, '--ids', first);
+  fs.writeFileSync(patch, '- id: preset-' + files[0].target + '\n  disabled: true\n');
+  run(script, 1, ...apply, '--ids', first);
+  assert.ok(!fs.existsSync(path.join(home, 'backups')));
+  fs.writeFileSync(patch, '[]\n');
+  run(script, 0, ...apply);
+  run(script, 0, ...apply);
+  for (const { file, target, preset } of files) {
+    const info = readEffectivePreset(file);
+    assert.equal(info.effective, target);
+    assert.equal(info.header.meta.agentPreset, preset);
+  }
+  const backups = path.join(home, 'backups');
+  assert.equal(fs.readdirSync(backups).length, 1);
+  const dir = path.join(backups, fs.readdirSync(backups)[0]);
+  const manifest = path.join(dir, 'manifest.json');
+  const index = JSON.parse(fs.readFileSync(manifest));
+  const revert = ['--revert', dir, '--force'];
+  const migrated = files.map(x => fs.readFileSync(x.file));
+  fs.appendFileSync(files[0].file, frame({ type: 'user/message', data: { text: 'later' } }));
+  const later = fs.readFileSync(files[0].file);
+  fs.unlinkSync(files[1].file);
+  const damaged = path.join(dir, index.files.find(x => x.file === files[2].file).rel);
+  fs.appendFileSync(damaged, 'corrupt');
+  const newer = files[3].file.replace('.v4.', '.v5.');
+  fs.writeFileSync(newer, 'new generation');
+  run(script, 1, ...revert);
+  assert.deepEqual(fs.readFileSync(files[0].file), later);
+  assert.ok(!fs.existsSync(files[1].file));
+  for (const i of [2, 3]) assert.deepEqual(fs.readFileSync(files[i].file), migrated[i]);
+  for (const x of files.slice(4)) assert.deepEqual(fs.readFileSync(x.file), x.before);
+  fs.writeFileSync(files[0].file, migrated[0]);
+  fs.writeFileSync(files[1].file, migrated[1]);
+  fs.writeFileSync(damaged, files[2].before);
+  fs.unlinkSync(newer);
+  run(script, 0, ...revert);
+  run(script, 0, ...revert);
+  for (const x of files) assert.deepEqual(fs.readFileSync(x.file), x.before);
+  fs.writeFileSync(manifest, JSON.stringify({ ...index, files: [{ ...index.files[0], sessionId: 'other' }] }));
+  run(script, 1, ...revert);
+  fs.writeFileSync(manifest, JSON.stringify({ ...index, format: 1 }));
+  run(script, 1, ...revert);
+  console.log('✓ 九个历史 ID、同名行、缺失目标、关闭别名、追加消息、缺失文件、损坏备份、世代与重复回滚');
+
+  // 显式覆盖仅在已确认且目标存在时生效，回滚仍按清单中的逐项摘要核验。
+  run(script, 0, ...apply, '--to', map.canonical, '--ids', first, '--confirm-override');
+  assert.equal(readEffectivePreset(files[0].file).effective, map.canonical);
+  const override = fs.readdirSync(backups).find(name => name !== path.basename(dir));
+  run(script, 0, '--revert', path.join(backups, override), '--force');
+  assert.deepEqual(fs.readFileSync(files[0].file), files[0].before);
+
+  const noCwdDir = path.join(home, 'sessions', '_no-cwd', 'unbound');
+  fs.mkdirSync(noCwdDir, { recursive: true });
+  const noCwdFile = path.join(noCwdDir, 'session.v4.jsonl.zstd');
+  fs.writeFileSync(noCwdFile, frame({ type: 'session', id: 'unbound', version: 4, agentPreset: 'ptc' }));
+  run('audit-align', 0, '--json');
+  fs.writeFileSync(patch, '- id: preset-ptc\n  disabled: true\n');
+  assert.equal(JSON.parse(run('audit-compat', 1, '--json')).orphanBy.ptc, 1);
+  fs.writeFileSync(patch, '[]\n');
+  const cacheDir = path.join(home, 'storages', 'session_projcache', 'sessions');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  for (const id of ['s0', 'session-s0']) fs.writeFileSync(path.join(cacheDir, id + '.json'), 'cached');
+  const big = '{"type":"session","id":"s0","cwd":"/fixture","version":4,"meta":{"agentPreset":"' + first +
+    '","value":9007199254740993},"agentPreset":"' + first + '"}\n';
+  fs.writeFileSync(files[0].file, zlib.zstdCompressSync(Buffer.from(big)));
+  run(script, 0, ...apply, '--ids=' + first);
+  const expectedLine = big.slice(0, big.lastIndexOf(first)) + files[0].target + '"}\n';
+  assert.equal(zlib.zstdDecompressSync(fs.readFileSync(files[0].file)).toString(), expectedLine);
+  for (const x of files.slice(1)) assert.deepEqual(fs.readFileSync(x.file), x.before);
+  assert.equal(fs.existsSync(path.join(cacheDir, 's0.json')), false);
+  assert.equal(fs.readFileSync(path.join(cacheDir, 'session-s0.json'), 'utf8'), 'cached');
+  console.log('✓ 筛选参数、精确字段替换、缓存归属、无 cwd 会话、损坏日志和缺失运行模块');
+
+  const fileList = path.join(installed, 'package-checksums.json');
+  fs.writeFileSync(fileList, JSON.stringify(computePackageChecksums(installed)));
+  fs.writeFileSync(path.join(installed, 'lib', 'added.js'), 'extra');
+  fs.appendFileSync(entry, '\n// changes');
+  for (let i = 0; i < 2; i++) run('doctor', 1, '--backup-local-edits'); // 夹具没有 DSH CLI
+  const localEdits = fs.readdirSync(backups).filter(x => x.startsWith('dsh-flash-presets-'));
+  assert.equal(localEdits.length, 2);
+  for (const dir of localEdits) for (const name of ['added.js', 'alias-plugin.js'])
+    assert.deepEqual(fs.readFileSync(path.join(backups, dir, 'lib', name)), fs.readFileSync(path.join(installed, 'lib', name)));
+
+  const snippet = '- id: text\n  config:\n    message: |\n' +
+    '      # >>> tune-runtime: PTC 常驻运行时\n      keep this text\n      # <<< tune-runtime <<<\n' +
+    '      # >>> dsh-flash-presets: managed block (0.1.7+ plugin-row presets) >>>\n      keep too\n' +
+    '      # <<< dsh-flash-presets: managed block <<<\n';
+  fs.writeFileSync(patch, snippet);
+  run('merge-presets', 0, '--remove', '--patch', patch);
+  run('tune-runtime', 0, '--revert', '--profile', 'web');
+  assert.equal(fs.readFileSync(patch, 'utf8'), snippet);
+  const mixed = '# >>> tune-runtime: PTC 常驻运行时\n- id: ptc-runtime\n  config:\n' +
+    '    executionMode: persistent-in-memory\n- id: keep\n# <<< tune-runtime <<<\n';
+  fs.writeFileSync(patch, mixed);
+  run('tune-runtime', 1, '--revert', '--profile', 'web');
+  run('merge-presets', 1, '--patch', patch, '--installer', '--remove');
+  assert.throws(() => replacePatch(patch, snippet, '[]\n'), /已变化/);
+  assert.equal(fs.readFileSync(patch, 'utf8'), mixed);
+  fs.writeFileSync(patch, mixed.split('- id: keep')[0]);
+  run('tune-runtime', 0, '--revert', '--profile', 'web');
+  assert.equal(fs.readFileSync(patch, 'utf8').trim(), '[]');
+  const prior = Buffer.from('# keep\n[]\n');
+  fs.writeFileSync(patch, prior);
+  run('merge-presets', 0, '--patch', patch, '--installer');
+  run('tune-runtime', 0, '--apply', '--profile', 'web', '--no-backup');
+  const full = fs.readFileSync(patch);
+  assert.ok(full.includes('persistent-in-memory') && full.includes('managed block'));
+  const malformed = Buffer.concat([full, Buffer.from('# <<< tune-runtime <<<\n')]);
+  fs.writeFileSync(patch, malformed);
+  run('merge-presets', 1, '--patch', patch, '--installer', '--remove');
+  assert.deepEqual(fs.readFileSync(patch), malformed);
+  fs.writeFileSync(patch, full);
+  run('merge-presets', 0, '--patch', patch, '--installer', '--remove');
+  assert.equal(fs.readFileSync(patch, 'utf8').trim(), '# keep\n[]');
+  const snapshots = fs.readdirSync(profile).filter(f => /^cordis\.patch\.yml\.bak-\d/.test(f))
+    .map(f => fs.readFileSync(path.join(profile, f)));
+  assert.ok(snapshots.some(b => b.equals(prior)) && snapshots.some(b => b.equals(full)));
+  const invalidUtf8 = Buffer.from([35, 32, 254, 10, 91, 93, 10]);
+  fs.writeFileSync(patch, invalidUtf8);
+  run('merge-presets', 1, '--patch', patch, '--installer');
+  assert.deepEqual(fs.readFileSync(patch), invalidUtf8);
+  console.log('✓ 额外文件备份、连续备份、保留多行正文、旧常驻块、异常块与并发修改');
+
+  const exe = path.join(home, 'source.exe');
+  const cache = path.join(home, 'runtime');
+  fs.writeFileSync(exe, 'fixture');
+  const hash = sha256File(exe);
+  const a = stageRuntimeBinary(exe, hash, cache);
+  const b = stageRuntimeBinary(exe, hash, cache);
+  assert.notEqual(a.bin, b.bin);
+  fs.writeFileSync(exe, 'new contents');
+  assert.equal(sha256File(a.bin), hash);
+  assert.throws(() => stageRuntimeBinary(exe, hash, cache), /mismatch/);
+  a.release();
+  assert.ok(fs.existsSync(b.bin));
+  b.release();
+  assert.deepEqual(fs.readdirSync(cache), []);
+  console.log('✓ 两个独立运行副本、摘要不符拒绝启动和清理');
+
+  fs.writeFileSync(patch, '- id: compaction-basic\n  config:\n    thresholdRatio: 0.51\n    retainTokens: 15100\n    auto: false\n');
+  run('merge-presets', 0, '--patch', patch);
+  run('verify-runtime', 0, patch);
+  run('verify-runtime', 1, patch, '--defaults');
+  fs.writeFileSync(patch, fs.readFileSync(patch, 'utf8').replaceAll('thresholdRatio: 0.51', 'thresholdRatio: 1.7'));
+  run('verify-runtime', 1, patch);
+
+  const meta = { versions: ['0.4.2', '0.5.0-rc.7'], 'dist-tags': { latest: '0.4.2', next: '0.5.0-rc.7' } };
+  for (const v of ['0.4.1', '0.5.0-rc.6', '0.5.0-rc.7']) assert.ok(checkVersion(v, 'next', meta));
+  assert.equal(checkVersion('0.5.0-rc.8', 'next', meta), null);
+  assert.equal(checkVersion('0.5.0', 'latest', meta), null);
+  assert.ok(checkVersion('0.5.0-rc.8', 'latest', meta));
+  assert.ok(checkVersion('0.5.0-rc.8', '--dry-run', meta));
+  assert.equal(checkVersion('0.5.0-rc.8', 'beta', meta), null);
+  assert.throws(() => checkVersion('0.5.0-rc.8', 'next', { ...meta, 'dist-tags': { next: '' } }));
+  const checkOnly = spawnSync(process.execPath, [path.join(repo, 'scripts/check-publish-version.mjs'), '0.5.0-rc.6', 'next', '--dry-run'],
+    { input: JSON.stringify(meta), encoding: 'utf8', windowsHide: true });
+  assert.equal(checkOnly.status, 1);
+  assert.ok(compareVersions('0.5.0-rc.10', '0.5.0-rc.9') > 0);
+  assert.ok(compareVersions('0.5.0-rc.10', '0.5.0') < 0);
+  assert.ok(checkVersion('0.5.0-rc.6', 'next', { ...meta, 'dist-tags': {} }));
+  assert.throws(() => checkVersion('0.5.0-rc.01', 'next', meta));
+  console.log('✓ 自定义压缩配置、默认值检查、非法阈值与发布版本序');
+} finally {
+  if (path.dirname(home) === os.tmpdir() && path.basename(home).startsWith('fp-upgrade-'))
+    fs.rmSync(home, { recursive: true, force: true });
+}

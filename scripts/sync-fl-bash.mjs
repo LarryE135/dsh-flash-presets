@@ -19,6 +19,7 @@ export const PAIRS = [
   ['lib/fl-bash/env.js', 'lib/fl-bash/env.js'],
   ['lib/fl-bash/approval-ui.js', 'lib/fl-bash/approval-ui.js'],
   ['lib/fl-bash/spill.js', 'lib/fl-bash/spill.js'],
+  ['lib/fl-bash/runtime-bin.js', 'lib/fl-bash/runtime-bin.js'],
   ['lib/fl-bash/standby.js', 'lib/fl-bash/standby.js'],
   ['lib/fl-bash/coordinator.js', 'lib/fl-bash/coordinator.js'],
   ['vendor/win32-x64/flash-sh.exe', 'vendor/win32-x64/flash-sh.exe'],

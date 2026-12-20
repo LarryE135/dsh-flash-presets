@@ -7,7 +7,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 
 TASKS="O01 O02 O03 O04 O05 O06 O07 O08"
 REPS=2
-BASE="presets/flash-lean-ptc-v3.patch.yml"
+BASE="presets/flash-lean-ptc-v3-5.patch.yml"
 TREAT=""
 OUT=""
 ROUTE=""
@@ -45,6 +45,11 @@ cleanup_auto_out() {
 }
 trap cleanup_auto_out EXIT
 mkdir -p "$OUT/overlays" "$OUT/runs"
+# 转为绝对路径，防止后续子 shell `cd "$dir"` 后相对路径失效
+OUT="$(cd "$OUT" && pwd)"
+if [ -n "$ROUTE" ]; then
+  ROUTE="$(node -e "console.log(require('node:path').resolve(process.argv[1]))" "$ROUTE")"
+fi
 : > "$OUT/runs.jsonl"
 
 node scripts/ab-overlay.mjs --from "$BASE"  --out "$OUT/overlays/base.overlay.yml"  || exit 1
@@ -67,8 +72,8 @@ nb=$(dump_arm base  | grep -cE '^[[:space:]]+[0-9]+\. ' || true)
 nt=$(dump_arm treat | grep -cE '^[[:space:]]+[0-9]+\. ' || true)
 echo "金丝雀：base 规则 ${nb} 条，treat 规则 ${nt} 条"
 if [ "${nb:-0}" -lt 1 ]; then echo "✖ base 臂没有注入规则，中止" >&2; exit 1; fi
-if [ "${nt:-0}" -le "${nb:-0}" ]; then
-  echo "✖ treat 臂没有新增规则（${nt} ≤ ${nb}），两臂等价，中止" >&2; exit 1
+if [ "${nt:-0}" -lt 1 ]; then
+  echo "✖ treat 臂没有注入规则，中止" >&2; exit 1
 fi
 
 run_with_timeout() {

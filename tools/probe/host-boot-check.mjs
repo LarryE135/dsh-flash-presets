@@ -21,9 +21,12 @@ const errs = Object.keys(r).filter((k) => k.endsWith("Error"));
 console.log("宿主 " + r.platform + "-" + r.arch + " / node " + r.node);
 check(errs.length === 0, "探针各步无异常", errs.map((k) => k + ": " + r[k]).join("; "));
 
-// 插件页：本包 = 2 个预设行 + flash-presets 一行 + fl-bash 一行；旧的 4 个运行时行不应再出现
-for (const id of ["preset-flash-lean-ptc-v3", "preset-flash-lean-ptc-v3-balance", "flash-presets", "fl-bash"]) {
+// 插件页：本包 = 2 个现役预设行（v3.5 + v3.5 balance）+ flash-presets 一行 + fl-bash 一行；退役/旧行不应出现
+for (const id of ["preset-flash-lean-ptc-v3-5", "preset-flash-lean-ptc-v3-5-balance", "flash-presets", "fl-bash"]) {
   check(rows.has(id) && rows.get(id).disabled === false, "插件行 " + id + " 在且未禁用");
+}
+for (const id of ["preset-flash-lean-ptc-v3", "preset-flash-lean-ptc-v3-7", "preset-flash-lean-ptc-v3-balance", "preset-flash-lean-ptc-v3-6"]) {
+  check(!rows.has(id), "退役/已删除预设行 " + id + " 不在插件页");
 }
 for (const id of ["flash-presets-core", "plan-mode-ui", "flash-presets-alias", "delivery-gate"]) check(!rows.has(id), "旧运行时行 " + id + " 不在");
 check(rows.get("fl-bash")?.config?.enabled === (flBash !== "off"), "fl-bash 行 config.enabled = " + (flBash !== "off"), JSON.stringify(rows.get("fl-bash")?.config));
@@ -34,13 +37,17 @@ for (const m of ["dsh-flash-presets", "dsh-flash-presets/fl-bash"]) {
   check(e !== undefined && e.enabled === true && e.fiberPhase === "active" && !e.diagnostic, "插件清单 " + m + " active、无诊断", JSON.stringify(e));
 }
 
-// 预设：两条都在且没有 broken；历史 id 经别名层解析到 lean-v3
+// 预设：仅 v3.5 与 v3.5 balance 注册可见且未 broken；旧 v3 / v3.7 / balance / v3.6 不在 GUI 列表，由别名层按轨道解析
 const presets = new Map((r.presets || []).map((p) => [p.id, p]));
-for (const id of ["flash-lean-ptc-v3", "flash-lean-ptc-v3-balance"]) check(presets.has(id) && presets.get(id).broken === undefined, "预设 " + id + " 已注册且未 broken", JSON.stringify(presets.get(id)));
+for (const id of ["flash-lean-ptc-v3-5", "flash-lean-ptc-v3-5-balance"]) check(presets.has(id) && presets.get(id).broken === undefined, "预设 " + id + " 已注册且未 broken", JSON.stringify(presets.get(id)));
+for (const id of ["flash-lean-ptc-v3", "flash-lean-ptc-v3-7", "flash-lean-ptc-v3-balance", "flash-lean-ptc-v3-6"]) check(!presets.has(id), "退役/删除预设 " + id + " 不显示在 GUI 列表", JSON.stringify(presets.get(id)));
+check(r.resolveLegacy?.["flash-lean-ptc-v3-5-balance"] === "flash-lean-ptc-v3-5-balance", "v3.5 balance 按自身 ID 解析");
 const legacy = JSON.parse(fs.readFileSync(new URL("../../presets/legacy-preset-map.json", import.meta.url), "utf8"));
-for (const id of Object.keys(legacy.aliases)) {
-  const want = legacy.canonical;
-  check(r.resolveLegacy?.[id] === want, "历史 id " + id + " → " + want, r.resolveLegacy?.[id]);
+for (const id of [legacy.canonical, 'flash-lean-ptc-v3-5-balance', ...Object.keys(legacy.aliases)]) {
+  const expected = legacy.aliases[id] ? legacy.aliases[id].target || legacy.canonical : id;
+  const actual = r.presetMounts?.[id];
+  check(r.resolveLegacy?.[id] === expected && actual?.mount === expected && actual?.document === expected,
+    id + ' 解析、文档与挂载 → ' + expected, JSON.stringify({ resolve: r.resolveLegacy?.[id], ...actual }));
 }
 
 // #29 守卫在真实 tools 管线上
@@ -49,7 +56,7 @@ check(r.guard29?.allowedWith600000 === true, "#29：timeoutMs 600000 放行");
 
 // 原生计划模式（#45 依赖的宿主契约）
 const p = r.plan || r.planPartial || {};
-check(p.service === true, "lean-v3 会话里拿得到 planMode 服务");
+check(p.service === true, "lean-v3.5 会话里拿得到 planMode 服务");
 check(p.setOn === "committed" && p.setOnAgain === "noop" && p.setOff === "committed", "planMode.set 返回 committed / noop / committed", [p.setOn, p.setOnAgain, p.setOff].join("/"));
 check(p.cmdPlan === "success" && p.activeAfterPlan === true, "commands.execute(agent, \"/plan\") → success 且进入计划模式", p.cmdPlan + "/" + p.activeAfterPlan);
 check(p.cmdPlanOff === "success" && p.activeAfterOff === false, "\"/plan off\" → success 且退出", p.cmdPlanOff + "/" + p.activeAfterOff);

@@ -75,14 +75,14 @@ jobs:
             echo "✖ package.json publishedVersion ($PUB_VER) != version ($PKG_VER)" >&2
             exit 1
           }
-          # 核对 README / 安装器 / marketplace 的版本引用全部指向本次版本（与 publish-npm.sh 同口径）
+          # 核对 README / 安装器 / marketplace 的版本引用全部指向本次版本（与 publish-npm.sh 同口径，支持预发布后缀）
           for rfile in README.md README.en.md; do
             [ -f "$rfile" ] || continue
             grep -qF "dsh-flash-presets@${PKG_VER}" "$rfile" || { echo "✖ ${rfile} 缺少 dsh-flash-presets@${PKG_VER}" >&2; exit 1; }
-            STALE="$(grep -oE 'dsh-flash-presets@[0-9]+\.[0-9]+\.[0-9]+' "$rfile" | sort -u | grep -v "@${PKG_VER}" || true)"
+            STALE="$(grep -oE 'dsh-flash-presets@[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?' "$rfile" | sort -u | grep -vxF "dsh-flash-presets@${PKG_VER}" || true)"
             [ -z "$STALE" ] || { echo "✖ ${rfile} 残留旧版本安装命令：${STALE}" >&2; exit 1; }
           done
-          BADCMD="$(grep -hoE 'dsh-flash-presets[@#](v)?[0-9]+[.][0-9]+[.][0-9]+' scripts/install.sh scripts/install.ps1 marketplace/plugin.json | sort -u | grep -vE "^dsh-flash-presets[@#](v)?${PKG_VER}$" || true)"
+          BADCMD="$(grep -hoE 'dsh-flash-presets[@#](v)?[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?' scripts/install.sh scripts/install.ps1 marketplace/plugin.json | sort -u | grep -vxF "dsh-flash-presets@${PKG_VER}" | grep -vxF "dsh-flash-presets#v${PKG_VER}" || true)"
           [ -z "$BADCMD" ] || { echo "✖ 安装器/市场清单残留旧版本引用：${BADCMD}" >&2; exit 1; }
           echo "TAG_SHA=$TAG_SHA" >> "$GITHUB_ENV"
           echo "PKG_VER=$PKG_VER" >> "$GITHUB_ENV"
@@ -146,47 +146,13 @@ jobs:
 
       - name: 校验 npm 版本序（禁止覆盖已发版本或倒挂）
         shell: bash
-        env:
-          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
-          node -e '
-            const { execFileSync } = require("node:child_process");
-            const ver = process.env.PKG_VER;
-            const dry = process.env.DRY_RUN === "true";
-            let versions = [];
-            let latest = "";
-            try {
-              const raw = execFileSync("npm", ["view", "dsh-flash-presets", "versions", "--json"], { encoding: "utf8" });
-              const parsed = JSON.parse(raw);
-              versions = Array.isArray(parsed) ? parsed : (typeof parsed === "string" ? [parsed] : []);
-              latest = execFileSync("npm", ["view", "dsh-flash-presets", "dist-tags.latest"], { encoding: "utf8" }).trim();
-            } catch (e) {
-              console.error("✖ 无法读取现有 npm versions（fail-closed）：", e.message);
-              process.exit(1);
-            }
-            if (versions.includes(ver)) {
-              const msg = `版本 ${ver} 已存在于 npm registry（latest=${latest}）`;
-              if (dry) { console.log("ℹ dry_run: " + msg); process.exit(0); }
-              console.error("✖ " + msg);
-              process.exit(1);
-            }
-            const parts = (v) => v.split(/[.+-]/).slice(0, 3).map((x) => Number(x));
-            const cmp = (a, b) => {
-              const pa = parts(a), pb = parts(b);
-              for (let i = 0; i < 3; i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d !== 0) return d; }
-              return 0;
-            };
-            const stable = versions.filter((v) => /^[0-9]+\.[0-9]+\.[0-9]+$/.test(v));
-            const max = stable.slice().sort(cmp).pop();
-            if (max !== undefined && cmp(ver, max) <= 0) {
-              const msg = `要发布的 ${ver} 不高于 registry 最大已发布版本 ${max}（禁止倒挂）`;
-              if (dry) { console.log("ℹ dry_run: " + msg); process.exit(0); }
-              console.error("✖ " + msg);
-              process.exit(1);
-            }
-            console.log(`✓ 版本 ${ver} 严格高于当前最大版本 ${max || "none"}（latest=${latest || "none"}）`);
-          '
+          DIST_TAG="latest"
+          if [[ "$PKG_VER" == *-* ]]; then DIST_TAG="next"; fi
+          echo "NPM_DIST_TAG=$DIST_TAG" >> "$GITHUB_ENV"
+          npm view dsh-flash-presets versions dist-tags --json |
+            node scripts/check-publish-version.mjs "$PKG_VER" "$DIST_TAG"
 
       - name: 试打包检查清单（npm pack --dry-run）
         shell: bash
@@ -199,20 +165,21 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
+          DIST_TAG="$NPM_DIST_TAG"
           if [ "$DRY_RUN" = "true" ]; then
-            echo "=== DRY RUN：仅校验 provenance 打包路径，不上传到 npm ==="
-            npm publish --dry-run --provenance --access public --ignore-scripts
+            echo "=== DRY RUN：仅校验 provenance 打包路径（dist-tag=${DIST_TAG}），不上传到 npm ==="
+            npm publish --dry-run --provenance --access public --tag "$DIST_TAG" --ignore-scripts
             exit 0
           fi
           # prepublishOnly 的所有校验已在上方显式完成；这里用 --ignore-scripts 避免在干净 runner 重复跑耗时的 selftest
-          npm publish --provenance --access public --ignore-scripts
+          npm publish --provenance --access public --tag "$DIST_TAG" --ignore-scripts
 
       - name: 发布后复核 registry 生效、gitHead 与 attestations
         if: ${{ !inputs.dry_run }}
         shell: bash
         run: |
           set -euo pipefail
-          node scripts/verify-published.mjs --version "$PKG_VER"
+          node scripts/verify-published.mjs --version "$PKG_VER" --tag "${NPM_DIST_TAG:-latest}"
           PUB_HEAD="$(npm view "dsh-flash-presets@${PKG_VER}" gitHead)"
           [ "$PUB_HEAD" = "$TAG_SHA" ] || { echo "✖ registry gitHead ($PUB_HEAD) != tag ($TAG_SHA)" >&2; exit 1; }
           npm view "dsh-flash-presets@${PKG_VER}" dist.attestations --json

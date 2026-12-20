@@ -11,7 +11,7 @@ bad()  { FAIL=$((FAIL+1)); printf '  FAIL %s\n' "$1"; }
 step() { printf '\n[%s]\n' "$1"; }
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 hash_file() { node -e "const c=require('crypto'),f=require('fs');process.stdout.write(c.createHash('md5').update(f.readFileSync(process.argv[1])).digest('hex'))" "$1"; }
-EXPECT="${1:-$(sed -n 's/.*当前版本：\(v[0-9][0-9.]*\).*/\1/p' README.md | head -1)}"
+EXPECT="${1:-$(sed -n 's/.*当前版本：\(v[0-9][0-9A-Za-z.-]*\).*/\1/p' README.md | head -1)}"
 
 step "版本口径"
 [ -n "$EXPECT" ] && ok "README 当前版本 = $EXPECT" || bad "README 里没有「当前版本：vX.Y.Z」"
@@ -21,6 +21,8 @@ grep -q "package.json" scripts/verify-presets.mjs && ok "校验器按 package.js
 step "仓库层校验"
 # 干净机器（CI / 新用户）上没有 ~/.dsh，先在一个临时 home 里装一遍再校验；
 # 否则 verify-presets 会报「未检测到安装」，把环境问题当成仓库问题。
+# 安装器固定写入 web，校验器也要读同一份临时配置，避免继承桌面宿主的 DSH_PROFILE。
+export DSH_PROFILE=web
 PRE="$TMP/pre"; mkdir -p "$PRE/profiles/web"; printf '# selftest pre\n[]\n' > "$PRE/profiles/web/cordis.patch.yml"
 DSH_HOME="$PRE" bash scripts/install.sh --profile web >"$TMP/pre.install.log" 2>&1 \
   && ok "预安装（临时 DSH_HOME）" || { bad "预安装失败"; tail -4 "$TMP/pre.install.log"; }
@@ -144,7 +146,7 @@ fi
 FLOW="$TMP/flow"; mkdir -p "$FLOW/profiles/web"
 printf '[ ]\n' > "$FLOW/profiles/web/cordis.patch.yml"
 DSH_HOME="$FLOW" bash scripts/install.sh --profile web >/dev/null 2>&1 \
-  && grep -q 'preset-flash-lean-ptc-v3' "$FLOW/profiles/web/cordis.patch.yml" \
+  && grep -q 'preset-flash-lean-ptc-v3-5' "$FLOW/profiles/web/cordis.patch.yml" \
   && ok "流式空数组 [ ]：安装成功" || bad "流式空数组 [ ]：安装失败"
 
 step "旧版入口（< 0.1.7 目录式，0.2.6 起不再提供）"
@@ -155,18 +157,12 @@ lrc=$?
 [ ! -d "$LEG/.agent-presets/flash-lean-ptc-v1" ] && ok "legacy 不再写目录" || bad "legacy 不应写入"
 
 step "安装器容错（js-yaml 缺失不得中止）"
-SHIM="$TMP/shim"; mkdir -p "$SHIM"
-REAL_NODE="$(command -v node)"
-cat > "$SHIM/node" <<'SHIMEOF'
-#!/usr/bin/env bash
-case "$*" in
-  *verify-yaml*) exit 2 ;;
-esac
-exec "$REAL_NODE" "$@"
-SHIMEOF
-chmod +x "$SHIM/node"
+# 安装器用同一 Node 进程的 execPath 校验待写文本。只在临时副本里替换校验器。
+FIXTURE="$TMP/installer"; mkdir -p "$FIXTURE"
+cp -R scripts presets lib package.json "$FIXTURE/"
+printf 'process.exit(2);\n' > "$FIXTURE/scripts/verify-yaml.mjs"
 NS="$TMP/ns"; mkdir -p "$NS/profiles/web"; printf '# ns\n[]\n' > "$NS/profiles/web/cordis.patch.yml"
-if PATH="$SHIM:$PATH" REAL_NODE="$REAL_NODE" DSH_HOME="$NS" bash scripts/install.sh --profile web >"$TMP/ns.log" 2>&1; then
+if DSH_HOME="$NS" bash "$FIXTURE/scripts/install.sh" --profile web >"$TMP/ns.log" 2>&1; then
   ok "verify-yaml 退出 2 时安装器不中止（set -e 下）"
 else
   bad "verify-yaml 退出 2 时安装器中止了"; tail -4 "$TMP/ns.log"
@@ -176,24 +172,34 @@ grep -c 'dsh-flash-presets: managed block' "$NS/profiles/web/cordis.patch.yml" |
   && ok "跳过校验后托管块仍完整写入" || bad "跳过校验后托管块不完整"
 
 step "安装器失败即失败（P1-1）"
-SHIM2="$TMP/shim1"; mkdir -p "$SHIM2"
-cat > "$SHIM2/node" <<'SHIM2EOF'
-#!/usr/bin/env bash
-case "$*" in
-  *verify-yaml*) exit 1 ;;
-esac
-exec "$REAL_NODE" "$@"
-SHIM2EOF
-chmod +x "$SHIM2/node"
+printf 'process.exit(1);\n' > "$FIXTURE/scripts/verify-yaml.mjs"
 NF="$TMP/nf"; mkdir -p "$NF/profiles/web"; printf '# original\n[]\n' > "$NF/profiles/web/cordis.patch.yml"
 BEFORE="$(hash_file "$NF/profiles/web/cordis.patch.yml")"
-if PATH="$SHIM2:$PATH" REAL_NODE="$REAL_NODE" DSH_HOME="$NF" bash scripts/install.sh --profile web >"$TMP/nf.log" 2>&1; then
+if DSH_HOME="$NF" bash "$FIXTURE/scripts/install.sh" --profile web >"$TMP/nf.log" 2>&1; then
   bad "verify-yaml 返回 1 时安装器竟然报成功"
 else
   ok "verify-yaml 返回 1 时安装器失败退出"
 fi
 AFTER="$(hash_file "$NF/profiles/web/cordis.patch.yml")"
-[ "$BEFORE" = "$AFTER" ] && ok "失败时 profile 已回滚到安装前" || bad "失败后 profile 未回滚（内容被改动）"
+[ "$BEFORE" = "$AFTER" ] && ok "校验失败时 profile 保持原样" || bad "失败后 profile 内容被改动"
+
+step "校验期间用户同时保存配置"
+cat > "$FIXTURE/scripts/verify-yaml.mjs" <<'VALIDATOR'
+import fs from 'node:fs';
+import path from 'node:path';
+fs.writeFileSync(path.join(process.env.DSH_HOME, 'profiles/web/cordis.patch.yml'), '- id: saved-by-user\n');
+process.exit(Number(process.env.TEST_VERIFY_STATUS));
+VALIDATOR
+for result in 0 1; do
+  printf '[]\n' > "$NF/profiles/web/cordis.patch.yml"
+  if TEST_VERIFY_STATUS="$result" DSH_HOME="$NF" bash "$FIXTURE/scripts/install.sh" --profile web >"$TMP/conflict.log" 2>&1; then
+    bad "校验期间用户保存后仍报告成功"
+  elif [ "$(cat "$NF/profiles/web/cordis.patch.yml")" = '- id: saved-by-user' ]; then
+    ok "校验返回 $result 时保留用户最新配置"
+  else
+    bad "校验返回 $result 时覆盖了用户最新配置"
+  fi
+done
 
 step "升级路径：旧 -lite 会话 / 使用者自加行"
 # (a) 插件卡安装的 profile 补丁里只有使用者自加的行 —— verify-yaml 不能判失败
@@ -213,11 +219,11 @@ printf -- "- insert:\n    - id: preset-flash-lean-ptc-v3-lite\n      name: '@dee
 DSH_HOME="$UP2" bash scripts/install.sh --profile web >"$TMP/up2.log" 2>&1 \
   || { bad "旧 -lite 补丁安装退出码非 0"; tail -4 "$TMP/up2.log"; }
 ROWS2="$(grep -c 'id: preset-' "$UP2/profiles/web/cordis.patch.yml" 2>/dev/null || echo 0)"
-[ "$ROWS2" = "3" ] && ok "旧 -lite 补丁升级后写入 3 行（含兼容行）" || bad "旧 -lite 补丁升级后是 $ROWS2 行（期望 3）"
+[ "$ROWS2" = "2" ] && ok "旧 -lite 补丁升级后写入 2 行（独立预设 v3.5 + 兼容行）" || bad "旧 -lite 补丁升级后是 $ROWS2 行（期望 2）"
 grep -q "id: flash-lean-ptc-v3-lite" "$UP2/profiles/web/cordis.patch.yml" \
   && ok "兼容行 id 就是 flash-lean-ptc-v3-lite（旧会话才解析得到）" || bad "兼容行 id 不对"
 grep -q "order: 99" "$UP2/profiles/web/cordis.patch.yml" \
-  && ok "兼容行 order=99（排在两张卡后面，不影响默认选择）" || bad "兼容行 order 不是 99"
+  && ok "兼容行 order=99（排在所有预设卡后面，不影响默认选择）" || bad "兼容行 order 不是 99"
 _up2rc=0; node scripts/verify-yaml.mjs "$UP2/profiles/web/cordis.patch.yml" >"$TMP/up2v.log" 2>&1 || _up2rc=$?
 case "$_up2rc" in
   0) ok "升级后补丁通过 verify-yaml（兼容行不被当成外来行）" ;;
@@ -225,12 +231,22 @@ case "$_up2rc" in
   *) bad "升级后补丁未通过 verify-yaml"; tail -4 "$TMP/up2v.log" ;;
 esac
 
+# (b2) 旧托管块里有 v3 与 v3-balance → 脚本升级自动留 order:99 兼容行，且校验通过
+UP2B="$TMP/up2b"; mkdir -p "$UP2B/profiles/web"
+printf -- "# >>> dsh-flash-presets: managed block (0.1.7+ plugin-row presets) >>>\n- insert:\n    - id: preset-flash-lean-ptc-v3\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: flash-lean-ptc-v3\n    - id: preset-flash-lean-ptc-v3-balance\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: flash-lean-ptc-v3-balance\n# <<< dsh-flash-presets: managed block <<<\n" > "$UP2B/profiles/web/cordis.patch.yml"
+DSH_HOME="$UP2B" bash scripts/install.sh --profile web >"$TMP/up2b.log" 2>&1 \
+  || { bad "旧 v3/balance 补丁安装退出码非 0"; tail -4 "$TMP/up2b.log"; }
+ROWS2B="$(grep -c 'id: preset-' "$UP2B/profiles/web/cordis.patch.yml" 2>/dev/null || echo 0)"
+[ "$ROWS2B" = "3" ] && ok "旧 v3/balance 补丁升级后写入 3 行（独立预设 v3.5 + v3 与 balance 兼容行）" || bad "旧 v3/balance 补丁升级后是 $ROWS2B 行（期望 3）"
+grep -q "id: flash-lean-ptc-v3$" "$UP2B/profiles/web/cordis.patch.yml" && grep -q "id: flash-lean-ptc-v3-balance" "$UP2B/profiles/web/cordis.patch.yml" && grep -q "order: 99" "$UP2B/profiles/web/cordis.patch.yml" \
+  && ok "v3 与 balance 兼容行带 id 与 order=99" || bad "v3/balance 兼容行结构异常"
+
 # (c) 全新安装不该多出兼容行
 UP3="$TMP/up3"; mkdir -p "$UP3/profiles/web"; printf '[]\n' > "$UP3/profiles/web/cordis.patch.yml"
 DSH_HOME="$UP3" bash scripts/install.sh --profile web >/dev/null 2>&1 \
   || bad "全新安装退出码非 0"
 ROWS3="$(grep -c 'id: preset-' "$UP3/profiles/web/cordis.patch.yml" 2>/dev/null || echo 0)"
-[ "$ROWS3" = "2" ] && ok "全新安装只有 2 行（不带兼容行）" || bad "全新安装写出了 $ROWS3 行（期望 2）"
+[ "$ROWS3" = "1" ] && ok "全新安装只有 1 行（独立预设 v3.5，不带兼容行）" || bad "全新安装写出了 $ROWS3 行（期望 1）"
 
 # (d) 该 profile 已用插件卡装了本包时，脚本必须拒绝叠加（exit 4），--force 才放行
 UP4="$TMP/up4"; mkdir -p "$UP4/profiles/web"; printf '[]\n' > "$UP4/profiles/web/cordis.patch.yml"
@@ -250,8 +266,8 @@ DSH_HOME="$UP5" bash scripts/install.sh --profile web >"$TMP/up5.log" 2>&1 \
 grep -q "id: flash-lean-ptc-v1" "$UP5/profiles/web/cordis.patch.yml" \
   && ok "使用者自加的 v1 行被保留（U1-2）" \
   || bad "使用者自加的 v1 行被安装器删掉了（U1-2 回归）"
-grep -q "id: preset-flash-lean-ptc-v3$" "$UP5/profiles/web/cordis.patch.yml" \
-  && ok "保留 v1 行的同时照常装上 v3 卡" || bad "保留 v1 行时没装上 v3 卡"
+grep -q "id: preset-flash-lean-ptc-v3-5$" "$UP5/profiles/web/cordis.patch.yml" \
+  && ok "保留 v1 行的同时照常装上 v3.5 卡" || bad "保留 v1 行时没装上 v3.5 卡"
 
 step "发布脚本的 gh 代理包装"
 grep -q 'GH_PROXY="${GH_PROXY:-http://127.0.0.1:10808}"' scripts/publish.sh \

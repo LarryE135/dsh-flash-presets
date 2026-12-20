@@ -14,16 +14,18 @@
  *  4. 原子写：临时文件 → fsync → rename；写完立即做两遍独立校验：
  *       a) 逐行语义比对：除被改写的 agentPreset 字段外，其余行必须与原日志完全一致，行数一致；
  *       b) 从磁盘重读：header / 最后一条 selection 都不再残留旧 id。
- *     校验不过 → 立刻回滚该文件并记为失败。
+ *     替换前核对原始摘要。写后不匹配时保留现场并报错，禁止用旧快照覆盖可能的续写。
  *  5. 同步清掉该会话的投影缓存（storages/session_projcache/…）。缓存是“按 seq 续算”的，
  *     改写了更早的事件而留着缓存，会让旧值一直被延续——这是 0.2.8 自愈没生效的原因。
  *  6. 幂等：已是目标 id 的会话不改写；重复跑不会产生第二次改动。
  *
  * 用法：
  *   node scripts/retarget-session-presets.mjs                        # dry-run，列出将改动什么
+ *   --profile 默认 web。离线时按该 profile 的配置检查目标，也可传入预先导出的 --dump <文件>。
+ *   --to 统一指定目标，写入时还需 --confirm-override。--force 仅确认停机，不跳过冲突检查。
  *   node scripts/retarget-session-presets.mjs --dsh-home /mnt/c/Users/X/.dsh
- *   node scripts/retarget-session-presets.mjs --apply --yes           # 真写
- *   node scripts/retarget-session-presets.mjs --revert ~/.dsh/backups/preset-retarget-<ts>
+ *   node scripts/retarget-session-presets.mjs --apply --yes --force    # 真写（需停掉 DSH）
+ *   node scripts/retarget-session-presets.mjs --revert ~/.dsh/backups/preset-retarget-<ts> --force
  *
  * 建议：先停掉 DSH（systemctl stop dsh-web 或关掉 Windows 端），再 --apply，然后重启。
  */
@@ -31,37 +33,50 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import zlib from 'node:zlib';
-import { fileURLToPath } from 'node:url';
+import { createHash, randomUUID } from 'node:crypto';
+import { aliasCandidates, loadAliasMap } from '../lib/preset-alias.js';
+import { readOptions } from './lib/cli-options.mjs';
+import { decodeText, parseEvent, parseHeader, projectKey, sessionDirName } from './lib/session-scan.mjs';
+import { inspectProfile } from './lib/preset-profile.mjs';
 import { splitZstdFrames } from './lib/zstd-frames.mjs';
 
-const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const argv = process.argv.slice(2);
-const has = (f) => argv.includes(f);
-const arg = (name, fallback) => { const i = argv.indexOf(name); return i >= 0 && argv[i + 1] !== undefined ? argv[i + 1] : fallback; };
-const HOME = arg('--dsh-home', process.env.DSH_HOME || path.join(os.homedir(), '.dsh'));
-const APPLY = has('--apply');
-const YES = has('--yes');
-const FORCE = has('--force');
-const REVERT = arg('--revert', null);
-const LIMIT = Number(arg('--limit', '0')) || 0;
-const MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
+const opts = readOptions(['dsh-home', 'profile', 'dump', 'revert', 'limit', 'to', 'ids'],
+  ['apply', 'yes', 'force', 'confirm-override']);
+const HOME = path.resolve(opts['dsh-home'] ?? (process.env.DSH_HOME || path.join(os.homedir(), '.dsh')));
+const { apply: APPLY, yes: YES, force: FORCE, revert: REVERT, to: OVERRIDE } = opts;
+const LIMIT = Number(opts.limit ?? 0);
+if (!Number.isSafeInteger(LIMIT) || LIMIT < 0 || (REVERT && Object.keys(opts).some(k => !['revert', 'dsh-home', 'force'].includes(k)))) {
+  console.error('✖ --limit 应为非负整数，--revert 只能配合 --dsh-home 和 --force 使用。');
+  process.exit(2);
+}
+const LOG = /^session(?:\.v([1-9]\d*))?\.jsonl(\.zstd)?$/;
+const digest = buf => createHash('sha256').update(buf).digest('hex');
+const sessionsRoot = path.join(HOME, 'sessions');
 const NL = String.fromCharCode(10);
 
-const mapFile = path.join(repo, 'presets', 'legacy-preset-map.json');
-const mapDoc = JSON.parse(fs.readFileSync(mapFile, 'utf8'));
-const CANONICAL = arg('--to', mapDoc.canonical);
-const ALIASES = mapDoc.aliases || {};
+const mapDoc = loadAliasMap(undefined, { extraFile: null });
+const ALIASES = mapDoc.aliases;
+const targetFor = id => OVERRIDE ?? aliasCandidates(mapDoc, id)[0];
 const WANTED = (() => {
-  const only = arg('--ids', null);
-  if (only === null) return Object.keys(ALIASES);
-  const set = new Set(only.split(',').map((s) => s.trim()).filter(Boolean));
-  return Object.keys(ALIASES).filter((id) => set.has(id));
+  if (opts.ids === undefined) return Object.keys(ALIASES);
+  const ids = opts.ids.split(',').map(s => s.trim());
+  if (ids.some(id => !Object.hasOwn(ALIASES, id))) {
+    console.error('✖ --ids 中有空值或不认识的历史预设 ID。');
+    process.exit(2);
+  }
+  return [...new Set(ids)];
 })();
 const ALIAS_SET = new Set(WANTED);
 
-if (REVERT !== null) {
-  revert(REVERT);
-  process.exit(0);
+if (REVERT) {
+  try { process.exitCode = revert(REVERT) ? 0 : 1; }
+  catch (error) { console.error('✖ 拒绝回滚：' + error.message); process.exitCode = 1; }
+  process.exit(process.exitCode);
+}
+if (OVERRIDE && (!/^[\w.-]+$/.test(OVERRIDE ?? '') || Object.hasOwn(ALIASES, OVERRIDE)
+    || (APPLY && !opts['confirm-override']))) {
+  console.error('✖ --to 须指定非历史 ID 的已安装预设，写入时还须加 --confirm-override 确认统一覆盖目标。');
+  process.exit(2);
 }
 
 function decodeFrames(buf) {
@@ -69,13 +84,13 @@ function decodeFrames(buf) {
   const frames = [];
   for (const slice of rawFrames) {
     let text = null;
-    try { text = zlib.zstdDecompressSync(slice).toString('utf8'); } catch { text = null; }
+    try { text = decodeText(zlib.zstdDecompressSync(slice)); } catch { text = null; }
     frames.push({ slice, text });
   }
   return { frames, skippableCount, truncated };
 }
 
-/** 只改 header 与 agent-preset/selected 两类行；优先做字节级替换，失败再回退到重新序列化。 */
+/** 只改 header 与 agent-preset/selected 两类行；只替换字符串字面量，无法精确定位时拒绝写入。 */
 function retargetLine(line, isHeaderLine) {
   let parsed;
   try { parsed = JSON.parse(line); } catch { return null; }
@@ -84,67 +99,67 @@ function retargetLine(line, isHeaderLine) {
   if (!looksHeader && !isSelection) return null;
   const current = isSelection ? (parsed.data && parsed.data.agentPreset) : parsed.agentPreset;
   if (typeof current !== 'string' || !ALIAS_SET.has(current)) return null;
-  for (const oldId of [current]) {
-    const surgical = line.split('"agentPreset":"' + oldId + '"').join('"agentPreset":"' + CANONICAL + '"');
-    if (surgical !== line) {
-      try { if (JSON.parse(surgical).agentPreset === undefined) { /* header 情况下面处理 */ } } catch { /* fallthrough */ }
-      const ok = (() => { try { const p2 = JSON.parse(surgical); return isSelection ? (p2.data && p2.data.agentPreset) === CANONICAL : p2.agentPreset === CANONICAL; } catch { return false; } })();
-      if (ok) return surgical;
-    }
+  const target = targetFor(current);
+  const field = isSelection ? parsed.data : parsed;
+  field.agentPreset = target;
+  // 元数据可能有同名字段和超出 JS 精度的数字。逐个验证候选位置，不重新序列化整行。
+  const expected = JSON.stringify(parsed);
+  for (const m of line.matchAll(/("agentPreset"\s*:\s*)"(?:[^"\\]|\\.)*"/g)) {
+    const start = m.index + m[1].length;
+    const result = line.slice(0, start) + JSON.stringify(target) + line.slice(m.index + m[0].length);
+    try { if (JSON.stringify(JSON.parse(result)) === expected) return result; } catch {}
   }
-  const clone = JSON.parse(line);
-  if (isSelection) clone.data = { ...clone.data, agentPreset: CANONICAL };
-  else clone.agentPreset = CANONICAL;
-  return JSON.stringify(clone);
+  return null;
 }
 
-function analyze(file) {
-  const buf = fs.readFileSync(file);
+function analyze(buf) {
   if (buf.length < 4 || buf.readUInt32LE(0) !== 0xfd2fb528) return { ok: false, reason: 'not-zstd' };
   const { frames, skippableCount, truncated } = decodeFrames(buf);
   if (truncated) return { ok: false, reason: 'truncated-or-corrupt-zstd' };
   if (skippableCount > 0) return { ok: false, reason: 'skippable-frame-unsupported' };
   if (frames.length === 0) return { ok: false, reason: 'no-frame' };
   if (frames.some((f) => f.text === null)) return { ok: false, reason: 'undecodable-frame' };
-  const firstLines = frames[0].text.split(NL).filter(Boolean);
-  if (firstLines.length !== 1) return { ok: false, reason: 'first-frame-has-' + firstLines.length + '-lines' };
+  // 手动写入保持帧边界。跨帧记录由只读扫描器支持，这里无法独立重编码时保留原文件。
+  if (frames.some(f => !f.text.endsWith(NL))) return { ok: false, reason: 'split-or-incomplete-record' };
+  if (frames[0].text.indexOf(NL) !== frames[0].text.length - 1) return { ok: false, reason: 'bad-first-frame' };
+  const rawFirstLines = frames[0].text.split(NL);
+  const headerLineIndex = 0;
   let header;
-  try { header = JSON.parse(firstLines[0]); } catch { return { ok: false, reason: 'bad-header' }; }
+  try { header = parseHeader(rawFirstLines[headerLineIndex]); } catch { return { ok: false, reason: 'bad-header' }; }
+  if (!Number.isSafeInteger(header.version) || header.version < 0) return { ok: false, reason: 'bad-version' };
+  try { projectKey(header.cwd); } catch { return { ok: false, reason: 'bad-cwd' }; }
   // 收集所有 selection 行及其值；有效 preset = 最后一条 selection，没有则是 header。
-  let lastSelection = null;
-  const selectionLines = [];
-  frames.forEach((frame, fi) => {
-    const lines = frame.text.split(NL);
-    lines.forEach((line, li) => {
-      if (line === '' || (fi === 0 && li === 0)) return;
-      let ev; try { ev = JSON.parse(line); } catch { return; }
-      if (ev.type !== 'agent-preset/selected') return;
-      const value = ev.data && ev.data.agentPreset;
-      selectionLines.push({ frame: fi, line: li, value });
-      lastSelection = value;
-    });
-  });
+  let lastSelection = null, lastSpot = null;
+  for (let fi = 1; fi < frames.length; fi++) {
+    for (const [li, line] of frames[fi].text.split(NL).entries()) {
+      if (!line) continue;
+      let ev;
+      try { ev = parseEvent(line); } catch { return { ok: false, reason: 'bad-event@' + fi + ':' + li }; }
+      if (ev.type !== 'agent-preset/selected') continue;
+      lastSelection = ev.data.agentPreset;
+      lastSpot = { frame: fi, line: li };
+    }
+  }
   const headerPreset = typeof header.agentPreset === 'string' ? header.agentPreset : null;
   const effective = lastSelection !== null ? lastSelection : headerPreset;
   // 只改写“决定解析结果”的那一处：有 selection 就改最后一条，否则改 header。
   // 中间过程出现过的旧 id 不影响解析（投影按顺序覆盖），不做无谓改写。
   let spot = null;
   if (lastSelection !== null) {
-    const last = selectionLines[selectionLines.length - 1];
-    if (ALIAS_SET.has(last.value)) spot = { frame: last.frame, line: last.line };
+    if (ALIAS_SET.has(lastSelection)) spot = lastSpot;
   } else if (headerPreset !== null && ALIAS_SET.has(headerPreset)) {
-    spot = { frame: 0, line: 0 };
+    spot = { frame: 0, line: headerLineIndex };
   }
   const edits = [];
   if (spot !== null) {
     const line = frames[spot.frame].text.split(NL)[spot.line];
-    const replaced = retargetLine(line, spot.frame === 0 && spot.line === 0);
+    const replaced = retargetLine(line, spot.frame === 0 && spot.line === headerLineIndex);
     if (replaced === null) return { ok: false, reason: 'retarget-unparsed' };
     edits.push({ frame: spot.frame, line: spot.line, before: line, after: replaced });
   }
   return { ok: true, buf, frames, header, edits, effective, headerPreset };
 }
-function rebuild(buf, frames, edits) {
+function rebuild(frames, edits) {
   const byFrame = new Map();
   for (const e of edits) {
     if (!byFrame.has(e.frame)) byFrame.set(e.frame, []);
@@ -186,29 +201,44 @@ function verifySemantics(oldBuf, newBuf, edits) {
 }
 
 /** 第二遍校验：从磁盘重读，确认没有残留旧 id。 */
-function verifyFromDisk(file) {
-  const info = analyze(file);
-  if (!info.ok) return 're-analyze: ' + info.reason;
-  for (const e of info.edits) return 'still-retargetable@' + e.frame + ':' + e.line;
-  if (typeof info.effective === 'string' && ALIAS_SET.has(info.effective)) return 'effective-still-alias:' + info.effective;
-  return null;
+function checkIdentity(buf, row) {
+  const info = analyze(buf);
+  if (!info.ok || info.header.id !== row.sessionId || (info.header.version ?? 0) !== row.generation ||
+      path.dirname(path.dirname(row.rel)) !== projectKey(info.header.cwd))
+    throw new Error('会话身份或世代不符');
+  return info;
+}
+
+function checkCurrent(row, expected) {
+  const dest = path.resolve(sessionsRoot, row.rel);
+  const match = LOG.exec(path.basename(dest));
+  if (!isInsideDir(sessionsRoot, dest) || dest !== row.file || !match?.[2] ||
+      path.basename(path.dirname(dest)) !== sessionDirName(row.sessionId) ||
+      Number(match[1] ?? 0) !== row.generation || !fs.lstatSync(dest).isFile() ||
+      path.relative(fs.realpathSync(sessionsRoot), fs.realpathSync(dest)) !== row.rel)
+    throw new Error('会话路径或世代不符');
+  if (fs.readdirSync(path.dirname(dest)).some(name => Number(LOG.exec(name)?.[1]) > row.generation))
+    throw new Error('已有更新世代');
+  const current = fs.readFileSync(dest);
+  if (expected !== undefined && digest(current) !== expected) throw new Error('会话内容已变化，保留当前记录');
+  return current;
 }
 
 function purgeProjectionCache(sessionId) {
-  const dir = path.join(HOME, 'storages', 'session_projcache', 'sessions');
-  const removed = [];
-  for (const name of ['session-' + sessionId + '.json', sessionId + '.json']) {
-    const p = path.join(dir, name);
-    try { if (fs.existsSync(p)) { fs.unlinkSync(p); removed.push(p); } } catch { /* 缓存删不掉不影响正确性，只是更慢 */ }
-  }
-  return removed;
+  // DSH 的 per-record 存储按完整 session.id 取键，不补前缀，也不用会话目录的转义名。
+  if (!/^[a-zA-Z0-9_-]+$/.test(sessionId)) return;
+  const file = path.join(HOME, 'storages', 'session_projcache', 'sessions', sessionId + '.json');
+  try {
+    if (!fs.lstatSync(file).isFile()) throw new Error('投影缓存不是普通文件');
+    fs.unlinkSync(file);
+  } catch (error) { if (error.code !== 'ENOENT') throw error; }
 }
 
-function writeFullAtomic(dest, data, mode) {
-  const tmp = dest + '.retarget-tmp-' + process.pid + '-' + Date.now();
+function writeFullAtomic(dest, data, mode, beforeRename) {
+  const tmp = dest + '.retarget-tmp-' + randomUUID();
   let fd = null;
   try {
-    fd = fs.openSync(tmp, 'w', mode);
+    fd = fs.openSync(tmp, 'wx', mode);
     let offset = 0;
     while (offset < data.length) {
       const n = fs.writeSync(fd, data, offset, data.length - offset);
@@ -218,6 +248,7 @@ function writeFullAtomic(dest, data, mode) {
     fs.fsyncSync(fd);
     fs.closeSync(fd);
     fd = null;
+    beforeRename?.();
     fs.renameSync(tmp, dest);
   } catch (err) {
     if (fd !== null) { try { fs.closeSync(fd); } catch {} }
@@ -240,32 +271,45 @@ function revert(dir) {
   const absBackupDir = path.resolve(dir);
   const manifestPath = path.join(absBackupDir, 'manifest.json');
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-  const targetHome = typeof manifest.home === 'string' && manifest.home.length > 0 ? manifest.home : HOME;
-  const targetSessionsRoot = path.resolve(targetHome, 'sessions');
-  let restored = 0;
+  if (manifest.format !== 2 || !Array.isArray(manifest.files) || manifest.home !== HOME)
+    throw new Error('清单缺少可核验的写后摘要或与当前 DSH_HOME 不符。请保留备份并人工比对。');
+  let restored = 0, unchanged = 0, conflicts = 0;
   for (const row of manifest.files) {
-    const backup = path.resolve(absBackupDir, row.rel);
-    const dest = path.resolve(row.file);
-    if (!isInsideDir(absBackupDir, backup) || !isInsideDir(targetSessionsRoot, dest)) {
-      console.error('✖ 跳过越界路径条目：' + JSON.stringify(row));
-      continue;
+    try {
+      const backup = path.resolve(absBackupDir, row.rel);
+      if (!isInsideDir(absBackupDir, backup) || !fs.lstatSync(backup).isFile() ||
+          path.relative(fs.realpathSync(absBackupDir), fs.realpathSync(backup)) !== row.rel)
+        throw new Error('备份路径不符');
+      const data = fs.readFileSync(backup);
+      if (digest(data) !== row.beforeHash) throw new Error('备份摘要不符');
+      checkIdentity(data, row);
+      if (!/^[0-9a-f]{64}$/.test(row.afterHash)) throw new Error('无写后摘要');
+      const liveHash = digest(checkCurrent(row));
+      if (liveHash === row.beforeHash) {
+        checkCurrent(row, row.beforeHash);
+        unchanged++;
+        continue;
+      }
+      checkIdentity(checkCurrent(row, row.afterHash), row);
+      const mode = fs.statSync(row.file).mode & 0o777;
+      purgeProjectionCache(row.sessionId);
+      writeFullAtomic(row.file, data, mode, () => checkCurrent(row, row.afterHash));
+      checkCurrent(row, row.beforeHash);
+      restored++;
+    } catch (error) {
+      conflicts++;
+      console.error('✖ 回滚冲突 ' + row?.rel + '：' + error.message);
     }
-    if (!fs.existsSync(backup)) { console.log('缺少备份：' + backup); continue; }
-    const data = fs.readFileSync(backup);
-    const mode = (() => { try { return fs.statSync(dest).mode & 0o777; } catch { return 0o600; } })();
-    writeFullAtomic(dest, data, mode);
-    try { fs.chmodSync(dest, mode); } catch {}
-    const sid = row.sessionId || path.basename(path.dirname(dest));
-    purgeProjectionCache(sid);
-    restored++;
   }
-  console.log('已回滚 ' + restored + ' / ' + manifest.files.length + ' 个文件（已同步清理投影缓存）');
+  console.log('已回滚 ' + restored + ' 个，已是原内容 ' + unchanged + ' 个，冲突 ' + conflicts + ' 个。');
+  return conflicts === 0;
 }
 
-const sessionsRoot = path.join(HOME, 'sessions');
 if (!fs.existsSync(sessionsRoot)) { console.log('没有 sessions 目录：' + sessionsRoot); process.exit(0); }
 
+const profile = inspectProfile({ home: HOME, profile: opts.profile ?? 'web', dumpFile: opts.dump, offline: true });
 const targets = [];
+const conflicts = [];
 const skipped = [];
 let staleSkipped = 0;
 // 与 DSH 的选取规则一致：同一个会话目录里只认世代号最大的那份日志（audit-align 用同一口径）。
@@ -276,37 +320,48 @@ const walk = (dir) => {
     const p = path.join(dir, e.name);
     if (e.isDirectory()) { walk(p); continue; }
     if (!e.isFile()) continue;
-    const m = /^session(?:\.v([1-9][0-9]*))?\.jsonl(\.zstd)?$/.exec(e.name);
-    if (m === null) continue;
-    if (m[2] !== '.zstd') continue; // 未压缩日志（编码不匹配）不是本脚本的事
+    const m = LOG.exec(e.name);
+    if (!m) continue;
     generations.push({ file: p, version: m[1] === undefined ? 0 : Number(m[1]) });
   }
   if (generations.length === 0) return;
-  generations.sort((a, b) => b.version - a.version);
+  generations.sort((a, b) => b.version - a.version ||
+    Number(b.file.endsWith('.zstd')) - Number(a.file.endsWith('.zstd')));
   staleSkipped += generations.length - 1;
   const selected = generations[0];
-  const info = analyze(selected.file);
+  if (!selected.file.endsWith('.zstd')) return;
+  const info = analyze(fs.readFileSync(selected.file));
   if (!info.ok) { skipped.push({ file: selected.file, reason: info.reason }); return; }
-  if (info.edits.length === 0) return;
-  targets.push({ file: selected.file, info });
+  if (!info.edits.length) return;
+  const from = info.effective, to = targetFor(from);
+  const reason = sessionDirName(info.header.id) !== path.basename(dir) ? '会话 ID 与目录不符'
+    : path.relative(sessionsRoot, path.dirname(dir)) !== projectKey(info.header.cwd) ? '工作目录与会话路径不符'
+    : (info.header.version ?? 0) !== selected.version ? '世代不符'
+    : profile.ids.has(from) ? '有同名预设定义'
+    : !profile.reliable || !profile.confirmedIds.has(to) ? (profile.error || '无法确认目标已安装')
+    : !OVERRIDE && profile.aliasLayer && profile.targets[from] !== to ? '已安装别名映射不同'
+    : null;
+  if (reason) conflicts.push({ file: selected.file, from, to, reason });
+  else targets.push({ ...selected, from, to, beforeHash: digest(info.buf), sessionId: info.header.id });
 };
 walk(sessionsRoot);
 
 console.log('DSH home：' + HOME);
-console.log('目标 id：' + CANONICAL + '（参与迁移的历史 id：' + WANTED.length + ' 个）');
+console.log('目标 id：' + (OVERRIDE ?? '按逐项映射') + '（参与迁移的历史 id：' + WANTED.length + ' 个）');
 console.log('待改写会话：' + targets.length + '   跳过（结构异常）：' + skipped.length + (staleSkipped > 0 ? '   历史世代文件（不动）：' + staleSkipped : ''));
 const shown = LIMIT > 0 ? targets.slice(0, LIMIT) : targets;
 for (const t of shown) {
   const id = path.basename(path.dirname(t.file));
-  console.log('  ' + id + '  ' + t.info.edits.length + ' 处  ' + t.info.effective + ' → ' + CANONICAL);
+  console.log('  ' + id + '  ' + '1 处  ' + t.from + ' → ' + t.to);
 }
 if (LIMIT > 0 && targets.length > LIMIT) console.log('  …（--limit 只列出前 ' + LIMIT + ' 条，实际 ' + targets.length + ' 条）');
 for (const s of skipped.slice(0, 5)) console.log('  [跳过] ' + s.reason + '  ' + s.file.replace(HOME, '~/.dsh'));
 
+for (const c of conflicts) console.error('✖ 迁移冲突 ' + c.file + '：' + c.from + ' → ' + c.to + '（' + c.reason + '）');
 if (!APPLY) {
   console.log('');
-  console.log('（dry-run：未写任何文件。确认无误后加 --apply --yes；建议先停掉 DSH。）');
-  process.exit(0);
+  console.log('（dry-run：未写任何文件。先停掉 DSH，确认无误后加 --apply --yes --force。）');
+  process.exit(conflicts.length || skipped.length ? 1 : 0);
 }
 if (!YES) { console.log(''); console.log('拒绝写入：需要同时给 --apply 与 --yes。'); process.exit(2); }
 if (!FORCE) {
@@ -316,12 +371,13 @@ if (!FORCE) {
   process.exit(3);
 }
 
+if (!targets.length) process.exit(conflicts.length || skipped.length ? 1 : 0);
 const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-const backupDir = path.join(HOME, 'backups', 'preset-retarget-' + stamp);
-fs.mkdirSync(backupDir, { recursive: true });
-const manifest = { stamp, home: HOME, canonical: CANONICAL, aliases: WANTED, files: [] };
+fs.mkdirSync(path.join(HOME, 'backups'), { recursive: true, mode: 0o700 });
+const backupDir = fs.mkdtempSync(path.join(HOME, 'backups', 'preset-retarget-' + stamp + '-'));
+const manifest = { format: 2, stamp, home: HOME, override: OVERRIDE, aliases: WANTED, files: [] };
 let changed = 0;
-let failed = 0;
+let failed = conflicts.length + skipped.length;
 
 const manifestPath = path.join(backupDir, 'manifest.json');
 const flushManifest = () => {
@@ -330,42 +386,38 @@ const flushManifest = () => {
 flushManifest();
 
 for (const t of targets) {
-  const rel = path.relative(sessionsRoot, t.file);
-  const backup = path.join(backupDir, rel);
-  fs.mkdirSync(path.dirname(backup), { recursive: true });
-  fs.copyFileSync(t.file, backup);
-  const sessionId = path.basename(path.dirname(t.file));
-  const newBuf = rebuild(t.info.buf, t.info.frames, t.info.edits);
-  const semantic = verifySemantics(t.info.buf, newBuf, t.info.edits);
-  if (semantic !== null) {
+  const row = { file: t.file, rel: path.relative(sessionsRoot, t.file), sessionId: t.sessionId,
+    generation: t.version, from: t.from, to: t.to, beforeHash: t.beforeHash };
+  try {
+    const before = fs.statSync(row.file);
+    const info = checkIdentity(checkCurrent(row, row.beforeHash), row);
+    const newBuf = rebuild(info.frames, info.edits);
+    const semantic = verifySemantics(info.buf, newBuf, info.edits);
+    if (semantic !== null || checkIdentity(newBuf, row).effective !== row.to)
+      throw new Error('预校验失败：' + (semantic ?? '目标不符'));
+    const backup = path.join(backupDir, row.rel);
+    fs.mkdirSync(path.dirname(backup), { recursive: true, mode: 0o700 });
+    writeFullAtomic(backup, info.buf, 0o600);
+    if (digest(fs.readFileSync(backup)) !== row.beforeHash) throw new Error('备份校验失败');
+    row.afterHash = digest(newBuf);
+    // 先持久化回滚索引。中断在 rename 之前时，回滚识别原始摘要并跳过。
+    manifest.files.push(row);
+    flushManifest();
+    purgeProjectionCache(row.sessionId);
+    writeFullAtomic(row.file, newBuf, before.mode & 0o777, () => checkCurrent(row, row.beforeHash));
+    try { fs.utimesSync(row.file, before.atime, before.mtime); } catch {}
+    const onDisk = checkIdentity(checkCurrent(row, row.afterHash), row);
+    if (onDisk.effective !== row.to) throw new Error('写后目标不符');
+    changed++;
+  } catch (error) {
     failed++;
-    console.log('  ✖ 预校验失败，未写入：' + sessionId + '（' + semantic + '）');
-    continue;
+    console.error('✖ 迁移冲突 ' + row.rel + '：' + error.message);
   }
-  const before = fs.statSync(t.file);
-  const mtime = before.mtime;
-  // 保留原文件权限位：会话文件是 600，rename 出来的新文件若按默认 umask 会变 644
-  writeFullAtomic(t.file, newBuf, before.mode & 0o777);
-  try { fs.chmodSync(t.file, before.mode & 0o777); } catch {}
-  try { fs.utimesSync(t.file, mtime, mtime); } catch {}
-  const disk = verifyFromDisk(t.file);
-  if (disk !== null) {
-    failed++;
-    writeFullAtomic(t.file, fs.readFileSync(backup), before.mode & 0o777);
-    try { fs.utimesSync(t.file, mtime, mtime); } catch {}
-    console.log('  ✖ 写后校验失败，已回滚：' + sessionId + '（' + disk + '）');
-    continue;
-  }
-  const purged = purgeProjectionCache(sessionId);
-  manifest.files.push({ file: t.file, rel, sessionId, edits: t.info.edits.length, purgedCache: purged.length });
-  // 每落盘一个文件就增量刷新 manifest，防止中途崩溃丢失已改文件的回滚索引
-  flushManifest();
-  changed++;
 }
 
 flushManifest();
 console.log('');
 console.log('完成：改写 ' + changed + ' 个会话，失败 ' + failed + ' 个。');
 console.log('备份 + manifest：' + backupDir);
-console.log('回滚：node scripts/retarget-session-presets.mjs --revert ' + backupDir);
+console.log('回滚：node scripts/retarget-session-presets.mjs --dsh-home ' + JSON.stringify(HOME) + ' --revert ' + JSON.stringify(backupDir) + ' --force');
 process.exit(failed ? 1 : 0);

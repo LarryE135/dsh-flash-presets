@@ -19,8 +19,12 @@ const repoOnly = ARGV.includes('--repo-only');
 const requireAll = ARGV.includes('--all');
 
 const EXPECT = {
-  'flash-lean-ptc-v3': { rules: 13, ptc: true, order: 27, thr: '0.25', retain: '20000' },
-  'flash-lean-ptc-v3-balance': { rules: 3, ptc: true, order: 26, thr: '0.25', retain: '20000' },
+  'flash-lean-ptc-v3-5': { rules: 13, ptc: true, hybrid: true, order: 27, thr: '0.25', retain: '20000' },
+  'flash-lean-ptc-v3-5-balance': { rules: 13, ptc: true, hybrid: true, bundleOnly: true, order: 30, thr: '0.40', retain: '20000' },
+};
+const thrPattern = (thr) => {
+  const forms = [...new Set([String(thr), String(Number(thr))])].map((s) => s.replace('.', '\\.'));
+  return '(?:' + forms.join('|') + ')';
 };
 const BEGIN = '# >>> dsh-flash-presets: managed block (0.1.7+ plugin-row presets) >>>';
 const END = '# <<< dsh-flash-presets: managed block <<<';
@@ -51,8 +55,8 @@ if (fs.existsSync(path.join(repo, 'presets'))) {
 
   // DSH system-prompt 严格插值，只允许已注册变量 provider / model
   const PROMPT_VARS = new Set(['provider', 'model']);
-  for (const f of ['presets/flash-lean-ptc-v3.patch.yml',
-                   'presets/flash-lean-ptc-v3-balance.patch.yml',
+  for (const f of ['presets/flash-lean-ptc-v3-5.patch.yml',
+                   'presets/flash-lean-ptc-v3-5-balance.patch.yml',
                    'cordis.patch.yml',]) {
     const text = read(path.join(repo, f));
     if (text === null) continue;
@@ -124,11 +128,12 @@ for (const [name, exp] of Object.entries(EXPECT)) {
   check(new RegExp('^\\s*order: ' + exp.order + '$', 'm').test(text), 'order = ' + exp.order);
   const nums = [...text.matchAll(/^\s+(\d+)\. /gm)].map(m => Number(m[1]));
   check(nums.length === exp.rules, '规则条数 ' + nums.length + '（期望 ' + exp.rules + '）');
-  check(new RegExp('thresholdRatio: (?:' + exp.thr.replace('.', '\\.') + '|!!js [^\n]*DSH_FLASH_PRESETS_COMPACTION_RATIO)').test(text), '压缩阈值（默认 ' + exp.thr + '，支持三档/环境变量覆写）');
+  check(new RegExp('thresholdRatio: (?:' + thrPattern(exp.thr) + '|!!js [^\n]*DSH_FLASH_PRESETS_COMPACTION_RATIO)').test(text), '压缩阈值（默认 ' + exp.thr + '，支持三档/环境变量覆写）');
   check(new RegExp('retainTokens: (?:' + exp.retain + '|!!js [^\n]*DSH_FLASH_PRESETS_COMPACTION_RETAIN)').test(text), '保留预算（默认 ' + exp.retain + '，支持环境变量覆写）');
   check(/thresholdChars: 8192/.test(text) && /headChars: 4096/.test(text) && /tailChars: 1024/.test(text), '裁剪阈值 8192/4096/1024');
   check(/id: tool-workflow\r?\n\s+name: '@deepseek-ai\/dsh-tool-workflow'\r?\n\s+disabled: true/.test(text), 'tool-workflow 已停用');
-  check(/mode: ptc/.test(text), 'PTC 展示层 mode: ptc');
+  check(exp.hybrid ? /name: 'dsh-flash-presets\/hybrid'/.test(text) : /mode: ptc/.test(text),
+        exp.hybrid ? '自适应混合展示层 dsh-flash-presets/hybrid' : 'PTC 展示层 mode: ptc');
 }
 
 // ── A3. 行尾与文档链接 ───────────────────────────────────────────────────────
@@ -288,7 +293,7 @@ if (bundleInstalled && !scriptBlock) {
   // 托管块与 PTC 展示层两项只对脚本安装有意义；插件卡的安装层交给 doctor / dump-config 校验，这里不判失败。
   console.log('  插件卡安装：安装层（预设行、PTC 展示层）由 doctor 与 dsh dump-config 校验，本脚本跳过托管块相关检查');
 } else if (modernInstalled) {
-  const text = patchText;
+  const text = patchText.replace(/\r\n/g, '\n');
   check(text.includes(BEGIN) && text.includes(END), 'profile 补丁里有托管块标记');
   const block = text.includes(BEGIN) && text.includes(END)
     ? text.slice(text.indexOf(BEGIN), text.indexOf(END) + END.length)
@@ -319,8 +324,12 @@ if (bundleInstalled && !scriptBlock) {
   for (const [name, exp] of Object.entries(EXPECT)) {
     const slice = sliceOf(name);
     if (!slice) {
+      if (exp.bundleOnly) {
+        console.log('\n[' + name + '] 仅组合包提供（脚本安装跳过）');
+        continue;
+      }
       console.log('\n[' + name + '] 未安装（跳过）');
-      if (requireAll) check(false, '预设 ' + name + ' 未安装（--all 要求全部现役预设都在）');
+      if (requireAll) check(false, '预设 ' + name + ' 未安装（--all 要求全部独立预设都在）');
       continue;
     }
     console.log('\n[' + name + '（已安装）]');
@@ -329,7 +338,7 @@ if (bundleInstalled && !scriptBlock) {
     check(new RegExp('^[ \\t]*order: ' + exp.order + '$', 'm').test(slice), 'order = ' + exp.order);
     const nums = [...slice.matchAll(/^\s+(\d+)\. /gm)].map(m => Number(m[1]));
     check(nums.length >= exp.rules, '规则条数合计 ' + nums.length + '（期望 ≥ ' + exp.rules + '）');
-    check(new RegExp('thresholdRatio: (?:' + exp.thr.replace('.', '\\.') + '|!!js [^\n]*DSH_FLASH_PRESETS_COMPACTION_RATIO)').test(slice), '压缩阈值 ' + exp.thr);
+    check(new RegExp('thresholdRatio: (?:' + thrPattern(exp.thr) + '|!!js [^\n]*DSH_FLASH_PRESETS_COMPACTION_RATIO)').test(slice), '压缩阈值 ' + exp.thr);
     check(new RegExp('retainTokens: (?:' + exp.retain + '|!!js [^\n]*DSH_FLASH_PRESETS_COMPACTION_RETAIN)').test(slice), '保留预算 ' + exp.retain);
     check(/thresholdChars: 8192/.test(slice) && /headChars: 4096/.test(slice) && /tailChars: 1024/.test(slice),
           '裁剪阈值保持 8192/4096/1024');

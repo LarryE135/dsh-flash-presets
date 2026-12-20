@@ -3,7 +3,8 @@
  * YAML parse + value assertions for the Flash 精简 presets.
  *
  *   node scripts/verify-yaml.mjs                       # 校验仓库里的预设文件（默认）
- *   node scripts/verify-yaml.mjs <file.yml> [...]      # 校验指定文件（安装器用它校验 profile 补丁）
+ *   node scripts/verify-yaml.mjs <file.yml> [...]      # 校验指定文件，兼容旧托管块
+ *   node scripts/verify-yaml.mjs <file.yml> --expect=id1,id2  # 安装后严格校验所选 ID
  *
  * Cross-platform (Windows / macOS / Linux): the script directory is resolved with
  * fileURLToPath — `new URL(import.meta.url).pathname` yields `/D:/...` on Windows.
@@ -23,7 +24,9 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { COMPACTION_JS_EXPRESSIONS, resolveCompactionConfig } from '../lib/compaction-config.js';
+import { createHash } from 'node:crypto';
+import { resolvePlatformTags } from './platform-tags.mjs';
+import { COMPACTION_JS_EXPRESSIONS, resolveCompactionConfig, thresholdRatioExpression } from '../lib/compaction-config.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..');
@@ -83,17 +86,16 @@ console.log('平台: ' + process.platform + ' / node ' + process.versions.node);
 console.log('js-yaml: ' + found.from);
 
 const EXPECT = {
-  'flash-lean-ptc-v3.patch.yml': {
-    preset: 'flash-lean-ptc-v3', order: 27, rules: 13, ptcRow: true,
+  'flash-lean-ptc-v3-5.patch.yml': {
+    preset: 'flash-lean-ptc-v3-5', order: 27, rules: 13, ptcRow: true, hybridRow: true,
     thresholdRatio: 0.25, retainTokens: 20000, compactionRetries: 1,
   },
-  'flash-lean-ptc-v3-balance.patch.yml': {
-    preset: 'flash-lean-ptc-v3-balance', order: 26, rules: 3, ptcRow: true,
-    thresholdRatio: 0.25, retainTokens: 20000, compactionRetries: 1,
+  'flash-lean-ptc-v3-5-balance.patch.yml': {
+    preset: 'flash-lean-ptc-v3-5-balance', order: 30, rules: 13, ptcRow: true, hybridRow: true,
+    thresholdRatio: 0.40, retainTokens: 20000, compactionRetries: 1,
   },
 };
-// 合成产物只发这两个（0.2.9 起发行包收窄；v1/v2/v3b/v3e 不随包发行）
-const BUNDLE_IDS = ['flash-lean-ptc-v3', 'flash-lean-ptc-v3-balance'];
+const BUNDLE_IDS = Object.values(EXPECT).map(exp => exp.preset);
 const EXPECT_IDS = BUNDLE_IDS;
 
 let failed = 0;
@@ -101,7 +103,8 @@ const check = (cond, msg) => {
   console.log((cond ? '  ✓ ' : '  ✖ ') + msg);
   if (!cond) failed++;
 };
-const load = file => yaml.load(fs.readFileSync(file, 'utf8').replace(/!!js [^\n]+/g, '"__JS__"'));
+const load = file => parseYaml(fs.readFileSync(file, 'utf8'));
+const parseYaml = text => yaml.load(text.replace(/!!js [^\n]+/g, '"__JS__"'));
 const evalJsTag = (expr, ctx, env) => new Function('ctx', 'process', 'return (' + expr + ')')(ctx, { env });
 const makeLoaderCtx = (compaction, basicCfg = undefined, opts = {}) => {
   const { disabled = false, useStore = true, subtreeBasic = { thresholdRatio: 0.11, retainTokens: 9999, auto: false } } = opts;
@@ -179,7 +182,19 @@ function checkPatchFile(file, exp) {
     check(nums.length === exp.rules, 'persona 规则条数 ' + nums.length + '（期望 ' + exp.rules + '）');
     check(nums.every((n, i) => n === i + 1), 'persona 规则编号连续无重复（1..' + exp.rules + '）');
     // 上下文纪律 / 转录敏感是 v3 与 v3 max 的必备两条；lite 只保留引擎无法替代的部分。
-    if (exp.rules >= 7) {
+    if (exp.preset === 'flash-lean-ptc-v3-5-balance') {
+      const v35 = load(path.join(repo, 'presets', 'flash-lean-ptc-v3-5.patch.yml'))[0].insert[0].config;
+      const normalize = rows => rows.map(r => r.id === 'persona'
+        ? { ...r, config: { ...r.config, suffix: null } }
+        : r);
+      check(/Context discipline/.test(suffix) && /Never put secrets, tokens/.test(suffix) && /Keep desktop access separate/.test(suffix),
+            'v3.5 balance 含上下文纪律、转录敏感及混合规则 7');
+      check(JSON.stringify(normalize(plugins)) === JSON.stringify(normalize(v35.plugins)),
+            'v3.5 balance 与 v3.5 共用工具、混合展示层、插件顺序和裁切配置（仅差异在规则 7 与默认阈值）');
+    } else if (exp.preset === 'flash-lean-ptc-v3-5') {
+      check(/Context discipline/.test(suffix) && /Never put secrets, tokens/.test(suffix) && /Fold 3\+/.test(suffix) && /keep desktop access separate/i.test(suffix),
+            'v3.5 含上下文纪律、转录敏感、3+ 折叠与混合规则 7');
+    } else if (exp.rules >= 7) {
       check(/Context discipline/.test(suffix) && /(Transcript sensitivity|Never put secrets, tokens)/.test(suffix),
             'persona 含上下文纪律 / 转录敏感两条核心规则');
     } else {
@@ -192,15 +207,28 @@ function checkPatchFile(file, exp) {
   const ratioM = /^\s*thresholdRatio:\s*!!js\s+([^\r\n]+)$/m.exec(rawText);
   const retainM = /^\s*retainTokens:\s*!!js\s+([^\r\n]+)$/m.exec(rawText);
   const autoM = /^\s*auto:\s*!!js\s+([^\r\n]+)$/m.exec(rawText);
-  check(!!ratioM && ratioM[1].trim() === COMPACTION_JS_EXPRESSIONS.thresholdRatio,
+  check(!!ratioM && ratioM[1].trim() === thresholdRatioExpression(exp.preset),
     '压缩阈值 thresholdRatio 使用规范 !!js 三档表达式（默认 ' + exp.thresholdRatio + '）');
   check(!!retainM && retainM[1].trim() === COMPACTION_JS_EXPRESSIONS.retainTokens,
     '保留预算 retainTokens 使用规范 !!js 表达式（默认 ' + exp.retainTokens + '）');
   check(!!autoM && autoM[1].trim() === COMPACTION_JS_EXPRESSIONS.auto,
     '自动压缩 auto 使用规范 !!js 表达式（默认 true）');
   if (ratioM && retainM && autoM) {
+    for (const [env, ratio] of [
+      [{}, exp.thresholdRatio],
+      [{ DSH_FLASH_PRESETS_COMPACTION: 'eager' }, 0.25],
+      [{ DSH_FLASH_PRESETS_COMPACTION: 'late' }, 0.9],
+      [{ DSH_FLASH_PRESETS_COMPACTION_RATIO: '0.48' }, 0.48],
+      [{ DSH_FLASH_PRESETS_COMPACTION_RATIO: 'invalid' }, exp.thresholdRatio],
+    ]) {
+      const literal = resolvePlatformTags(rawText, process.platform, env);
+      check(Number(/^\s*thresholdRatio: (\S+)/m.exec(literal)?.[1]) === ratio &&
+            Number(/^\s*retainTokens: (\S+)/m.exec(literal)?.[1]) === exp.retainTokens &&
+            evalJsTag(ratioM[1], makeLoaderCtx({}, undefined), env) === ratio,
+            '脚本安装与组合包的阈值都是 ' + ratio + '，保留 ' + exp.retainTokens);
+    }
     const cases = [
-      { label: '默认(eager 0.25)', env: {}, cfg: undefined, basic: undefined },
+      { label: '预设默认值', env: {}, cfg: undefined, basic: undefined },
       { label: 'bundle 默认空对象 compaction:{}', env: {}, cfg: {}, basic: undefined },
       { label: 'env=off', env: { DSH_FLASH_PRESETS_COMPACTION: 'off' }, cfg: undefined, basic: undefined },
       { label: 'env=0', env: { DSH_FLASH_PRESETS_COMPACTION: '0' }, cfg: undefined, basic: undefined },
@@ -230,7 +258,7 @@ function checkPatchFile(file, exp) {
         retainTokens: evalJsTag(retainM[1].trim(), ctx, tc.env),
         auto: evalJsTag(autoM[1].trim(), ctx, tc.env),
       };
-      const want = resolveCompactionConfig('resolveCfg' in tc ? tc.resolveCfg : tc.cfg, tc.env, tc.basic);
+      const want = resolveCompactionConfig('resolveCfg' in tc ? tc.resolveCfg : tc.cfg, tc.env, tc.basic, exp.preset);
       if (got.thresholdRatio !== want.thresholdRatio || got.retainTokens !== want.retainTokens || got.auto !== want.auto) {
         allMatch = false;
         check(false, 'compaction !!js [' + tc.label + '] 不一致: got=' + JSON.stringify(got) + ' want=' + JSON.stringify(want));
@@ -249,7 +277,9 @@ function checkPatchFile(file, exp) {
   check(!!ralph && ralph.disabled === true, 'tool-ralph 已停用');
 
   const present = flat.find(p => p.id === 'tool-presentation');
-  if (exp.ptcRow) {
+  if (exp.hybridRow) {
+    check(!!present && present.name === 'dsh-flash-presets/hybrid', exp.preset + ' 自适应混合展示层 dsh-flash-presets/hybrid');
+  } else if (exp.ptcRow) {
     check(!!present && present.config && present.config.mode === 'ptc', 'PTC 展示层 tool-presentation: mode ptc');
   } else {
     check(!present, '不含 PTC 展示层（精简版为纯工具面）');
@@ -258,41 +288,45 @@ function checkPatchFile(file, exp) {
 }
 
 const args = process.argv.slice(2);
+const selection = args.find(arg => arg.startsWith('--expect='));
+// 独立纯 YAML 脚本默认只安装 v3.5；新安装器显式传入本次选择。
+const required = selection ? selection.slice('--expect='.length).split(',').map(id => id.trim().replace(/\.patch\.yml$/, '')) : ['flash-lean-ptc-v3-5'];
+if (selection) {
+  args.splice(args.indexOf(selection), 1);
+  if (!args.length || required.some(id => !BUNDLE_IDS.includes(id))) throw new Error('请指定有效的预设 ID 和补丁文件');
+}
 if (args.length) {
-  // 安装器路径：校验目标文件（profile 补丁）——硬断言只有“能解析 + 含我们的两个预设行”
+  // 安装器路径：校验目标文件（profile 补丁）——硬断言只有“能解析 + 含指定预设行”
   for (const raw of args) {
-    const file = path.resolve(raw);
-    console.log('\n[' + file + ']');
-    let doc = null;
+    const file = raw === '-' ? 0 : path.resolve(raw);
+    console.log('\n[' + (file || '待写入的补丁') + ']');
+    let doc = null, text;
     try {
-      doc = load(file);
+      text = fs.readFileSync(file, 'utf8');
+      doc = parseYaml(text);
     } catch (e) {
       check(false, 'YAML 解析: ' + String(e.message).split('\n')[0]);
       continue;
     }
     check(Array.isArray(doc), '顶层是数组');
-    const text = fs.readFileSync(file, 'utf8');
-    const rows = ((doc || []).flatMap(e => (e && e.insert) || []))
-      .filter(r => String(r.name || '').includes('@deepseek-ai/dsh-agent-preset'))
+    if (!Array.isArray(doc)) continue;
+    const rows = doc.flatMap(e => Array.isArray(e?.insert) ? e.insert : [e])
+      .filter(r => r?.name === '@deepseek-ai/dsh-agent-preset')
       .map(r => (r.config || {}).id);
     // 只有「脚本安装写的托管块」才硬断言预设行：
     //  - 插件卡安装的 profile 补丁里根本没有本包的行（行在包的 cordis.patch.yml 里）；
     //  - 使用者在 profile 层自加的行（本机的 v2 / v3b / v3e）也不该被当成错误。
     // 以前写成「路径里带 profiles 就要求含 v3」，于是 bundle 安装的 profile 与任何自加行的 profile
-    // 一律校验失败 → install.sh 走回滚，连升级路径要写的 -lite 兼容行也永远写不进去。
+    // 一律校验失败，连升级路径要写的 -lite 兼容行也写不进去。
     const managed = text.includes('dsh-flash-presets: managed block');
-    if (rows.length === 0 || !managed) {
+    if (!selection && (rows.length === 0 || !managed)) {
       console.log('  · 不是脚本安装的托管块（插件卡安装或手写），跳过预设行断言'
         + (rows.length ? '；本包预设行：' + rows.join(', ') : ''));
     } else {
       // 用户改过的那一条会「保留他的、我们不另写一份」（同 id 只留你的），于是托管块里可能少一条。
       // 只要这个 id 在文件里出现过（块内或块外的裸行），就算这条预设就位（第五轮审计 P1-2）。
-      const present = (id) => rows.includes(id) || new RegExp('id:\\s*' + id + '\\s*$', 'm').test(text);
-      check(present('flash-lean-ptc-v3'),
-            '文件里有 v3 预设行（块内: ' + (rows.join(', ') || '无') + '）');
-      check(present('flash-lean-ptc-v3-balance'),
-            '文件里有 balance 预设行（块内: ' + (rows.join(', ') || '无') + '）');
-      const known = ['flash-lean-ptc-v3', 'flash-lean-ptc-v3-balance', 'flash-lean-ptc-v3-lite'];
+      for (const id of required) check(rows.includes(id), '文件里有 ' + id + ' 预设行');
+      const known = [...BUNDLE_IDS, 'flash-lean-ptc-v3', 'flash-lean-ptc-v3-lite', 'flash-lean-ptc-v3-balance'];
       const unknown = [...new Set(rows.filter(id => !known.includes(id)))];
       if (unknown.length > 0) {
         console.log('  ⚠ 托管块里有本包之外的预设行（使用者自加，不计失败）：' + unknown.join(', '));
@@ -324,7 +358,7 @@ if (args.length) {
         const ids = (cdoc || []).flatMap(e => (e && e.insert) || [])
           .filter(r => String(r.name || '').includes('@deepseek-ai/dsh-agent-preset'))
           .map(r => (r.config || {}).id);
-        // 0.2.5 起 bundle 默认只发 v3；同时反向断言别把 v1/v2 又混进来
+        // 同时检查是否混入已退役的预设。
         check(EXPECT_IDS.every(id => ids.includes(id)),
               '合成产物含 ' + EXPECT_IDS.join('/') + '（实际: ' + (ids.join(', ') || '无') + '）');
         check(ids.length === EXPECT_IDS.length,
@@ -338,9 +372,9 @@ if (args.length) {
               'flash-presets 行指向本包 dsh-flash-presets');
         const oldRows = insertRows.filter(r => r && ['plan-mode-ui', 'flash-presets-core', 'flash-presets-alias', 'delivery-gate'].includes(r.id));
         check(oldRows.length === 0, '合成产物不再插入 0.3.2 的 4 个旧行（实际 ' + oldRows.map(r => r.id).join(', ') + '）');
-        // 用户要求 Bash 工具 fl-bash 在插件页上单独成一个组件：除两个预设外恰好两行 flash-presets + fl-bash（插件页组件数 = 4）。
+        // 用户要求 Bash 工具 fl-bash 在插件页上单独成一个组件：除两个现役预设外恰好两行 flash-presets + fl-bash（插件页组件数 = 4）。
         const others = insertRows.filter(r => r && !/^preset-/.test(r.id)).map(r => r.id).sort();
-        check(JSON.stringify(others) === '["fl-bash","flash-presets"]', '除两个预设外只插入 flash-presets 与 fl-bash 两行（插件页组件数 = 4；实际 ' + others.join(', ') + '）');
+        check(JSON.stringify(others) === '["fl-bash","flash-presets"]', '除两个现役预设外只插入 flash-presets 与 fl-bash 两行（插件页组件数 = 4；实际 ' + others.join(', ') + '）');
         const flRow = insertRows.find(r => r && r.id === 'fl-bash');
         check(flRow && flRow.name === 'dsh-flash-presets/fl-bash' && flRow.config && flRow.config.enabled === true, 'fl-bash 行指向本包子路径 dsh-flash-presets/fl-bash，默认 enabled: true');
         check(!String(JSON.stringify(pluginRows)).includes('dsh-plan-mode-ui'),

@@ -18,173 +18,49 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import zlib from 'node:zlib';
-import { fileURLToPath } from 'node:url';
-import { execFileSync } from 'node:child_process';
+import { readEffectivePreset } from './lib/session-scan.mjs';
+import { inspectProfile } from './lib/preset-profile.mjs';
+import { auditOptions } from './lib/cli-options.mjs';
 
-import { runDsh, resolveDsh, tryDshVersion } from './lib/run-dsh.mjs';
-import { splitZstdFrames } from './lib/zstd-frames.mjs';
-const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const argv = process.argv.slice(2);
-const arg = (name, fallback) => { const i = argv.indexOf(name); return i >= 0 && argv[i + 1] !== undefined ? argv[i + 1] : fallback; };
-const HOME = arg('--dsh-home', process.env.DSH_HOME || path.join(os.homedir(), '.dsh'));
-const AS_JSON = argv.includes('--json');
-const LIMIT = Number(arg('--limit', '8')) || 8;
-// 上游 web 组合包自带的常驻预设（dsh --profile web --dump-config 可核对）
-const BUILTIN = new Set(['standard', 'minimal', 'ptc', 'cordis']);
-
-function decodeFrames(buf) {
-  const { frames, truncated } = splitZstdFrames(buf);
-  if (truncated) return [null];
-  const out = [];
-  for (const slice of frames) {
-    try { out.push(zlib.zstdDecompressSync(slice).toString('utf8')); }
-    catch { out.push(null); }
-  }
-  return out;
-}
-
-function aliasMap() {
-  const file = path.join(repo, 'presets', 'legacy-preset-map.json');
-  if (!fs.existsSync(file)) return { canonical: null, aliases: {} };
-  try {
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-    const aliases = parsed && typeof parsed.aliases === 'object' && parsed.aliases !== null ? parsed.aliases : {};
-    return { canonical: parsed && parsed.canonical, aliases };
-  } catch { return { canonical: null, aliases: {} }; }
-}
-
-// roster 的权威来源是 DSH 自己合成的配置：dsh --profile <p> --dump-config。
-// 只扫目录里的 yml 是不可靠的——profiles/ 下还有别的 profile（acp 等）和一堆 .bak-*，
-// 曾经因此把 codex-contract-v1 / -v2 误判成“已定义”，掩盖了 117 个打不开的会话。
-function rosterFromDump(text) {
-  // 内建预设由上游 web 组合包提供，dump 里不一定逐条出现（精简 home、或只挂部分行时就没有）。
-  // 它们的定义来自上游包本身，不可能「缺失」，所以先并进来 —— 否则内建预设的会话会被报成孤儿。
-  const ids = new Set(BUILTIN);
-  let parsedCount = 0;
-  const lines = text.replace(/\r\n/g, '\n').split('\n');
-  let name = null;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const entry = /^- id: (.+)$/.exec(line);
-    if (entry) { name = null; continue; }
-    const nameRow = /^  name: '([^']+)'$/.exec(line);
-    if (nameRow) { name = nameRow[1]; continue; }
-    if (name === '@deepseek-ai/dsh-agent-preset') {
-      const idRow = /^    id: (.+)$/.exec(line);
-      if (idRow && !/^(plugins|config):$/.test(line)) { ids.add(idRow[1].trim()); parsedCount++; name = null; }
-    }
-  }
-  return { ids, parsedCount };
-}
-
-function rosterFromProfileDir(profileName) {
-  const ids = new Set(BUILTIN);
-  const roots = [];
-  const dir = path.join(HOME, 'profiles', profileName);
-  if (fs.existsSync(dir)) roots.push(dir, path.join(dir, 'node_modules', 'dsh-flash-presets'), path.join(dir, 'plugins'));
-  const scan = (dir, depth) => {
-    if (depth > 4 || !fs.existsSync(dir)) return;
-    let entries; try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-    for (const e of entries) {
-      const p = path.join(dir, e.name);
-      if (e.isDirectory()) { if (depth < 4) scan(p, depth + 1); continue; }
-      if (!/\.ya?ml$/.test(e.name)) continue;
-      if (/\.bak|disabled|archive|\.removed/.test(e.name) || /\.bak|disabled|archive|\.removed/.test(p)) continue;
-      let text = ''; try { text = fs.readFileSync(p, 'utf8'); } catch { continue; }
-      for (const m of text.matchAll(/^\s*(?:- )?id: (flash-lean[\w-]*|light-ptc[\w-]*|codex-contract-v[0-9]+|win-control|code)\s*$/gm)) ids.add(m[1]);
-    }
-  };
-  for (const r of roots) scan(r, 0);
-  return ids;
-}
-
-function rosterIds() {
-  const dumpFile = arg('--dump', null);
-  if (dumpFile !== null && fs.existsSync(dumpFile)) return { ids: rosterFromDump(fs.readFileSync(dumpFile, 'utf8')).ids, source: 'dump:' + dumpFile };
-  const profile = arg('--profile', 'web');
-  try {
-    const out = runDsh( ['--profile', profile, '--dump-config'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 180000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, DSH_HOME: HOME } });
-    const { ids, parsedCount } = rosterFromDump(out);
-    if (parsedCount > 0) return { ids, source: 'dsh --profile ' + profile + ' --dump-config' };
-  } catch (error) { /* 退回目录扫描 */ }
-  return { ids: rosterFromProfileDir(profile), source: 'profiles/' + profile + ' 目录扫描（best-effort）' };
-}
-
-const roster = rosterIds();
+const opts = auditOptions();
+const HOME = opts['dsh-home'] ?? (process.env.DSH_HOME || path.join(os.homedir(), '.dsh'));
+const PROFILE = opts.profile ?? 'web';
+const AS_JSON = !!opts.json;
+const LIMIT = opts.limit;
+const roster = inspectProfile({ home: HOME, profile: PROFILE, dumpFile: opts.dump, forceAlias: opts.forceAlias });
+const { aliasLayer, targets, map } = roster;
+if (roster.error) console.error('无法核实预设配置：' + roster.error);
 const defined = roster.ids;
-const map = aliasMap();
-
-// 别名层只在插件卡形态里存在（0.2.9–0.3.2 是组合包里的 flash-presets-alias 行，0.3.4 起是 flash-presets 行的 alias 子功能，文件都是 lib/alias-plugin.js）。脚本安装（install.sh 写的托管块）没有这一行，
-// 所以「在 alias 表里」不等于「这台机器上打得开」（第六轮 U1-3）。
-function aliasLayerInstalled() {
-  if (argv.includes('--no-alias')) return false;
-  if (argv.includes('--alias-layer')) return true;
-  const prof = arg('--profile', 'web');
-  const pj = path.join(HOME, 'profiles', prof, 'package.json');
-  if (fs.existsSync(pj)) {
-    try {
-      const j = JSON.parse(fs.readFileSync(pj, 'utf8').replace(/^\uFEFF/, ''));
-      const bundles = j && j.dsh && j.dsh.profile && j.dsh.profile.bundles;
-      // package.json 明确列出 bundles 时以此为准，避免卸载后残留的 node_modules 误判为仍装有别名层
-      if (Array.isArray(bundles)) return bundles.includes('dsh-flash-presets');
-    } catch { /* 清单损坏时继续探测文件 */ }
-  }
-  return fs.existsSync(path.join(HOME, 'profiles', prof, 'node_modules', 'dsh-flash-presets', 'lib', 'alias-plugin.js'));
-}
-const aliasLayer = aliasLayerInstalled();
 const rows = [];
 const damaged = [];
 let files = 0;
 
 function walk(dir) {
-  let entries; try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+  let entries; try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { damaged.push({ file: dir, issue: 'unreadable-directory' }); return; }
   for (const e of entries) {
     const p = path.join(dir, e.name);
     if (e.isDirectory()) { walk(p); continue; }
     if (!/^session(\.[vV]\d+)?\.jsonl(\.zstd)?$/.test(e.name)) continue;
     files++;
-    const st = fs.statSync(p);
-    const buf = fs.readFileSync(p);
-    const isZstd = buf.length >= 4 && buf.readUInt32LE(0) === 0xfd2fb528;
-    let lines = [];
-    let firstFrameLines = 0;
-    if (isZstd) {
-      const frames = decodeFrames(buf);
-      if (frames.some((f) => f === null)) damaged.push({ file: p, issue: 'undecodable-frame' });
-      firstFrameLines = (frames[0] || '').split('\n').filter(Boolean).length;
-      lines = frames.filter((f) => typeof f === 'string').join('').split('\n').filter(Boolean);
-    } else {
-      lines = buf.toString('utf8').split('\n').filter(Boolean);
-      firstFrameLines = 1;
+    let st, info;
+    try {
+      st = fs.lstatSync(p);
+      if (!st.isFile()) throw new Error('非普通会话文件');
+      info = readEffectivePreset(p);
+    } catch (error) {
+      damaged.push({ file: p, issue: error.message });
+      continue;
     }
-    if (lines.length === 0) { damaged.push({ file: p, issue: 'empty' }); continue; }
-    let header = null;
-    try { header = JSON.parse(lines[0]); } catch { damaged.push({ file: p, issue: 'bad-header' }); continue; }
-    if (firstFrameLines > 1) damaged.push({ file: p, issue: 'first-frame-has-events(' + firstFrameLines + ')' });
-    let last = null;
-    let title = null;
-    let firstUser = null;
-    for (let i = 1; i < lines.length; i++) {
-      let ev; try { ev = JSON.parse(lines[i]); } catch { continue; }
-      if (ev.type === 'agent-preset/selected') last = ev.data && ev.data.agentPreset;
-      if (ev.type === 'session/title') title = (ev.data && (ev.data.title || ev.data.text)) || title;
-      if (firstUser === null && (ev.type === 'user/message' || ev.type === 'message/user')) {
-        const c = ev.data && (ev.data.text || ev.data.content);
-        if (typeof c === 'string') firstUser = c.replace(/\s+/g, ' ').slice(0, 60);
-      }
-    }
-    const headerPreset = typeof header.agentPreset === 'string' ? header.agentPreset : null;
-    const effective = last !== null && last !== undefined ? last : headerPreset;
+    const { header, headerPreset, lastSelection, effective, events, title, firstUser } = info;
     rows.push({
       id: header.id,
       file: p,
       project: path.basename(path.dirname(path.dirname(p))),
-      events: lines.length - 1,
+      events,
       kb: Math.round(st.size / 1024),
       date: new Date(st.mtimeMs).toISOString().slice(0, 10),
       headerPreset,
-      lastSelection: last,
+      lastSelection,
       effective,
       title: title || firstUser || '',
     });
@@ -197,14 +73,14 @@ const buckets = { none: [], defined: [], aliased: [], unresolved: [], orphan: []
 for (const r of rows) {
   if (r.effective === null) { buckets.none.push(r); continue; }
   if (defined.has(r.effective)) { buckets.defined.push(r); continue; }
-  if (Object.prototype.hasOwnProperty.call(map.aliases, r.effective)) {
-    (aliasLayer ? buckets.aliased : buckets.unresolved).push(r);
+  if (Object.hasOwn(targets, r.effective)) {
+    (aliasLayer && targets[r.effective] ? buckets.aliased : buckets.unresolved).push(r);
     continue;
   }
   buckets.orphan.push(r);
 }
 const groupBy = (list) => {
-  const out = {};
+  const out = Object.create(null);
   for (const r of list) { const k = r.effective; out[k] = (out[k] || 0) + 1; }
   return out;
 };
@@ -214,11 +90,14 @@ const result = {
   sessionFiles: files,
   roster: [...defined].sort(),
   rosterSource: roster.source,
-  aliasCanonical: map.canonical,
-  aliasIds: Object.keys(map.aliases).sort(),
+  aliasCanonical: map?.canonical,
+  aliasTargets: targets,
+  aliasIds: Object.keys(targets).sort(),
   counts: { none: buckets.none.length, defined: buckets.defined.length, aliased: buckets.aliased.length, unresolved: buckets.unresolved.length, orphan: buckets.orphan.length },
   aliasLayer,
+  configError: roster.error,
   headerVsEffectiveMismatch: headerVsEffective,
+  definedBy: groupBy(buckets.defined),
   aliasedBy: groupBy(buckets.aliased),
   unresolvedBy: groupBy(buckets.unresolved),
   orphanBy: groupBy(buckets.orphan),
@@ -233,11 +112,19 @@ if (AS_JSON) {
   console.log('DSH home：' + HOME);
   console.log('会话文件：' + files + '（首帧 header 不再是唯一依据：有效 preset = 最后一条 agent-preset/selected，否则 header）');
   console.log('roster（来源：' + roster.source + '）：' + [...defined].sort().join(', '));
-  console.log('alias 表：' + Object.keys(map.aliases).length + ' 个历史 id → ' + map.canonical);
+  console.log('alias 表：' + Object.keys(targets).length + ' 个历史/退役 id（默认 → ' + map?.canonical + '）');
   console.log('分布：' + JSON.stringify(result.counts) + '   header≠有效 preset：' + headerVsEffective);
+  const v35 = result.definedBy['flash-lean-ptc-v3-5'] || result.orphanBy['flash-lean-ptc-v3-5'];
+  if (v35) console.log('  ' + v35 + ' 个会话使用 lean-v3.5。降级到 0.4.2 前请在支持该 ID 的版本中切换这些会话。');
+  const v35b = result.definedBy['flash-lean-ptc-v3-5-balance'] || result.orphanBy['flash-lean-ptc-v3-5-balance'];
+  if (v35b) console.log('  ' + v35b + ' 个会话使用 lean-v3.5 balance。降级到 0.4.2 前请在支持该 ID 的版本中切换这些会话。');
+  const v36 = result.definedBy['flash-lean-ptc-v3-6'] || result.orphanBy['flash-lean-ptc-v3-6'] || result.aliasedBy['flash-lean-ptc-v3-6'];
+  if (v36) console.log('  ' + v36 + ' 个会话仍记着过渡 id lean-v3.6（当前由别名层解析至 v3.5 balance；降级到 0.4.2 前请先切换）。');
+  const v37 = result.definedBy['flash-lean-ptc-v3-7'] || result.orphanBy['flash-lean-ptc-v3-7'] || result.aliasedBy['flash-lean-ptc-v3-7'];
+  if (v37) console.log('  ' + v37 + ' 个会话仍记着过渡 id lean-v3.7（当前由别名层解析至 v3.5 balance；降级到 0.4.2 前请先切换）。');
   if (Object.keys(result.aliasedBy).length) console.log('经 alias 层可解析：' + JSON.stringify(result.aliasedBy));
   if (Object.keys(result.unresolvedBy).length) {
-    console.log('✖ 本形态没有别名层（没装插件卡，或用了 --no-alias），这些历史 id 此时解析不到：' + JSON.stringify(result.unresolvedBy));
+    console.log('✖ 当前别名层或对应目标不可用，以下历史 id 无法确认解析：' + JSON.stringify(result.unresolvedBy));
     console.log('   修法：改装插件卡（自带别名层），或在 profile 补丁里加回原预设行；本包不改写任何会话文件。');
   }
   if (buckets.orphan.length) {
@@ -246,10 +133,10 @@ if (AS_JSON) {
     for (const r of result.orphanSessions) {
       console.log('   ' + r.effective + ' | ' + r.events + 'ev | ' + r.kb + 'KB | ' + r.date + ' | ' + r.project + ' | ' + r.title);
     }
-    console.log('   修法：把 id 加进 presets/legacy-preset-map.json（不动会话文件），或在 GitHub 源码仓库中跑 scripts/retarget-session-presets.mjs 一次性迁移。');
-  } else if (buckets.unresolved.length === 0) {
-    console.log('✓ 没有孤儿 id：全部会话的 preset 都能解析');
-  } else {
+    console.log('   请恢复提供相应 ID 的组合包或预设行，再打开会话并按需切换预设。');
+  } else if (!roster.error && !damaged.length && buckets.unresolved.length === 0) {
+    console.log('✓ 本次检查未发现无法解析的 ID');
+  } else if (buckets.unresolved.length) {
     // 上一段已经报过「本形态没有别名层」：此时再说「全部都能解析」是自相矛盾（第七轮审计 A3）。
     console.log('   孤儿 id：0（上面那批不是孤儿，只是本形态缺别名层解析不到）');
   }
@@ -260,4 +147,4 @@ if (AS_JSON) {
     console.log('✓ 首帧单行 header、帧链可解');
   }
 }
-process.exit(buckets.orphan.length || buckets.unresolved.length || damaged.length ? 1 : 0);
+process.exit(roster.error || buckets.orphan.length || buckets.unresolved.length || damaged.length ? 1 : 0);

@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadAliasMap } from '../../lib/preset-alias.js';
+import { PRESET_IDS } from '../../lib/preset-catalog.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const arg = process.argv[2];
@@ -20,11 +21,13 @@ if (!map) {
 
 // 组合配置里「真的会被挂上」的 preset id：dump 里是 `id: preset-flash-lean-ptc-v3`，
 // 源文件里是 `- id: flash-lean-ptc-v3`（在 @deepseek-ai/dsh-agent-preset 行内）。两种都认。
+const KNOWN_PRESET_SET = new Set(PRESET_IDS);
 const present = new Set();
 for (const line of text.split(/\r?\n/)) {
-  const m = /^\s*-?\s*id:\s*['"]?preset-([A-Za-z0-9._-]+)['"]?\s*$/.exec(line)
-    || /^\s*-?\s*id:\s*['"]?(flash-lean-ptc-v3(?:-balance)?)['"]?\s*$/.exec(line);
-  if (m) present.add(m[1]);
+  const m = /^\s*-?\s*id:\s*['"]?preset-([A-Za-z0-9._-]+)['"]?\s*$/.exec(line);
+  if (m) { present.add(m[1]); continue; }
+  const bare = /^\s*-?\s*id:\s*['"]?([A-Za-z0-9._-]+)['"]?\s*$/.exec(line);
+  if (bare && KNOWN_PRESET_SET.has(bare[1])) present.add(bare[1]);
 }
 
 const problems = [];
@@ -32,9 +35,12 @@ if (!present.has(map.canonical)) {
   problems.push('canonical 预设 ' + map.canonical + ' 不在配置里 —— 别名解析出来的 id 会指向空');
 }
 for (const [from, entry] of Object.entries(map.aliases)) {
-  const to = entry && entry.to ? entry.to : map.canonical;
+  const to = entry && entry.target ? entry.target : map.canonical;
   if (!present.has(to)) {
     problems.push('别名 ' + from + ' → ' + to + '，但 ' + to + ' 不在配置里');
+  }
+  if (entry && entry.fallback && !present.has(entry.fallback)) {
+    problems.push('别名 ' + from + ' fallback → ' + entry.fallback + '，但 ' + entry.fallback + ' 不在配置里');
   }
 }
 

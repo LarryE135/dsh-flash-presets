@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // 在没装 pwsh 的机器上对 Windows 安装/发布脚本做静态审查（CI 里三平台都会跑）。
+import { BUNDLE_ONLY_PRESET_IDS, PRESET_IDS, STANDALONE_PRESET_IDS } from '../lib/preset-catalog.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,23 +16,18 @@ const pub = read(path.join(here, 'publish.ps1'));
 check(ps1 !== null, 'scripts/install.ps1 存在');
 check(pub !== null, 'scripts/publish.ps1 存在');
 
-// 预设名单必须与 presets/ 实际出货一致
+// 预设名单必须与独立安装预设一致（bundle-only 如 v3.5 balance 仅走 dsh plugin add）
 const allPresetFiles = fs.readdirSync(path.join(repo, 'presets'))
   .filter(f => f.endsWith('.patch.yml')).map(f => f.replace('.patch.yml', '')).sort();
-// 变体预设（如 flash-lean-ptc-v3-1-high / -max）是稳定版的实验分支，不参与"最新"判定：
-// 否则每加一个变体，都被迫改安装器默认 —— 那是行为变更，不是加变体该付的代价。
-const VARIANT = /-v\d+-\d+(-[a-z0-9]+)*$/;   // -v3-1 / -v3-1-high / -v3-1-max 都算变体
-const presetFiles = allPresetFiles.filter(f => !VARIANT.test(f));
 const listMatch = (ps1 || '').match(/\$Presets\s*=\s*@\(([^)]*)\)/);
 const presetList = listMatch ? listMatch[1].split(',').map(s => s.trim().replace(/^'|'$/g, '')) : [];
 const listed = presetList.slice().sort();
-// 0.2.7 起 id 与历史对齐（13 条 = flash-lean-ptc-v3，3 条 = -balance），默认装第一个，
-// 因此这里断言「名单是 presets/ 子集」+「默认项是真实预设」+「自检提示指向默认项」。
-const knownFiles = allPresetFiles.slice().sort();   // 子集校验用全集，变体也可以被显式安装
 const defaultPreset = presetList[0] ?? '';
-check(listed.length > 0 && listed.every(id => knownFiles.includes(id)),
-      'install.ps1 预设名单是 presets/ 的子集（' + (listed.join(', ') || '未解析到') + '）');
-check(knownFiles.includes(defaultPreset), 'install.ps1 默认安装 ' + (defaultPreset || '(未解析)') + ' 是真实预设');
+check(JSON.stringify(presetList) === JSON.stringify(STANDALONE_PRESET_IDS) && listed.every(id => allPresetFiles.includes(id)),
+      'install.ps1 默认安装全部独立安装预设（' + (listed.join(', ') || '未解析到') + '）');
+check(BUNDLE_ONLY_PRESET_IDS.every(id => allPresetFiles.includes(id) && (read(path.join(repo, 'presets', id + '.patch.yml')) || '').includes('dsh-flash-presets/')),
+      '仅随插件包安装的预设均存在于 presets/ 且引用本包运行时（' + BUNDLE_ONLY_PRESET_IDS.join(', ') + '）');
+check(defaultPreset === 'flash-lean-ptc-v3-5', 'install.ps1 首项保持 v3.5');
 check((ps1 || '').includes('id: preset-' + defaultPreset), 'install.ps1 自检 id 指向默认预设 ' + defaultPreset);
 
 // 旧版目录式：0.2.6 移除 presets/legacy-0.1.5 后，缺目录必须明确报错（exit 3），不能静默跳过
@@ -52,14 +48,14 @@ check(!/\bTest-Path\s+(?!-LiteralPath\b)/.test(pub || '')
 check(/Uninstall-Legacy/.test(ps1 || ''), 'install.ps1 保留 legacy 卸载分支');
 
 // 卸载必须撤运行时覆盖（第三轮审计 R2-1：bash 版修了、ps1 只改了文案，静态检查当时没抓到）
-check(/function Revert-Runtime[\s\S]{0,800}?tune-runtime[\s\S]{0,200}?--revert/.test(ps1 || ''),
-      'install.ps1 的 Revert-Runtime 会调 tune-runtime --revert');
+check(/function Invoke-Merge[\s\S]{0,350}?@\(\$merge, '--installer'/.test(ps1 || ''),
+      'install.ps1 通过共享安装器校验、备份并替换补丁');
 // -DshHome 必须同步到 $env:DSH_HOME：tune-runtime 读的是环境变量，不同步就会把
 // ptc-runtime 覆盖写进真实用户目录（第四轮审计发现，CI 的 -WithRuntime 用例抓到）。
 check(/\$env:DSH_HOME\s*=\s*\$DshHome/.test(ps1 || ''),
       'install.ps1 把 -DshHome 同步到 $env:DSH_HOME（子进程才写对目录）');
-check(/function Uninstall-Modern[\s\S]{0,400}?Revert-Runtime/.test(ps1 || ''),
-      'install.ps1 卸载时先撤运行时覆盖再删托管块');
+check(/function Uninstall-Modern[\s\S]{0,400}?Invoke-Merge @\('--remove'\)/.test(ps1 || ''),
+      'install.ps1 通过共享安装器一并撤销常驻和预设块');
 // R2-2：tune-runtime 只认 --profile，传 PowerShell 的 -Profile 会被静默忽略
 check(!/tune-runtime\.mjs\s+--\w+\s+-Profile/.test(ps1 || ''),
       'install.ps1 没有把 PowerShell 的 -Profile 传给 tune-runtime');
@@ -106,9 +102,9 @@ check(/\*\.ps1[^\n]*eol=lf/.test(ga), '.gitattributes 把 *.ps1 钉为 LF（声�
 
 // 两个安装器的完成文案必须逐字提到同一批预设（防单侧漂移）
 const sh = read(path.join(here, 'install.sh')) || '';
-// 显示名口径：0.2.9 起为「精简·PTC v3（lean-v3）」/「精简·PTC v3 balance」；正则按「精简·PTC」前缀取，
+// 显示名口径：0.4.3 起为「精简·混合 v3.5（lean-v3.5）」/「精简·混合 v3.5 balance」；正则按「精简·PTC/混合」前缀取，
 // 兼容旧文案里的「轻量PTC-v3」，避免包名改名后这条一致性断言静默失效。
-const listOf = s => (s.match(/(?:精简·PTC|轻量PTC)[^「」，、/\n]*/g) || [])
+const listOf = s => (s.match(/(?:精简·(?:PTC|混合)|轻量PTC)[^「」，、/\n]*/g) || [])
   .map(x => x.trim().replace(/[。，、'"”’\s]+$/, ''));
 const shNames = listOf(sh);
 const psNames = listOf(ps1 || '');

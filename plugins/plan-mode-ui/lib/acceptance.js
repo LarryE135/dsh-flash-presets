@@ -6,13 +6,16 @@ const BLOCKED = new Set(["APPROVAL_REJECTED", "APPROVAL_CANCELLED", "APPROVAL_UN
 const MAX_ROWS = 24;
 const APPROVED = "Plan approved — plan mode exited; carry out the plan starting with your next step.";
 
+const SPILL_WARNING_RE = /^(?:(?:full (?:stdout|stderr) (?:not saved|saved only)|could not save the full (?:stdout|stderr))[^;]*)(?:;\s*(?:full (?:stdout|stderr) (?:not saved|saved only)|could not save the full (?:stdout|stderr))[^;]*)*$/;
+
 function outcome(name, result) {
   if (isShell(name) && BLOCKED.has(result?.error?.info?.code)) return { status: "blocked" };
   if (result?.isError !== false) return null;
   const v = result.value;
   if (name === "exit_plan_mode") return { approved: v?.approved === true };
   if (!isShell(name) || !v || (v.kind && v.kind !== "foreground")) return null;
-  if (v.sandbox?.denied || v.sandbox?.runnerFailed || v.timedOut || v.aborted || v.stopped || v.signal || v.error) {
+  const spillOnlyError = typeof v.error === "string" && SPILL_WARNING_RE.test(v.error.trim());
+  if (v.sandbox?.denied || v.sandbox?.runnerFailed || v.timedOut || v.aborted || v.stopped || v.signal || (v.error && !spillOnlyError)) {
     return { status: "blocked" };
   }
   if (!Number.isInteger(v.exitCode) || v.timedOut !== false) return null;
@@ -67,9 +70,14 @@ function planRows(markdown) {
   const checks = [], boxes = [], steps = [];
   let fence = "", acceptance = false;
   for (const line of markdown.slice(0, 65536).split(/\r?\n/)) {
-    const delimiter = /^\s*(```|~~~)/.exec(line)?.[1];
-    if (delimiter) { if (!fence || fence === delimiter) fence = fence ? "" : delimiter; continue; }
-    if (fence) continue;
+    if (!fence) {
+      const openDelim = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+      if (openDelim) { fence = openDelim; continue; }
+    } else {
+      const closeDelim = /^\s*(`{3,}|~{3,})\s*$/.exec(line)?.[1];
+      if (closeDelim && closeDelim[0] === fence[0] && closeDelim.length >= fence.length) fence = "";
+      continue;
+    }
     if (/^\s*#{1,6}\s/.test(line)) {
       acceptance = /验收|验证|测试|acceptance|validation|verification|\btests?\b/i.test(line);
       continue;
@@ -97,7 +105,7 @@ export function createChecklist() {
     commands.clear();
   }
   function trackCommands() {
-    const current = new Set((plan.length ? plan : todos.map(t => t.content)).map(commandFor).filter(Boolean));
+    const current = new Set((plan.length ? plan : todos.map(t => t.content.trim())).map(commandFor).filter(Boolean));
     for (const key of commands.keys()) if (!current.has(key)) commands.delete(key);
     for (const key of current) if (!commands.has(key)) commands.set(key, null);
   }

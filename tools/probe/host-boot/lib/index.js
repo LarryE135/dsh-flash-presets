@@ -67,21 +67,38 @@ export function apply(ctx) {
     await step("resolveLegacy", async () => {
       const ap = ctx.get("agentPresets");
       const o = {};
-      for (const id of ["flash-lean-ptc-v3", "flash-lean-ptc-v3-balance", "flash-lean-ptc-v3-lite", "flash-lean-ptc-v1", "flash-lean-ptc-v2", "flash-lean-ptc", "flash-lean"]) {
+      for (const id of ["flash-lean-ptc-v3-5", "flash-lean-ptc-v3-5-balance", "flash-lean-ptc-v3", "flash-lean-ptc-v3-7", "flash-lean-ptc-v3-balance", "flash-lean-ptc-v3-6", "flash-lean-ptc-v3-lite", "flash-lean-ptc-v1", "flash-lean-ptc-v2", "flash-lean-ptc", "flash-lean"]) {
         try { o[id] = (await ap.resolve(id)).id; } catch (error) { o[id] = "ERR " + String((error && error.code) || "") + " " + text(error).slice(0, 120); }
       }
       return o;
+    });
+    // 新建真实测试会话，逐个比对预设解析、文档和挂载。只在探针用的临时 DSH_HOME 中运行。
+    await step("presetMounts", async () => {
+      const ap = ctx.get("agentPresets");
+      const results = {};
+      for (const id of Object.keys(r.resolveLegacy)) {
+        const doc = await ap.readDocument(id);
+        const result = results[id] = { document: doc.agentPreset };
+        await ctx.get("agents").create({
+          sessionId: "session-host-boot-" + Date.now() + "-" + id,
+          meta: { cwd: os.tmpdir(), agentPreset: id },
+          agentOptions: { provider: "deepseek", model: "deepseek-chat" },
+          setup: async agentCtx => { result.mount = (await ap.mount(agentCtx, id)).id; },
+        });
+      }
+      return results;
     });
     // #29：run_code 里调 exit_plan_mode 却没给 timeoutMs ≥ 600000 → 宿主管线在派发前拒绝
     await step("guard29", () => {
       const agent = { session: { id: "host-boot-probe", delegationDepth: 0 } };
       const code = "await exit_plan_mode({ plan: '# t' })";
-      const deny = ctx.tools.checkGuards({ name: "run_code", callId: "g1", arguments: { code }, agent });
-      const allow = ctx.tools.checkGuards({ name: "run_code", callId: "g2", arguments: { code, timeoutMs: 600000 }, agent });
+      const checkGuard = (ctx.tools.checkGuards ?? ctx.tools.guardReason).bind(ctx.tools);
+      const deny = checkGuard({ name: "run_code", callId: "g1", arguments: { code }, agent });
+      const allow = checkGuard({ name: "run_code", callId: "g2", arguments: { code, timeoutMs: 600000 }, agent });
       const reason = deny === undefined ? null : typeof deny === "string" ? deny : String(deny.reason);
       return { denied: reason !== null && reason.includes("timeoutMs"), allowedWith600000: allow === undefined };
     });
-    // 原生计划模式：在 lean-v3 预设上建一个会话（不发任何 LLM 请求），走插件依赖的两条通道
+    // 原生计划模式：在 lean-v3.5 预设上建一个会话（不发任何 LLM 请求），走插件依赖的两条通道
     //   planMode.set() 的返回值（committed / noop）与 commands.execute(agent, "/plan" | "/plan off", [], signal)
     await step("plan", async () => {
       const o = {};
@@ -90,9 +107,9 @@ export function apply(ctx) {
       const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "host-boot-probe-"));
       const created = await ctx.get("agents").create({
         sessionId: "session-host-boot-probe-" + Date.now(),
-        meta: { cwd, agentPreset: "flash-lean-ptc-v3" },
+        meta: { cwd, agentPreset: "flash-lean-ptc-v3-5" },
         agentOptions: { provider: "deepseek", model: "deepseek-chat" },
-        setup: async (agentCtx) => { await ap.mount(agentCtx, "flash-lean-ptc-v3"); },
+        setup: async (agentCtx) => { await ap.mount(agentCtx, "flash-lean-ptc-v3-5"); },
       });
       const agent = created.agent ?? created;
       const seen = [];
@@ -179,7 +196,10 @@ export function apply(ctx) {
     if (r.flBashRegistered === true) {
       await step("flBashExec", async () => {
         const args = { command: "echo probe-$((40+2))", workdir: process.cwd() };
-        const res = await ctx.tools.execute({ calls: [{ type: "tool-call", id: "probe-1", name: "fl_bash", arguments: JSON.stringify(args) }], signal: new AbortController().signal });
+        const signal = new AbortController().signal;
+        const res = typeof ctx.tools.setExecutor !== 'function' && typeof ctx.tools.setRoot !== 'function'
+          ? await ctx.tools.execute({ callId: 'probe-1', name: 'fl_bash', arguments: args, signal })
+          : await ctx.tools.execute({ calls: [{ type: "tool-call", id: "probe-1", name: "fl_bash", arguments: JSON.stringify(args) }], signal });
         const s = JSON.stringify(res);
         return { ok: s.includes("probe-42") && /"exitCode":0/.test(s), raw: s.slice(0, 600) };
       });

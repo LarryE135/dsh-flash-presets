@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // 用户侧一键体检与修复（--profile / --patch / --fix / --dump / --sessions / --all / --backup-local-edits / --warn-only）。
+import { PRESET_IDS } from '../lib/preset-catalog.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,22 +8,24 @@ import { execFileSync } from 'node:child_process';
 import { runDsh, runDshCapture, resolveDsh, tryDshVersion } from './lib/run-dsh.mjs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { resolvePlatformTags, hasPlatformTags } from './platform-tags.mjs';
+import { extractUserCompactionBasic, resolvePlatformTags, hasPlatformTags } from './platform-tags.mjs';
+import { replacePatch } from './lib/patch-file.mjs';
+import { readOptions } from './lib/cli-options.mjs';
+import { inspectProfile } from './lib/preset-profile.mjs';
+import { scanSessions } from './lib/session-scan.mjs';
 import { loadAliasMap } from '../lib/preset-alias.js';
 import { checkPackageIntegrity, backupModifiedFiles } from '../lib/package-integrity.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const argv = process.argv.slice(2);
-const opt = (name, dflt) => {
-  const i = argv.indexOf(name);
-  return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : dflt;
-};
-const flag = n => argv.includes(n);
+const opts = readOptions(['profile', 'patch'],
+  ['help', 'sessions', 'all', 'dump', 'fix', 'fix-bom', 'backup-local-edits', 'warn-only'],
+  process.argv.slice(2).map(arg => arg === '-h' ? '--help' : arg));
+const flag = n => opts[n.slice(2)] === true;
 
 const BEGIN = '# >>> dsh-flash-presets: managed block (0.1.7+ plugin-row presets) >>>';
 const END = '# <<< dsh-flash-presets: managed block <<<';
-// 现役两个预设由补丁层/组合包提供；历史 id 只由运行时兼容层解析，不写入补丁（R3-9）。
-const CURRENT = ['flash-lean-ptc-v3', 'flash-lean-ptc-v3-balance'];
+// 现役预设由补丁层/组合包提供；历史 id 只由运行时兼容层解析，不写入补丁（R3-9）。
+const CURRENT = PRESET_IDS;
 // 历史 id 一律从 presets/legacy-preset-map.json 读（第五轮审计 T2-4：以前硬编码三个，
 // v1/v2 被写进补丁层也不报警）。读不到才退回硬编码，保证老安装上 doctor 仍能用。
 const LEGACY_IDS = (() => {
@@ -31,11 +34,11 @@ const LEGACY_IDS = (() => {
     const ids = m ? Object.keys(m.aliases) : [];
     if (ids.length > 0) return ids;
   } catch {}
-  return ['flash-lean', 'flash-lean-ptc', 'flash-lean-ptc-v1', 'flash-lean-ptc-v2', 'flash-lean-ptc-v3-lite'];
+  return ['flash-lean', 'flash-lean-ptc', 'flash-lean-ptc-v1', 'flash-lean-ptc-v2', 'flash-lean-ptc-v3', 'flash-lean-ptc-v3-lite', 'flash-lean-ptc-v3-balance', 'flash-lean-ptc-v3-6', 'flash-lean-ptc-v3-7'];
 })();
 const PRESETS = [...CURRENT, ...LEGACY_IDS];
 
-if (argv.includes('--help') || argv.includes('-h')) {
+if (opts.help) {
   console.log([
     'dsh-flash-presets doctor —— 体检这套预设的安装状态（默认只读）',
     '',
@@ -58,8 +61,8 @@ if (argv.includes('--help') || argv.includes('-h')) {
 }
 
 const home = process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
-const explicitProfile = opt('--profile', null);
-const explicitPatch = opt('--patch', null);
+const explicitProfile = opts.profile;
+const explicitPatch = opts.patch;
 const inferredProfile = (() => {
   if (explicitProfile) return explicitProfile;
   if (explicitPatch) {
@@ -100,16 +103,9 @@ if (flag('--fix-bom')) {
       ok('文件开头没有 UTF-8 BOM，未修改');
     } else {
       const backup = patchPath + '.bak-doctor-bom-' + Date.now() + '-' + process.pid;
-      const tmp = backup + '.tmp';
       fs.writeFileSync(backup, bytes, { flag: 'wx', mode: 0o600 });
       info('原文件备份到 ' + backup);
-      fs.writeFileSync(tmp, bytes.subarray(start), { flag: 'wx', mode: stat.mode });
-      try {
-        if (!fs.readFileSync(patchPath).equals(bytes)) throw new Error('原文件已变化，取消替换。请先退出 DSH');
-        fs.renameSync(tmp, patchPath);
-      } finally {
-        fs.rmSync(tmp, { force: true });
-      }
+      replacePatch(patchPath, bytes, bytes.subarray(start));
       ok('已移除开头的 UTF-8 BOM，其余字节不变。请重新运行体检');
     }
   } catch (err) {
@@ -152,27 +148,52 @@ if (version) {
 const installedPkgPath = path.join(home, 'profiles', profile, 'node_modules', 'dsh-flash-presets');
 function runPackageIntegrityCheck() {
   console.log('[10] 包内文件完整性（防升级静默覆盖）');
+  const backupRequested = flag('--backup-local-edits');
+  if (backupRequested && !fs.existsSync(path.join(installedPkgPath, 'package.json'))) {
+    bad('未找到已安装的组合包，无法备份本地改动。');
+    problems.push('备份目标缺失');
+    return;
+  }
   const pkgRoot = fs.existsSync(path.join(installedPkgPath, 'package.json'))
     ? installedPkgPath
     : path.resolve(here, '..');
   const integ = checkPackageIntegrity(pkgRoot);
   if (integ.skipped) {
-    info('当前包目录无校验清单（' + integ.skipped + '），跳过');
+    if (backupRequested || integ.skipped !== 'no-manifest') problems.push('无法核实包内校验清单');
+    if (integ.skipped === 'invalid-manifest' || integ.skipped === 'empty-manifest') {
+      warn('包内校验清单异常（' + integ.skipped + '），完整性未验证');
+    } else {
+      info('当前包目录无校验清单（' + integ.skipped + '），跳过');
+    }
   } else if (integ.ok) {
     ok('核对 ' + integ.checked + ' 个包内文件全部与发行一致（升级不会丢失自定义）');
   } else {
-    const touched = [...integ.modified, ...integ.missing.map((f) => f + '（缺失）')];
+    const extra = Array.isArray(integ.extra) ? integ.extra : [];
+    if (integ.missing.length) problems.push('安装文件缺失 ' + integ.missing.join('、'));
+    const touched = [
+      ...integ.modified,
+      ...integ.missing.map((f) => f + '（缺失）'),
+      ...extra.map((f) => f + '（额外文件）'),
+    ];
     warn('检测到 ' + touched.length + ' 个包内文件被手工改动（' + pkgRoot + '）：');
     for (const f of touched.slice(0, 8)) info('  - ' + f);
     info('dsh plugin update 会整目录覆盖 node_modules/dsh-flash-presets/！');
     info('建议把压缩/缓存调参迁到 ~/.dsh/profiles/' + profile + '/cordis.patch.yml 的 `- id: flash-presets`（config.compaction / config.promptCache）、顶层 `- id: compaction-basic` 或环境变量 DSH_FLASH_PRESETS_COMPACTION*');
-    if (flag('--backup-local-edits') && integ.modified.length > 0) {
+    const changes = [...integ.modified, ...extra];
+    if (backupRequested && changes.length) {
+      const root = path.join(home, 'backups');
+      fs.mkdirSync(root, { recursive: true, mode: 0o700 });
       const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
-      const backupDir = path.join(home, 'backups', 'dsh-flash-presets-' + stamp);
-      const saved = backupModifiedFiles(pkgRoot, integ.modified, backupDir);
-      ok('已备份 ' + saved.length + ' 个改动文件到 ' + backupDir);
+      const backupDir = fs.mkdtempSync(path.join(root, 'dsh-flash-presets-' + stamp + '-'));
+      const saved = backupModifiedFiles(pkgRoot, changes, backupDir);
+      const complete = new Set(saved.map(s => s.rel));
+      const failed = changes.filter(rel => !complete.has(rel));
+      if (failed.length) {
+        bad('备份不完整，未保存 ' + failed.join('、'));
+        problems.push('包内改动未全部备份');
+      } else ok('已备份 ' + saved.length + ' 个改动文件到 ' + backupDir);
       for (const s of saved.slice(0, 8)) info('  → ' + s.dest);
-    } else if (integ.modified.length > 0) {
+    } else if (changes.length > 0) {
       info('升级前一键备份：node "' + path.join(here, 'doctor.mjs') + '" --profile ' + profile + ' --backup-local-edits');
     }
   }
@@ -190,7 +211,8 @@ if (!fs.existsSync(patchPath)) {
   console.log('结论：先确认 profile 名，再运行 scripts/install.sh 或 install.ps1。');
   process.exit(flag('--warn-only') ? 0 : 1);
 }
-const raw = fs.readFileSync(patchPath, 'utf8');
+const origBytes = fs.readFileSync(patchPath);
+const raw = origBytes.toString('utf8');
 if (raw.startsWith('\uFEFF')) {
   bad('补丁以 UTF-8 BOM 开头，DSH 0.3.0-rc.1 可能在第 1 行报 failed to parse overlay');
   problems.push('补丁开头含 UTF-8 BOM');
@@ -205,8 +227,12 @@ const bundleInstalled = (() => {
     return bundles.includes('dsh-flash-presets');
   } catch { return false; }
 })();
-const blocks = rawNorm.split('\n').filter(l => l.trim() === BEGIN).length;
-const ends = rawNorm.split('\n').filter(l => l.trim() === END).length;
+// 旧包没有 v3.5，当前仓库的名单不能代表正在检查的 profile。
+const bundledPatch = path.join(installedPkgPath, 'cordis.patch.yml');
+const installedRows = bundleInstalled && fs.existsSync(bundledPatch) ? fs.readFileSync(bundledPatch, 'utf8') : '';
+const hasPresetRow = (text, id) => new RegExp('^\\s*-\\s*id:\\s*preset-' + id + '\\s*$', 'm').test(text);
+const blocks = rawNorm.split('\n').filter(l => l.trimEnd() === BEGIN).length;
+const ends = rawNorm.split('\n').filter(l => l.trimEnd() === END).length;
 if (blocks > 0 && bundleInstalled) {
   bad('脚本安装的托管块与插件卡同时存在 —— 同一个预设会被注册两次');
   problems.push('脚本安装 + 插件卡叠加（应先 --uninstall 再 dsh plugin add，或二选一）');
@@ -228,14 +254,33 @@ const insideBlock = (() => {
   return j > i ? rawNorm.slice(i, j + END.length) : '';
 })();
 const outside = rawNorm.replace(insideBlock, '');
-const strayRows = PRESETS.filter(id => new RegExp('^\\s*-\\s*id:\\s*(?:preset-)?' + id + '(?![\\w-])\\s*(?:#.*)?$', 'm').test(outside));
+// 区分真正的预设定义（带 name: '@deepseek-ai/dsh-agent-preset'）与用户合法的顶层覆盖（`- id: preset-xxx` 不带 name）
+const isStrayDefinition = (text, id) => {
+  const lines = text.split('\n');
+  const re = new RegExp('^(\\s*)-\\s*id:\\s*(?:preset-)?' + id + '(?![\\w-])\\s*(?:#.*)?$');
+  for (let i = 0; i < lines.length; i++) {
+    const m = re.exec(lines[i]);
+    if (!m) continue;
+    const indent = m[1].length;
+    if (indent > 0) return true; // 缩进在 - insert: 内的均为定义行
+    // 顶层 - id: preset-xxx：仅当同一条目内声明了 name: '@deepseek-ai/dsh-agent-preset' 才算残留定义，纯覆盖（如 disabled/config）放行
+    for (let j = i + 1; j < lines.length; j++) {
+      const l = lines[j];
+      if (l.trim() === '' || l.trimStart().startsWith('#')) continue;
+      if (l.length - l.trimStart().length <= indent) break;
+      if (/^\s+name:\s*['"]?@deepseek-ai\/dsh-agent-preset['"]?\s*(?:#.*)?$/.test(l)) return true;
+    }
+  }
+  return false;
+};
+const strayRows = PRESETS.filter(id => isStrayDefinition(outside, id));
 // (?![\w-]) 而不是 \\b：`id: flash-lean-ptc-v3` 是 `-v3-lite` / `-v3-balance` 的子串，
 // 用 \\b 会把三个预设算成一个。
 const insideCount = id => (insideBlock.match(new RegExp('id: ' + id + '(?![\\w-])', 'g')) || []).length;
 for (const id of CURRENT) {
   const n = insideCount(id) + (strayRows.includes(id) ? 1 : 0);
   if (strayRows.includes(id)) warn(id + '：块内 ' + insideCount(id) + ' 份 + 块外残留 1 份 → 预设列表会重复');
-  else if (n === 0 && bundleInstalled) ok(id + '：由组合包 dsh-flash-presets 提供');
+  else if (n === 0 && bundleInstalled && hasPresetRow(installedRows, id)) ok(id + '：由组合包 dsh-flash-presets 提供');
   else if (n === 0) info(id + '：未安装');
   else if (n > 1) warn(id + '：出现 ' + n + ' 份（重复）');
   else ok(id + '：1 份');
@@ -244,10 +289,10 @@ for (const id of CURRENT) {
 for (const id of LEGACY_IDS) {
   const inBlock = insideCount(id);
   const stray = strayRows.includes(id);
-  if (inBlock > 0 && id === 'flash-lean-ptc-v3-lite' && !bundleInstalled) {
-    // 脚本安装的升级路径：旧托管块里有 -lite 时，merge-presets 会额外留一行兼容行
+  if (inBlock > 0 && ['flash-lean-ptc-v3', 'flash-lean-ptc-v3-lite', 'flash-lean-ptc-v3-balance'].includes(id) && !bundleInstalled) {
+    // 脚本安装的升级路径：旧托管块里有 v3 / -lite / -balance 时，merge-presets 会额外留一行兼容行
     // （脚本安装没有别名层，删掉它旧会话就 not-found）。这是**预期**状态，不是问题。
-    ok(id + '：兼容行在托管块里（脚本安装的升级路径，供 0.2.6–0.2.8 的旧会话使用）');
+    ok(id + '：兼容行在托管块里（脚本安装的升级路径，供旧会话使用）');
     continue;
   }
   if (inBlock > 0) info(id + '：补丁层里有 ' + inBlock + ' 行定义 → 该行优先，别名不生效（若是刻意保留可忽略；不是就删掉）');
@@ -300,8 +345,13 @@ if (!yaml) {
   warn('本机没有 js-yaml，跳过（npm i --no-save js-yaml@4）');
 } else {
   try {
-    const doc = yaml.load(resolvePlatformTags(raw));
-    ok('解析通过（顶层 ' + (Array.isArray(doc) ? doc.length + ' 个条目' : typeof doc) + '）');
+    const doc = yaml.load(resolvePlatformTags(rawNorm));
+    if (!Array.isArray(doc)) {
+      bad('解析结果不是顶层 YAML 数组（实际为 ' + (doc === null ? 'null' : typeof doc) + '）');
+      problems.push('YAML 顶层不是数组');
+    } else {
+      ok('解析通过（顶层 ' + doc.length + ' 个条目）');
+    }
   } catch (e) {
     bad('解析失败：' + String(e.message).split('\n')[0]);
     problems.push('YAML 解析失败');
@@ -315,6 +365,7 @@ const PLUGIN = 'dsh-flash-presets';
 const pinnedSpec = () => {
   try {
     const pj = JSON.parse(fs.readFileSync(path.join(here, '..', 'package.json'), 'utf8'));
+    if (pj.publishedVersion && pj.version !== pj.publishedVersion) return './' + PLUGIN + '-' + pj.version + '.tgz';
     return 'github:LarryE135/dsh-flash-presets#v' + pj.version;
   } catch {
     return 'github:LarryE135/dsh-flash-presets#v<本包版本>';
@@ -322,6 +373,12 @@ const pinnedSpec = () => {
 };
 const profileDir = path.join(home, 'profiles', profile);
 const pluginDir = path.join(profileDir, 'node_modules', PLUGIN);
+const state = inspectProfile({ home, profile, patchFile: patchPath, offline: !flag('--dump') && !flag('--all') });
+let required = [];
+if (state.error) {
+  bad('预设配置无法核实：' + state.error);
+  problems.push('无法核实已安装预设或运行时');
+}
 if (fs.existsSync(path.join(pluginDir, 'package.json'))) {
   let pv = '?';
   try { pv = JSON.parse(fs.readFileSync(path.join(pluginDir, 'package.json'), 'utf8')).version; } catch {}
@@ -330,21 +387,20 @@ if (fs.existsSync(path.join(pluginDir, 'package.json'))) {
   else { warn('缺少 lib/client.js —— 客户端不会加载'); problems.push('插件客户端入口缺失'); }
   if (fs.existsSync(path.join(pluginDir, 'lib', 'index.js'))) ok('宿主入口存在（lib/index.js）');
   else { warn('缺少 lib/index.js —— 计划模式组件不会加载'); problems.push('计划模式宿主入口缺失'); }
-  // 第五轮审计 T1-1：旧会话能不能打开，全看组合包里有没有这一行（只 inject agentPresets 的别名插件）。
-  const bundlePatch = path.join(pluginDir, 'cordis.patch.yml');
-  if (fs.existsSync(bundlePatch)) {
-    const text = fs.readFileSync(bundlePatch, 'utf8').replace(/\r\n/g, '\n');
-    // 0.2.9–0.3.2：独立行 flash-presets-alias；0.3.4 起：flash-presets 行下的子功能（alias.enabled）。
-    const singleRow = /\n\s*- id: flash-presets\n/.test(text);
-    if (/id:\s*flash-presets-alias/.test(text)) ok('旧 id 兼容行存在（flash-presets-alias，旧会话可解析）');
-    else if (singleRow && /\n\s+alias:\n\s+enabled: true/.test(text)) ok('旧 id 兼容层在（flash-presets 行的 alias 子功能，旧会话可解析）');
-    else {
-      warn('组合包里没有 flash-presets-alias 行 —— 旧会话（-lite / v1 / v2 / flash-lean）会 not-found');
-      info('这是 0.2.9 之前的插件卡：升级 dsh plugin --profile ' + profile + ' add ' + pinnedSpec());
-      problems.push('旧 id 兼容行缺失');
+  if (bundleInstalled) {
+    // 从版本契约确定最低清单，不能以可能已损坏的 cordis.patch.yml 自证完整。
+    required = /^0\.(?:3\.|4\.[012](?:$|-))/.test(pv) ? ['flash-lean-ptc-v3', 'flash-lean-ptc-v3-balance']
+      : /^0\.5\.0-rc\.[1-5]$/.test(pv) ? ['flash-lean-ptc-v3', 'flash-lean-ptc-v3-balance']
+      : /^0\.5\.0-rc\.[67]$/.test(pv) ? ['flash-lean-ptc-v3', 'flash-lean-ptc-v3-7']
+      : /^0\.[012]\./.test(pv) ? [] : CURRENT;
+    for (const id of required) if (!hasPresetRow(installedRows, id)) {
+      bad('已安装的 ' + pv + ' 补丁缺少 preset-' + id);
+      problems.push('组合包预设缺失 ' + id);
     }
-  } else {
-    warn('插件目录里没有 cordis.patch.yml —— 预设行可能没随包提供');
+    if (state.aliasLayer) ok('旧 id 兼容层配置已启用（' + state.source + '）');
+    else warn('旧 id 兼容层已关闭、未安装完整或无法核实，需检查旧会话。');
+    if (!installedRows || !fs.existsSync(path.join(pluginDir, 'lib', 'alias-plugin.js')) ||
+        !fs.existsSync(path.join(pluginDir, 'presets', 'legacy-preset-map.json'))) problems.push('组合包补丁或兼容文件缺失');
   }
 } else {
   let dep = null;
@@ -355,13 +411,13 @@ if (fs.existsSync(path.join(pluginDir, 'package.json'))) {
       dep = (pj.dependencies || {})[PLUGIN] || null;
     }
   } catch {}
-  if (dep) {
+  if (dep || bundleInstalled) {
     warn('profile 依赖里有 ' + PLUGIN + '@' + dep + '，但 node_modules 里没有 —— 重装一次：dsh plugin --profile ' + profile + ' add ' + pinnedSpec());
     problems.push('插件声明存在但未落盘');
   } else {
     if (blocks > 0) {
       // 脚本安装的 profile：不能照「add <裸包名>」装第二遍 —— 会和托管块里的两行叠成重复注册（R2-3）。
-      warn('本包未装成插件卡（当前是脚本安装：托管块里是两个预设行）');
+      warn('本包未装成插件卡（当前是脚本安装：托管块里是预设行）');
       info('计划模式组件、旧 id 兼容层、glob/grep 只读并发只随插件卡提供。要换插件卡，先卸掉脚本写的行：');
       info('  bash scripts/install.sh --profile ' + profile + ' --uninstall');
       info('  dsh plugin --profile ' + profile + ' add ' + pinnedSpec());
@@ -450,78 +506,48 @@ if (fs.existsSync(stateFile)) {
 }
 
 // ── 7. 旧会话的预设 id（脚本安装形态下兼查托管块内定义）────────────────────
-const legacyInBlock = new Set(LEGACY_IDS.filter((id) => insideCount(id) > 0));
 console.log('[7] 旧会话的预设 id');
 if (!flag('--sessions') && !flag('--all')) {
   info('跳过（加 --sessions 或 --all 才扫会话；' + path.join(home, 'sessions') + '）');
 } else {
-  // 扫描器只在仓库里存在（会写会话的迁移脚本不随包发布）：import 失败不能把 doctor 带崩。
-  let scanSessions = null;
-  try { ({ scanSessions } = await import('./migrate-legacy-preset-ids.mjs')); } catch { scanSessions = null; }
-  if (typeof scanSessions !== 'function') {
-    const ids = (() => { try { return Object.keys(loadAliasMap().aliases); } catch { return []; } })();
-    info('本份安装没有带旧会话扫描器（随包只发布只读组件）');
-    const sessionsDir = path.join(home, 'sessions');
-    const hasSessions = (() => { try { return fs.existsSync(sessionsDir) && fs.readdirSync(sessionsDir).length > 0; } catch { return false; } })();
-    if (!hasSessions) {
-      // 全新安装、一个会话都没有时判红是误报（第七轮审计 A3）：没有会话就没有打不开的会话。
-      ok('没有会话目录（' + sessionsDir + '），本项无需检查');
-    } else if (bundleInstalled) {
-      info('旧 id 由运行时兼容层解析，会话无需迁移：' + (ids.length ? ids.join('、') : '见 presets/legacy-preset-map.json'));
-    } else if (legacyInBlock.size > 0) {
-      info('脚本安装形态：托管块里定义了 ' + [...legacyInBlock].join('、') + '，这些 id 的会话能打开；其余历史 id 没有别名层');
-    } else {
-      // 脚本安装只往补丁里写托管块，没有 flash-presets-alias 这一行 —— 别名层根本不存在（第六轮 U1-3）。
-      warn('本形态既没有别名层、托管块里也没有历史 id 的定义：若存在旧 id 的会话会打不开（本份安装没有扫描器，无法逐条确认）');
-      info('两条路：① 改装插件卡（自带别名层）；② 在自己的 profile 补丁里加回原预设行');
-    }
-  } else {
-    const scan = await scanSessions(home);
-    const pending = [...scan.legacy].map(([id, files]) => [id, files.length]);
-    if (!scan.files) warn('没有会话目录：' + path.join(home, 'sessions'));
-    else if (!pending.length) ok(scan.files + ' 个会话文件，全部指向现役预设');
-    else {
-      const total = pending.reduce((n, [, c]) => n + c, 0);
-      info(total + '/' + scan.files + ' 个会话仍记着旧 id：' + pending.map(([id, c]) => id + ' ×' + c).join('、'));
-      if (bundleInstalled) {
-        ok('无需处理：这些 id 由运行时兼容层解析（presets/legacy-preset-map.json），不改写任何会话文件');
-      } else {
-        // 托管块里有定义的历史 id 是可解析的（脚本安装的兼容行），只有块内也没有的才真打不开。
-        const blocked = pending.filter(([id]) => !legacyInBlock.has(id));
-        if (blocked.length === 0) {
-          ok('都能打开：这些 id 在托管块里有定义（脚本安装的兼容行）');
-        } else {
-          bad('这些历史 id 既没别名层、托管块里也没有定义 → 对应会话打不开：' + blocked.map(([id, c]) => id + ' ×' + c).join('、'));
-          problems.push('脚本安装形态下有打不开的历史 preset 会话');
-          info('两条路：① 改装插件卡；② 在 profile 补丁里加回原预设行（见 docs/版本与兼容性.md）');
-        }
-      }
-    }
+  const scan = await scanSessions(home, id => Object.hasOwn(state.targets, id) || CURRENT.includes(id));
+  const blocked = [];
+  for (const [id, files] of scan.legacy) {
+    if (state.ids.has(id)) continue;
+    const target = state.aliasLayer && state.targets[id];
+    if (target) info(id + ' ×' + files.length + ' → ' + target);
+    else blocked.push(id + ' ×' + files.length);
   }
+  if (blocked.length || scan.skipped.length || state.error) {
+    bad('未确认可用的会话预设：' + blocked.join('、') + '，无法读取 ' + scan.skipped.length + ' 个会话');
+    problems.push('会话预设不可用或无法核实');
+  } else ok('已检查 ' + scan.files + ' 个会话，未发现缺失的本包预设或别名目标');
 }
 
 // ── 8. 可选 dump-config ──────────────────────────────────────────────────────
 if (flag('--dump') || flag('--all')) {
   console.log('[8] dsh --dump-config 是否认得这些预设');
   try {
-    const out = runDsh( ['--profile', profile, '--dump-config'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000 }).replace(/\r\n/g, '\n');
-    // 精确匹配整行，避免 `preset-flash-lean-ptc-v3` 命中 `-v3-lite` / `-v3-balance`。
-    const hasRow = (id) => new RegExp('^\\s*-\\s*id:\\s*preset-' + id + '\\s*$', 'm').test(out);
-    const CURATED = ['flash-lean-ptc-v3', 'flash-lean-ptc-v3-balance'];
-    for (const id of CURATED) {
+    if (!state.dump || state.error) throw new Error(state.error || '没有可用的合成结果');
+    const hasRow = id => state.ids.has(id);
+    const expected = bundleInstalled ? required : CURRENT.filter(id => insideCount(id) > 0 || strayRows.includes(id));
+    for (const id of new Set([...CURRENT, ...expected])) {
       if (hasRow(id)) ok('preset-' + id + ' 出现在合成配置里');
+      else if (!expected.includes(id)) info('preset-' + id + ' 未随当前版本或安装选择提供');
       else {
         bad('preset-' + id + ' 不在合成配置里');
         problems.push('合成配置缺少 preset-' + id);
       }
     }
-    for (const id of PRESETS.filter((x) => !CURATED.includes(x))) {
+    for (const id of LEGACY_IDS) {
       if (hasRow(id)) {
         // 有定义 = 该行优先，别名层对它是死代码。可能是刻意保留的本机行（例如自己维护 v1/v2），
         // 也可能是升级时忘了删 —— 提醒但不计入 problems。
         info('preset-' + id + ' 在补丁层里有定义：该行优先，别名对它不生效（刻意保留可忽略）');
-      } else if (bundleInstalled) ok('preset-' + id + ' 未出现（历史 id，由兼容层解析）');
-      else warn('preset-' + id + ' 未出现，且本形态没有兼容层 → 记着这个 id 的会话打不开');
+      } else if (state.aliasLayer && state.targets[id]) ok('preset-' + id + ' 未出现（历史 id，由兼容层解析到 ' + state.targets[id] + '）');
+      else if (state.aliasLayer && !Object.hasOwn(state.map.aliases, id))
+        info('preset-' + id + ' 未随已安装版本提供');
+      else warn('preset-' + id + ' 未出现，未确认有可用的兼容目标');
     }
   } catch (e) {
     bad('dump-config 失败：' + String(e.message).split('\n')[0]);
@@ -533,7 +559,7 @@ if (flag('--dump') || flag('--all')) {
 console.log('[9] profile 里有没有与本机 dsh 版本对不上、会被静默禁用的插件');
 {
   const dshVersion = tryDshVersion();
-  const EXACT = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/;
+  const EXACT = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
   const nm = path.join(home, 'profiles', profile, 'node_modules', '@deepseek-ai');
   const findings = [];
   let scanned = 0;
@@ -575,39 +601,37 @@ if (flag('--fix')) {
   } else {
     let resolvedText;
     try {
-      resolvedText = resolvePlatformTags(raw);
+      resolvedText = resolvePlatformTags(raw, process.platform, process.env, extractUserCompactionBasic(raw));
     } catch (err) {
       bad('解析 !!js 失败（未改动原文件也未生成空备份）：' + String(err && err.message || err));
       problems.push('!!js 自动解析失败');
       resolvedText = null;
     }
     if (resolvedText !== null) {
-      const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
-      let backup = patchPath + '.bak-doctor-' + stamp;
-      if (fs.existsSync(backup)) backup = patchPath + '.bak-doctor-' + stamp + '-' + process.pid;
-      fs.writeFileSync(backup, raw, 'utf8');
-      const tmp = patchPath + '.tmp.' + process.pid + '.' + Date.now();
-      try {
-        fs.writeFileSync(tmp, resolvedText, 'utf8');
-        fs.renameSync(tmp, patchPath);
-      } catch (wErr) {
-        try { fs.unlinkSync(tmp); } catch {}
-        throw wErr;
+      const stat = fs.lstatSync(patchPath);
+      if (!stat.isFile()) {
+        bad('拒绝修改非普通文件（符号链接或目录）：' + patchPath);
+        problems.push('!!js 自动解析失败（非普通文件）');
+      } else {
+        const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+        let backup = patchPath + '.bak-doctor-' + stamp + '-' + process.pid;
+        fs.writeFileSync(backup, origBytes, { flag: 'wx', mode: 0o600 });
+        replacePatch(patchPath, origBytes, resolvedText);
+        // 已就地修复的 !!js 项移出 problems，避免 --fix 成功后仍返回退出码 1
+        for (let i = problems.length - 1; i >= 0; i--) {
+          if (problems[i].startsWith('含 !!js 标签')) problems.splice(i, 1);
+        }
+        tagLines.length = 0;
+        ok('已解析并写回；原文件备份到 ' + path.basename(backup));
+        info('如需回滚：cp "' + backup + '" "' + patchPath + '"');
       }
-      // 已就地修复的 !!js 项移出 problems，避免 --fix 成功后仍返回退出码 1
-      for (let i = problems.length - 1; i >= 0; i--) {
-        if (problems[i].startsWith('含 !!js 标签')) problems.splice(i, 1);
-      }
-      tagLines.length = 0;
-      ok('已解析并写回；原文件备份到 ' + path.basename(backup));
-      info('如需回滚：cp "' + backup + '" "' + patchPath + '"');
     }
   }
 }
 
 console.log('');
 if (problems.length === 0) {
-  console.log('结论：这套预设的安装状态是干净的。如果 GUI 仍然不正常，问题不在这里 ——');
+  console.log('结论：本次检查未发现阻断问题。若 GUI 仍然异常，');
   console.log('      下一步看浏览器 Console 的错误，以及同一份配置下用默认预设是否也异常。');
 } else {
   console.log('结论：发现 ' + problems.length + ' 项 —— ' + problems.join('；'));
@@ -622,7 +646,11 @@ if (problems.length === 0) {
     console.log('      插件卡旧了：dsh plugin --profile ' + profile + ' add ' + pinnedSpec());
   }
   if (has('块外残留') || has('托管块')) {
-    console.log('      认领残留、重建托管块：node scripts/merge-presets.mjs --patch "' + patchPath + '"');
+    if (bundleInstalled) {
+      console.log('      已安装组合包：移除块外残留定义，切勿再跑脚本合并：node scripts/merge-presets.mjs --patch "' + patchPath + '" --remove');
+    } else {
+      console.log('      认领残留、重建托管块：node scripts/merge-presets.mjs --patch "' + patchPath + '"');
+    }
   }
   if (tagLines.length > 0) {
     console.log('      就地解析 !!js：node scripts/doctor.mjs --profile ' + profile + ' --fix');

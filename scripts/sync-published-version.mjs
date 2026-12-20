@@ -8,6 +8,22 @@ const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 const pkgPath = join(REPO, "package.json");
 const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
 const prev = pkg.publishedVersion;
+const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+const allowPrerelease = process.argv.includes("--allow-prerelease");
+const escRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+if (typeof pkg.version !== "string" || !SEMVER_RE.test(pkg.version)) {
+  console.error("✖ package.json version 非法：" + String(pkg.version));
+  process.exit(1);
+}
+if (pkg.version.includes("-") && !allowPrerelease) {
+  console.error("✖ 当前 package.json version 为预发行版（" + pkg.version + "），默认拒绝同步到正式发布引用；如确需同步请加 --allow-prerelease");
+  process.exit(1);
+}
+if (typeof prev !== "string" || !SEMVER_RE.test(prev)) {
+  console.error("✖ package.json publishedVersion 缺失或非法：" + String(prev));
+  process.exit(1);
+}
 
 if (pkg.publishedVersion === pkg.version) {
   console.log("✓ publishedVersion 已是 " + pkg.version + "，无需改动");
@@ -17,7 +33,11 @@ if (pkg.publishedVersion === pkg.version) {
   console.log("✓ publishedVersion: " + prev + " → " + pkg.version);
 }
 
-// 安装引用：只在「旧已发布版本」字面出现时替换，避免误改历史记录里的旧号
+// 安装引用：按边界精确匹配旧已发布版本（覆盖 @ver、#v<ver> 与 -b v<ver>），避免误改含预发行后缀或历史号
+const prevEsc = escRe(prev);
+const reAt = new RegExp("dsh-flash-presets@" + prevEsc + "(?![0-9A-Za-z.-])", "g");
+const reHash = new RegExp("dsh-flash-presets#v" + prevEsc + "(?![0-9A-Za-z.-])", "g");
+const reBranch = new RegExp("(-b\\s+v)" + prevEsc + "(?![0-9A-Za-z.-])", "g");
 const files = ["marketplace/plugin.json", "README.md", "README.en.md", "scripts/install.sh", "scripts/install.ps1"];
 let touched = 0;
 for (const rel of files) {
@@ -29,8 +49,9 @@ for (const rel of files) {
     continue;
   }
   const before = t;
-  t = t.replaceAll("dsh-flash-presets@" + prev, "dsh-flash-presets@" + pkg.version);
-  t = t.replaceAll("dsh-flash-presets#v" + prev, "dsh-flash-presets#v" + pkg.version);
+  t = t.replace(reAt, "dsh-flash-presets@" + pkg.version);
+  t = t.replace(reHash, "dsh-flash-presets#v" + pkg.version);
+  t = t.replace(reBranch, "$1" + pkg.version);
   if (t !== before) {
     writeFileSync(p, t);
     touched += 1;
