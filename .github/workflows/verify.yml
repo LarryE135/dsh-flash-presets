@@ -519,7 +519,7 @@ jobs:
           node -e '
             const fs = require("node:fs");
             const dump = fs.readFileSync(process.argv[1], "utf8").replace(/\r\n/g, "\n");
-            const m = /^- id: flash-presets\n([\s\S]*?)(?=\n- id: |\s*$)/m.exec(dump);
+            const m = /(?:^|\n)- id: flash-presets\n([\s\S]*?)(?=\n- id: |$)/.exec(dump);
             if (!m || !/deliveryGate:\s*\n\s+enabled:\s*false\b/.test(m[1])) {
               console.error("::error::deliveryGate 默认应为 enabled: false");
               process.exit(1);

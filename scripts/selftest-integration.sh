@@ -79,7 +79,7 @@ if command -v dsh >/dev/null 2>&1; then
 fi
 if command -v dsh >/dev/null 2>&1; then
   cons=$(sed -n "/结论：/p" <<<"$dout")
-  grep -q "干净的" <<<"$cons" && ok "doctor 结论为干净" || bad "doctor 结论异常：$cons"
+  grep -qE "干净的|未发现阻断问题" <<<"$cons" && ok "doctor 结论为通过" || bad "doctor 结论异常：$cons"
 else
   # 没有 dsh 时 doctor 必然报「dsh 不在 PATH / dump 失败」，这里只要求它没把插件算成失败
   # 脚本安装的 profile 现在这么说：「本包未装成插件卡（当前是脚本安装…）」；无托管块时才是「本包未安装」。

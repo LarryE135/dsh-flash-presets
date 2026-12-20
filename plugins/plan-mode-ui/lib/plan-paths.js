@@ -114,9 +114,15 @@ export function isPlanArtifactPath(rawPath, cwd) {
   const isUncAbs = uncRootOf(norm) !== "";
   const isWinAbs = !isUncAbs && /^[a-zA-Z]:\//.test(norm);
   const isPosixAbs = !isUncAbs && norm.startsWith("/");
-  const ci = isWinAbs || isUncAbs || process.platform === "win32";
   const hasCwd = typeof cwd === "string" && cwd.length > 0;
-  const absCwd = hasCwd ? resolve(cwd) : "";
+  const rawCwdNorm = hasCwd ? stripWinExtended(cwd.replace(/\\/g, "/")) : "";
+  const rawCwdUnc = uncRootOf(rawCwdNorm) !== "";
+  const rawCwdWin = !rawCwdUnc && /^[a-zA-Z]:(\/|$)/.test(rawCwdNorm);
+  const ci = isWinAbs || isUncAbs || rawCwdWin || rawCwdUnc || process.platform === "win32";
+  // 在 Linux/macOS 上不能对 Windows UNC 或盘符 cwd 调 POSIX resolve()（会把 \\server\share 当成相对目录名）
+  const absCwd = !hasCwd ? ""
+    : (rawCwdUnc || rawCwdWin) ? canonicalizeAbs(rawCwdNorm)
+    : resolve(cwd);
   let rel = null;
   if (isWinAbs || isUncAbs || isPosixAbs) {
     if (!hasCwd) return false;
@@ -140,7 +146,9 @@ export function isPlanArtifactPath(rawPath, cwd) {
     if (normalized.length === 0 || normalized === ".." || normalized.startsWith("../")) return false;
     // 若 cwd 已知，先规范为绝对路径再复核以挡住 .plan-mode/link -> ../src 符号链接逃逸，且避免相对 cwd 触发无限递归
     if (hasCwd) {
-      const joined = resolve(absCwd, normalized);
+      const joined = (rawCwdUnc || rawCwdWin)
+        ? absCwd.replace(/\/+$/, "") + "/" + normalized
+        : resolve(absCwd, normalized);
       return isPlanArtifactPath(joined, absCwd);
     }
     rel = normalized;

@@ -809,6 +809,21 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
       const cdCtx = { cwd: cdWs, workspace: cdWs, platform: process.platform, tmpdir: os.tmpdir(), followLinks: true };
       ok(mod.sandboxAskReasons("cd link/../hooks && echo evil > pre-commit", cdCtx).length > 0, "v1.0.10 P1-3 Route A：cd link/../hooks 物理回退命中 .git/hooks");
       ok(mod.sandboxAskReasons("cd -P link/.. && echo evil > config", cdCtx).length > 0, "v1.0.10 P1-3 Route A：cd -P link/.. 物理路径命中 .git/config");
+      // 模拟工作区根经符号链接/8.3 短路径访问（如 CI 上 C:\Users\RUNNER~1\...）时物理路径仍命中敏感目录
+      const aliasRoot = fs.mkdtempSync(path.join(os.tmpdir(), "flb-cd-alias-"));
+      let aliasLinked = false;
+      const aliasWs = path.join(aliasRoot, "ws-link");
+      try {
+        fs.symlinkSync(cdWs, aliasWs, process.platform === "win32" ? "junction" : "dir");
+        aliasLinked = true;
+      } catch {}
+      if (aliasLinked) {
+        const aliasCtx = { cwd: aliasWs, workspace: aliasWs, platform: process.platform, tmpdir: os.tmpdir(), followLinks: true };
+        ok(mod.sandboxAskReasons("cd link/../hooks && echo evil > pre-commit", aliasCtx).length > 0, "v1.0.10 P1-3 Route A：符号链接/短路径工作区根下 cd link/../hooks 仍命中 .git/hooks");
+        ok(mod.sandboxAskReasons("cd -P link/.. && echo evil > config", aliasCtx).length > 0, "v1.0.10 P1-3 Route A：符号链接/短路径工作区根下 cd -P link/.. 仍命中 .git/config");
+        ok(mod.sandboxAskReasons("echo ok > notes.txt", aliasCtx).length === 0, "v1.0.10 P1-3 Route A：符号链接/短路径工作区根下正常写文件不误报");
+      }
+      fs.rmSync(aliasRoot, { recursive: true, force: true });
     }
     fs.rmSync(cdWs, { recursive: true, force: true });
   }
