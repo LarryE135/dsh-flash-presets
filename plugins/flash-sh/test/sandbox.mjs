@@ -40,6 +40,7 @@ fs.writeFileSync(bin, `#!/usr/bin/env node
 import fs from "node:fs";
 fs.appendFileSync(process.env.FLB_TEST_LOG, JSON.stringify({ argv: process.argv.slice(2), temp: process.env.TEMP ?? null }) + "\\n");
 const i = process.argv.indexOf("-c");
+if (process.argv[i + 1] === "echo simulated-failure") { process.stderr.write("windows-acl-run: test"); process.exit(127); }
 process.stdout.write("ran:" + process.argv[i + 1] + "\\n");
 `);
 fs.chmodSync(bin, 0o755);
@@ -318,26 +319,34 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   ok(ok2.sandbox.denied === false && !mod.renderResult(ok2).includes("[sandbox:"), "正常结果不带标记");
 }
 
-// ── 7. runner 失败 → 这次报错不重跑，之后退回分类器 ──
+// ── 7. runner 失败 → 这次报错不重跑，下次仍隔离 ──
 {
   const sb = fakeSandbox({ sim: "fail" });
   const h = harness({ sandbox: sb });
   resetCalls();
-  await rejects(h.run("mkdir out"), /SANDBOX_UNAVAILABLE — the sandbox runner failed/, "runner 失败（windows-acl-run: + 127）→ SANDBOX_UNAVAILABLE");
+  await rejects(h.run("mkdir out"), /SANDBOX_UNAVAILABLE — possible sandbox runner failure/, "runner 失败（windows-acl-run: + 127）→ SANDBOX_UNAVAILABLE");
   ok(calls().length === 0, "runner 失败时命令没执行、也没有被重跑");
-  ok(h.logs.some((l) => /sandbox runner failed/.test(l)), "runner 失败写日志");
-  await h.run("mkdir out");
-  ok(sb.confineCalls.length === 1 && h.asked.length === 1 && (!canExecDirect || calls().length === 1), "之后的调用退回分类器（mkdir 问一次）且不再 confine");
-  await h.run("mkdir out");
-  ok(h.asked.length === 1, "退回模式下分类器会话记忆照常（mkdir 第二次不问）");
-  ok(h.logs.some((l) => /falling back to per-command approval: the sandbox runner failed/.test(l)), "退回原因写日志");
-
+  sb.sim = "pass";
+  const next = await h.run("mkdir out");
+  ok(sb.confineCalls.length === 2 && next.sandbox && calls().length === 1, "失败后重新请求隔离，不裸跑");
+  for (const approval of ["sandboxed", "read-only", "off"]) {
+    const h = harness({ cfg: { approval } });
+    await rejects(h.run("echo simulated-failure"), /may have run/, "冷启动 stderr 不证明未执行");
+    const other = { agent: { session: { id: "another", cwd: ws } } };
+    const r = await h.run("echo ordinary", other);
+    const matching = await h.run("echo simulated-failure");
+    ok(r.sandbox && matching.exitCode === 127 && matching.sandbox && h.sandbox.confineCalls.length === 3, approval + " 跨会话隔离不受 stderr 影响");
+    if (approval !== "sandboxed") {
+      h.sandbox.throwWith = new Error("unavailable");
+      await rejects(h.run("echo ordinary"), /SANDBOX_UNAVAILABLE/, approval + " 隔离失败时禁止直接执行");
+    }
+  }
   const sb2 = fakeSandbox({ result: { argv: [path.join(tmp, "no-such-runner")], enforcement: "partial", denialSignatures: [], runnerFailureRules: [] } });
   const h2 = harness({ sandbox: sb2 });
   await rejects(h2.run("echo x"), /SANDBOX_UNAVAILABLE/, "runner 可执行文件不存在（spawn ENOENT）→ SANDBOX_UNAVAILABLE");
 }
 
-// ── 7b. [P2-5] confine 抛错 → 置 broken：之后直接走分类器，不再每次重试 confine、不再每次重问 ──
+// ── 7b. confine 抛错仅本次退回，下一次重新申请隔离 ──
 {
   const sb = fakeSandbox({ throwWith: Object.assign(new Error("backend gone"), { code: "SANDBOX_UNAVAILABLE" }) });
   const h = harness({ sandbox: sb });
@@ -346,9 +355,9 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   ok(sb.confineCalls.length === 1 && h.asked.length === 1 && (!canExecDirect || calls().length === 1), "confine 抛错：这次退回分类器（mkdir 问一次）后照常执行");
   await h.run("mkdir out");
   await h.run("mkdir out");
-  ok(sb.confineCalls.length === 1, "之后的调用不再重试 confine（broken）", "confineCalls=" + sb.confineCalls.length);
+  ok(sb.confineCalls.length === 3, "后续调用重新请求 confine", "confineCalls=" + sb.confineCalls.length);
   ok(h.asked.length === 1, "之后同类命令按分类器会话记忆不再问（不会每次重问）", "asked=" + h.asked.length);
-  ok(h.logs.filter((l) => /confine failed \(SANDBOX_UNAVAILABLE: backend gone\)/.test(l)).length === 2, "日志：失败一条 + 退回原因一条，不随调用次数增加", h.logs.join(" | "));
+  ok(h.logs.filter((l) => /confine failed \(SANDBOX_UNAVAILABLE: backend gone\)/.test(l)).length === 1, "日志不随调用次数增加", h.logs.join(" | "));
   const ac = new AbortController();
   const sb2 = { confineCalls: 0, async confine() { this.confineCalls += 1; ac.abort(new Error("stop")); throw new Error("aborted"); } };
   const h2 = harness({ sandbox: sb2 });
@@ -417,8 +426,7 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
     ok(h.asked.every((x) => /outside the DSH sandbox/.test(x.reason)), label + "：审批原因是分类器的（沙箱外）");
     ok(!canExecDirect || calls().length === 5, label + "：命令照常执行");
     ok(h.logs.some((l) => logRe.test(l)), label + "：日志写明退回原因", h.logs.join(" | "));
-    // confine 抛错的那一条：失败时记一条 warn，之后 broken 退回再记一条退回原因（P2-5），都不随调用次数增加
-    ok(h.logs.filter((l) => logRe.test(l)).length === (/confine/.test(label) ? 2 : 1), label + "：同一原因只记一次日志");
+    ok(h.logs.filter((l) => logRe.test(l)).length === 1, label + "：同一原因只记一次日志");
   }
   ok(mod.resolveConfig({}, { DSH_FL_BASH_SANDBOX: "0" }).sandbox === "off" && mod.resolveConfig({ sandbox: "off" }, { DSH_FL_BASH_SANDBOX: "1" }).sandbox === "auto" && mod.resolveConfig({}, {}).sandbox === "auto", "DSH_FL_BASH_SANDBOX=0/1 覆盖 config.sandbox，默认 auto");
   ok(mod.validateConfig({ sandbox: "bogus" }).issues !== undefined && mod.validateConfig({ sandbox: "off" }).value.sandbox === "off" && mod.validateConfig({}).value.sandbox === "auto", "config.sandbox 校验（auto / off）");
@@ -835,6 +843,32 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   ok(mod.sandboxAskReasons("echo hi | xargs --replace= echo {}", { cwd: ws, workspace: ws, platform: "win32" }).length === 0, "v1.0.10 P3-2 Route A 放行：xargs --replace= 空值默认 {}");
   ok(mod.sandboxAskReasons('wait "$pid"', { cwd: ws, workspace: ws, platform: "win32" }).length === 0, "v1.0.10 P1-5 Route A 放行：良性 wait \"$pid\"");
   ok(mod.sandboxAskReasons("declare -i i=0; i=1", { cwd: ws, workspace: ws, platform: "win32" }).length === 0, "v1.0.10 P2-5 Route A 放行：良性 declare -i 整型计数");
+}
+
+{
+  const where = { cwd: ws, workspace: ws };
+  for (const command of [
+    'set -a; : "${GIT_CONFIG_PARAMETERS:=test}"', 'set -o allexport; echo ok', ': "${CDPATH=.git}"', ': "${GIT_WORK_TREE:=tmp}"',
+    '[[ IFS=1 -eq 1 ]]', 'echo "${a[IFS=1]}"', 'echo "${PWD:IFS=1:1}"', 'declare -i x; for x in IFS=1; do true; done',
+    'declare -i x; printf -v x %s IFS=1', 'declare -i x; echo "${x:=IFS=1}"',
+    ...["TMPDIR", "TEMP", "TMP", "PIP_TARGET", "CURL_HOME", "WGETRC", "TAR_OPTIONS", "MFLAGS", "YARN_YARN_PATH", "AWKPATH", "APPDATA", "LOCALAPPDATA", "SUDO_ASKPASS"].map((k) => k + "=.git/hooks echo test"),
+    "git grep --op=echo test", "git push --m origin", "git push --e=echo origin", "git push --rece=echo", "git init --tem=x",
+    "git fetch --upl=echo origin", "git rebase --ex=echo HEAD", "git checkout-index --pre=x", "git update-index --cach=x",
+    "git merge --strategy-o=subtree", "git diff --ext", "git worktree move wt .husky", "git worktree remove wt",
+    "gawk --pr=package.json '{print}' f", "npm conf set color=true --location=project",
+    "curl --user-agent -H -o package.json https://example.org", "curl --unknown -H -o out", "curl -Z -H x",
+    "find . -not -name nope -delete", "find . -name '*.json' -delete", "find . -name '[a-z]*' -delete",
+    "find . -name '*.log' -o -delete", "find . -delete -name '*.log'", "find . -name config -delete", "eval -- 'echo x > package.json'",
+  ]) {
+    const cls = mod.classifyCommand(command, where);
+    ok(!cls.cacheable && !cls.readOnly && mod.sandboxAskReasons(command, where).length, "两条路线都要求确认 " + command, JSON.stringify(cls));
+  }
+  for (const cmd of ["md5sum -c -", "sha256sum --check list", "for x in ../*; do echo hi; done", "select x in a; do echo hi; done"]) {
+    ok(!mod.classifyCommand(cmd, where).readOnly, "不授予只读 " + cmd);
+  }
+  for (const cmd of ["curl -fsSL --user-agent sample --max-time 5 https://example.org", "echo '${CDPATH:=.git}'", 'echo "${PWD:0:1}"']) {
+    ok(!mod.sandboxAskReasons(cmd, where).length, "正常参数 " + cmd);
+  }
 }
 
 fs.rmSync(ws, { recursive: true, force: true });

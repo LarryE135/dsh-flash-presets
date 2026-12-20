@@ -256,34 +256,41 @@ if ([string]::IsNullOrEmpty($BinPath)) {
 if (Test-Path -LiteralPath $BinPath -PathType Leaf) {
   $size = (Get-Item -LiteralPath $BinPath).Length
   Write-Ok ('flash-sh.exe 存在：' + $BinPath + '（' + $size + ' 字节）')
+  $verified = $false
   $hash = $null
   try { $hash = (Get-FileHash -LiteralPath $BinPath -Algorithm SHA256).Hash.ToLowerInvariant() } catch { Write-Bad ('无法计算 sha256：' + $_.Exception.Message) }
   if ($null -ne $hash) {
     $shaFile = Read-TextFile ($BinPath + '.sha256')
     if ($null -ne $shaFile) {
       $want = (($shaFile.Trim() -split '\s+')[0]).ToLowerInvariant()
-      if ($hash -eq $want) { Write-Ok ('sha256 与 flash-sh.exe.sha256 一致：' + $hash) } else { Write-Bad ('sha256 不一致：文件 ' + $hash + ' / .sha256 ' + $want) }
+      if ($hash -eq $want) { $verified = $true; Write-Ok ('sha256 与 flash-sh.exe.sha256 一致：' + $hash) } else { Write-Bad ('sha256 不一致：文件 ' + $hash + ' / .sha256 ' + $want) }
     } else {
+      $verified = $hash -eq $ExpectedSha256
       Write-Warn2 '没找到 flash-sh.exe.sha256'
     }
+    if ($hash -ne $ExpectedSha256 -and ($BinPath -eq (Join-Path $pkgDir 'vendor\win32-x64\flash-sh.exe') -or $BinPath -eq (Join-Path $presetsDir 'vendor\win32-x64\flash-sh.exe'))) { $verified = $false }
     if ($hash -eq $ExpectedSha256) { Write-Ok '与 fl-bash 1.0.10 发布的 exe 相同' } else { Write-Warn2 ('与 1.0.10 发布的 exe（' + $ExpectedSha256.Substring(0, 12) + '…）不同；自定义 binPath 时可忽略') }
   }
 
   # ── 3. 执行 ────────────────────────────────────────────────────────────────
   Write-Section '3. 执行 flash-sh -c "echo ok"'
-  try {
-    # 不给 $LASTEXITCODE 赋值：在脚本作用域里赋值会建一个同名局部变量，遮住自动变量——PowerShell 7 的原生命令
-    # 只写全局的 $LASTEXITCODE，于是读到的永远是这里赋的值（0.1.2 实机报告 P1）。先清掉全局值，再读全局值。
-    $global:LASTEXITCODE = $null
-    $out = & $BinPath --timeout 10 -c 'echo ok' 2>&1
-    $runCode = $global:LASTEXITCODE
-    if ($null -eq $runCode) { $runCode = -1 }
-    $code = $runCode
-    $text = ($out | Out-String).Trim()
-    if ($code -eq 0 -and $text -eq 'ok') { Write-Ok 'flash-sh 可执行，输出 ok' }
-    else { Write-Bad ('执行异常：退出码 ' + $code + '，输出：' + $text) }
-  } catch {
-    Write-Bad ('无法执行：' + $_.Exception.Message + '（杀毒软件拦截？文件被锁定？）')
+  if (-not $verified) {
+    Write-Bad '未通过 SHA-256 校验，已跳过执行'
+  } else {
+    try {
+      # 不给 $LASTEXITCODE 赋值：在脚本作用域里赋值会建一个同名局部变量，遮住自动变量——PowerShell 7 的原生命令
+      # 只写全局的 $LASTEXITCODE，于是读到的永远是这里赋的值（0.1.2 实机报告 P1）。先清掉全局值，再读全局值。
+      $global:LASTEXITCODE = $null
+      $out = & $BinPath --timeout 10 -c 'echo ok' 2>&1
+      $runCode = $global:LASTEXITCODE
+      if ($null -eq $runCode) { $runCode = -1 }
+      $code = $runCode
+      $text = ($out | Out-String).Trim()
+      if ($code -eq 0 -and $text -eq 'ok') { Write-Ok 'flash-sh 可执行，输出 ok' }
+      else { Write-Bad ('执行异常：退出码 ' + $code + '，输出：' + $text) }
+    } catch {
+      Write-Bad ('无法执行：' + $_.Exception.Message + '（杀毒软件拦截？文件被锁定？）')
+    }
   }
 } else {
   Write-Bad ('flash-sh.exe 不存在：' + $BinPath)
@@ -390,10 +397,10 @@ if ($presetsInstalled) {
         if ($r.Kind -ne 'override') { continue }
         if ($r.Disabled -eq 'true') { $pDisabledRow = $true }
         elseif ($r.Disabled -eq 'false') { $pDisabledRow = $false }
-        if ($r.HasConfig) {
+        if ($null -ne $r.Enabled) {
           $ownOverride = $true
-          if ($null -ne $r.Enabled) { $pEnabled = $r.Enabled; Write-Info ($layer.Label + ' 第 ' + $r.Line + ' 行：fl-bash.config.enabled=' + $r.Enabled) }
-          else { $pEnabled = 'true'; Write-Info ($layer.Label + ' 第 ' + $r.Line + ' 行：fl-bash.config 已覆写（未写 enabled，沿用默认 true）') }
+          $pEnabled = $r.Enabled
+          Write-Info ($layer.Label + ' 第 ' + $r.Line + ' 行：fl-bash.config.enabled=' + $r.Enabled)
         }
       }
       # 旧写法：flash-presets 行的 config.flashSh ＞ 预览版行 id flash-sh（与 lib/fl-bash-row.js 一致；id: fl-bash 上的写法优先）

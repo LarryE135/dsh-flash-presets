@@ -623,8 +623,8 @@ if (process.platform !== "win32") {
     "npm_config_//registry.npmjs.org/:_authToken": "t", AZURE_DEVOPS_EXT_PAT: "p", MY_PAT: "p", PAT: "p", DOCKER_AUTH_CONFIG: "{}", X_AUTHORIZATION: "b", SSH_AUTH_SOCK: "/s",
     CI_JOB_JWT: "j", SESSION_COOKIE: "c", DATABASE_URL: "postgres://u:pw@h/db", HTTPS_PROXY: "http://user:pw@proxy:8080",
   });
-  const kept = ["PATH", "NODE_PATH", "LD_LIBRARY_PATH", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "PWD", "HTTP_PROXY"];
-  ok(kept.every((k) => k in e), "childEnv 保留 *_PATH、GIT_AUTHOR_*、PWD、不带账号密码的代理", JSON.stringify(Object.keys(e)));
+  const kept = ["PATH", "LD_LIBRARY_PATH", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "PWD", "HTTP_PROXY"];
+  ok(kept.every((k) => k in e), "childEnv 保留 PATH、LD_LIBRARY_PATH、GIT_AUTHOR_*、PWD、不带账号密码的代理", JSON.stringify(Object.keys(e)));
   const gone = ["AWS_REGION", "AWS_PROFILE", "aws_access_key_id", "GITHUB_WORKSPACE", "GITHUB_PAT", "GH_ENTERPRISE_TOKEN", "NPM_CONFIG_REGISTRY", "NPM_CONFIG__AUTH", "npm_config_//registry.npmjs.org/:_authToken", "AZURE_DEVOPS_EXT_PAT", "MY_PAT", "PAT", "DOCKER_AUTH_CONFIG", "X_AUTHORIZATION", "SSH_AUTH_SOCK", "CI_JOB_JWT", "SESSION_COOKIE", "DATABASE_URL", "HTTPS_PROXY"];
   ok(gone.every((k) => !(k in e)), "childEnv 去掉 AWS_* / GITHUB_* / GH_* / NPM_CONFIG_*（不分大小写）/ *_PAT / *_AUTH* / JWT / COOKIE / 值里带账号密码的 URL", JSON.stringify(gone.filter((k) => k in e)));
   // 第六轮审计 P2-5：*_PASS、*_PWD（不含 PWD/OLDPWD）、*OAUTH*、单 token URL（不含路径里的 @scope）
@@ -1368,6 +1368,18 @@ if (process.platform === "win32" && fs.existsSync(mod.DEFAULT_BIN)) {
 // ── W-1 ~ W-6 宿主反馈修复回归测试 ────────────────────────────────────────────────────────────────
 {
   // W-1：子进程在超时标记后又输出 >512 B stderr，或超时标记跨分块拆分，Capture 仍准确识别
+  const sessions = [{}, {}];
+  const files = [...sessions, sessions[0]].map((session) => {
+    const cap = new mod.Capture(4, "stdout", session);
+    cap.push(Buffer.from("session output"));
+    cap.finish();
+    return path.dirname(cap.file);
+  });
+  ok(files[0] !== files[1] && files[2] === files[0], "溢出输出按会话分目录");
+  const injected = Object.fromEntries(["NODE_PATH", "PYTHONPATH", "TAR_OPTIONS", "MFLAGS", "GIT_CONFIG", "SSH_ASKPASS"].map((k) => [k, "fixture"]));
+  const safe = mod.childEnv({ ...injected, CONN: "x=1;SharedAccessKey=value", GIT_CONFIG_COUNT: "3",
+    GIT_CONFIG_KEY_0: "init.templateDir", GIT_CONFIG_KEY_1: "remote.origin.uploadPack", GIT_CONFIG_KEY_2: "url.x.insteadOf" });
+  ok(Object.keys(injected).every((k) => !(k in safe)) && !safe.CONN && safe.GIT_CONFIG_COUNT === "1", "剔除工具加载变量、连接凭据和 Git 执行配置");
   const c1 = new mod.Capture(200, "stderr");
   c1.push(Buffer.from("prefix\nflash-sh: timed out "));
   c1.push(Buffer.from("after 1.5s, process tree killed\n"));

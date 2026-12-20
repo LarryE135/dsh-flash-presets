@@ -433,6 +433,7 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
       ["lib/fl-bash/env.js", "lib/fl-bash/env.js"],
       ["lib/fl-bash/approval-ui.js", "lib/fl-bash/approval-ui.js"],
       ["lib/fl-bash/spill.js", "lib/fl-bash/spill.js"],
+    ["lib/fl-bash/runtime-bin.js", "lib/fl-bash/runtime-bin.js"],
       ["lib/fl-bash/standby.js", "lib/fl-bash/standby.js"],
       ["lib/fl-bash/coordinator.js", "lib/fl-bash/coordinator.js"],
       ["vendor/win32-x64/flash-sh.exe", "vendor/win32-x64/flash-sh.exe"],
@@ -696,6 +697,11 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
   // fl-bash-row 回归：id: fl-bash 仅改 timeoutMs 时保留旧行 enabled:false 且剥离旧行 !!js
   {
     const fbr = await import("../lib/fl-bash-row.js");
+    const expr = fbr.effective({ approval: "sandboxed" }, [
+      { id: "flash-sh", config: { enabled: false, approval: "off" } },
+      { id: "fl-bash", config: { approval: { __jsExpr: "approvalMode" } } },
+    ]);
+    check(expr.cfg.approval === "sandboxed" && expr.cfg.enabled === false, "fl-bash-row：保留已求值的 !!js 与未被覆盖的旧开关");
     const e1 = fbr.effective({ enabled: true, timeoutMs: 30000 }, [
       { id: "flash-sh", disabled: true },
       { id: "fl-bash", config: { timeoutMs: 30000 } },

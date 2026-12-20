@@ -209,6 +209,28 @@ console.log("fl-bash 沙箱待命池（SandboxedStandbyPool）单元测试");
   pool.dispose(true);
 }
 
+// 静默命令提交后管道失败或进程收到信号，不能假设写操作没有发生。
+for (const failure of ["EPIPE", "signal", "throw"]) {
+  const child = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+    exitCode: null, signalCode: null, kill() {},
+  });
+  let attempts = 0;
+  child.stdin.end = () => {
+    attempts++;
+    queueMicrotask(() => {
+      if (failure === "EPIPE") child.stdin.emit("error", new Error("EPIPE"));
+      child.emit("close", null, "SIGTERM");
+    });
+    if (failure === "throw") throw new Error("write failed");
+  };
+  const result = await mod.runFlashSh(fakeBin, {
+    command: "echo test", cwd: ws, timeoutMs: 1000, maxOutputBytes: 128,
+    standbyChild: child, retryRun: async () => { attempts++; return {}; },
+  });
+  ok(attempts === 1 && result.error, "提交后不重复执行 " + failure);
+}
+
 // ── 4. Fail-closed retryRun：预热子进程写入前失效时必须重新 confine，绝不无沙箱运行 ──
 {
   const confineLog = [];
@@ -258,7 +280,7 @@ console.log("fl-bash 沙箱待命池（SandboxedStandbyPool）单元测试");
 
   failDirectConfine = true;
   await rejects(def.execute({ command: "echo must-fail-closed" }, exec), /SANDBOX_UNAVAILABLE/, "retryRun 内 confine 失败时抛 SANDBOX_UNAVAILABLE，绝不降级无沙箱直启");
-  ok(Boolean(sbState.broken), "retryRun confine 失败后标记 sandboxState.broken");
+  ok(!sbState.broken, "retryRun confine 失败不影响后续沙箱调用");
 }
 
 // ── 5. 坏魔数协议保护：仅停用沙箱待命池，不污染前台沙箱 ──

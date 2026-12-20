@@ -266,6 +266,13 @@ try {
   const cache = path.join(home, 'runtime');
   fs.writeFileSync(exe, 'fixture');
   const hash = sha256File(exe);
+  assert.throws(() => stageRuntimeBinary(exe, hash, 'relative-dir'), /Invalid runtime/);
+  const redirected = path.join(home, 'runtime-link');
+  fs.mkdirSync(cache);
+  fs.symlinkSync(cache, redirected, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.throws(() => stageRuntimeBinary(exe, hash, path.join(redirected, 'nested')), /Invalid runtime/);
+  assert.equal(fs.existsSync(path.join(cache, 'nested')), false);
+  fs.unlinkSync(redirected);
   const a = stageRuntimeBinary(exe, hash, cache);
   const b = stageRuntimeBinary(exe, hash, cache);
   assert.notEqual(a.bin, b.bin);
