@@ -27,6 +27,10 @@ const FILES = [
   'fs-lock.js',
   'plan-paths.js',
   'prompt-cache.js',
+  'plan-copy.js',
+  'plan-store.js',
+  'plan-bridge.js',
+  'plan-routes.js',
 ];
 const checkOnly = process.argv.includes('--check');
 

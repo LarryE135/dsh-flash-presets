@@ -405,13 +405,16 @@ async function bootCore(opts = {}) {
     && !clientSrc.includes("DSH_FLASH_PRESETS_TRUST_HOST"));
 }
 
-// 9. lib/core.js 与 lib/index.js 共享 host-auth.js，且支持 ctx.webServer / ctx.connection 直挂属性形态
+// 9. lib/core.js 与 plan-mode-ui（plan-routes.js）共享 host-auth.js，且支持 ctx.webServer / ctx.connection 直挂属性形态
 {
   const coreSrc = readFileSync(join(repoRoot, "lib", "core.js"), "utf8");
   const idxSrc = readFileSync(join(here, "..", "lib", "index.js"), "utf8");
+  const routesSrc = readFileSync(join(here, "..", "lib", "plan-routes.js"), "utf8");
   ok("lib/core.js 与 plan-mode-ui 共享 ./host-auth.js（无重复 admitHostRequest 实现）",
-    coreSrc.includes('from "./host-auth.js"') && idxSrc.includes('from "./host-auth.js"')
-    && !coreSrc.includes("function admitHostRequest"));
+    coreSrc.includes('from "./host-auth.js"') && routesSrc.includes('from "./host-auth.js"')
+    && !coreSrc.includes("function admitHostRequest")
+    && !idxSrc.includes("function admitHostRequest")
+    && !routesSrc.includes("function admitHostRequest"));
 
   const coreMod = await import(pathToFileURL(join(repoRoot, "lib", "core.js")).href + "?prop=" + Date.now());
   const propRoutes = new Map();
