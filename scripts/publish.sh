@@ -24,7 +24,7 @@ DRY_RUN="${DRY_RUN:-0}"
 # 这四条是 fail-closed 的：任一不满足就退出，不做任何推送。
 echo "目标：${GH_USER}/${REPO}（${VISIBILITY}），标签 ${TAG}"
 
-fail() { echo "✖ $1" >&2; shift; for line in "$@"; do echo "  $line" >&2; done; exit 1; }
+fail() { echo "✖ $1" >&2; shift; for line; do echo "  $line" >&2; done; exit 1; }
 
 # ① 工作区必须干净：发布出去的东西必须就是仓库里的东西
 [ -z "$(git status --porcelain)" ] || fail "工作区有未提交的改动（发布物必须与仓库一致）" "先 git commit 或 git stash 再跑本脚本"

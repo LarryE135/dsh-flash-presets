@@ -16,7 +16,9 @@ import { stageRuntimeBinary } from '../plugins/flash-sh/lib/fl-bash/runtime-bin.
 import { sha256File } from '../plugins/flash-sh/lib/fl-bash/env.js';
 
 const repo = fileURLToPath(new URL('../', import.meta.url));
-const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fp-upgrade-'));
+// macOS 上 os.tmpdir() 位于 /var/folders（/var -> private/var 符号链接），需规范化为真实路径以免误触发 stageRuntimeBinary 的祖先符号链接拦截。
+const tmpRoot = fs.realpathSync(os.tmpdir());
+const home = fs.mkdtempSync(path.join(tmpRoot, 'fp-upgrade-'));
 const profile = path.join(home, 'profiles', 'web');
 const patch = path.join(profile, 'cordis.patch.yml');
 const installed = path.join(profile, 'node_modules', 'dsh-flash-presets');
@@ -348,6 +350,6 @@ try {
   assert.throws(() => checkVersion('0.5.0-rc.01', 'next', meta));
   console.log('✓ 自定义压缩配置、默认值检查、非法阈值与发布版本序');
 } finally {
-  if (path.dirname(home) === os.tmpdir() && path.basename(home).startsWith('fp-upgrade-'))
+  if (path.dirname(home) === tmpRoot && path.basename(home).startsWith('fp-upgrade-'))
     fs.rmSync(home, { recursive: true, force: true });
 }

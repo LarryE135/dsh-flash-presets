@@ -16,7 +16,7 @@ asset=dsh-flash-presets-1.2.3.tgz
 green='[{"status":"completed","event":"push","conclusion":"success"}]'
 runs="$green"
 unset NPM_TOKEN NPM_TOKEN_FILE ALLOW_RELEASE_DIFF ALLOW_UNKNOWN_CI NPM_DIST_TAG TAG RELEASE_NOTES
-export GH_PROXY=disabled TMPDIR="$work/temp dir"
+export GH_PROXY=disabled TMPDIR="$work/temp dir" COPYFILE_DISABLE=1
 
 git() {
   case "$1" in

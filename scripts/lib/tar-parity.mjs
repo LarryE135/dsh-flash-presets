@@ -32,16 +32,23 @@ function parseOctal(buf, start, len) {
 
 function parsePax(buf) {
   const out = {};
-  const text = buf.toString('utf8');
   let i = 0;
-  while (i < text.length) {
-    const sp = text.indexOf(' ', i);
-    if (sp < 0) break;
-    const recLen = parseInt(text.slice(i, sp), 10);
-    if (!Number.isFinite(recLen) || recLen <= 0) break;
-    const rec = text.slice(sp + 1, i + recLen).replace(/\n$/, '');
-    const eq = rec.indexOf('=');
-    if (eq > 0) out[rec.slice(0, eq)] = rec.slice(eq + 1);
+  while (i < buf.length) {
+    const sp = buf.indexOf(0x20, i);
+    if (sp <= i) break;
+    const lenStr = buf.subarray(i, sp).toString('ascii');
+    if (!/^\d+$/.test(lenStr)) break;
+    const recLen = Number(lenStr);
+    if (!Number.isSafeInteger(recLen) || recLen <= sp - i + 1 || i + recLen > buf.length) break;
+    let end = i + recLen;
+    if (buf[end - 1] === 0x0a) end -= 1;
+    const eq = buf.indexOf(0x3d, sp + 1);
+    if (eq > sp + 1 && eq < end) {
+      const key = buf.subarray(sp + 1, eq).toString('utf8');
+      if (key === 'path' || key === 'linkpath' || key === 'size') {
+        out[key] = buf.subarray(eq + 1, end).toString('utf8');
+      }
+    }
     i += recLen;
   }
   return out;
@@ -82,7 +89,9 @@ export function inspectTgz(tgzPath) {
     let size = parseOctal(hdr, 124, 12);
     const typeFlag = hdr[156] === 0 ? '0' : String.fromCharCode(hdr[156]);
     const pax = nextPax ? { ...globalPax, ...nextPax } : globalPax;
-    if (pax.size !== undefined) size = Number(pax.size);
+    if (typeFlag !== 'x' && typeFlag !== 'g' && typeFlag !== 'L' && typeFlag !== 'K' && pax.size !== undefined) {
+      size = Number(pax.size);
+    }
     if (!Number.isSafeInteger(size) || size < 0 || off + size > tar.length) {
       throw new Error('truncated or invalid tar entry size for ' + rawName);
     }

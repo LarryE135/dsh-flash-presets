@@ -17,7 +17,7 @@ unset NPM_TOKEN
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$HERE"
 
-fail() { echo "✖ $1" >&2; shift; for l in "$@"; do echo "  $l" >&2; done; exit 1; }
+fail() { echo "✖ $1" >&2; shift; for l; do echo "  $l" >&2; done; exit 1; }
 
 usage() {
   cat <<'EOF'
@@ -35,7 +35,7 @@ EOF
 }
 
 DRY_RUN="${DRY_RUN:-0}"
-for arg in "$@"; do
+for arg; do
   case "$arg" in
     -h|--help) usage; exit 0 ;;
     --dry-run) DRY_RUN=1 ;;

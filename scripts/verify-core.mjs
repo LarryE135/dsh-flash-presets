@@ -921,13 +921,31 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
       const tDir = path.join(tdir, "emptydir.tgz");
       const tSym = path.join(tdir, "sym.tgz");
       const tTrav = path.join(tdir, "trav.tgz");
+      const tPax = path.join(tdir, "pax.tgz");
+      const tPaxPlain = path.join(tdir, "pax-plain.tgz");
+      const paxRec = (key, valBuf) => {
+        const tail = Buffer.concat([Buffer.from(" " + key + "=", "utf8"), valBuf, Buffer.from("\n")]);
+        let len = String(tail.length + 1).length + tail.length;
+        while (String(len).length + tail.length !== len) len = String(len).length + tail.length;
+        return Buffer.concat([Buffer.from(String(len), "ascii"), tail]);
+      };
+      const paxPayload = Buffer.concat([
+        paxRec("LIBARCHIVE.xattr.com.apple.provenance", Buffer.from([0x01, 0xff, 0xfe, 0x80, 0x00, 0x02])),
+        paxRec("path", Buffer.from("package/中文-file.txt", "utf8")),
+      ]);
       fs.writeFileSync(tA, packTgz([makeTarEntry("package/bin.sh", Buffer.from("hi\n"), 0o644)]));
       fs.writeFileSync(tB, packTgz([makeTarEntry("package/bin.sh", Buffer.from("hi\n"), 0o644)]));
       fs.writeFileSync(tMode, packTgz([makeTarEntry("package/bin.sh", Buffer.from("hi\n"), 0o755)]));
       fs.writeFileSync(tDir, packTgz([makeTarEntry("package/bin.sh", Buffer.from("hi\n"), 0o644), makeTarEntry("package/empty/", Buffer.alloc(0), 0o755, "5")]));
       fs.writeFileSync(tSym, packTgz([makeTarEntry("package/link", Buffer.alloc(0), 0o777, "2")]));
       fs.writeFileSync(tTrav, packTgz([makeTarEntry("../escape", Buffer.from("x"), 0o644)]));
+      fs.writeFileSync(tPax, packTgz([
+        makeTarEntry("PaxHeader/placeholder", paxPayload, 0o644, "x"),
+        makeTarEntry("package/placeholder", Buffer.from("ok\n"), 0o644),
+      ]));
+      fs.writeFileSync(tPaxPlain, packTgz([makeTarEntry("package/中文-file.txt", Buffer.from("ok\n"), 0o644)]));
       check(compareTgz(tA, tB).ok === true, "第十一轮 P1-16：tar-parity 相同 tarball 通过校验");
+      check(compareTgz(tPax, tPaxPlain).ok === true, "macOS bsdtar PAX 二进制 xattr 与 UTF-8 path 按字节偏移准确解析");
       check(compareTgz(tA, tMode).ok === false, "第十一轮 P1-16：tar-parity 检出可执行权限位差异");
       check(compareTgz(tA, tDir).ok === false, "第十一轮 P1-16：tar-parity 检出多余空目录差异");
       let symRejected = false;
