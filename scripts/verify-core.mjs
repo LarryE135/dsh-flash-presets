@@ -795,6 +795,57 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
     check(sum?.phase === "startup" && sum?.markers?.overlayParseError === true && sum?.markers?.fatalError === true,
       "第十轮 C-P3-1：summarizeDesktopCrash 正确解析含 5+ 节的报告", JSON.stringify(sum));
   }
+  // 第十一轮审计 Batch B 回归：compaction LOADER_EXPRESSION、fs-lock 忙等修复、shell-preference guard 卸载
+  {
+    const os = await import("node:os");
+    const cc = await import("../lib/compaction-config.js");
+    const loaderEmptyStore = {
+      store: {},
+      entries: () => [{ parent: null, options: { id: "compaction-basic", config: { thresholdRatio: 0.72 } } }],
+    };
+    const expr = cc.thresholdRatioExpression("flash-lean-ptc-v3-5");
+    const val = new Function("ctx", "process", "return (" + expr + ")")({ get: (k) => k === "loader" ? loaderEmptyStore : undefined }, { env: {} });
+    check(val === 0.72, "第十一轮 P2-8：LOADER_EXPRESSION 在 loader.store 为空对象时仍回退 loader.entries()", String(val));
+
+    // P1-10: fs-lock 过期锁存在新鲜 .recover 时必须 sleepSync(10) 而非瞬时忙等耗尽 350 次循环
+    const { withLock } = await import("../lib/fs-lock.js");
+    const lockDir = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-fslock-11-"));
+    try {
+      const lf = path.join(lockDir, "state.json.lock");
+      fs.writeFileSync(lf, "old-holder");
+      const oldSec = (Date.now() - 10000) / 1000;
+      fs.utimesSync(lf, oldSec, oldSec);
+      fs.writeFileSync(lf + ".recover", "recovering");
+      // 150ms 后模拟另一进程完成回收并删掉 lock 与 .recover：无忙等时 withLock 应成功拿到锁
+      // 用子进程在后台移除，主线程同步 withLock 正常等待而不提前超时
+      const { spawn } = await import("node:child_process");
+      const helper = spawn(process.execPath, ["-e", `setTimeout(() => { const fs = require("node:fs"); try { fs.unlinkSync(process.argv[1]); } catch {} try { fs.unlinkSync(process.argv[2]); } catch {} }, 120);`, lf, lf + ".recover"], { stdio: "ignore" });
+      let got = false;
+      try {
+        withLock(lf, () => { got = true; });
+      } finally {
+        try { helper.kill(); } catch {}
+      }
+      check(got === true, "第十一轮 P1-10：fs-lock 陈旧锁遇 .recover 竞争时正常退避并成功拿锁（不忙等超时）");
+    } finally {
+      fs.rmSync(lockDir, { recursive: true, force: true });
+    }
+
+    // P2-9: shell-preference.js dispose 调用 tools.guard 返回的撤销函数
+    const shell = await import("../lib/shell-preference.js");
+    let guardDisposed = false;
+    const cleanups = [];
+    shell.apply({
+      agents: { list: () => [] },
+      on: () => () => {},
+      effect: (fn) => { const d = fn(); if (typeof d === "function") cleanups.push(d); },
+      systemPrompt: { getSectionOrder: () => 100, section: () => {} },
+      tools: { get: () => undefined, guard: () => () => { guardDisposed = true; } },
+      logger: { warn: () => {} },
+    }, { enabled: true });
+    for (const d of cleanups) d();
+    check(guardDisposed === true, "第十一轮 P2-9：shell-preference dispose 释放 tools.guard 回调");
+  }
 }
 
 if (problems.length > 0) {

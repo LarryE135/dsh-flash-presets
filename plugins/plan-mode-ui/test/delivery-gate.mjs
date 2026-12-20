@@ -165,6 +165,34 @@ function ok(name, cond, extra) {
     const agent2 = { session: { id: "s-after-dispose", cwd: ws }, steer(msg) { steers.push(String(msg)); } };
     await stopHandler({ agent: agent2, turn: 1 });
     ok("插件 dispose 后 turn-stopping 不再执行或 steer", steers.length === 2, steers.length);
+
+    // 第十一轮审计 P1-11：agentPresets.serviceFor 抛错时仍必须命中 sandboxPolicy(read-only) fail-closed
+    let stopHandlerRO = null;
+    const ctxRO = {
+      systemPrompt: { section: () => () => {} },
+      effect: (fn) => fn(),
+      on: (ev, fn) => { if (ev === "agent/turn-stopping") stopHandlerRO = fn; return () => {}; },
+      get: (n) => {
+        if (n === "agentPresets") return { serviceFor: () => { throw new Error("scope disposed"); } };
+        if (n === "sandboxPolicy") return { resolve: () => ({ mode: "read-only" }) };
+        return undefined;
+      },
+    };
+    dg.apply(ctxRO, { enabled: true, scripts: [envScript], maxRounds: 1, timeoutMs: 10000 });
+    const roSteers = [];
+    await stopHandlerRO({ agent: { session: { id: "s-ro-throw", cwd: ws }, steer(m) { roSteers.push(m); } }, turn: 1 });
+    ok("P1-11 agentPresets.serviceFor 抛错时不跳过 sandboxPolicy(read-only) 保护", roSteers.length === 0, roSteers.length);
+
+    // 第十一轮审计 P2-6：isWslNoDistroOutput 无多项式 ReDoS（128KB 恶意输入毫秒级完成）
+    {
+      const t0 = performance.now();
+      const hit = dg.__isWslNoDistroOutputForTest("WSL ".repeat(32000));
+      const dt = performance.now() - t0;
+      ok("P2-6 isWslNoDistroOutput 128KB 恶意输入无 ReDoS (< 50 ms)", hit === false && dt < 50, { hit, dt });
+      ok("P2-6 isWslNoDistroOutput 仍正确识别真实无发行版提示",
+        dg.__isWslNoDistroOutputForTest("Windows Subsystem for Linux has no installed distributions.") === true
+        && dg.__isWslNoDistroOutputForTest("WSL: no installed distributions") === true);
+    }
   } finally {
     if (savedKey === undefined) delete process.env.DEEPSEEK_API_KEY; else process.env.DEEPSEEK_API_KEY = savedKey;
     if (savedGh === undefined) delete process.env.GITHUB_TOKEN; else process.env.GITHUB_TOKEN = savedGh;

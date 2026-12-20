@@ -157,6 +157,65 @@ for (const global of [false, true]) {
   assert.deepEqual(calls, [true, false, true], "切回时撤销 queued leave");
 }
 
+// ── 第十一轮审计 P1-7：builtinPlanActive 提前返回消费 userPrompts，后续非用户自动续跑回合不重进计划模式 ──
+{
+  let active = true;
+  const setCalls = [];
+  const planMode = {
+    get: () => ({ active }),
+    set: (_ag, v) => { setCalls.push(v); active = v; return "committed"; },
+  };
+  const h = await boot("light", {
+    scope: "auto",
+    services: { planMode },
+    projections: { snapshot: (_s, keys) => ({ values: keys.includes("plan") ? { plan: { active } } : {} }) },
+  });
+  emit(h, "user/message", { source: { kind: "user" }, content: [{ type: "text", text: "请把整套计划重构并重新梳理一遍架构设计方案" }] });
+  emit(h, "turn/start", { turn: 2 });
+  approvedReview(h);
+  active = false;
+  emit(h, "plan/mode", { turn: 2, active: false });
+  emit(h, "turn/end", { turn: 2 });
+  // Turn 3 为无 user/message 的自动续跑（如 /goal），不能消费 Turn 2 遗留的 prompt 再次进入计划模式
+  emit(h, "turn/start", { turn: 3 });
+  assert.deepEqual(setCalls, [], "P1-7 builtinPlanActive 提前返回后不得在无用户输入续跑回合重进计划模式");
+  console.log("PASS #133-6 P1-7 builtinPlanActive 消费 userPrompts，续跑回合不误重进");
+}
+
+// ── 第十一轮审计 P1-8：回合内切 tier->off 清除 phaseRecords，停止引导；全局 off 也清理已无活 agent 的 bridgeTier ──
+{
+  const steers = [];
+  const h = await boot("light", { scope: "first" });
+  const offAgent = { session: h.session, steer: (msg) => steers.push(msg) };
+  h.fire("agent/created", { agent: offAgent });
+  emit(h, "turn/start", { turn: 1 });
+  emit(h, "user/message", { source: { kind: "user" }, content: [{ type: "text", text: "写个方案" }] });
+  assert.equal((await state(h)).indicator, "planning");
+  const offRes = await h.call("POST", "/api/plan-mode/state", { tier: "off" }, h.session.id);
+  assert.equal(offRes.status, 200);
+  assert.equal((await state(h)).indicator, "off", "P1-8 回合内切 off 后立即清除 planning 指示器");
+  await h.fire("agent/turn-stopping", { agent: offAgent, turn: 1 });
+  assert.equal(steers.length, 0, "P1-8 切 off 后 turn-stopping 不再发引导");
+  console.log("PASS #133-7 P1-8 回合内切 off 清理 phaseRecords 且停止引导");
+}
+
+// ── 第十一轮审计 P1-9：/plan off 命令回退排队后同回合切回 light，撤销排队退出 ──
+{
+  const cmds = [];
+  const commands = { execute: async (_a, cmd) => { cmds.push(cmd); return { result: { kind: "success" } }; } };
+  const h = await boot("light", { services: { commands } });
+  emit(h, "turn/start", { turn: 1 });
+  emit(h, "plan/mode", { turn: 1, active: true });
+  await new Promise((r) => setTimeout(r, 50));
+  await h.call("POST", "/api/plan-mode/state", { tier: "off" }, h.session.id);
+  await new Promise((r) => setTimeout(r, 50));
+  await h.call("POST", "/api/plan-mode/state", { tier: "light" }, h.session.id);
+  await new Promise((r) => setTimeout(r, 80));
+  assert.ok(cmds.includes("/plan off") && cmds.filter((c) => c === "/plan").length >= 2,
+    "P1-9 /plan off 后未收到 active:false 前切回 light 应补发 /plan 撤销退出: " + JSON.stringify(cmds));
+  console.log("PASS #133-8 P1-9 /plan off 回退排队后切回 light 撤销退出");
+}
+
 // ── 用例 5：DSH 0.3 真实管线（PlanModeController + pre-step prepend）：第 2 回合重规划在 step 1 即同步提交 ──
 if (process.env.DSH_TEST_PTC_REGISTRY === "1") {
   const { Context } = await import("@deepseek-ai/cordis");

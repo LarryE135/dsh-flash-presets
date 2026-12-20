@@ -267,7 +267,8 @@ export function createNativeBridge(deps) {
       return pending.then((outcome) => {
         bridgeStats.lastCommand = "/plan off:" + outcome;
         if (outcome !== "ok") { cancelIntent.delete(key); return "unavailable"; }
-        bridgeTier.delete(key);
+        // 若原生计划仍处于开启态（/plan off 仅排队等待下一 pre-step 提交），保留 bridgeTier 等 plan/mode{active:false} 统一清理
+        if (!nativeOpen.has(key)) bridgeTier.delete(key);
         return "ok";
       });
     };

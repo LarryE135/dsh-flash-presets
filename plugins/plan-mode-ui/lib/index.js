@@ -381,6 +381,7 @@ function onToolStart(live, session, key, turn, name, countFlight = true, args = 
     live.lastToolStartAt = Date.now();
     return;
   }
+  if (key !== undefined && store.settingsFor(key).tier === "off") return;
   const toolName = String(name !== undefined && name !== null ? name : "");
   // 记录外层 run_code 快照：若其子调用全为计划产物写入，结束时按 callId 精确回滚执行计数避免吞掉 PHASE 2
   if (countFlight && /^run_code$/i.test(toolName)) {
@@ -419,6 +420,7 @@ function onToolStart(live, session, key, turn, name, countFlight = true, args = 
   defer(() => {
     live.nudgePending = false;
     if (phaseRecords.get(key) !== live || live.phase !== "planning" || agents.get(key) !== agent
+        || (key !== undefined && store.settingsFor(key).tier === "off")
         || live.corrected || bridge.bridgeTier.has(key) || bridge.nativeOpen.has(key) || shouldYieldPlan(key, live)) return;
     try {
       agent.steer(planNotice(PHASE_PLAN_FIRST, "PLAN FIRST — write the plan before editing"));
@@ -498,6 +500,32 @@ export default {
       const dispose = ctx.webServer.register({ kind: "exact", auth: "required", path: API + "/progress", handler: (req, res, peer) => handleProgress(req, res, ctx, peer) });
       return () => { if (typeof dispose === "function") dispose(); };
     }, "plan-mode-ui: progress route");
+    ctx.effect(() => () => {
+      // 插件停用/热重载时清空运行时内存状态，释放对旧 Agent 实例的强引用
+      for (const k of [...agents.keys()]) bridge.clearSession(k);
+      bridge.bridgeTier.clear();
+      bridge.nativeOpen.clear();
+      bridge.cancelIntent.clear();
+      agents.clear();
+      phaseRecords.clear();
+      pendingApproval.clear();
+      plannedAt.clear();
+      activeTurns.clear();
+      turnOpening.clear();
+      decidedTurn.clear();
+      pendingTools.clear();
+      pendingTurn.clear();
+      pendingPtc.clear();
+      pendingSince.clear();
+      userPrompts.clear();
+      assessEngaged.clear();
+      planningProduced.clear();
+      todoTrack.clear();
+      turnTrack.clear();
+      syncNudge.clear();
+      nudgeCount.clear();
+      lastSession = null;
+    }, "plan-mode-ui: runtime state cleanup");
 
     if (typeof ctx.on === "function") {
       // 结构化退出码只在执行时可见；仅记判据，不改变工具返回值。
@@ -603,21 +631,26 @@ export default {
           capSet(activeTurns, key, Date.now(), STATE_MAP_CAP);
           capSet(turnOpening, key, true, STATE_MAP_CAP);
           plannedAt.delete(key);
-          if (bridge.releaseIfOff(ctx, key)) { turnOpening.delete(key); return; }
+          const prompt = userPrompts.get(key);
+          if (bridge.releaseIfOff(ctx, key)) {
+            if (prompt !== undefined) prompt.used = true;
+            turnOpening.delete(key);
+            return;
+          }
           if (bridge.builtinPlanActive(ctx, session)) {
-            // 原生计划模式已开着：本回合已定性，防止退出后插话误触重进计划模式（Issue #133）
+            // 原生计划模式已开着：本回合已定性，消费当前用户输入，防止退出后插话或自动续跑误触重进计划模式（Issue #133）
+            if (prompt !== undefined) prompt.used = true;
             turnOpening.set(key, false);
             if (evTurn !== undefined) capSet(decidedTurn, key, evTurn, STATE_MAP_CAP);
             gateStats.builtin += 1;
             return;
           }
-          const prompt = userPrompts.get(key);
           const fresh = prompt !== undefined && prompt.used !== true && Date.now() - prompt.at <= 600000;
           const fromUser = evTurn === undefined || evTurn === 1 || fresh;
           if (!fromUser) { gateStats.notUser += 1; return; }
           if (prompt !== undefined && fresh) prompt.used = true;
           turnOpening.set(key, false);
-          decidePlanning(ctx, session, key, evTurn, prompt);
+          decidePlanning(ctx, session, key, evTurn, fresh ? prompt : undefined);
         } else if (type === "assistant/message") {
           if (key !== undefined && !isSubagent(session)) capSet(turnOpening, key, false, STATE_MAP_CAP);
           const msgParts = pd?.message?.content !== undefined ? pd.message.content : event?.message?.content;
@@ -753,6 +786,7 @@ export default {
         const key = sessionKey(agent === undefined ? undefined : agent.session);
         const rec = key === undefined ? undefined : phaseRecords.get(key);
         if (rec === undefined || rec.phase !== "planning" || agent === undefined) return;
+        if (store.settingsFor(key).tier === "off") { phaseRecords.delete(key); return; }
         if (rec.turn !== undefined && payload.turn !== undefined && rec.turn !== payload.turn) return;
         if (isSubagent(agent.session)) return;
         if (payload?.signal?.aborted === true) return;
