@@ -2,23 +2,96 @@
 # 发布 npm，并在发布后复核 registry 是否真的生效。
 # 为什么单独成脚本：npm 报成功不等于上线（2026-11-12 实测 0.3.1 就卡在这里），
 # 而 scripts/publish.sh 只管 git（main + tag + Release），两条路必须串起来走。
+#
+# 本机凭据隔离：
+#   - 设置 NPM_TOKEN 或 NPM_TOKEN_FILE（指向 0600 密钥文件）时，脚本写入仅本次有效的
+#     0600 临时 userconfig（trap EXIT 自动删除），不改写 ~/.npmrc，也不回显密钥。
+#   - 支持 --dry-run（或 DRY_RUN=1）跑完全部前置守卫与 npm publish --dry-run。
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$HERE"
 
+fail() { echo "✖ $1" >&2; shift; for l in "$@"; do echo "  $l" >&2; done; exit 1; }
+
+usage() {
+  cat <<'EOF'
+用法：bash scripts/publish-npm.sh [--dry-run] [--help]
+
+环境变量：
+  NPM_TOKEN           一次性 npm Granular Access Token（需开启 Bypass 2FA）；写入 0600 临时 userconfig，不改 ~/.npmrc
+  NPM_TOKEN_FILE      存放上述 token 的只读文件路径（优先级高于 NPM_TOKEN）
+  NPM_DIST_TAG        显式指定 dist-tag（默认：预发布走 next，正式版走 latest）
+  DRY_RUN=1           同 --dry-run：执行全部守卫与 npm publish --dry-run，不实际上传
+  GH_PROXY            gh 代理地址（默认 http://127.0.0.1:10808，仅端口可达时生效）
+  ALLOW_UNKNOWN_CI=1  放行无 CI 记录或运行中的 verify.yml（红 run 永不放行）
+  ALLOW_RELEASE_DIFF=1 放行待发布包与已存在 GitHub Release .tgz 的逐文件差异检查
+EOF
+}
+
+DRY_RUN="${DRY_RUN:-0}"
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help) usage; exit 0 ;;
+    --dry-run) DRY_RUN=1 ;;
+    *) fail "未知参数：${arg}" "运行 bash scripts/publish-npm.sh --help 查看用法" ;;
+  esac
+done
+
+to_native_path() {
+  if command -v cygpath >/dev/null 2>&1; then
+    cygpath -m "$1"
+  else
+    printf '%s' "$1"
+  fi
+}
+
+TMP_WORK=""
+TMP_NPMRC=""
+cleanup() {
+  [ -n "$TMP_NPMRC" ] && rm -f "$TMP_NPMRC" 2>/dev/null || true
+  [ -n "$TMP_WORK" ] && rm -rf "$TMP_WORK" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+TOKEN_VAL=""
+if [ -n "${NPM_TOKEN_FILE:-}" ]; then
+  [ -r "$NPM_TOKEN_FILE" ] || fail "NPM_TOKEN_FILE 不可读：${NPM_TOKEN_FILE}" "请确认文件存在且当前用户可读"
+  TOKEN_VAL="$(tr -d '\r\n' < "$NPM_TOKEN_FILE")"
+  [ -n "$TOKEN_VAL" ] || fail "NPM_TOKEN_FILE 为空：${NPM_TOKEN_FILE}" "请写入有效的 npm 发布令牌"
+elif [ -n "${NPM_TOKEN:-}" ]; then
+  TOKEN_VAL="$NPM_TOKEN"
+fi
+
+if [ -n "$TOKEN_VAL" ]; then
+  case "$TOKEN_VAL" in
+    *[[:space:]]*) fail "NPM_TOKEN 包含空白或换行字符，已拒绝写入临时凭据" "请去除首尾空白后重试" ;;
+  esac
+  RAW_NPMRC="$(umask 077 && mktemp "${TMPDIR:-/tmp}/dsh-npmrc.XXXXXX")"
+  TMP_NPMRC="$(to_native_path "$RAW_NPMRC")"
+  chmod 600 "$TMP_NPMRC" 2>/dev/null || true
+  printf 'registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=%s\n' "$TOKEN_VAL" > "$TMP_NPMRC"
+  unset TOKEN_VAL
+fi
+
+npm_() {
+  if [ -n "$TMP_NPMRC" ]; then
+    npm --userconfig "$TMP_NPMRC" --registry https://registry.npmjs.org/ "$@"
+  else
+    npm "$@"
+  fi
+}
+
 TAG="$(sed -n 's/.*当前版本：\(v[0-9][0-9A-Za-z.-]*\).*/\1/p' README.md | head -1)"
-[ -n "$TAG" ] || { echo "✖ README 里没有「当前版本：vX.Y.Z」" >&2; exit 1; }
+[ -n "$TAG" ] || fail "README 里没有「当前版本：vX.Y.Z」"
 VER="${TAG#v}"
 PKG_VER="$(node -p 'require("./package.json").version')"
-
-fail() { echo "✖ $1" >&2; shift; for l in "$@"; do echo "  $l" >&2; done; exit 1; }
 
 [ -z "$(git status --porcelain)" ] || fail "工作区有未提交的改动" "发布物必须与仓库一致：先 commit 或 stash"
 PUB_VER="$(node -p 'require("./package.json").publishedVersion || ""')"
 [ "$PKG_VER" = "$VER" ] || fail "package.json 版本（${PKG_VER}）与 README 版本（${VER}）不一致" "改完再发"
 # 只改 version 不够：verify-versions 允许引用属于 {version, publishedVersion}，publishedVersion 落后时
 # 一串旧版本引用会被放行 —— 0.3.1 的包就是这样教用户装 0.3.0 的（第二轮审计 P1-1）。
-[ "$PUB_VER" = "$VER" ] || fail "package.json.publishedVersion（${PUB_VER}）≠ 要发的 $VER" "发版提交里必须同时改它"
+[ "$PUB_VER" = "$VER" ] || fail "package.json.publishedVersion（${PUB_VER}）≠ 要发的 ${VER}" "发版提交里必须同时改它"
 # 分支保护后 main 只能 squash 合并：在本地分支头打的 tag 不在 main 上，
 # npm 的 gitHead 会指向一个别人拉不到的提交（0.3.1 的 5d02bee 就是这么来的）。
 git fetch -q origin main || fail "取不到远端 main（git fetch origin main 失败）" "检查网络 / 凭据后重试；核对不了就不发"
@@ -26,14 +99,14 @@ git merge-base --is-ancestor origin/main HEAD 2>/dev/null || fail "本地 HEAD �
   "先 git switch main && git pull --ff-only origin main，对齐远端 main 再发"
 git merge-base --is-ancestor "$TAG^{commit}" origin/main 2>/dev/null || fail "标签 ${TAG} 指向的提交不在 origin/main 上" \
   "PR squash 合并后本地 SHA ≠ main 上的提交：先 git switch main && git reset --hard origin/main，再在 main 头打 tag"
-[ "$(git rev-parse HEAD)" = "$(git rev-parse "$TAG^{commit}")" ] || fail "标签 $TAG 不在 HEAD 上" \
+[ "$(git rev-parse HEAD)" = "$(git rev-parse "$TAG^{commit}")" ] || fail "标签 ${TAG} 不在 HEAD 上" \
   "publish.sh 有同样的守卫：tag 必须正好指在当前提交；不要移动已发布的 tag，宁可升版本号"
 if git remote get-url origin >/dev/null 2>&1; then
   REMOTE_TAG_LINES="$(git ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}" 2>/dev/null || true)"
-  [ -n "$REMOTE_TAG_LINES" ] || fail "远端没有标签 $TAG" "npm 的 gitHead 会指向一个别人拉不到的提交：先 git push origin $TAG"
+  [ -n "$REMOTE_TAG_LINES" ] || fail "远端没有标签 ${TAG}" "npm 的 gitHead 会指向一个别人拉不到的提交：先 git push origin ${TAG}"
   REMOTE_COMMIT="$(printf '%s\n' "$REMOTE_TAG_LINES" | awk '/\^\{\}$/{print $1; found=1} END{if(!found) exit 1}' 2>/dev/null || printf '%s\n' "$REMOTE_TAG_LINES" | awk 'NR==1{print $1}')"
   LOCAL_COMMIT="$(git rev-parse "$TAG^{commit}")"
-  [ "$REMOTE_COMMIT" = "$LOCAL_COMMIT" ] || fail "远端标签 $TAG 指向 ${REMOTE_COMMIT}，与本地 ${LOCAL_COMMIT} 不一致" "不要移动已发布的 tag，请升版本号重新打标签"
+  [ "$REMOTE_COMMIT" = "$LOCAL_COMMIT" ] || fail "远端标签 ${TAG} 指向 ${REMOTE_COMMIT}，与本地 ${LOCAL_COMMIT} 不一致" "不要移动已发布的 tag，请升版本号重新打标签"
 fi
 
 # README 口径守卫（第二轮审计 P1-1；第六轮补齐 README.en.md）：npm 包页面直接显示 README，里面的「当前版本」行与安装命令
@@ -50,7 +123,22 @@ done
 # 安装器与市场清单同理（第二轮审计 P1-1）：命令里的包号/tag 必须就是本次版本，
 # 否则用户照抄 install.sh 的输出会装回上一个版本。
 BADCMD="$(grep -hoE 'dsh-flash-presets[@#](v)?[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?' scripts/install.sh scripts/install.ps1 marketplace/plugin.json | sort -u | grep -vxF "dsh-flash-presets@${VER}" | grep -vxF "dsh-flash-presets#v${VER}" || true)"
-[ -z "$BADCMD" ] || fail "安装器/市场清单里还留着旧版本引用：$BADCMD" "只允许 @$VER 与 #v$VER"
+[ -z "$BADCMD" ] || fail "安装器/市场清单里还留着旧版本引用：${BADCMD}" "只允许 @${VER} 与 #v${VER}"
+
+# 登录态快速前置校验：在耗时 prepublishOnly / 上传前先验证凭据有效，避免 401 白跑一轮
+NPM_USER="$(npm_ whoami 2>/dev/null || true)"
+if [ -n "$NPM_USER" ]; then
+  if [ -n "$TMP_NPMRC" ]; then
+    echo "npm 认证通过（隔离临时凭据，不修改 ~/.npmrc）：${NPM_USER}"
+  else
+    echo "npm 认证通过（本机凭据）：${NPM_USER}"
+  fi
+elif [ "$DRY_RUN" = "1" ]; then
+  echo "⚠ 当前未登录 npm（--dry-run 仅作本地试打包校验）"
+else
+  fail "npm 身份验证失败（npm whoami 未通过）" \
+    "请传入临时 NPM_TOKEN / NPM_TOKEN_FILE（Granular Access Token 且启用 Bypass 2FA），或更新本机 ~/.npmrc"
+fi
 
 DIST_TAG="${NPM_DIST_TAG:-}"
 if [ -z "$DIST_TAG" ]; then
@@ -60,7 +148,7 @@ if [ -z "$DIST_TAG" ]; then
   esac
 fi
 # CI 结果和版本顺序分别核对，不能用跳过 CI 的开关放行未知版本。
-PUBLISHED="$(npm view dsh-flash-presets versions dist-tags --json)" || fail "无法读取 npm 版本与标签" "检查网络或 npm 登录状态"
+PUBLISHED="$(npm_ view dsh-flash-presets versions dist-tags --json)" || fail "无法读取 npm 版本与标签" "检查网络或 npm 登录状态"
 printf '%s' "$PUBLISHED" | node scripts/check-publish-version.mjs "$VER" "$DIST_TAG" || fail "版本序检查未通过" "请核对 registry 版本和目标标签"
 
 # CI 守卫（与 publish.sh 同口径：支持 GH_PROXY 代理探测，任何已完成的 verify.yml run 红了就拦、最新已完成 run 须为绿）
@@ -78,6 +166,7 @@ gh_() {
   fi
 }
 
+HAS_GH_RELEASE=0
 if command -v gh >/dev/null 2>&1; then
   RUNS="$(gh_ run list --workflow verify.yml --commit "$(git rev-parse HEAD)" --limit 30 --json status,conclusion,event,name,createdAt,databaseId 2>/dev/null || true)"
   if [ -n "$RUNS" ]; then
@@ -130,26 +219,95 @@ console.log(ok.length);
     [ "${ALLOW_UNKNOWN_CI:-0}" = "1" ] || fail "gh 拿不到本次提交的 verify.yml run 列表" "先在 Actions 里确认，或 ALLOW_UNKNOWN_CI=1 自担风险跳过"
     echo "⚠ gh 没有返回 verify.yml run 列表：已按 ALLOW_UNKNOWN_CI=1 跳过"
   fi
+
+  # 若 GitHub Release 已先发布且附带 dsh-flash-presets-${VER}.tgz，则在发 npm 前逐文件比对一致性
+  REL_ASSET="dsh-flash-presets-${VER}.tgz"
+  if gh_ release view "$TAG" --json assets --jq ".assets[].name" 2>/dev/null | grep -qxF "$REL_ASSET"; then
+    HAS_GH_RELEASE=1
+    RAW_WORK="$(mktemp -d "${TMPDIR:-/tmp}/dsh-npm-verify.XXXXXX")"
+    TMP_WORK="$(to_native_path "$RAW_WORK")"
+    mkdir -p "$TMP_WORK/gh" "$TMP_WORK/local" "$TMP_WORK/gh_x" "$TMP_WORK/local_x"
+    gh_ release download "$TAG" -p "$REL_ASSET" -D "$TMP_WORK/gh" --clobber \
+      || fail "无法下载 GitHub Release ${TAG} 的 ${REL_ASSET}" "检查网络后重试，或设 ALLOW_RELEASE_DIFF=1 跳过比对"
+    npm_ pack --pack-destination "$TMP_WORK/local" >/dev/null \
+      || fail "本地试打包 npm pack 失败"
+    [ -f "$TMP_WORK/local/$REL_ASSET" ] || fail "本地试打包未产出 ${REL_ASSET}"
+    tar -xzf "$TMP_WORK/gh/$REL_ASSET" -C "$TMP_WORK/gh_x"
+    tar -xzf "$TMP_WORK/local/$REL_ASSET" -C "$TMP_WORK/local_x"
+    PARITY_OUT="$(node -e '
+const fs = require("node:fs");
+const path = require("node:path");
+const crypto = require("node:crypto");
+function scan(root) {
+  const out = new Map();
+  function walk(dir) {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const abs = path.join(dir, ent.name);
+      const rel = path.relative(root, abs).split(path.sep).join("/");
+      if (ent.isDirectory()) walk(abs);
+      else out.set(rel, crypto.createHash("sha256").update(fs.readFileSync(abs)).digest("hex"));
+    }
+  }
+  walk(root);
+  return out;
+}
+const a = scan(process.argv[1]);
+const b = scan(process.argv[2]);
+const diffs = [];
+for (const [k, h] of a) {
+  if (!b.has(k)) diffs.push("missing-local:" + k);
+  else if (b.get(k) !== h) diffs.push("mismatch:" + k);
+}
+for (const k of b.keys()) {
+  if (!a.has(k)) diffs.push("extra-local:" + k);
+}
+if (diffs.length > 0) {
+  console.error(diffs.slice(0, 10).join(", "));
+  process.exit(1);
+}
+console.log(a.size);
+' "$TMP_WORK/gh_x" "$TMP_WORK/local_x" 2>&1)" || {
+      if [ "${ALLOW_RELEASE_DIFF:-0}" = "1" ]; then
+        echo "⚠ 待发布包与 GitHub Release ${TAG} 附件存在差异（${PARITY_OUT}），已按 ALLOW_RELEASE_DIFF=1 继续"
+      else
+        fail "待发布包与 GitHub Release ${TAG} 附件不一致：${PARITY_OUT}" "确保 npm 与 GitHub Release 产物一致；若确需忽略请设 ALLOW_RELEASE_DIFF=1"
+      fi
+    }
+    if [ -n "$PARITY_OUT" ] && printf '%s' "$PARITY_OUT" | grep -qE '^[0-9]+$'; then
+      echo "✓ 待发布包与 GitHub Release ${TAG} 的 ${REL_ASSET} 逐文件一致（${PARITY_OUT} 个文件）"
+    fi
+  fi
 elif [ "${ALLOW_UNKNOWN_CI:-0}" = "1" ]; then
   echo "⚠ 没装 gh：已按 ALLOW_UNKNOWN_CI=1 跳过 CI 核对（发出去之前请自己在 Actions 里确认）"
 else
   fail "没装 gh，无法核对本次提交的 CI 是否全绿" "装 gh（gh auth login）后重跑；或 ALLOW_UNKNOWN_CI=1 自担风险跳过（与 publish.sh 同一口径）"
 fi
 
-echo "发布 $PKG_VER 到 npm（dist-tag=${DIST_TAG}）…"
-npm publish --tag "$DIST_TAG"
+if [ "$DRY_RUN" = "1" ]; then
+  echo "试发布 ${PKG_VER} 到 npm（--dry-run，dist-tag=${DIST_TAG}）…"
+  npm_ publish --dry-run --tag "$DIST_TAG"
+  echo "✓ --dry-run 完成（未上传到 npm）"
+  exit 0
+fi
+
+echo "发布 ${PKG_VER} 到 npm（dist-tag=${DIST_TAG}）…"
+npm_ publish --tag "$DIST_TAG"
 echo "复核 registry…"
 node scripts/verify-published.mjs --version "$VER" --tag "$DIST_TAG"
 # gitHead 复核（发版清单 §3.4）：registry 记录的提交必须就是 tag 指向的提交。
 WANT_HEAD="$(git rev-parse "$TAG^{commit}")"
-GOT_HEAD="$(npm view "dsh-flash-presets@$VER" gitHead 2>/dev/null || true)"
+GOT_HEAD="$(npm_ view "dsh-flash-presets@$VER" gitHead 2>/dev/null || true)"
 if [ "$GOT_HEAD" = "$WANT_HEAD" ]; then
-  echo "gitHead 复核：$GOT_HEAD = $TAG"
+  echo "gitHead 复核：${GOT_HEAD} = ${TAG}"
 elif [ -z "$GOT_HEAD" ]; then
-  echo "⚠ 暂时查不到 dsh-flash-presets@$VER 的 gitHead（registry 缓存）：稍后手动 npm view dsh-flash-presets@$VER gitHead，应为 $WANT_HEAD"
+  echo "⚠ 暂时查不到 dsh-flash-presets@${VER} 的 gitHead（registry 缓存）：稍后手动 npm view dsh-flash-presets@${VER} gitHead，应为 ${WANT_HEAD}"
 else
-  fail "npm 上 $VER 的 gitHead（${GOT_HEAD}）≠ ${TAG}（${WANT_HEAD}）" "包已经发出，改不了：记进 Release 说明，下个版本从 tag 提交发"
+  fail "npm 上 ${VER} 的 gitHead（${GOT_HEAD}）≠ ${TAG}（${WANT_HEAD}）" "包已经发出，改不了：记进 Release 说明，下个版本从 tag 提交发"
 fi
 echo
-echo "完成。下一步（顺序要紧，npm 已在才发 Release）："
-echo "  RELEASE_NOTES=<说明.md> bash scripts/publish.sh     # 核对 tag 在 origin/main 上 + 推 tag + 建 GitHub Release"
+if [ "$HAS_GH_RELEASE" = "1" ]; then
+  echo "完成：GitHub Release ${TAG} 与 npm ${VER}（dist-tag=${DIST_TAG}）均已上线并通过一致性核验。"
+else
+  echo "完成。若尚未建 GitHub Release，可继续执行："
+  echo "  RELEASE_NOTES=<说明.md> bash scripts/publish.sh     # 核对 tag 在 origin/main 上 + 推 tag + 建 GitHub Release"
+fi

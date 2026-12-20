@@ -154,22 +154,31 @@ npm 现在**强制要求发布时存在 2FA**。三种情况：
 - Packages: 首版发布前包还不存在，下拉里选不到 → 只能 **All packages**；发过之后回来改成只限 `dsh-flash-presets`。
 - 勾 **Bypass two-factor authentication (2FA)**。
 
-写进本机（**不要提交、不要贴聊天**）：
+推荐**一次性隔离传递**（不改写本机 `~/.npmrc`，脚本退出自动删除 `0600` 临时凭据，也不回显密钥）：
 
 ```bash
-npm config set //registry.npmjs.org/:_authToken=<token>
-npm whoami          # 应打印你的 npm 用户名
+# 方式 A：通过环境变量传入一次性 token（需勾选 Bypass 2FA）
+NPM_TOKEN="<token>" bash scripts/publish-npm.sh --dry-run
+NPM_TOKEN="<token>" bash scripts/publish-npm.sh
+
+# 方式 B：放入 0600 临时文件传入（避免进入 shell 历史）
+NPM_TOKEN_FILE="/path/to/npm-token.txt" bash scripts/publish-npm.sh
 ```
+
+若本机 `~/.npmrc` 已有有效长期凭据，也可直接运行 `bash scripts/publish-npm.sh`（不传 `NPM_TOKEN` 时自动沿用本机配置；发包前仍会先做 `npm whoami` 快速校验）。
+
+> 不要将 token 写进仓库或贴进聊天记录。若需手动写回 `~/.npmrc`，仅在个人机器上运行 `npm config set //registry.npmjs.org/:_authToken=<token>` 后再 `npm whoami` 验证。
 
 ## 4. 发布
 
-**先按 §5 打 tag 并 `git push origin $TAG`** —— `scripts/publish-npm.sh` 会断言「tag 已推到 origin 且等于 HEAD」，否则直接 fail。推荐整条用 `bash scripts/publish-npm.sh`（= 本节 + `verify-published` 复核）。
+**先按 §5 打 tag 并 `git push origin $TAG`** —— `scripts/publish-npm.sh` 会断言「tag 已推到 origin 且等于 HEAD」，否则直接 fail。推荐整条用 `bash scripts/publish-npm.sh`（= 本节 + `npm whoami` 前置校验 + 若 GitHub Release `vX.Y.Z` 已先发则自动逐文件比对 `.tgz` 一致性 + `verify-published` 复核）。
 
-先跑一次试发布（不改 registry，但会执行 `prepublishOnly` 整条链）：
+先跑一次试发布（不改 registry，但会执行全部前置守卫与 `prepublishOnly` 整条链）：
 
 ```bash
-npm publish --dry-run        # 期望末行：+ dsh-flash-presets@X.Y.Z；再看 total files 与 shasum
-npm publish --otp=<6 位码>    # 真发；token 勾了 Bypass 2FA 时直接 npm publish 即可
+bash scripts/publish-npm.sh --dry-run  # 推荐：完整跑前置守卫 + npm publish --dry-run
+npm publish --dry-run                  # 或单独本地试打包：看 total files 与 shasum
+npm publish --otp=<6 位码>             # 手动真发；token 勾了 Bypass 2FA 时直接 npm publish 即可
 ```
 
 成功标志：`+ dsh-flash-presets@X.Y.Z`。**发布不可逆**（72 小时内可 unpublish），所以 `--dry-run` 那一步不要跳。
