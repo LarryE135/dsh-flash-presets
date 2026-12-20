@@ -57,6 +57,7 @@ function makeService({ defs = ['flash-lean-ptc-v3-5', 'flash-lean-ptc-v3-5-balan
       mounted.push(key);
       return this.retain(key);
     },
+    recompose(ctx, id) { return { id }; },
     select(agent, id) {
       mounted.push(id);
       return this.retain(id);
@@ -104,6 +105,7 @@ for (const retired of ['flash-lean-ptc-v3-7', 'flash-lean-ptc-v3-balance', 'flas
   assert.equal(service.readDocument(retired).id, 'flash-lean-ptc-v3-5-balance', retired + ' readDocument → v3.5 balance');
   service.mount({}, retired);
   assert.equal(mounted.at(-1), 'flash-lean-ptc-v3-5-balance', retired + ' mount → v3.5 balance');
+  assert.equal(service.recompose({}, retired).id, 'flash-lean-ptc-v3-5-balance', retired + ' recompose → v3.5 balance');
   service.select({}, retired);
   assert.equal(mounted.at(-1), 'flash-lean-ptc-v3-5-balance', retired + ' select → v3.5 balance');
 }

@@ -81,6 +81,14 @@ assert.equal(aliasedBal.runtime.preset, "flash-lean-ptc-v3-balance");
 assert.equal(aliasedBal.runtime.compaction.thresholdRatio, 0.40);
 assert.equal(aliasedBal.runtime.compaction.sources.thresholdRatio, "default");
 delete services.agentPresets;
+{
+  const old = await boot("off", { config: { presetCompactionById } });
+  old.session.header = { agentPreset: "flash-lean-ptc-v3-balance" };
+  old.session.seq = 0;
+  old.session.readEvents = async () => [];
+  const reply = await old.call("GET", path, null, old.session.id);
+  assert.equal(reply.body.runtime?.compaction?.thresholdRatio, 0.40, "旧宿主无 composedPreset 时使用别名目标的压缩配置");
+}
 
 emit("assistant/message", { usage: { inputTokens: 900, outputTokens: 900 } });
 session.inheritedEventCount = 1;

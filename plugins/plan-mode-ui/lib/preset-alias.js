@@ -301,7 +301,7 @@ export function installPresetAliases(ctx, service, map, options) {
   for (const name of ['readDocument', 'read']) {
     patch(name, (original) => wrapRetry(original, 'id1', name));
   }
-  for (const name of ['mount', 'select']) {
+  for (const name of ['mount', 'select', 'recompose']) {
     patch(name, (original) => wrapMount(original));
   }
   const methods = restored.map(([n]) => n);

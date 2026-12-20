@@ -226,6 +226,16 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
   check(bundle.bundleState() === stBasic, "bundle.js：旧实例延迟 dispose 不擦除新实例 lastState");
   for (const fn of cleanupsBasic) fn();
   check(bundle.bundleState() === null, "bundle.js：dispose 新实例后清空 lastState");
+  const top = {};
+  const legacyCtx = { ...fakeCtxBasic, get: (name) => name === "loader" ? {
+    root: top, entries: () => [
+      { parent: {}, options: { id: "compaction-basic", config: { thresholdRatio: 0.1 } } },
+      { parent: top, options: { id: "compaction-basic", config: { thresholdRatio: 0.6 } } },
+    ],
+  } : undefined };
+  await bundle.apply(legacyCtx, ro.BUNDLE_DEFAULTS);
+  check(bundle.bundleState().compaction.thresholdRatio === 0.6, "loader.entries 只取旧宿主顶层的 compaction-basic");
+  for (const fn of cleanupsBasic) fn();
 }
 
 // 运行时的限制要同时覆盖 SDK 和执行，不能污染其他预设或放宽宿主权限。
@@ -672,6 +682,21 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
       // compaction/summary 清掉 ready；/computer-use skill-invocation 重新激活 ready
       onSession(a35b.session, { type: "compaction/summary" });
       check(noteProv.text({ agent: a35b, modelSelection: { provider: "opencodego", model: "deepseek-v4.1-flash" } }) === "", "guidance：compaction/summary 清掉陈旧 ready 状态");
+      const anon = { ...a35b, session: {} };
+      const note = () => noteProv.text({ agent: anon, modelSelection: { provider: "opencodego", model: "deepseek-v4.1-flash" } });
+      onResult({ agent: anon, name: "skill", arguments: { name: "computer-use" } }, {
+        isError: false, value: { provider: "dsh-cua", name: "computer-use", content: "BODY" },
+        content: [{ type: "text", text: "BODY" }],
+      });
+      check(note() !== "", "无 ID 会话读取技能后激活");
+      onSession(anon.session, { type: "compaction/summary" });
+      check(note() === "", "无 ID 会话压缩后不得回退到 Agent 的旧标记");
+      const invoke = (provider) => onSession(anon.session, { type: "user/message", data: { source: { kind: "skill-invocation", name: "computer-use", provider } } });
+      invoke("other");
+      check(note() === "", "忽略非 dsh-cua 技能");
+      anon.session.delegationDepth = 1;
+      invoke("dsh-cua");
+      check(note() === "", "忽略子代理斜杠命令");
       onSession(a35b.session, { type: "user/message", data: { source: { kind: "skill-invocation", name: "computer-use" } } });
       check(noteProv.text({ agent: a35b, modelSelection: { provider: "opencodego", model: "deepseek-v4.1-flash" } }) === ht.directNote, "guidance：/computer-use 斜杠调用激活 ready");
     } else {

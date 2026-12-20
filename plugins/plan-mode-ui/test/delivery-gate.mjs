@@ -96,6 +96,8 @@ function ok(name, cond, extra) {
       await stopHandler({ agent: { session: { id: "s-skip", cwd: ws }, steer() { steered += 1; } }, turn: 1 });
       return steered;
     };
+    ok("Plan Mode 0.3 (get(agent).active=true) 跳过交付门",
+      (await runSkip({ planMode: { get: agent => ({ active: !!agent }) } })) === 0);
     ok("Plan Mode (loggedActive=true) 跳过交付门",
       (await runSkip({ planMode: { loggedActive: () => true } })) === 0);
     ok("Plan Mode (sessionProjections.snapshot active=true) 跳过交付门",
