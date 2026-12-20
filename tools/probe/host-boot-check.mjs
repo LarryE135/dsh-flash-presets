@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // 断言 tools/probe/host-boot 探针在真实 DSH 宿主里采到的报告。CI 的 dsh-real job 用。
-//   node tools/probe/host-boot-check.mjs <report.json> [--fl-bash default|off|skipped|registered]
+//   node tools/probe/host-boot-check.mjs <report.json> [--fl-bash default|off|env-off|skipped|registered]
 //     default    不传时：原样安装（0.3.4 起 fl-bash 行默认 enabled:true）→ Windows x64 上注册一次，其他平台优雅跳过
 //     off        行被关掉（enabled:false）→ fl_bash 不注册
+//     env-off    行保持 enabled:true，DSH_FL_BASH=0 → fl_bash 不注册
 //     skipped    行已打开（enabled:true），但宿主不是 Windows x64 → 优雅跳过、不注册
 //     registered 行已打开且在 Windows x64 上 → 注册一次，并经真实管线执行成功
 // 退出码：0 全部通过 · 1 有失败 · 2 报告读不了
@@ -10,7 +11,7 @@ import fs from "node:fs";
 
 const [file, ...rest] = process.argv.slice(2);
 const flBash = rest.includes("--fl-bash") ? rest[rest.indexOf("--fl-bash") + 1] : "default";
-if (!["default", "off", "skipped", "registered"].includes(flBash)) { console.error("--fl-bash 只认 default / off / skipped / registered"); process.exit(2); }
+if (!["default", "off", "env-off", "skipped", "registered"].includes(flBash)) { console.error("--fl-bash 只认 default / off / env-off / skipped / registered"); process.exit(2); }
 let r;
 try { r = JSON.parse(fs.readFileSync(file, "utf8")); } catch (error) { console.error("读不了探针报告 " + file + "：" + error.message); process.exit(2); }
 

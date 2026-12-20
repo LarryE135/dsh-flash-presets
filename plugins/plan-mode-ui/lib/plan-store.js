@@ -73,6 +73,7 @@ export function createPlanStore() {
       return {
         default: dflt,
         sessions,
+        sessionOrder: Array.isArray(raw.sessionOrder) ? raw.sessionOrder : [],
         updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : null
       };
     } catch (error) {
@@ -84,12 +85,17 @@ export function createPlanStore() {
 
   let state = load();
 
-  function save(targetState = state) {
-    // 覆盖数有界：按 LRU 淘汰。写入会话行时先 delete 再赋值（对象键序即最近写入序），
-    // 所以这里丢最前面的（最久没被写过的那几条）即可。
-    const ids = Object.keys(targetState.sessions);
+  function save(targetState = state, touched = null) {
+    // 整数键枚举时会自动升序。把写入顺序独立落盘，旧文件首次按原有键序迁移。
+    const rows = targetState.sessions;
+    const order = new Set((targetState.sessionOrder ?? []).filter(id => isSafeSessionId(id) && Object.hasOwn(rows, id)));
+    for (const id of Object.keys(rows)) order.add(id);
+    if (touched !== null && order.delete(touched)) order.add(touched);
+    const ids = [...order];
+    targetState.sessionOrder = ids.slice(-SETTINGS_MAX);
     if (ids.length > SETTINGS_MAX) {
-      for (const id of ids.slice(0, ids.length - SETTINGS_MAX)) delete targetState.sessions[id];
+      targetState.sessions = Object.assign(Object.create(null), rows);
+      for (const id of ids.slice(0, -SETTINGS_MAX)) delete targetState.sessions[id];
     }
     try {
       mkdirSync(join(dshHome(), "plan-mode-ui"), { recursive: true });

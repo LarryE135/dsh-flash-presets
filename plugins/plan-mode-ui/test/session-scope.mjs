@@ -105,6 +105,17 @@ async function boot(globalTier, opts = {}) {
   console.log("PASS P5 LRU 淘汰（" + meta.settings.overrides + " 行，最旧的被丢）");
 }
 
+// 整数形式的会话 ID 会被 JS 对象自动按数值排序，LRU 必须独立记录。
+{
+  const c = await boot("off");
+  for (let i = 51; i >= 1; i--) await c.post(String(i), { tier: "light" });
+  if ((await c.get("1")).tier !== "light" || (await c.get("51")).tier !== "off") throw new Error("数字 ID 淘汰顺序错误");
+  await c.post("50", { tier: "assess" });
+  await c.post("extra", { tier: "light" });
+  if ((await c.get("50")).tier !== "assess" || (await c.get("49")).tier !== "off") throw new Error("LRU 重写未刷新");
+  if ((await c.post("", { tier: "assess" })).ok !== false || (await c.get(null)).tier !== "off") throw new Error("空会话 ID 误写全局");
+}
+
 // P6：客户端不再有「仅本会话 / 作用域」，且区分两个写入目标
 {
   const raw = readFileSync(join(HERE, "..", "lib", "client.js"), "utf8");

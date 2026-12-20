@@ -30,8 +30,12 @@ const opts = readOptions(['only', 'patch', 'presets-dir'], ['remove', 'check', '
 const onlyArg = opts.only ?? null;
 const FILES = onlyArg === null
   ? ALL_FILES
-  : onlyArg.split(',').map(s => s.trim()).filter(Boolean).map(id => {
+  : onlyArg.split(',').map(s => s.trim()).map(id => {
     const bare = id.replace(/\.patch\.yml$/, '');
+    if (!bare) {
+      console.error('✖ --only 中不能包含空 ID。');
+      process.exit(2);
+    }
     if (BUNDLE_ONLY_SET.has(bare)) {
       console.error('✖ 预设 ' + bare + ' 依赖组合包运行时插件（dsh-flash-presets/hybrid），不能通过脚本合并进独立补丁。');
       console.error('  请改用插件管理器安装组合包：dsh plugin --profile <名称> add ' + pkgInstallSpec);
@@ -41,10 +45,6 @@ const FILES = onlyArg === null
   });
 if (new Set(FILES).size !== FILES.length || FILES.some(file => /[/\\]/.test(file))) {
   console.error('✖ --only 中不能包含重复 ID 或目录。');
-  process.exit(2);
-}
-if (onlyArg !== null && FILES.length === 0) {
-  console.error('✖ --only 未解析出任何有效预设 id。');
   process.exit(2);
 }
 
@@ -160,8 +160,6 @@ function stripBlock(raw) {
       if (skip) throw new Error('托管块嵌套或重复：BEGIN 标记出现两次且未闭合');
       insertSeen = false;
       skip = true;
-      // 安装时我们在块前留了一个空行做间隔，卸载时一并去掉，才能逐字节还原
-      if (out.length && out[out.length - 1].trim() === '') out.pop();
       continue;
     }
     if (line.trimEnd() === END) {
@@ -513,10 +511,11 @@ try {
         // 全被跳过或空块时必须保留合法空数组 []，避免写出纯注释（js-yaml 解析为 undefined）
         out = (kept.trim() ? kept + eol : '') + '[]' + eol;
       } else {
-        out = (kept.trim() ? kept + eol + eol : '') + block;
+        out = (kept.trim() ? kept + eol : '') + block;
       }
     } else if (/^-(?:\s|$)/.test(body[0].trimStart())) {
-      out = block === '' ? raw.replace(/\s+$/, '') + eol : raw.replace(/\s+$/, '') + eol + eol + block;
+      // |+ 和 >+ 会保留行尾空格和空行。顶层标记本身已足以分隔两段。
+      out = raw + (block && !raw.endsWith('\n') ? eol : '') + block;
     } else {
       console.error('✖ 该补丁文件不是「块状数组」形式（可能是 [{...}] 之类的流式写法）。');
       console.error('  请先把这个文件改回块状数组（形如 `[]` 或 `- ...` 开头），再跑一次。');

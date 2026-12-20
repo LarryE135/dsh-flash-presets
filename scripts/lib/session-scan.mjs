@@ -56,7 +56,9 @@ export function readEffectivePreset(file) {
     if (ev.type === 'agent-preset/selected') lastSelection = ev.data.agentPreset;
     if (ev.type === 'session/title') title = ev.data?.title || ev.data?.text || title;
     if (firstUser === null && (ev.type === 'user/message' || ev.type === 'message/user')) {
-      const text = ev.data?.text ?? ev.data?.content;
+      const content = ev.data?.text ?? ev.data?.content ?? ev.data?.message?.content;
+      const text = Array.isArray(content)
+        ? content.find(part => part?.type === 'text' && typeof part.text === 'string')?.text : content;
       if (typeof text === 'string') firstUser = text.slice(0, 240).replace(/\s+/g, ' ').slice(0, 60);
     }
   }
@@ -72,6 +74,16 @@ export function parseHeader(line) {
   return header;
 }
 
+// 同目录只处理当前世代，同世代优先选择压缩日志。
+export function sessionGenerations(entries) {
+  const generations = [];
+  for (const { name } of entries) {
+    const match = SESSION_FILE_RE.exec(name);
+    if (match) generations.push({ name, version: Number(match[1] ?? 0), compressed: !!match[2] });
+  }
+  return generations.sort((a, b) => b.version - a.version || Number(b.compressed) - Number(a.compressed));
+}
+
 export function listSessionFiles(root) {
   const out = [];
   if (!fs.existsSync(root)) return out;
@@ -85,22 +97,9 @@ export function listSessionFiles(root) {
       let dst;
       try { dst = fs.statSync(dir); } catch { continue; }
       if (!dst.isDirectory()) continue;
-      const cands = [];
-      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
-        if (!ent.isFile()) continue;
-        const m = SESSION_FILE_RE.exec(ent.name);
-        if (!m) continue;
-        cands.push({
-          file: path.join(dir, ent.name),
-          version: m[1] === undefined ? 0 : Number(m[1]),
-          zstd: m[2] === '.zstd' ? 1 : 0,
-        });
-      }
-      if (cands.length > 0) {
-        // 与 DSH 选取规则一致：每个会话目录只取世代号最大的一份（同世代优先 .zstd）
-        cands.sort((a, b) => (b.version - a.version) || (b.zstd - a.zstd));
-        out.push(cands[0].file);
-      }
+      const entries = fs.readdirSync(dir, { withFileTypes: true });
+      const [current] = sessionGenerations(entries.filter(ent => ent.isFile()));
+      if (current) out.push(path.join(dir, current.name));
     }
   }
   return out;

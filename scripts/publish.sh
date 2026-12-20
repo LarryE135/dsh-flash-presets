@@ -86,15 +86,13 @@ if command -v gh >/dev/null 2>&1; then
           fail "标签提交的 verify.yml CI 还有未完成的 run（${CI_MSG}，现在发版等于赌它绿）" \
             "等跑完再发；确要跳过：ALLOW_UNKNOWN_CI=1 bash scripts/publish.sh"
         fi ;;
-      *)
-        if [ "${ALLOW_UNKNOWN_CI:-0}" = "1" ]; then
-          echo "⚠ 无法解析 verify.yml CI 状态（${CI_MSG}），已按 ALLOW_UNKNOWN_CI=1 跳过"
-        else
-          fail "无法解析 verify.yml CI 状态（${CI_MSG}）" \
-            "确认 gh 已登录、代理可用后重试；确要跳过：ALLOW_UNKNOWN_CI=1 bash scripts/publish.sh"
-        fi ;;
+      *) fail "verify.yml CI 数据无效或不完整（${CI_MSG}）" "请核对 gh 返回的完整 run 列表后重试" ;;
     esac
   else
+    if [ -s "$RUNS_JSON" ]; then
+      rm -f "$RUNS_JSON"
+      fail "gh 查询失败且返回了部分 CI 数据" "请重试并核对完整 run 列表"
+    fi
     rm -f "$RUNS_JSON"
     if [ "${ALLOW_UNKNOWN_CI:-0}" = "1" ]; then
       echo "⚠ 查询标签提交的 verify.yml CI 失败，已按 ALLOW_UNKNOWN_CI=1 跳过"

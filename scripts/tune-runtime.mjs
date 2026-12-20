@@ -17,7 +17,7 @@ import path from 'node:path';
 import { readOptions } from './lib/cli-options.mjs';
 import { backupPatch, replacePatch } from './lib/patch-file.mjs';
 import { BLOCK, withoutRuntimeBlock } from './lib/runtime-block.mjs';
-import { presetRows } from './lib/preset-profile.mjs';
+import { resolveProfileRow } from './lib/preset-profile.mjs';
 
 import { runDshCapture, tryDshVersion } from './lib/run-dsh.mjs';
 const opts = readOptions(['profile'], ['check', 'apply', 'revert', 'no-backup']);
@@ -49,6 +49,12 @@ function semverAtLeast(version, min) {
   return a.pre >= b.pre;
 }
 
+function runtimeState(options) {
+  const runtime = resolveProfileRow({ id: 'ptc-runtime', name: '@deepseek-ai/dsh-ptc-runtime-node' }, options);
+  const disabled = !!runtime?.disabled;
+  return { disabled, persistent: !disabled && runtime?.config?.executionMode === 'persistent-in-memory' };
+}
+
 /** 权威判据：dsh --dump-config 里 ptc-runtime 的实际取值（区分不可用 vs 报错）。 */
 function dumpSaysPersistent(profile) {
   const r = runDshCapture(['--profile', profile, '--dump-config'], {
@@ -56,30 +62,8 @@ function dumpSaysPersistent(profile) {
   });
   if (r.error && r.error.code === 'ENOENT') return { status: 'unavailable' };
   if (r.status === 0) {
-    const lines = String(r.stdout || '').replace(/\r\n/g, '\n').split('\n');
-    let persistent = false;
-    for (let i = 0; i < lines.length; i++) {
-      const m = /^(\s*)-\s+id:\s*['"]?ptc-runtime['"]?\s*(?:#.*)?$/.exec(lines[i]);
-      if (!m) continue;
-      const baseIndent = m[1].length;
-      let modeFound = null;
-      let disabledFound = null;
-      for (let j = i + 1; j < lines.length; j++) {
-        const l = lines[j];
-        if (l.trim() === '' || l.trimStart().startsWith('#')) continue;
-        const fieldIndent = l.length - l.trimStart().length;
-        if (fieldIndent <= baseIndent) break;
-        const em = /^\s+executionMode:\s*['"]?([^\s'"#]+)['"]?\s*(?:#.*)?$/.exec(l);
-        if (em) modeFound = em[1];
-        if (fieldIndent === baseIndent + 2) {
-          const dm = /^\s+disabled:\s*['"]?(true|false)['"]?\s*(?:#.*)?$/.exec(l);
-          if (dm) disabledFound = dm[1] === 'true';
-        }
-      }
-      if (disabledFound === true) persistent = false;
-      else if (modeFound !== null) persistent = modeFound === 'persistent-in-memory';
-    }
-    return { status: 'ok', persistent };
+    try { return { status: 'ok', ...runtimeState({ dump: String(r.stdout || '') }) }; }
+    catch (error) { return { status: 'error', detail: error.message }; }
   }
   // 非 0 退出：若本机根本没有可用 dsh 视为 unavailable，否则视为配置解析/执行错误（必须回滚）
   if (tryDshVersion() === null) return { status: 'unavailable' };
@@ -90,21 +74,23 @@ function checkB(dir, profile) {
   const via = dumpSaysPersistent(profile);
   const f = path.join(dir, 'cordis.patch.yml');
   const text = fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null;
-  if (via.status === 'ok') return { ok: via.persistent, file: f, text, source: 'dump-config' };
+  if (via.status === 'ok') return { ok: via.persistent, disabled: via.disabled, file: f, text, source: 'dump-config' };
   if (via.status === 'error') return { ok: false, file: f, text, source: 'dump-config 报错', error: via.detail };
-  let ok = false;
   try {
-    const row = presetRows(text ?? '').findLast(row => row.id === 'ptc-runtime');
-    ok = row?.config?.executionMode === 'persistent-in-memory' && !row.disabled;
+    // 主目录补丁最后生效。离线时也要识别显式禁用，并在写入前检查覆盖能否生效。
+    const global = path.join(DSH_HOME, 'cordis.patch.yml');
+    const homePatch = fs.existsSync(global) ? fs.readFileSync(global, 'utf8') : '';
+    const state = runtimeState({ patches: [text ?? '', homePatch] });
+    return { ok: state.persistent, disabled: state.disabled, file: f, text, homePatch, source: 'patch 文件（dump 不可用）' };
   } catch (error) {
     return { ok: false, file: f, text, error: error.message };
   }
-  return { ok, file: f, text, source: 'patch 文件（dump 不可用）' };
 }
 
 function applyB(dir, st, profile) {
   if (st.ok) return 'already';
   if (st.error) return 'failed (' + st.error + ')';
+  if (st.disabled) return 'failed (ptc-runtime 已被 disabled 禁用，保留原配置)';
   const original = st.text ?? '';
   let cleaned = original;
   try {
@@ -113,7 +99,7 @@ function applyB(dir, st, profile) {
     return 'failed (' + error.message + ')';
   }
   const eol = /\r\n/.test(original) ? '\r\n' : '\n';
-  let body = cleaned.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\s*$/, '');
+  let body = cleaned.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
   // 空补丁层常见写法是字面量 `[]` 或 `[ ]`（flow 数组，可能后面还跟着注释行）：
   // 直接追加 block sequence 会变成非法 YAML，若文件中没有其他实质条目则全部剥掉空数组行。
   const rawLines = body ? body.split('\n') : [];
@@ -126,8 +112,10 @@ function applyB(dir, st, profile) {
   } else if (realLines.length > 0 && !/^-(?:\s|$)/.test(realLines[0])) {
     return 'failed (非块状数组 YAML，例如流式 [{...}]，已拒绝写入)';
   }
-  const nextLf = (body ? body + '\n' : '') + BLOCK + '\n';
+  const nextLf = body + (body && !body.endsWith('\n') ? '\n' : '') + BLOCK.trim() + '\n';
   const next = eol === '\r\n' ? nextLf.replace(/\n/g, '\r\n') : nextLf;
+  if (st.homePatch && !runtimeState({ patches: [next, st.homePatch] }).persistent)
+    return 'failed (主目录 cordis.patch.yml 覆盖了 ptc-runtime，保留原配置)';
   if (!NO_BACKUP) backupPatch(st.file, st.text, 'tune-');
   replacePatch(st.file, st.text, next);
   // 写完立刻用 dump-config 验一遍；配置坏了（含 dump-config 非 0 报错）一律回滚，不留半成品。
@@ -182,7 +170,7 @@ if (!fs.existsSync(ROOT)) {
 }
 
 const dirs = fs.readdirSync(ROOT, { withFileTypes: true })
-  .filter((d) => d.isDirectory())
+  .filter((d) => d.isDirectory() && d.name.toLowerCase() !== 'node_modules' && (only || !d.name.startsWith('.')))
   .map((d) => path.join(ROOT, d.name))
   .filter((d) => !only || path.basename(d) === only);
 

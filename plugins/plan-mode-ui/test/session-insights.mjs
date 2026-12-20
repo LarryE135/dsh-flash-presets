@@ -173,6 +173,8 @@ invoke("bash", { command: "npm test" }, null);
 assert.equal((await read()).acceptance.rows[0].status, "unchecked", "没有真实退出码时不得沿用上次通过");
 emit("turn/start", { turn: 3 });
 assert.equal((await read()).acceptance.source, "none");
+emit("todo/write", { todos: [{ content: "核对页面", status: "completed" }, { content: "核对页面", status: "pending" }] });
+assert.deepEqual((await read()).acceptance.rows.map(r => r.status), ["claimed", "unchecked"]);
 emit("todo/write", { todos: [{ content: "核对页面", status: "completed" }] });
 assert.equal((await read()).acceptance.source, "todos");
 assert.equal((await read()).acceptance.rows[0].status, "claimed");

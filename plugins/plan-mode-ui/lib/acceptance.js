@@ -149,10 +149,16 @@ export function createChecklist() {
     },
     view() {
       const labels = plan.length ? plan : todos.map(t => t.content.trim());
-      const completed = new Set(todos.filter(t => t.status === "completed").map(t => t.content.trim()));
-      const rows = labels.map(label => {
+      const completed = new Map();
+      for (const todo of todos) {
+        const label = todo.content.trim();
+        completed.set(label, todo.status === "completed" && completed.get(label) !== false);
+      }
+      const rows = labels.map((label, i) => {
         const evidence = commands.get(commandFor(label))?.evidence;
-        const status = completed.has(label) ? "claimed" : "unchecked";
+        // 同名待办可以有不同状态。映射到计划时，只有全部同名项完成才标记。
+        const claimed = plan.length ? completed.get(label) : todos[i].status === "completed";
+        const status = claimed ? "claimed" : "unchecked";
         return { label: label.length > 180 ? label.slice(0, 179) + "…" : label, status, ...evidence };
       });
       return { source: plan.length ? "plan" : rows.length ? "todos" : "none", truncated, rows };

@@ -132,6 +132,23 @@ for (const prompt of [null, { type: "image" }, { type: "text", text: "PHASE 2 re
   assert.deepEqual(calls, prompt ? [] : [true]);
 }
 
+// 用户同时手动进入，插件延后执行的 set(true) 收到 noop 时不接管。
+{
+  let active = false;
+  const calls = [];
+  const planMode = {
+    get: () => ({ active }),
+    set: (_agent, value) => { calls.push(value); return "noop"; },
+  };
+  const h = await boot("off", { services: { planMode } });
+  await h.call("POST", "/api/plan-mode/state", { tier: "light" }, h.session.id);
+  active = true;
+  await new Promise(resolve => setTimeout(resolve, 20));
+  await h.call("POST", "/api/plan-mode/state", { tier: "off" }, h.session.id);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(calls, [true], "切 off 不应退出用户自己开的计划模式");
+}
+
 // 回合内排队退出后又切回，session 和默认设置都要覆盖待提交的退出。
 for (const global of [false, true]) {
   let active = false;
@@ -287,6 +304,25 @@ if (process.env.DSH_TEST_PTC_REGISTRY === "1") {
     emit(h, "turn/start", { turn: 3 });
     await runPreStep(3, 1, [{ source: { kind: "user" }, content: [{ type: "text", text: "这个方案不对，推翻重构一下" }] }]);
     assert.equal(snapshot.active, true, "Turn 3 重规划在 step 1 pre-step 即同步提交，不滞后到执行中途");
+    const change = body => h.call("POST", "/api/plan-mode/state", body, h.session.id);
+    const leave = () => change({ action: "plan-off" });
+    assert.equal((await leave()).status, 202);
+    assert.equal((await leave()).status, 202, "重复退出仍处于排队状态");
+    assert.equal((await state(h)).debug.bridge.sessions, 1, "重复退出不能丢掉归属");
+    await change({ tier: "light" });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    await runPreStep(3, 2, []);
+    assert.equal(snapshot.active, true, "切回 light 撤销排队退出");
+    await leave();
+    await runPreStep(3, 3, []);
+    assert.equal(snapshot.active, false);
+    await change({ tier: "assess" });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(planMode.get(agent).pending, true);
+    assert.equal((await leave()).status, 200, "cancelled 表示已撤销排队进入");
+    assert.equal((await state(h)).debug.bridge.sessions, 0);
+    await runPreStep(3, 4, []);
+    assert.equal(snapshot.active, false);
     console.log("PASS #133-5 DSH 0.3 真实 PlanModeController + pre-step 完整链路通过");
   } finally {
     offPreStep();

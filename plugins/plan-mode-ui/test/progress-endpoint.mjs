@@ -44,6 +44,9 @@ const nudged = await call("POST", P, { session: session.id, action: "nudge" });
 eq("nudge 排队", [nudged.status, nudged.body.ok, nudged.body.queued], [200, true, true]);
 
 // reset
+const conflict = await call("POST", P, { session: session.id, action: "reset" }, "another");
+eq("不接受相互矛盾的会话 ID", conflict.status, 400);
+eq("冲突请求不清空进度", (await call("GET", P, null, session.id)).body.counts.total, 3);
 const reset = await call("POST", P, { session: session.id, action: "reset" });
 eq("reset 成功", [reset.status, reset.body.ok], [200, true]);
 const afterReset = await call("GET", P, null, session.id);

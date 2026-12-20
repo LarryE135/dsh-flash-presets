@@ -106,6 +106,32 @@ function ok(name, cond, extra) {
       (await runSkip({ sessionProjections: { stateOf: (_s, k) => (k === "plan" ? { active: true } : undefined) } })) === 0);
     ok("read-only 沙箱策略跳过交付门",
       (await runSkip({ sandboxPolicy: { resolve: () => ({ mode: "read-only" }) } })) === 0);
+    ok("排队进入计划模式时不启动交付门",
+      (await runSkip({ planMode: { get: () => ({ active: false, pending: true }) } })) === 0);
+    let mode = "workspace-write";
+    ok("等待工作区期间切换只读后不启动交付门", (await runSkip({
+      sandboxPolicy: { resolve: () => ({ mode }) },
+      workingDirectory: { async ensure() { mode = "read-only"; return ws; } },
+    })) === 0);
+    ok("宿主策略返回空值时跳过交付门", (await runSkip({ sandboxPolicy: { resolve: () => null } })) === 0);
+    ok("工作区校验失败不退回过期的 session.cwd", (await runSkip({ workingDirectory: { async ensure() { throw new Error("unavailable"); } } })) === 0);
+    ok("宿主作用域已释放时跳过交付门", (await runSkip({ agentPresets: { serviceFor() { throw new Error("disposed"); } } })) === 0);
+    ok("有效可写策略仍正常执行验收", (await runSkip({ sandboxPolicy: { resolve: () => ({ mode: "workspace-write" }) } })) === 1);
+    const handlers = {};
+    let observed;
+    let resume;
+    const pendingDir = new Promise(resolve => { resume = resolve; });
+    dg.apply({
+      effect: fn => fn(), systemPrompt: { section() {} },
+      on: (event, fn) => { handlers[event] = fn; },
+      get: name => name === "workingDirectory" ? { ensure(_agent, signal) { observed = signal; return pendingDir; } } : undefined,
+    }, { enabled: true, scripts: [scriptName] });
+    const agent = { session: { id: "disposed", cwd: ws } };
+    const waiting = handlers["agent/turn-stopping"]({ agent, turn: 1 });
+    handlers["agent/disposed"]({ agent });
+    ok("销毁会话时取消等待中的交付门", observed?.aborted === true);
+    resume(ws);
+    await waiting;
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

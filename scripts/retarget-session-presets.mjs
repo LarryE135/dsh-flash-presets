@@ -36,7 +36,7 @@ import zlib from 'node:zlib';
 import { createHash, randomUUID } from 'node:crypto';
 import { aliasCandidates, loadAliasMap } from '../lib/preset-alias.js';
 import { readOptions } from './lib/cli-options.mjs';
-import { decodeText, parseEvent, parseHeader, projectKey, sessionDirName } from './lib/session-scan.mjs';
+import { decodeText, parseEvent, parseHeader, projectKey, sessionDirName, sessionGenerations } from './lib/session-scan.mjs';
 import { inspectProfile } from './lib/preset-profile.mjs';
 import { DEFAULT_MAX_ZSTD_BYTES, splitZstdFrames } from './lib/zstd-frames.mjs';
 
@@ -327,21 +327,14 @@ let plainSkipped = 0;
 // 与 DSH 的选取规则一致：同一个会话目录里只认世代号最大的那份日志（audit-align 用同一口径）。
 // 历史世代的文件永远读不到，改写它们只会放大备份体积、并在报告里制造重复行。
 const walk = (dir) => {
-  const generations = [];
-  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-    const p = path.join(dir, e.name);
-    if (e.isDirectory()) { walk(p); continue; }
-    if (!e.isFile()) continue;
-    const m = LOG.exec(e.name);
-    if (!m) continue;
-    generations.push({ file: p, version: m[1] === undefined ? 0 : Number(m[1]) });
-  }
+  const entries = fs.readdirSync(dir, { withFileTypes: true });
+  for (const ent of entries) if (ent.isDirectory()) walk(path.join(dir, ent.name));
+  const generations = sessionGenerations(entries.filter(e => e.isFile()));
   if (generations.length === 0) return;
-  generations.sort((a, b) => b.version - a.version ||
-    Number(b.file.endsWith('.zstd')) - Number(a.file.endsWith('.zstd')));
   staleSkipped += generations.length - 1;
-  const selected = generations[0];
-  if (!selected.file.endsWith('.zstd')) { plainSkipped++; return; }
+  const [current] = generations;
+  if (!current.compressed) { plainSkipped++; return; }
+  const selected = { file: path.join(dir, current.name), version: current.version };
   const info = analyze(fs.readFileSync(selected.file));
   if (!info.ok) { skipped.push({ file: selected.file, reason: info.reason }); return; }
   if (!info.edits.length) return;

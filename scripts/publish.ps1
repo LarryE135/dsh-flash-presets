@@ -28,7 +28,11 @@ param(
 $ErrorActionPreference = 'Stop'
 # 中文 Windows PowerShell 5.1 默认 CP936 会破坏含中文提交标题的 UTF-8 JSON 管道输出：统一设 UTF-8（无 BOM）
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-try { [Console]::OutputEncoding = $utf8NoBom } catch {}
+$priorConsoleEncoding = $null
+try {
+  $priorConsoleEncoding = [Console]::OutputEncoding
+  [Console]::OutputEncoding = $utf8NoBom
+} catch {}
 $OutputEncoding = $utf8NoBom
 if ($env:DRY_RUN -eq '1') { $DryRun = $true }
 if ($env:ALLOW_UNKNOWN_CI -eq '1') { $AllowUnknownCi = $true }
@@ -125,11 +129,15 @@ try {
         Write-Host "标签提交的 CI（verify.yml）：$($ciMsg.Trim()) 个全平台 run 已通过（无失败或进行中的 run）"
       } elseif ($ciRc -eq 5) {
         throw "标签提交的 verify.yml CI 有未通过的 run（$ciMsg）：等 CI 全绿再发；偶发的红 run 请在 Actions 里 Re-run 变绿"
+      } elseif ($ciRc -notin @(3, 4, 6)) {
+        throw "verify.yml CI 数据无效或不完整（$ciMsg），请核对完整 run 列表后重试"
       } elseif ($AllowUnknownCi) {
         Write-Host "⚠ 标签提交的 verify.yml CI 状态未就绪（$ciMsg），已按 -AllowUnknownCi / ALLOW_UNKNOWN_CI=1 跳过"
       } else {
         throw "标签提交在 verify.yml 上未通过 CI 守卫（$ciMsg）：等 verify.yml 跑完变绿再发；确要跳过请传 -AllowUnknownCi"
       }
+    } elseif ($runsRaw.Trim().Length -gt 0) {
+      throw 'gh 查询失败且返回了部分 CI 数据，请重试并核对完整 run 列表'
     } elseif ($AllowUnknownCi) {
       Write-Host '⚠ 查询标签提交的 verify.yml CI 失败，已按 -AllowUnknownCi / ALLOW_UNKNOWN_CI=1 跳过'
     } else {
@@ -264,5 +272,8 @@ try {
   }
 }
 finally {
+  if ($null -ne $priorConsoleEncoding) {
+    try { [Console]::OutputEncoding = $priorConsoleEncoding } catch {}
+  }
   Pop-Location
 }

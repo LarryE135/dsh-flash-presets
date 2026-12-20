@@ -65,7 +65,29 @@ try {
   const plain = path.join(path.dirname(files[0].file), 'session.v5.jsonl');
   fs.writeFileSync(plain, '{}\n');
   assert.match(run(script, 0), /跳过（未压缩 .jsonl）：1/);
+  assert.equal(JSON.parse(run('audit-align', 1, '--json')).sessions, files.length - 1);
   fs.unlinkSync(plain);
+  const stale = files[0].file.replace('.v4.', '.v3.');
+  fs.writeFileSync(stale, frame({ type: 'session', id: 's0', cwd: '/fixture', version: 3, agentPreset: 'stale-only' }));
+  assert.equal(JSON.parse(run('audit-compat', 0, '--json')).sessionFiles, files.length);
+  assert.equal(JSON.parse(run('audit-align', 0, '--json')).storage.staleGenerations, 1);
+  fs.unlinkSync(stale);
+  for (const audit of ['audit-align', 'audit-compat']) {
+    const missing = run(audit, 1, '--json', '--dump', path.join(home, 'secret-dump.yml'));
+    assert.ok(JSON.parse(missing).configError);
+    assert.doesNotMatch(missing, /secret-dump|--fixture--/);
+  }
+  assert.match(run('audit-align', 0, '--json', '--include-private'), /--fixture--/);
+  // 通过管道读取大报告，即使审计以 1 退出也必须输出完整 JSON。
+  const longTitle = '标题'.repeat(65000);
+  const large = session('large-report', 'unknown', false);
+  fs.appendFileSync(large, frame({ type: 'session/title', data: { title: longTitle } }));
+  for (const audit of ['audit-align', 'audit-compat']) {
+    const result = JSON.parse(run(audit, 1, '--json', '--include-private'));
+    const found = (result.rows ?? result.orphanSessions).some(row => row.title === longTitle);
+    assert.ok(found, audit + ' 应输出完整标题');
+  }
+  fs.rmSync(path.dirname(large), { recursive: true });
   const dry = run(script, 0);
   for (const { file, before, preset, target } of files) {
     assert.ok(dry.includes(preset + ' → ' + target));
@@ -84,6 +106,7 @@ try {
   run('tune-runtime', 2, '--apply', '--revert');
   run('tune-runtime', 2, '--profile', 'web', '--profile', 'other');
   run('merge-presets', 2, '--patch', patch, '--only', map.canonical + ',' + map.canonical);
+  run('merge-presets', 2, '--patch', patch, '--only', map.canonical + ',');
   assert.ok(!fs.existsSync(path.join(home, 'backups')));
   fs.writeFileSync(patch, '- id: flash-presets\n  config:\n    alias: true\n');
   assert.equal(JSON.parse(run('audit-compat', 0, '--json')).counts.aliased, files.length);
@@ -161,6 +184,22 @@ try {
   run(script, 1, ...apply, '--ids', first);
   fs.writeFileSync(patch, '- id: preset-' + files[0].target + '\n  disabled: true\n');
   run(script, 1, ...apply, '--ids', first);
+  // 只有 insert 才创建新行。对不存在的行写 name/config 不会注册预设。
+  const phantom = "- id: missing-row\n  name: '@deepseek-ai/dsh-agent-preset'\n  config:\n    id: phantom\n";
+  fs.writeFileSync(patch, phantom);
+  assert.ok(!JSON.parse(run('audit-compat', 0, '--json')).roster.includes('phantom'));
+  run(script, 1, ...apply, '--to', 'phantom', '--ids', first, '--confirm-override');
+  const insert = "  insert:\n    - id: child-row\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: child-preset\n";
+  const group = '- insert:\n    - id: custom-group\n      group: true\n';
+  const nested = '- id: custom-group\n' + insert;
+  for (const missing of [nested, '- id: flash-presets\n' + insert, group + nested + '- id: custom-group\n  disabled: true\n']) {
+    fs.writeFileSync(patch, missing);
+    assert.ok(!JSON.parse(run('audit-compat', 0, '--json')).roster.includes('child-preset'));
+  }
+  run(script, 1, ...apply, '--to', 'child-preset', '--ids', first, '--confirm-override');
+  fs.writeFileSync(patch, group + nested);
+  assert.ok(JSON.parse(run('audit-compat', 0, '--json')).roster.includes('child-preset'));
+  assert.deepEqual(fs.readFileSync(files[0].file), files[0].before);
   assert.ok(!fs.existsSync(path.join(home, 'backups')));
   fs.writeFileSync(patch, '[]\n');
   run(script, 0, ...apply);
@@ -274,6 +313,46 @@ try {
   fs.writeFileSync(patch, mixed.split('- id: keep')[0]);
   run('tune-runtime', 0, '--revert', '--profile', 'web');
   assert.equal(fs.readFileSync(patch, 'utf8').trim(), '[]');
+  const literal = '- id: custom\r\n  config:\r\n    text: |+\r\n      keep  \r\n\r\n\r\n';
+  fs.writeFileSync(patch, literal);
+  run('merge-presets', 0, '--patch', patch, '--installer');
+  assert.ok(fs.readFileSync(patch, 'utf8').startsWith(literal + '# >>>'));
+  run('merge-presets', 0, '--patch', patch, '--installer', '--remove');
+  assert.equal(fs.readFileSync(patch, 'utf8'), literal);
+  const deps = path.join(home, 'profiles', 'node_modules');
+  fs.mkdirSync(deps, { recursive: true });
+  run('tune-runtime', 0, '--apply', '--no-backup');
+  assert.ok(!fs.existsSync(path.join(deps, 'cordis.patch.yml')));
+  assert.ok(fs.readFileSync(patch, 'utf8').startsWith(literal + '# >>>'));
+  run('tune-runtime', 0, '--revert', '--no-backup');
+  assert.equal(fs.readFileSync(patch, 'utf8'), literal);
+  const disabled = '- id: ptc-runtime\n  disabled: true\n- id: ptc-runtime\n  config:\n    executionMode: persistent-in-memory\n';
+  fs.writeFileSync(patch, disabled);
+  assert.match(run('tune-runtime', 1, '--apply', '--profile', 'web'), /disabled/);
+  assert.equal(fs.readFileSync(patch, 'utf8'), disabled);
+  const homePatch = path.join(home, 'cordis.patch.yml');
+  fs.writeFileSync(patch, literal);
+  fs.writeFileSync(homePatch, '- id: ptc-runtime\n  disabled: true\n');
+  assert.match(run('tune-runtime', 1, '--apply', '--profile', 'web'), /disabled/);
+  fs.writeFileSync(homePatch, '- id: ptc-runtime\n  config:\n    executionMode: per-call\n');
+  assert.match(run('tune-runtime', 1, '--apply', '--profile', 'web'), /主目录/);
+  fs.writeFileSync(homePatch, '- id: ptc-runtime\n  config: { executionMode: per-call }\n');
+  assert.match(run('tune-runtime', 1, '--apply', '--profile', 'web'), /主目录|js-yaml/);
+  fs.writeFileSync(homePatch, '- id: ptc-runtime\n  config:\n    executionMode: persistent-in-memory\n');
+  assert.match(run('tune-runtime', 0, '--apply', '--profile', 'web'), /already/);
+  assert.equal(fs.readFileSync(patch, 'utf8'), literal);
+  // 宿主忽略目标组不存在的插入，以及与内建运行时名称不匹配的覆盖。
+  fs.writeFileSync(homePatch, '- id: missing-group\n  insert:\n    - id: ptc-runtime\n      config:\n        executionMode: persistent-in-memory\n' +
+    '- id: ptc-runtime\n  name: different-runtime\n  disabled: true\n');
+  assert.match(run('tune-runtime', 0, '--apply', '--profile', 'web'), /patched/);
+  assert.ok(fs.readFileSync(patch, 'utf8').startsWith(literal + '# >>>'));
+  fs.unlinkSync(homePatch);
+  fs.writeFileSync(patch, '[ ]  # empty\n');
+  assert.match(run('tune-runtime', 0, '--apply', '--profile', 'web'), /patched/);
+  const suffix = mixed.replace('- id: keep\n', '') + '    keep: custom\n';
+  fs.writeFileSync(patch, suffix);
+  run('tune-runtime', 1, '--revert', '--profile', 'web');
+  assert.equal(fs.readFileSync(patch, 'utf8'), suffix);
   const prior = Buffer.from('# keep\n[]\n');
   fs.writeFileSync(patch, prior);
   run('merge-presets', 0, '--patch', patch, '--installer');

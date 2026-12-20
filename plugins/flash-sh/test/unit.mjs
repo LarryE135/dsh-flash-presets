@@ -521,6 +521,16 @@ ok(mod.needsApproval("read-only", "read-only") === true && mod.needsApproval("re
   const kept = Buffer.byteLength(t.replace(/\n…\[\d+ bytes omitted\]…\n/, ""));
   ok(kept <= 100, "头尾合计不超过 maxOutputBytes（" + kept + "）");
   ok(cap.file && fs.readFileSync(cap.file).equals(big), "溢出文件是完整输出", cap.file);
+  const originalWrite = fs.writeSync;
+  const short = new mod.Capture(10, "stdout");
+  try {
+    fs.writeSync = (fd, buf) => originalWrite(fd, buf.subarray(0, 7));
+    short.push(big);
+  } finally {
+    fs.writeSync = originalWrite;
+    short.finish();
+  }
+  ok(short.file && fs.readFileSync(short.file).equals(big), "短写时补写剩余字节，文件与原始输出一致");
   if (process.platform !== "win32") ok((fs.statSync(cap.file).mode & 0o777) === 0o600, "溢出文件权限 0600", (fs.statSync(cap.file).mode & 0o777).toString(8));
   ok(path.dirname(cap.file) === root, "溢出文件在 spill 目录里");
   const small = new mod.Capture(100, "stderr");
@@ -533,6 +543,7 @@ ok(mod.needsApproval("read-only", "read-only") === true && mod.needsApproval("re
   capped.push(Buffer.alloc(200, 0x61));
   capped.finish();
   ok(capped.spillCapped === true && fs.statSync(capped.file).size < 200 && mod.spillUsage().used <= mod.SPILL_TOTAL_CAP, "进程内 spill 总量 ≤ 64 MB，超出时停写并标注");
+  ok(fs.statSync(capped.file).size === 50 && capped.spilledBytes === 50, "到达上限后实际文件字节数不超过剩余配额");
   mod._resetSpill({ dir: undefined });
   // 内存有界：推 5 MB，尾部缓存不随之增长
   mod._resetSpill({ dir: root });
@@ -766,6 +777,31 @@ if (process.platform !== "win32") {
     ok(reg.tools.size === 1 && after.length === 1 && after[0].owner === "fl-bash" && after[0].active, order + "：presets 那边卸载后独立行接管", JSON.stringify(after));
     cS.dispose();
     ok(reg.tools.size === 0 && mod.claimsSnapshot().length === 0, order + "：都卸载后注册表干净");
+  }
+  for (const release of ["agent", "plugin"]) {
+    resetIntent();
+    const reg = mkRegistry();
+    const ctx = mkCtx(reg, []);
+    const hooks = {};
+    ctx.on = (event, fn) => { hooks[event] = fn; };
+    presetsPlugin.apply(ctx, base);
+    let resume, observed, policyReads = 0;
+    const workingDirectory = { ensure(_agent, signal) {
+      observed = signal;
+      return new Promise(resolve => { resume = resolve; });
+    } };
+    const agent = { session: { id: "closing" }, ctx: { get(name) {
+      if (name === "workingDirectory") return workingDirectory;
+      if (name === "sandboxPolicy") policyReads++;
+    } } };
+    const pending = reg.get("fl_bash").execute({ command: "echo late" }, { agent });
+    if (release === "agent") hooks["agent/disposed"]({ agent });
+    else ctx.dispose();
+    resume(process.cwd());
+    const error = await pending.catch(e => e);
+    ok(observed?.aborted && error?.name === "AbortError" && policyReads === 0,
+      release + " 释放后工作区初始化才返回，不再读取策略、请求审批或运行命令");
+    ctx.dispose();
   }
   // ── 第二轮审计 T2/T3：入场时机、layers 缺失时的退化、配置矛盾 ──
   {
@@ -1641,6 +1677,19 @@ console.log(m.spillUsage().dir);`;
     cap11.finish();
     const sdir11 = path.dirname(cap11.file);
     ok(fs.existsSync(sdir11) && mod.cleanupSessionSpill(spillSess11) === true && !fs.existsSync(sdir11), "第十一轮：cleanupSessionSpill 回收已释放会话目录");
+    const baseline = mod.spillUsage().used;
+    const active = new mod.Capture(8, "stdout", spillSess11);
+    const delayed = new mod.Capture(8, "stderr", spillSess11);
+    active.push(Buffer.alloc(40, 97));
+    const firstFile = active.file;
+    mod.cleanupSessionSpill(spillSess11);
+    active.push(Buffer.alloc(10, 98));
+    delayed.push(Buffer.alloc(30, 99));
+    active.finish();
+    delayed.finish();
+    ok(!fs.existsSync(firstFile) && !active.file && !delayed.file && mod.spillUsage().used === baseline,
+      "会话释放后晚到的流不复建目录，不返回已删除路径，归还在写配额");
+    mod.cleanupSessionSpill(spillSess11);
 
     // P3-3: Capture.endsWithTimeoutMark 仅在末尾窗口有效，早先噪声后跟 >4KB 正常输出不误锁存
     const capMark11 = new mod.Capture(200, "stderr");

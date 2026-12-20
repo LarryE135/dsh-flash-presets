@@ -59,8 +59,10 @@ export function createStateHandler(deps) {
       let requested = null;
       try {
         const url = new URL(String(req.url ?? "/"), "http://localhost");
-        const q = url.searchParams.get("session");
-        if (typeof q === "string" && q.length > 0) {
+        const ids = url.searchParams.getAll("session");
+        const q = ids[0];
+        if (ids.length > 1 || q === "") return sendJson(res, 400, { ok: false, message: "invalid session id" });
+        if (q !== undefined) {
           if (q.length > 200) return sendJson(res, 400, { ok: false, message: "session id too long (max 200)" });
           if (UNSAFE_KEYS.has(q)) return sendJson(res, 400, { ok: false, message: "invalid session id" });
           requested = q;
@@ -156,15 +158,13 @@ export function createStateHandler(deps) {
             const over = { tier: eff.tier, scope: eff.scope, max: eff.max };
             if (prevRow.autoApprove !== undefined) over.autoApprove = prevRow.autoApprove;
             for (const k of keys) over[k] = patch[k];
-            // LRU：先删再插，让这条成为对象里最新的一条（save() 按此淘汰）
             const next = Object.assign(Object.create(null), baseState.sessions);
-            delete next[requested];
             next[requested] = over;
             nextState = { ...baseState, sessions: next };
           }
           nextState = { ...nextState, updatedAt: new Date().toISOString() };
           // 先落盘再提交内存状态，save() 抛错时不污染内存 state
-          store.save(nextState);
+          store.save(nextState, requested);
           store.setState(nextState);
           // 显式切档位时同步进/退原生计划模式（切 off 只关插件自开的；只改 max/autoApprove/scope 不强开）
           if (requested !== null && (patch.tier !== undefined || patch.reset === true)) {
@@ -316,12 +316,13 @@ export function createProgressHandler(deps) {
       }
       // 跨站补充防护与 /state 一致（宿主身份验证之后）
       if (!sameOrigin(req, method)) { sendJson(res, 403, { ok: false, message: "cross-origin rejected" }); return; }
-      const qs = url.searchParams.get("session");
-      if (typeof qs === "string" && qs.length > 0 && !isSafeSessionId(qs)) {
+      const ids = url.searchParams.getAll("session");
+      const qs = ids[0];
+      if (ids.length > 1 || (qs !== undefined && !isSafeSessionId(qs))) {
         sendJson(res, 400, { ok: false, message: "invalid session id" });
         return;
       }
-      const key = qs === null || qs === "" ? undefined : "id:" + qs;
+      const key = qs === undefined ? undefined : "id:" + qs;
 
       if (method === "POST") {
         // 与 /state 同一考勤：不带客户端标记的跨站请求一律拒绝；复用 readBody 与 415/413 守卫（第六轮审计 P0-12）
@@ -349,7 +350,7 @@ export function createProgressHandler(deps) {
         }
         let target = key;
         if (payload.session !== undefined && payload.session !== null) {
-          if (!isSafeSessionId(payload.session)) {
+          if (!isSafeSessionId(payload.session) || (qs !== undefined && qs !== payload.session)) {
             sendJson(res, 400, { ok: false, message: "invalid session id" });
             return;
           }

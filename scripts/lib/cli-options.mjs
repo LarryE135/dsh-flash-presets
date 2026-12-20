@@ -1,5 +1,30 @@
 // 写入命令不能在拼错筛选条件时退回「全部」或默认 profile。
 import { parseArgs } from 'node:util';
+import path from 'node:path';
+
+// DSH 的项目目录名可还原工作路径。一次报告内保留项目分组，不输出原目录名。
+export function auditDisplay(includePrivate) {
+  const projects = new Map();
+  function project(key) {
+    if (includePrivate) return key;
+    if (!projects.has(key)) projects.set(key, '<project-' + (projects.size + 1) + '>');
+    return projects.get(key);
+  }
+  function relative(file) {
+    if (includePrivate || !file) return file;
+    const [key, ...rest] = file.split(path.sep);
+    return [project(key), ...rest].join(path.sep);
+  }
+  function configError(message) {
+    // 文件错误含绝对路径，YAML 错误还可能附带配置原文。
+    if (!message || includePrivate) return message;
+    return '配置读取或校验失败，可在本机加 --include-private 查看详情';
+  }
+  function source(src) {
+    return !includePrivate && src?.startsWith('dump:') ? 'dump:<redacted-path>' : src;
+  }
+  return { project, relative, configError, source };
+}
 
 export function auditOptions() {
   const opts = readOptions(['dsh-home', 'profile', 'dump', 'limit'], ['json', 'no-alias', 'alias-layer', 'include-private']);
