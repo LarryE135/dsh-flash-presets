@@ -17,7 +17,7 @@ function compactionView(live, preset) {
     if (field === "auto" ? typeof value !== "boolean" : !Number.isFinite(value)) continue;
     view[field] = value;
     const source = preset?.sources?.[field];
-    view.sources[field] = value === preset?.[field] && ["default", "env", "profile", "compaction-basic"].includes(source)
+    view.sources[field] = value === preset?.[field] && ["default", "env", "panel", "profile", "compaction-basic"].includes(source)
       ? source : "host";
   }
   return view;

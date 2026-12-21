@@ -12,7 +12,7 @@
  * 脚本安装与医生工具在写盘前调用本模块，把 !!js 定型为普通 YAML 字面量。
  */
 import { PRESET_IDS, defaultRatioFor } from '../lib/preset-catalog.js';
-import { COMPACTION_JS_EXPRESSIONS, resolveCompactionConfig, thresholdRatioExpression } from '../lib/compaction-config.js';
+import { autoExpression, resolveCompactionConfig, retainTokensExpression, thresholdRatioExpression } from '../lib/compaction-config.js';
 
 function escapeRe(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -35,6 +35,8 @@ const PLATFORM_TAGS = [
 
 // 同一表达式只登记一次。显式指定的档位和比例优先于表达式的回退值。
 const ratioDefaults = new Map(PRESET_IDS.map(id => [thresholdRatioExpression(id), defaultRatioFor(id)]));
+const retainExpressions = [...new Set(PRESET_IDS.map(id => retainTokensExpression(id)))];
+const autoExpressions = [...new Set(PRESET_IDS.map(id => autoExpression(id)))];
 const COMPACTION_TAGS = [
   ...Array.from(ratioDefaults, ([expression, fallback]) => ({
     re: new RegExp('^([ \\t]*)thresholdRatio: !!js ' + escapeRe(expression) + '[ \\t]*(?=\\r?$)', 'gm'),
@@ -42,18 +44,18 @@ const COMPACTION_TAGS = [
     want: (_platform, compaction) => compaction.sources.thresholdRatio === 'default' ? fallback : compaction.thresholdRatio,
     note: "compaction-basic.thresholdRatio：按自动压缩档位/环境变量定型",
   })),
-  {
-    re: new RegExp('^([ \\t]*)retainTokens: !!js ' + escapeRe(COMPACTION_JS_EXPRESSIONS.retainTokens) + '[ \\t]*(?=\\r?$)', 'gm'),
+  ...retainExpressions.map((expression) => ({
+    re: new RegExp('^([ \\t]*)retainTokens: !!js ' + escapeRe(expression) + '[ \\t]*(?=\\r?$)', 'gm'),
     key: 'retainTokens',
     want: (_platform, compaction) => compaction.retainTokens,
     note: "compaction-basic.retainTokens：按环境变量/默认 20000 定型",
-  },
-  {
-    re: new RegExp('^([ \\t]*)auto: !!js ' + escapeRe(COMPACTION_JS_EXPRESSIONS.auto) + '[ \\t]*(?=\\r?$)', 'gm'),
+  })),
+  ...autoExpressions.map((expression) => ({
+    re: new RegExp('^([ \\t]*)auto: !!js ' + escapeRe(expression) + '[ \\t]*(?=\\r?$)', 'gm'),
     key: 'auto',
     want: (_platform, compaction) => compaction.auto,
     note: "compaction-basic.auto：按自动压缩开关/档位定型",
-  },
+  })),
 ];
 
 const TAGS = [...PLATFORM_TAGS, ...COMPACTION_TAGS];

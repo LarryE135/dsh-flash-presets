@@ -150,6 +150,8 @@ export function apply(ctx) {
         unauthPostState: (await reqHttp(base, "POST", "/api/plan-mode/state?session=" + sid, baseHdrs, { tier: "off" })).status,
         unauthPostProgress: (await reqHttp(base, "POST", "/api/plan-mode/progress", baseHdrs, { session: sid, action: "reset" })).status,
         unauthGetCore: (await reqHttp(base, "GET", "/api/flash-presets/core", baseHdrs)).status,
+        unauthGetSettings: (await reqHttp(base, "GET", "/api/flash-presets/settings", baseHdrs)).status,
+        unauthPostSettings: (await reqHttp(base, "POST", "/api/flash-presets/settings", baseHdrs, { context: { resetAll: true } })).status,
         badHostPostState: (await reqHttp(base, "POST", "/api/plan-mode/state?session=" + sid, {
           ...baseHdrs, host: "evil.example", origin: "http://evil.example",
         }, { tier: "off" })).status,
@@ -180,6 +182,11 @@ export function apply(ctx) {
           const noClient = await reqHttp(base, "POST", "/api/plan-mode/state?session=" + sid, noClientHdrs, { tier: "off" });
           const pProg = await reqHttp(base, "POST", "/api/plan-mode/progress", authHdrs, { session: sid, action: "reset" });
           const gCore = await reqHttp(base, "GET", "/api/flash-presets/core", authHdrs);
+          const gSet = await reqHttp(base, "GET", "/api/flash-presets/settings", authHdrs);
+          const pSet = await reqHttp(base, "POST", "/api/flash-presets/settings", authHdrs, { context: { presets: { "flash-lean-ptc-v3-5": { thresholdRatio: 0.55 } } } });
+          const pSetBadOrigin = await reqHttp(base, "POST", "/api/flash-presets/settings", { ...authHdrs, origin: "http://evil.example" }, { context: { resetAll: true } });
+          const pSetNoClient = await reqHttp(base, "POST", "/api/flash-presets/settings", noClientHdrs, { context: { resetAll: true } });
+          const pSetReset = await reqHttp(base, "POST", "/api/flash-presets/settings", authHdrs, { context: { resetAll: true } });
           out.authGetState = gState.status;
           out.authGetStateOk = gState.json?.ok === true;
           out.authPostState = pState.status;
@@ -189,6 +196,16 @@ export function apply(ctx) {
           out.authPostProgress = pProg.status;
           out.authGetCore = gCore.status;
           out.authGetCoreOk = gCore.json?.ok === true;
+          out.authGetSettings = gSet.status;
+          out.authGetSettingsContext = gSet.json?.capabilities?.context === true;
+          out.authGetSettingsPresets = Array.isArray(gSet.json?.context?.presets) ? gSet.json.context.presets.length : 0;
+          out.authPostSettings = pSet.status;
+          out.authPostSettingsV35 = pSet.json?.context?.presets?.find((x) => x.id === "flash-lean-ptc-v3-5")?.effective?.thresholdRatio;
+          out.authPostSettingsBal = pSet.json?.context?.presets?.find((x) => x.id === "flash-lean-ptc-v3-5-balance")?.effective?.thresholdRatio;
+          out.authSettingsCrossOrigin = pSetBadOrigin.status;
+          out.authSettingsNoClient = pSetNoClient.status;
+          out.authPostSettingsReset = pSetReset.status;
+          out.authPostSettingsResetV35 = pSetReset.json?.context?.presets?.find((x) => x.id === "flash-lean-ptc-v3-5")?.effective?.thresholdRatio;
         }
       }
       return out;

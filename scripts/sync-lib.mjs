@@ -52,6 +52,8 @@ if (unlisted.length) {
 const PKG_NAME = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).name;
 const FROM = 'id: "dsh-plan-mode-ui"';
 const TO = 'id: "' + PKG_NAME + '"';
+const BUNDLE_FLAG_FROM = 'var BUNDLE_CLIENT = false;';
+const BUNDLE_FLAG_TO = 'var BUNDLE_CLIENT = true;';
 
 function payloadOf(file, buf) {
   if (file !== 'client.js') return buf;
@@ -60,7 +62,11 @@ function payloadOf(file, buf) {
     console.error('✖ client.js 中未找到注册 id（' + FROM + '），同步 id 改写逻辑需更新');
     process.exit(1);
   }
-  return Buffer.from(text.replace(FROM, TO), 'utf8');
+  if (!text.includes(BUNDLE_FLAG_FROM)) {
+    console.error('✖ client.js 中未找到组合包标记（' + BUNDLE_FLAG_FROM + '），同步改写逻辑需更新');
+    process.exit(1);
+  }
+  return Buffer.from(text.replace(FROM, TO).replace(BUNDLE_FLAG_FROM, BUNDLE_FLAG_TO), 'utf8');
 }
 
 if (!checkOnly) fs.mkdirSync(dstDir, { recursive: true });
