@@ -20,13 +20,13 @@ jobs:
   verify:
     name: verify (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # macOS 与 Windows（含 read-bench / PS 5.1 / fl-bash 回归）给足预算，避免被整 job 超时掐断。
-    timeout-minutes: ${{ matrix.os == 'macos-latest' && 35 || (matrix.os == 'windows-latest' && 25 || 15) }}
+    # Windows（含 read-bench / PS 5.1 / fl-bash 回归）给足预算，避免被整 job 超时掐断。
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 25 || 15 }}
     strategy:
       fail-fast: false
       matrix:
-        # PR 跑 Ubuntu + Windows；main 合并、定期巡检与手动触发再跑 macos-latest（避免托管 macOS arm64 队列拥堵拖红 PR）
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-24.04", "windows-latest"]') || fromJSON('["ubuntu-24.04", "windows-latest", "macos-latest"]') }}
+        # 主工作流固定跑 Ubuntu + Windows；macOS 拆至独立工作流 verify-macos.yml，避免托管 macOS arm64 排队拥堵把主 verify 徽章拖红
+        os: [ubuntu-24.04, windows-latest]
     steps:
       # fetch-depth: 0 + fetch-tags: 兼容性闸门靠「历史上打过 tag 的 preset id」判定，
       # 浅克隆里没有 tag，脚本会 exit 2（无法判定）。第五轮审计 T2-6：以前 CI 根本不跑它。

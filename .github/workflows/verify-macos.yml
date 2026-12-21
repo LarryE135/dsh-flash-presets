@@ -1,0 +1,140 @@
+# macOS 专项校验工作流：与 verify.yml 拆开，保留 main / 定时 / 手动全量 macOS 覆盖，
+# 同时避免 GitHub 托管 macOS arm64 执行器排队超时把主 verify.yml 徽章与发版 CI 门禁拖红。
+name: verify-macos
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: '0 3 * * 1'   # 与 verify.yml 同步每周一 03:00 UTC 巡检
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-macos-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: verify (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+
+      - name: Install js-yaml
+        shell: bash
+        timeout-minutes: 6
+        run: npm install --no-save --silent js-yaml@4
+
+      - name: 权威闸门（npm run verify）
+        shell: bash
+        timeout-minutes: 12
+        run: npm run verify
+
+      - name: fl-bash 单元测试与安全对抗回归（unit + adversarial + sandbox）
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          node plugins/flash-sh/test/unit.mjs
+          node plugins/flash-sh/test/adversarial.mjs
+          node plugins/flash-sh/test/sandbox-standby.mjs
+          node plugins/flash-sh/test/sandbox.mjs
+
+      - name: 别名表 × 合成配置
+        shell: bash
+        timeout-minutes: 5
+        run: node tools/probe/alias-vs-config.mjs --composed
+
+      - name: 发布面卫生与基准复核清单
+        shell: bash
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CI: 'true'
+        run: |
+          node scripts/verify-release-hygiene.mjs
+          node scripts/bench-release-checklist.mjs
+
+      - name: Prepare a DSH home (0.1.7 layout)
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/dsh/profiles/web"
+          printf '# ci profile patch\n[]\n' > "$RUNNER_TEMP/dsh/profiles/web/cordis.patch.yml"
+
+      - name: Install presets (bash)
+        shell: bash
+        run: DSH_HOME="$RUNNER_TEMP/dsh" bash scripts/install.sh
+
+      - name: Re-install to prove idempotence
+        shell: bash
+        run: |
+          DSH_HOME="$RUNNER_TEMP/dsh" bash scripts/install.sh
+          blocks=$(grep -c 'dsh-flash-presets: managed block' "$RUNNER_TEMP/dsh/profiles/web/cordis.patch.yml")
+          echo "managed-block marker lines: $blocks (expect 2)"
+          [ "$blocks" -eq 2 ] || exit 1
+
+      - name: Structural + cross-platform check (no dependencies)
+        shell: bash
+        run: DSH_HOME="$RUNNER_TEMP/dsh" node scripts/verify-presets.mjs
+
+      - name: 安装器不碰会话数据
+        shell: bash
+        run: |
+          h="$RUNNER_TEMP/dsh-nohea"
+          mkdir -p "$h/profiles/web" "$h/sessions/proj-1"
+          printf '[]\n' > "$h/profiles/web/cordis.patch.yml"
+          printf 'marker\n' > "$h/sessions/proj-1/sess-1.log.zstd"
+          before=$(find "$h/sessions" -type f -exec cksum {} + | sort)
+          DSH_HOME="$h" bash scripts/install.sh >/dev/null
+          DSH_HOME="$h" bash scripts/install.sh --uninstall >/dev/null
+          after=$(find "$h/sessions" -type f -exec cksum {} + | sort)
+          [ "$before" = "$after" ] || { echo "::error::安装/卸载动过 $h/sessions"; exit 1; }
+          echo "安装与卸载全程未触碰 sessions/"
+
+      - name: 组合包补丁层与 presets 同步
+        shell: bash
+        run: node scripts/compose-bundle-patch.mjs --check
+
+      - name: Installed patch YAML parse + value assertions
+        shell: bash
+        run: node scripts/verify-yaml.mjs "$RUNNER_TEMP/dsh/profiles/web/cordis.patch.yml"
+
+      - name: Legacy install path is rejected (bash)
+        shell: bash
+        run: |
+          set +e
+          mkdir -p "$RUNNER_TEMP/dsh-legacy/.agent-presets"
+          DSH_HOME="$RUNNER_TEMP/dsh-legacy" bash scripts/install.sh --legacy
+          irc=$?
+          echo "install.sh --legacy 退出码: $irc（期望 3）"
+          if [ "$irc" -ne 3 ]; then echo "::error::legacy install 退出码应为 3，实际 $irc"; exit 1; fi
+          if [ -d "$RUNNER_TEMP/dsh-legacy/.agent-presets/flash-lean-ptc-v1" ]; then
+            echo "::error::legacy 不应写入目录"; exit 1
+          fi
+          echo "legacy 已明确拒绝（exit 3，未写目录）"
+
+      - name: Uninstall leaves the user patch intact
+        shell: bash
+        run: |
+          DSH_HOME="$RUNNER_TEMP/dsh" bash scripts/install.sh --uninstall
+          if grep -q 'preset-flash-lean-ptc-v3-5' "$RUNNER_TEMP/dsh/profiles/web/cordis.patch.yml"; then
+            echo "managed block still present after uninstall"; exit 1
+          fi
+          echo "uninstalled cleanly"
+
+      - name: Self-test (bash end-to-end)
+        shell: bash
+        run: bash scripts/selftest.sh
+
+      - name: 整体组合自测（无 dsh 分支）
+        shell: bash
+        run: bash scripts/selftest-integration.sh
