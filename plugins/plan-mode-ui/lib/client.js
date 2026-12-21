@@ -1132,7 +1132,17 @@ window.__ModuleLoader__.load({
       };
 
       var candidates = [];
+      var preferred = String(cfg.preferredPlacement || "").replace(/-scroll$/, "");
+      var preferredSide = preferred.split("-")[0];
       var addCandidate = function (placement, side, align, rawLeft, rawTop, boxH, maxHeightVal, orderBias, tetherExtra) {
+        // 切页或异步报告撑高时保留原来的贴边与输入框避让距离。在该侧限高滚动。
+        if (placement === preferred && (side === "top" || side === "bottom")) {
+          var room = Math.floor(side === "top" ? rawTop + boxH - vpTop - margin : vpBottom - margin - rawTop);
+          if (room >= 120 && room < boxH) {
+            if (side === "top") rawTop += boxH - room;
+            boxH = maxHeightVal = room;
+          }
+        }
         var finalLeft = (side === "top" || side === "bottom") ? clampX(rawLeft) : rawLeft;
         var finalTop = (side === "left" || side === "right") ? clampY(rawTop, boxH) : rawTop;
         var ovLeft = Math.max(0, (vpLeft + margin) - finalLeft);
@@ -1174,6 +1184,7 @@ window.__ModuleLoader__.load({
         candidates.push({
           placement: placement,
           side: side,
+          preference: side !== preferredSide || overflowPx > 0 || triggerOv > 0 ? 0 : placement === preferred ? 2 : 1,
           left: clampedLeft,
           top: clampedTop,
           maxHeight: maxHeightVal,
@@ -1246,7 +1257,9 @@ window.__ModuleLoader__.load({
 
       var best = candidates[0];
       for (var c = 1; c < candidates.length; c++) {
-        if (candidates[c].score < best.score) best = candidates[c];
+        var candidate = candidates[c];
+        if (candidate.preference > best.preference ||
+            (candidate.preference === best.preference && candidate.score < best.score)) best = candidate;
       }
       return {
         left: Math.round(best.left),
@@ -1538,6 +1551,7 @@ window.__ModuleLoader__.load({
       var trackRef = React.useRef(null);
       var knobRef = React.useRef(null);
       var panelRef = React.useRef(null);
+      var placementRef = React.useRef(null);
       var posState = React.useState({
         left: 0, top: 0, ready: false, below: false, side: "top",
         maxHeight: null, maxWidth: null, viewportMaxHeight: null, transformOrigin: "bottom left"
@@ -1571,6 +1585,7 @@ window.__ModuleLoader__.load({
       // 面板是 content-box（受应用全局样式影响），276 只是内容宽，必须用实测尺寸定位
       React.useLayoutEffect(function () {
         if (!s.open) {
+          placementRef.current = null;
           setPos(function (prev) {
             return prev.ready ? {
               left: prev.left, top: prev.top, ready: false, below: prev.below, side: prev.side,
@@ -1655,13 +1670,16 @@ window.__ModuleLoader__.load({
           }
           var frame = readPanelFrame(el);
           var avoidRects = readAvoidRects(anchor.el || S.el, anchor.rect);
+          var last = placementRef.current;
           var next = computePanelPosition(anchor.rect, w, h, vw, vh, {
+            preferredPlacement: last && last.seq === s.openSeq && last.sid === s.panelSid ? last.placement : null,
             zoom: frame.zoom,
             originX: frame.originX,
             originY: frame.originY,
             avoidRects: avoidRects
           });
           if (!next) return;
+          placementRef.current = { seq: s.openSeq, sid: s.panelSid, placement: next.placement };
           // content-box 模式下 style.maxWidth / style.maxHeight 仅约束内容盒，须扣除 padding+border 防止边框盒溢出
           var cssMaxW = frame.extraW > 0 ? Math.max(0, Math.floor(next.maxWidth - frame.extraW)) : next.maxWidth;
           var cssMaxH = next.maxHeight !== null

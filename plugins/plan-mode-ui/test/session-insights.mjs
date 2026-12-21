@@ -149,6 +149,19 @@ for (let i = 0; i < 3; i++) invoke("glob", {});
 invoke("read", { file_path: "PRIVATE" });
 assert.equal((await read()).stats.postCompactionReads, 1, "摘要后每个位置只计一次，超出四次操作窗口不计");
 
+// #144 子标题继承验收范围。内层标题再次出现“测试”不能缩短父级范围。
+const groupedPlan = [
+  "## 验收标准", "- 文件能打开", "### Windows", "- 运行 `npm test`",
+  "#### 测试", "- 检查日志", "### Linux", "~~~", "## 备注", "- PRIVATE", "~~~", "- 核对输出",
+  "## 备注", "- 记录耗时", "### Verification", "- 复核", "# 归档", "- 其它内容",
+].join("\n");
+invoke("exit_plan_mode", { plan: groupedPlan }, { approved: true });
+invoke("bash", { command: "npm test" }, { exitCode: 1, timedOut: false });
+const grouped = (await read()).acceptance;
+assert.deepEqual(grouped.rows.map(r => r.label), ["文件能打开", "运行 `npm test`", "检查日志", "核对输出", "复核"]);
+assert.equal(grouped.rows[1].status, "failed");
+assert.equal(grouped.rows[1].exitCode, 1);
+assert.equal(grouped.truncated, false);
 emit("turn/start", { turn: 2 });
 invoke("exit_plan_mode", { plan: "# PRIVATE\n- PRIVATE" }, { approved: false });
 emit("plan/mode", { active: false });
