@@ -775,7 +775,7 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
       const toolStep = { agent, declarations: baseRoot.getAll(agent) };
       assert.deepEqual(toolStep.declarations, top, mode);
       for (const tool of [run, skill, direct, zotero, cua]) {
-        assert.equal(baseRoot.get(tool.name, agent), top.includes(tool) ? tool : undefined, mode + "/" + tool.name);
+        assert.equal(baseRoot.get(tool.name, agent), top.includes(tool) || inner.includes(tool) ? tool : undefined, mode + "/" + tool.name);
       }
       assert.equal(baseRoot.declaredBy(toolStep), true);
       assert.equal(declaredBy(toolStep), true);
@@ -799,6 +799,7 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
     removeSkill();
     removeZotero();
     assert.deepEqual(bindings({ mode: "direct" }), []);
+    assert.equal(baseRoot.get("zotero_search", { mode: "direct" }), undefined);
     check(true, "hybrid：未声明本根的步骤不注入提示，register / include 可撤销");
   } catch (error) {
     check(false, "hybrid 混合根契约（#138）", error.stack);

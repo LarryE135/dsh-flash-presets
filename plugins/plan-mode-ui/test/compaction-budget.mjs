@@ -1,0 +1,126 @@
+// #145 使用 DSH 原版引擎的 pre-step、目标策略、预算校验与切换异常处理。
+import assert from 'node:assert/strict';
+import { resolveCompactionConfig } from '../../../lib/compaction-config.js';
+import { PRESET_IDS } from '../../../lib/preset-catalog.js';
+import { createCompactionSynchronizer } from '../../../lib/settings-route.js';
+
+// 0.2 的模型切换走另一套事件，0.3 才有独立的 PTC 注册表。
+try { import.meta.resolve('@deepseek-ai/dsh-tool-registry-ptc'); }
+catch (error) {
+  if (error.code !== 'ERR_MODULE_NOT_FOUND' || process.env.DSH_TEST_PTC_REGISTRY === '1') throw error;
+  console.log('compaction-budget: 跳过旧版宿主');
+  process.exit(0);
+}
+const { Context } = await import('@deepseek-ai/cordis');
+const { default: Basic } = await import('@deepseek-ai/dsh-compaction-basic');
+
+function fixture(id, options = {}) {
+  const ctx = new Context();
+  const warnings = [];
+  const compacted = [];
+  const byId = { [id]: resolveCompactionConfig(options.profile, options.env ?? {}, options.basic, id, options.panel) };
+  const { auto, thresholdRatio, retainTokens } = byId[id];
+  ctx.provide('sessionProjections', { register: () => ({}) });
+  if (options.registry) ctx.provide('agentPresets', options.registry);
+  ctx.provide('llm', { resolveModelInfo: async () => ({ context: { contextWindow: 131072 }, defaultMaxTokens: 49152 }) });
+  const nodes = (options.tokens ?? []).map((tokens, seq) => ({ seq, tokens }));
+  ctx.provide('tokenMeter', { measure: session => ({ totalTokens: session.total, nodes }) });
+  ctx.logger.exporter({ export(message) {
+    if (message.type === 'warn') warnings.push(message.args[0]);
+  } });
+  const engine = new Basic(ctx, { auto, thresholdRatio, retainTokens, ...options.engine });
+  if (nodes.length) {
+    // 宿主负责选取实际摘要范围。截获最后一步，避免向模型发出请求。
+    engine.compactRegion = async function (start, end, agent) {
+      compacted.push({ start, end, retain: this.config.retainTokens });
+      agent.session.total = 8000;
+      return {
+        shadowedSeqs: agent.session.surface.nodes.slice(start, end + 1), shadowedRange: { start, end },
+        shadowedTokenCount: nodes.slice(start, end + 1).reduce((total, node) => total + node.tokens, 0),
+      };
+    };
+  }
+  const original = engine.compactPressure;
+  const config = engine.config;
+  const sync = createCompactionSynchronizer(ctx, { getPresetCompactionById: () => byId });
+  ctx.on('agent/pre-step', sync.withBudget, { prepend: true });
+  const step = (maxTokens, model = 'other', agentPreset = id) => {
+    const previous = { config: { provider: 'demo', model: 'before', maxTokens } };
+    const agent = { ctx, session: {
+      seq: nodes.length, header: { agentPreset }, requestHeader: () => previous,
+      total: options.total ?? 12000, surface: { nodes: nodes.map(n => n.seq) }, eventAt: seq => ({ seq, type: 'user/message' }),
+    } };
+    return ctx.waterfall('agent/pre-step', {
+      agent, signal: new AbortController().signal, modelSelection: { provider: 'demo', model },
+    }, () => 'next');
+  };
+  return { step, warnings, compacted, checkRestored() {
+    assert.equal(engine.config, config);
+    assert.equal(engine.config.retainTokens, retainTokens);
+    assert.equal(engine.compactPressure, original);
+    assert.equal(Object.hasOwn(engine, 'compactPressure'), false);
+  } };
+}
+
+for (const id of PRESET_IDS) {
+  const f = fixture(id);
+  // 分别对应压力线 20,001、20,000、16,384。省略输出上限时使用目标适配器默认值。
+  const runs = [45535, 45536, 49152, undefined].map(n => f.step(n));
+  assert.deepEqual(await Promise.all(runs), ['next', 'next', 'next', 'next']);
+  assert.equal(await f.step(49152, 'before'), 'next');
+  assert.deepEqual(f.warnings, []);
+  f.checkRestored();
+}
+
+const id = PRESET_IDS[0];
+const history = fixture(id, { total: 30000, tokens: [9000, 10000, 3000, 8000] });
+assert.equal(await history.step(49152), 'next');
+assert.equal(await history.step(45535), 'next');
+assert.deepEqual(history.compacted, [
+  { start: 0, end: 1, retain: 8192 },
+  { start: 0, end: 0, retain: 20000 },
+]);
+history.checkRestored();
+
+// 重挂载时日志可能仍指向 Flash。当前挂载的外部预设以及用户注册的同名预设都应走宿主原路径。
+for (const registry of [
+  { composedPreset: () => 'standard' },
+  { composedPreset: () => 'flash-lean-ptc-v3', definitions: new Map([['flash-lean-ptc-v3', {}]]) },
+]) {
+  const outside = fixture(id, { registry });
+  await assert.rejects(outside.step(49152), { code: 'MODEL_SWITCH_COMPACTION_FAILED' });
+  outside.checkRestored();
+}
+
+for (const options of [
+  { env: { DSH_FLASH_PRESETS_COMPACTION_RETAIN: '20000' } },
+  { panel: { retainTokens: 20000 } },
+  { profile: { retainTokens: 20000 } },
+  { basic: { retainTokens: 20000 } },
+  { engine: { modelPolicies: [{ provider: 'demo', model: 'other', retainTokens: 20000 }] } },
+]) {
+  const f = fixture(id, options);
+  await assert.rejects(f.step(49152), { code: 'MODEL_SWITCH_COMPACTION_FAILED', message: /retainTokens.*0[–-]16383/ });
+  assert.equal(await f.step(45535), 'next');
+  f.checkRestored();
+}
+const manual = fixture(id, { profile: { retainTokens: 24000 } });
+assert.equal(await manual.step(49152, 'before'), 'next');
+assert.equal(await manual.step(49152, 'before'), 'next');
+assert.equal(manual.warnings.length, 1);
+assert.match(manual.warnings[0], /retainTokens.*0[–-]16383/);
+manual.checkRestored();
+
+const shared = fixture(id);
+await Promise.all([
+  shared.step(49152).then(result => assert.equal(result, 'next')),
+  assert.rejects(shared.step(49152, 'other', 'standard'), { code: 'MODEL_SWITCH_COMPACTION_FAILED' }),
+]);
+await assert.rejects(shared.step(65536), /leaving no pressure budget/);
+shared.checkRestored();
+
+// 仍由宿主判定历史能否真正压缩。不可压缩的超限历史不能靠修改阈值强行放行。
+const full = fixture(id, { total: 18000 });
+await assert.rejects(full.step(49152), /no safe compaction range/);
+full.checkRestored();
+console.log('compaction-budget: 真实 pre-step 预算边界、并发、手动来源与宿主拒绝路径通过');

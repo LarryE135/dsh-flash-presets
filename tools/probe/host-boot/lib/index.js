@@ -72,19 +72,26 @@ export function apply(ctx) {
       }
       return o;
     });
-    // 新建真实测试会话，逐个比对预设解析、文档和挂载。只在探针用的临时 DSH_HOME 中运行。
+    // 新建真实测试会话，逐个比对预设解析、文档、挂载与会话投影。只在探针用的临时 DSH_HOME 中运行。
     await step("presetMounts", async () => {
       const ap = ctx.get("agentPresets");
       const results = {};
       for (const id of Object.keys(r.resolveLegacy)) {
         const doc = await ap.readDocument(id);
         const result = results[id] = { document: doc.agentPreset };
-        await ctx.get("agents").create({
+        const created = await ctx.get("agents").create({
           sessionId: "session-host-boot-" + Date.now() + "-" + id,
           meta: { cwd: os.tmpdir(), agentPreset: id },
           agentOptions: { provider: "deepseek", model: "deepseek-chat" },
           setup: async agentCtx => { result.mount = (await ap.mount(agentCtx, id)).id; },
         });
+        const agent = created.agent ?? created;
+        result.projected = ap.presetForSession(agent.session);
+        result.header = agent.session.header.agentPreset;
+        if (typeof agent.ctx.tools.getAll === "function") {
+          result.top = agent.ctx.tools.getAll(agent).map(t => t.name);
+          result.reachable = ["read", "glob", "grep"].filter(name => agent.ctx.tools.get(name, agent) !== undefined);
+        }
       }
       return results;
     });

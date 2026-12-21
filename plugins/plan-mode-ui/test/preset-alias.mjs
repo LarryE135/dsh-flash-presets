@@ -84,6 +84,39 @@ assert.equal(status.installed, true);
 assert.deepEqual(status.missing, [], '必需入口 resolve/retain 都必须在');
 assert.ok(status.methods.includes('readDocument'), 'readDocument 也必须被包装（GUI 查看预设走它）');
 
+// #147 Weave 按会话投影找引擎。只投影已注册的目标，不修改日志，也不抢占同名预设。
+{
+  const legacy = 'flash-lean-ptc-v3-balance';
+  const primary = 'flash-lean-ptc-v3-5-balance', fallback = 'flash-lean-ptc-v3-5';
+  const registry = makeService().service;
+  const session = Object.freeze({ header: Object.freeze({ agentPreset: legacy }) });
+  const original = registry.presetForSession = function (s) {
+    assert.equal(this, registry);
+    return Object.hasOwn(s, 'selected') ? s.selected : s.header.agentPreset;
+  };
+  let dispose;
+  const installed = installPresetAliases({ effect: fn => { dispose = fn(); } }, registry, map);
+  assert.equal(registry.presetForSession(session), primary);
+  assert.ok(installed.methods.includes('presetForSession'));
+  for (const selected of ['flash-lean-ptc-v3', primary, 'unknown', null, undefined]) {
+    assert.equal(registry.presetForSession({ ...session, selected }), selected === 'flash-lean-ptc-v3' ? fallback : selected);
+  }
+  registry.definitions.set(legacy, {});
+  assert.equal(registry.presetForSession(session), legacy);
+  registry.definitions.delete(legacy);
+  registry.definitions.set(primary, { broken: 'failed to activate' });
+  assert.equal(registry.presetForSession(session), fallback);
+  registry.definitions.delete(primary);
+  assert.equal(registry.presetForSession(session), fallback);
+  registry.definitions.delete(fallback);
+  assert.equal(registry.presetForSession(session), legacy);
+  registry.definitions = undefined;
+  assert.equal(registry.presetForSession(session), legacy);
+  dispose();
+  assert.equal(registry.presetForSession, original);
+  assert.equal(session.header.agentPreset, legacy);
+}
+
 // ① 历史 id → canonical（同步返回，不是 Promise）
 const r = service.resolve('flash-lean-ptc-v3-lite');
 assert.equal(r.id, 'flash-lean-ptc-v3-5');

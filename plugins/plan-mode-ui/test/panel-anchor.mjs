@@ -276,6 +276,25 @@ ok("Panel useLayoutEffect 依赖包含 s.panelSid 与 s.openSeq", src.includes("
     hero && hero.below === true && hero.side === "bottom" && hero.placement === "bottom-start" && hero.top === 444,
     hero);
 
+  // #142 切换页签、异步加载和展开报告不能改变浮层的展开方向。
+  const trigger = { left: 510, top: 525, right: 536, bottom: 551, width: 26, height: 26 };
+  const avoidRects = [{ left: 160, top: 432, right: 1390, bottom: 515, width: 1230, height: 83 }];
+  const placeReport = (height, prev, vh = 873) => exp.__computePanelPosition(
+    trigger, 306, height, 1558, vh, { avoidRects, preferredPlacement: prev?.placement });
+  const firstPlan = placeReport(290);
+  const loading = placeReport(90, firstPlan);
+  const report = placeReport(350, loading);
+  const expanded = placeReport(990, report);
+  const checklist = placeReport(140, expanded);
+  ok("同次打开，从计划到加载、效率和验收始终贴住下边缘，长内容限高，变短恢复",
+    [firstPlan, loading, report, expanded, checklist].every(p => p.side === "bottom" && p.top === 561)
+    && report.maxHeight === 304 && expanded.maxHeight === 304 && checklist.maxHeight === null, report);
+  const reopened = placeReport(350);
+  const shorter = placeReport(140, reopened);
+  ok("重开可以重新择边，内容变短后保持上方避让输入框", reopened.side === "top" &&
+    shorter.placement === reopened.placement && shorter.top + 140 === reopened.top + 350, shorter);
+  ok("视口收窄导致原侧没有可用空间时允许重新择边", placeReport(350, report, 590).side !== "bottom");
+
   // 6c. dsh-claude-style 对话底栏 + 堆叠工作区栏（输入区 52px + 工作区行 32px，<= 140px）→ 抬到两者上方清空输入区
   const convStacked = exp.__computePanelPosition(
     { left: 320, top: 750, right: 346, bottom: 776, width: 26, height: 26 },
