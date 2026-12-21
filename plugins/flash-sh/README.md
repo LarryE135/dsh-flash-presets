@@ -196,9 +196,10 @@ DSH 的工具管线默认不为任何工具弹审批（审批只用于沙箱升�
   批准过 `python3 x.py` 后，`python3 y.py` 不再问——脚本内容本身不受审查）。
 - **子进程环境脱敏**：名字里含 `KEY` / `PASSWORD` / `PASSWD` / `SECRET` / `TOKEN` / `CREDENTIAL` / `COOKIE` / `JWT`（不分大小写，`db_password` 也算）、
   以 `_PASS` / `_PWD` / `_PAT` / `_AUTH` / `_OAUTH` 为词（`DB_PASS`、`GITHUB_PAT`、`NPM_CONFIG__AUTH`、`SSH_AUTH_SOCK`；不误伤 `NODE_PATH` 这类 `*_PATH` 与 `GIT_AUTHOR_*`）、
-  前缀为 `DSH_` / `AWS_` / `GITHUB_` / `GH_` / `NPM_CONFIG_` / `YARN_NPM_` / `AZURE_DEVOPS_` 的变量，以及**值**是带账号密码的 URL（`postgres://u:p@h`、
+  父进程中前缀为 `DSH_` / `AWS_` / `GITHUB_` / `GH_` / `NPM_CONFIG_` / `YARN_NPM_` / `AZURE_DEVOPS_` 的变量，以及**值**是带账号密码的 URL（`postgres://u:p@h`、
   `http://user:pw@proxy`）的变量，都不传给 flash-sh；`PATH`、`HOME`、`USERPROFILE`、`TEMP`、不带账号密码的代理等照常保留。
-  影响：fl_bash 里的 `npm` 读不到 `NPM_CONFIG_*`（改读 `.npmrc`），`git` 走 ssh-agent 会失败（`SSH_AUTH_SOCK` 被去掉）。需要凭据的命令请让它自己读配置文件。
+  每次执行时，插件从宿主 `shellEnv.collect` 取得本次调用的 `DSH_*`，过滤凭据后传给命令。通常有 `DSH_HOME` 和 `DSH_SHELL`，有会话时提供 `DSH_SESSION_ID`，有 profile 时提供 `DSH_PROFILE`、`DSH_PROFILE_DIR` 和 `DSH_INSTALL_DIR`。非单文件版还会提供 `DSH_NODE_EXECUTABLE`。宿主没有挂载 `shellEnv` 时，命令看不到这些变量。
+  fl_bash 里的 `npm` 读不到 `NPM_CONFIG_*`（改读 `.npmrc`），`git` 走 ssh-agent 会失败（`SSH_AUTH_SOCK` 被去掉）。需要凭据的命令请让它自己读配置文件。
   flash-sh 自己的控制变量里，**会改变命令查找 / 解析方式的 `FLASH_SH_*` 也不传**：`FLASH_SH_NO_APPLETS`（全部内置命令改走 PATH，只读免审批的前提就没了）、
   `FLASH_SH_SELF_SH`（`sh` / `bash` 改走 PATH）、`FLASH_SH_APPLET`、`FLASH_SH_FAKE_DEV`、`FLASH_SH_NO_HOME`、值不是 `builtin` 的 `FLASH_SH_JQ`，以及以后新增、这里没列出的 `FLASH_SH_*`（名字不分大小写）。
   照常传的只有：`FLASH_SH_JQ=builtin`（强制内置 jq）、`FLASH_SH_READ_BYTES`（逐字节读，排查用）、`FLASH_SH_NO_INPROC` / `FLASH_SH_NO_OUTBUF`（只影响性能 / 缓冲）。

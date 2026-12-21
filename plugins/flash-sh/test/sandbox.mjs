@@ -38,7 +38,7 @@ const LOG = path.join(tmp, "calls.log");
 const bin = path.join(tmp, "fake-flash-sh.mjs");
 fs.writeFileSync(bin, `#!/usr/bin/env node
 import fs from "node:fs";
-fs.appendFileSync(process.env.FLB_TEST_LOG, JSON.stringify({ argv: process.argv.slice(2), temp: process.env.TEMP ?? null }) + "\\n");
+fs.appendFileSync(process.env.FLB_TEST_LOG, JSON.stringify({ argv: process.argv.slice(2), temp: process.env.TEMP ?? null, session: process.env.DSH_SESSION_ID }) + "\\n");
 const i = process.argv.indexOf("-c");
 if (process.argv[i + 1] === "echo simulated-failure") { process.stderr.write("windows-acl-run: test"); process.exit(127); }
 process.stdout.write("ran:" + process.argv[i + 1] + "\\n");
@@ -127,6 +127,20 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   ok(h.logs.some((l) => /running inside the DSH sandbox/.test(l)), "首次进沙箱写一条日志");
   const v = mod.OUTPUT_SCHEMA.properties.sandbox;
   ok(v && v.additionalProperties === false && Object.keys(r.sandbox).every((k) => k in v.properties), "sandbox 字段在 OUTPUT_SCHEMA 里");
+}
+
+{
+  resetCalls();
+  const h = harness();
+  h.services.shellEnv = { collect() { throw new Error("wrong scope"); } };
+  h.exec.agent.ctx = { get: name => name === "shellEnv" ? {
+    collect(exec) { return { DSH_SESSION_ID: exec.agent.session.id }; },
+  } : undefined };
+  const r = await h.run("echo scoped");
+  ok(r.exitCode === 0 && calls()[0]?.session === "sess-1", "受管变量优先读取 Agent 作用域的 shellEnv");
+  delete h.exec.agent.ctx;
+  await rejects(h.run("echo stopped"), /shellEnv/, "宿主收集变量失败时明确报错");
+  ok(calls().length === 1 && h.sandbox.confineCalls.length === 1, "收集失败不执行、不退回未隔离命令");
 }
 
 // ── 2. 原来要问、沙箱模式下不问的命令 ──

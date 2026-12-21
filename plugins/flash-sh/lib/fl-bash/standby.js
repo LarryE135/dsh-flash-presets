@@ -3,8 +3,8 @@ import { spawn, spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { childEnv, errorText, killTree, taskkillCommand, timeoutSeconds, spawnExitCode, validConfinement } from "./env.js";
-import { Capture, SPILL_TOTAL_CAP } from "./spill.js";
+import { childEnv, envOf, errorText, killTree, taskkillCommand, timeoutSeconds, spawnExitCode, validConfinement } from "./env.js?api=2";
+import { Capture, SPILL_TOTAL_CAP } from "./spill.js?api=2";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const rawDefaultBin = path.join(here, "..", "..", "vendor", "win32-x64", "flash-sh.exe");
@@ -89,7 +89,7 @@ export class StandbyPool {
     this.bin = bin;
     this.idleMs = opts.idleMs ?? STANDBY_IDLE_MS;
     this.readyTimeoutMs = opts.readyTimeoutMs ?? STANDBY_READY_TIMEOUT_MS;
-    this.enabled = opts.enabled ?? (process.env.DSH_FL_BASH_NO_STANDBY !== "1" && process.env.DSH_FLASH_SH_NO_STANDBY !== "1");
+    this.enabled = opts.enabled ?? (envOf(process.env, "_NO_STANDBY") !== "1");
     this.isBundled = opts.isBundled ?? (typeof bin === "string" && bin.length > 0 && path.resolve(bin) === path.resolve(DEFAULT_BIN));
     this.probeState = this.isBundled ? "ok" : "idle"; // "idle" | "probing" | "ok" | "unsupported"
     this.probeChild = null;
@@ -412,8 +412,7 @@ export class SandboxedStandbyPool {
     this.maxSlots = Math.max(1, Math.floor(opts.maxSlots ?? SANDBOX_STANDBY_MAX_SLOTS));
     this.maxFailStreak = Math.max(1, Math.floor(opts.maxFailStreak ?? SANDBOX_STANDBY_MAX_FAIL_STREAK));
     this.enabled = opts.enabled ?? (
-      process.env.DSH_FL_BASH_NO_STANDBY !== "1"
-      && process.env.DSH_FLASH_SH_NO_STANDBY !== "1"
+      envOf(process.env, "_NO_STANDBY") !== "1"
       && process.env.DSH_FL_BASH_SANDBOX_STANDBY !== "0"
     );
     this.isBundled = opts.isBundled ?? (typeof bin === "string" && bin.length > 0 && path.resolve(bin) === path.resolve(DEFAULT_BIN));
