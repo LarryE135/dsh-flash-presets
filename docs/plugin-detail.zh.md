@@ -7,14 +7,14 @@
 | 精简·混合 v3.5（lean-v3.5） | `flash-lean-ptc-v3-5` | 13 条 | 默认，效率优先（0.25 / 20k）：保留 3+ 批量折叠，有桌面直调 `skill`/`cua_run_code` + R2b 纠错，无桌面自动退回纯 PTC |
 | 精简·混合 v3.5 balance（自适应 + R2b） | `flash-lean-ptc-v3-5-balance` | 13 条 | 长文均衡（原 `v3.7`，0.40 / 20k）：有桌面直调 `skill`/`cua_run_code` + R2b 纠错，无桌面自动退回纯 PTC |
 
-在新会话中选择预设。两张卡默认都保留 20k。环境变量、`flash-presets.config.compaction` 和顶层 `compaction-basic` 的手动设置优先。显式 `eager` 会让两张卡都采用 0.25。旧效率轨 `v3`（及更早 5 条历史 id）由运行时别名无感映射至 `v3.5`；原 `v3.7` / `v3 balance` / `v3.6` 映射至 `v3.5 balance`（缺少混合注册表时使用宿主原生 PTC，仅当目标不可用时回落 `v3.5`），不在 GUI 与插件页重复建卡。
+在新会话中选择预设。两张卡默认都保留 20k。压缩优先级：环境变量 > 「设置 → Flash 预设 → 上下文管理」面板（写入 `$DSH_HOME/flash-presets/settings.json`）> `flash-presets.config.compaction` > 顶层 `compaction-basic` > 预设默认。显式 `eager` 会让两张卡都采用 0.25。旧效率轨 `v3`（及更早 5 条历史 id）由运行时别名无感映射至 `v3.5`；原 `v3.7` / `v3 balance` / `v3.6` 映射至 `v3.5 balance`（缺少混合注册表时使用宿主原生 PTC，仅当目标不可用时回落 `v3.5`），不在 GUI 与插件页重复建卡。
 
 ### 运行时组件（组件列表里的「Flash 精简预设」一行）
 
 每项功能在所需的宿主服务可用时独立启动。
 
 - **run_code 优化**：`glob` / `grep` 只读并发（关闭：`DSH_FLASH_PRESETS_CONCURRENCY=0`）；PTC 执行模式沿用宿主与用户配置，组合包不强制常驻。
-- **计划模式**：输入框左侧的计划按钮与面板，设置在「设置 → 计划模式」。桌面端没有 web 服务时不启动。
+- **计划模式与设置工作台**：输入框左侧的计划/效率/验收按钮与浮层，统一设置在「设置 → Flash 预设」（含「计划模式」「上下文管理」按预设滑块与「组件与扩展」三分区）。桌面端没有 web 服务时不启动。
 - **前缀缓存稳定**：自动将原生 `plan:policy` 与 todo 滞后提醒移出 `system` 改为追加式消息、统一恒定 `TODO SYNC`/研判文本，并把 `exit_plan_mode` 排到 SDK 末尾，避免长会话进出计划模式打断前缀缓存（关闭：`DSH_FLASH_PRESETS_PROMPT_CACHE=0`）。
 - **Windows Shell 隔离**默认在 Windows x64 的两个现役 Flash 预设生效。`fl_bash` 注册后，模型只能使用它作为内置 Shell。设置 `DSH_FLASH_PRESETS_PREFER_FL_BASH=0` 并重启可恢复双 Shell。组件卸载后沿用宿主的原生工具。此选项不限制其他程序启动 PowerShell 子进程。
 - **自适应混合按需提示与 R2b 纠错**：在 `flash-lean-ptc-v3-5` 与 `flash-lean-ptc-v3-5-balance` 会话（含映射承接的旧会话）生效，启用桌面且完整读完 `computer-use` 技能后按需注入操作要点，并对工具作用域误用提供显式纠错；无桌面时零开销不触发（关闭：`DSH_FLASH_PRESETS_HYBRID_GUIDANCE=0`）。
