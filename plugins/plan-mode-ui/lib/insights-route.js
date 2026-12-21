@@ -2,7 +2,7 @@ import { admitHostRequest, readService, sameOrigin, sendJson } from "./host-auth
 import { sessionTools } from "./tool-concurrency.js";
 import { inspectSession } from "./insights.js";
 import { promptCacheAttached } from "./prompt-cache.js";
-import { aliasCandidates, loadAliasMap, presetAliasesAttached } from "./preset-alias.js";
+import { aliasCandidates, loadAliasMap, presetAliasesAttached } from "./preset-alias.js?api=2";
 
 function optional(ctx, name) {
   try { return readService(ctx, name); } catch { return undefined; }

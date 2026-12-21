@@ -178,6 +178,21 @@ const clearPlan = () => rmSync(join(tmpCwd, ".plan-mode"), { recursive: true, fo
   check("4d 用户未批准前 turn-stopping 不擅自执行 PHASE 2", c.steers.length === 0, c.steers.join(" | "));
 }
 
+/* 5. 只回复文字且未调用工具，不能因此重复投递「收到执行请求」。 */
+for (const withPlanService of [true, false]) {
+  clearPlan();
+  const c = await boot({ tier: "assess", scope: "always", withPlanService });
+  c.emit({ type: "user/message", data: { turn: 1, source: { kind: "user" }, content: [{ type: "text", text: "规划一次模块拆分" }] } });
+  c.emit({ type: "turn/start", data: { turn: 1 } });
+  c.emit({ type: "assistant/message", data: { turn: 1, message: { content: [{ type: "text", text: "准备先梳理模块边界。" }] } } });
+  await c.stop(1);
+  await c.stop(1);
+  await tick();
+  check("5 " + (withPlanService ? "原生桥接" : "本地规划") + "纯文字停步不自动续跑或退出",
+    c.steers.length === 0 && (withPlanService ? c.sets.length === 1 && c.sets[0] === true : c.sets.length === 0),
+    JSON.stringify({ steers: c.steers, sets: c.sets }));
+}
+
 const pass = rows.filter((r) => r.pass).length;
 console.log("#56 回归：" + pass + "/" + rows.length);
 for (const r of rows) console.log((r.pass ? "PASS " : "FAIL ") + r.name + (r.detail ? "  [" + r.detail + "]" : ""));

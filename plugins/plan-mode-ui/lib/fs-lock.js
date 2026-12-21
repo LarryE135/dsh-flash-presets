@@ -5,10 +5,11 @@
 import { readFileSync, writeSync, mkdirSync, renameSync, statSync, openSync, closeSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { isTransientFileError, sleepSync } from "./fs-retry.js";
+export { sleepSync, readFileRetrySync } from "./fs-retry.js";
 
 export const HEADLESS_ENV = "DSH_PLAN_MODE_UI_HEADLESS";
 const HEADLESS_PROMPT_VALUES = new Set(["prompt", "prompt-only", "sections"]);
-const WIN_TRANSIENT_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
 
 export function dshHome() {
   const v = process.env.DSH_HOME;
@@ -27,31 +28,6 @@ export function headlessPromptOnly() {
 
 const UNSAFE_MAP_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
-export function sleepSync(ms) {
-  try {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-    return;
-  } catch (error) {}
-  const until = Date.now() + Math.max(0, ms);
-  while (Date.now() < until) { /* 极罕见无 SharedArrayBuffer 环境兜底 */ }
-}
-
-/** Windows 跨进程/杀毒瞬时占用重试的只读文件读取；永久失败时向上抛错。 */
-export function readFileRetrySync(file, encoding = "utf8") {
-  const maxAttempts = process.platform === "win32" ? 8 : 1;
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    try {
-      return readFileSync(file, encoding);
-    } catch (error) {
-      if (process.platform === "win32" && error && WIN_TRANSIENT_CODES.has(error.code) && attempt + 1 < maxAttempts) {
-        sleepSync(10 * (attempt + 1));
-        continue;
-      }
-      throw error;
-    }
-  }
-}
-
 /** Windows 跨进程/杀毒瞬时占用重试的原子 rename；永久失败时清理 tmp 并向上抛错。 */
 export function renameAtomicSync(tmp, dest) {
   const maxAttempts = process.platform === "win32" ? 8 : 1;
@@ -60,7 +36,7 @@ export function renameAtomicSync(tmp, dest) {
       renameSync(tmp, dest);
       return;
     } catch (error) {
-      if (process.platform === "win32" && error && WIN_TRANSIENT_CODES.has(error.code) && attempt + 1 < maxAttempts) {
+      if (isTransientFileError(error) && attempt + 1 < maxAttempts) {
         sleepSync(10 * (attempt + 1));
         continue;
       }
@@ -97,7 +73,7 @@ export function withLock(lock, fn) {
     } catch (error) {
       if (error && error.code !== "EEXIST") {
         // Windows 上刚 unlink 的锁文件偶发短暂 EPERM/EBUSY/EACCES（delete-pending / 杀软句柄）：有界重试
-        if (process.platform === "win32" && WIN_TRANSIENT_CODES.has(error.code) && winTransient < 20) {
+        if (isTransientFileError(error) && winTransient < 20) {
           winTransient += 1;
           sleepSync(10);
           continue;
@@ -163,7 +139,7 @@ export function withLock(lock, fn) {
           if (readFileSync(lock, "utf8") === token) unlinkSync(lock);
           break;
         } catch (error) {
-          if (process.platform === "win32" && error && WIN_TRANSIENT_CODES.has(error.code) && a + 1 < maxDelAttempts) {
+          if (isTransientFileError(error) && a + 1 < maxDelAttempts) {
             sleepSync(10);
             continue;
           }

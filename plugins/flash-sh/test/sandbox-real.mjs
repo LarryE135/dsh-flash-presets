@@ -166,9 +166,11 @@ ok(r.code === 0 && r.out === direct.stdout, "经 runner 的 argv 与直接启动
 // ── 7. 插件层：toolDefinition + 真实 provider ──
 console.log("— 7. 插件层（fl_bash 工具 + 真实 ctx.sandbox）");
 const state = { mode: "workspace-write", answer: "allowed-once", asked: [] };
-const session = { id: sessionId, cwd: ws, header: { cwd: ws } };
+const session = { id: sessionId, cwd: ws, header: { id: sessionId, cwd: ws } };
+const { ShellEnvRegistry } = await importHost("@deepseek-ai/dsh-shell-env");
 const services = {
   sandbox,
+  shellEnv: new ShellEnvRegistry(ctx, { dshHome: ws }),
   sandboxPolicy: { resolve: ({ session: s, mode } = {}) => ({ mode: mode ?? state.mode, workspaceRoot: ws, ...(s ? { sessionId: s.id } : {}) }) },
   approval: { request: async (req) => { state.asked.push(req.reason.split("\n\n").slice(1).join("\n\n").split("\n")[0] || req.reason.split("\n")[0]); state.requests = [...(state.requests ?? []), req]; return state.answer; } },
 };
@@ -178,6 +180,9 @@ const def = mod.toolDefinition(pctx, mod.resolveConfig({ enabled: true }, {}), b
 const exec = { agent: { session }, callId: "c" };
 const call = (command, extra = {}) => def.execute({ command, ...extra }, exec);
 const t = async (p) => { try { return await p; } catch (e) { return { thrown: e.message }; } };
+const readShellFacts = 'printf "%s|%s" "$DSH_SHELL" "$DSH_SESSION_ID"';
+const coldFacts = await t(call(readShellFacts));
+ok(coldFacts.exitCode === 0 && coldFacts.stdout === "1|" + sessionId, "真实沙箱冷启动传入宿主 DSH_SHELL 和 DSH_SESSION_ID");
 
 if (process.platform === "win32") {
   const previous = process.env.TMPDIR;
@@ -253,7 +258,8 @@ x = await t(callSb("true"));
 ok(x.exitCode === 0 && x.sandbox && x.sandbox.denied === false, "沙箱待命首次冷启动正常返回", JSON.stringify(x).slice(0, 400));
 ok(await waitSbReady(1), "首次调用后后台沙箱待命进程在 4s 内完成 FSHR 就绪", "warms=" + sbPool.warms + " unsupported=" + sbPool.unsupported + " failStreak=" + sbPool.failStreak);
 const hits0 = sbPool.hits;
-x = await t(callSb("f=$(mktemp) && echo sb-tmp-ok > \"$f\" && cat \"$f\" && echo \"TEMP=$TEMP\""));
+x = await t(callSb("f=$(mktemp) && echo sb-tmp-ok > \"$f\" && cat \"$f\" && echo \"TEMP=$TEMP\" && " + readShellFacts));
+ok(x.stdout?.endsWith("1|" + sessionId), "真实沙箱待命进程使用本次 shellEnv 快照");
 ok(x.exitCode === 0 && x.stdout.includes("sb-tmp-ok") && sbPool.hits === hits0 + 1, "沙箱待命命中：mktemp 写私有临时目录成功（TEMP 未被父环境覆盖）", JSON.stringify(x).slice(0, 400) + " hits=" + sbPool.hits);
 ok(await waitSbReady(1), "命令完成后自动后台续热下一个沙箱待命进程");
 x = await t(callSb("echo sb-in-ok > sb-in.txt && cat sb-in.txt"));

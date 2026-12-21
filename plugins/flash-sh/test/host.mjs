@@ -227,9 +227,38 @@ process.env.HOST_TEST_API_KEY = "leak";
 process.env.DSH_HOST_TEST = "leak";
 res = await call(ctx, { command: "env | grep -iE '^(HOST_TEST_API_KEY|DSH_HOST_TEST|PATH)='", workdir: tmp });
 v = valueOf(res);
-ok(v && v.exitCode === 0 && !/HOST_TEST_API_KEY|DSH_HOST_TEST/.test(v.stdout) && /^PATH=/im.test(v.stdout), "子进程环境已脱敏（真实 exe 里 env 看不到 *_KEY / DSH_*）");
+ok(v && v.exitCode === 0 && !/HOST_TEST_API_KEY|DSH_HOST_TEST/.test(v.stdout) && /^PATH=/im.test(v.stdout), "未挂载 shellEnv 时子进程不继承父进程凭据或 DSH_*");
 delete process.env.HOST_TEST_API_KEY;
 delete process.env.DSH_HOST_TEST;
+
+// DSH 的受管变量来自本次工具执行，不能从环境继承，也不能沿用上一次执行的快照。
+{
+  const { ShellEnvRegistry } = await importHost("@deepseek-ai/dsh-shell-env");
+  ctx.provide("profileContext", { name: "web", dir: path.join(tmp, "profiles", "web"), installAnchor: path.join(tmp, "install", "package.json") });
+  const registry = new ShellEnvRegistry(ctx, { dshHome: tmp });
+  // 旧宿主可能不提供安装目录或 Node 路径，以本版本实际声明为准。
+  const facts = registry.collect({});
+  const profileKeys = ["DSH_PROFILE", "DSH_PROFILE_DIR", "DSH_INSTALL_DIR", "DSH_NODE_EXECUTABLE"];
+  const readProfile = 'printf "%s|" "$DSH_PROFILE" "$DSH_PROFILE_DIR" "$DSH_INSTALL_DIR" "$DSH_NODE_EXECUTABLE"';
+  const profile = valueOf(await call(ctx, { command: readProfile, workdir: tmp }));
+  ok(facts.DSH_PROFILE === "web" && profile?.stdout === profileKeys.map(key => (facts[key] ?? "") + "|").join(""),
+    "fl_bash 读取宿主实际提供的 profile、安装目录和 Node 路径");
+  const dispose = registry.register({
+    name: "test-fl-bash",
+    variables: { DSH_REGION: { description: "Test region" } },
+    resolve: exec => ({ DSH_REGION: exec.name === "fl_bash" ? exec.callId : "missing" }),
+  });
+  process.env.DSH_REGION = "ambient";
+  process.env.DSH_SESSION_ID = "ambient";
+  const command = 'printf "%s|%s|%s|%s" "$DSH_HOME" "$DSH_SHELL" "$DSH_REGION" "$DSH_SESSION_ID"';
+  const withRegion = valueOf(await call(ctx, { command, workdir: tmp }));
+  ok(withRegion?.stdout === tmp + "|1|c" + callN + "|", "真实 shellEnv 提供 DSH_HOME、DSH_SHELL 与按调用解析的贡献项，无 Agent 时无会话 ID");
+  dispose();
+  const withoutRegion = valueOf(await call(ctx, { command, workdir: tmp }));
+  ok(withoutRegion?.stdout === tmp + "|1||", "卸载贡献项后不沿用缓存或回退到父进程的同名值");
+  delete process.env.DSH_REGION;
+  delete process.env.DSH_SESSION_ID;
+}
 
 // 取消：外部 AbortSignal → 杀进程
 {
@@ -255,7 +284,7 @@ ok(res.isError === true, "sandbox_permissions 不在枚举里 → 管线拒绝",
   let validate;
   try { validate = (await importHost("@deepseek-ai/dsh-tools")).validateJsonSchemaValue; } catch {}
   const fakeSandbox = { confine: async (argv) => ({ argv: [...argv], enforcement: "full", denialSignatures: ["permission denied", "read-only file system", "access is denied"], runnerFailureRules: [] }) };
-  const sbAgent = { session: { id: "s-sb", cwd: tmp, header: { cwd: tmp } }, ctx: { get(name) {
+  const sbAgent = { session: { id: "s-sb", cwd: tmp, header: { id: "s-sb", cwd: tmp } }, ctx: { get(name) {
     if (name === "sandbox") return fakeSandbox;
     if (name === "sandboxPolicy") return { resolve: ({ mode } = {}) => ({ mode: mode ?? "workspace-write", workspaceRoot: tmp, sessionId: "s-sb" }) };
     if (name === "approval") return { request: async () => "allowed-once" };
@@ -264,10 +293,11 @@ ok(res.isError === true, "sandbox_permissions 不在枚举里 → 管线拒绝",
   } } };
   const sdef = mod.toolDefinition(ctx, mod.resolveConfig({ enabled: true, binPath: bin }), bin);
   const vals = [
-    await sdef.execute({ command: "echo in-sandbox" }, { agent: sbAgent, callId: "sb1" }),
+    await sdef.execute({ command: 'echo "in-sandbox:$DSH_SESSION_ID"' }, { agent: sbAgent, callId: "sb1" }),
     await sdef.execute({ command: "echo denied >&2; echo 'x: Permission denied' >&2; exit 1" }, { agent: sbAgent, callId: "sb2" }),
-    await sdef.execute({ command: "echo escalated", sandbox_permissions: "danger-full-access", justification: "t" }, { agent: sbAgent, callId: "sb3" }),
+    await sdef.execute({ command: 'echo "escalated:$DSH_SESSION_ID"', sandbox_permissions: "danger-full-access", justification: "t" }, { agent: sbAgent, callId: "sb3" }),
   ];
+  ok(vals[0].stdout === "in-sandbox:s-sb\n" && vals[2].stdout === "escalated:s-sb\n", "沙箱与单次升级均读取本次会话的 DSH_SESSION_ID");
   ok(vals[0].sandbox && vals[0].sandbox.mode === "workspace-write" && vals[1].sandbox.denied === true && vals[2].sandbox.mode === "danger-full-access", "沙箱模式结果带 sandbox 字段（正常 / 被拒 / 升级）", JSON.stringify(vals.map((x) => x.sandbox)));
   if (typeof validate === "function") {
     const bad = vals.map((x) => validate(mod.OUTPUT_SCHEMA, JSON.parse(JSON.stringify(x)), "value")).filter((x) => x.length > 0);
@@ -282,7 +312,7 @@ ok(res.isError === true, "sandbox_permissions 不在枚举里 → 管线拒绝",
   let answer = "rejected";
   let mode = "workspace-write";
   const fakeAgent = {
-    session: { id: "s1" },
+    session: { id: "s1", header: { id: "s1" } },
     ctx: {
       get(name) {
         if (name === "sandboxPolicy") return mode === undefined ? undefined : { resolve: () => ({ mode }) };

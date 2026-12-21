@@ -127,6 +127,14 @@ export function apply(ctx) {
       o.service = svc !== undefined && svc !== null && typeof svc.set === "function";
       if (o.service) {
         o.setOn = svc.set(agent, true);
+        // 规划工具可能只在 run_code 中可用，必须在进入计划模式后查询当前会话。
+        const tools = agent.ctx.tools;
+        const names = ["exit_plan_mode", "ask_user_question"];
+        o.planTools = names.filter(name => tools.get(name, agent) !== undefined);
+        const root = tools.selectBaseRoot?.(agent);
+        if (typeof root?.bindings === "function") {
+          o.planSdk = root.bindings(agent).map(t => t.name).filter(name => names.includes(name));
+        }
         o.setOnAgain = svc.set(agent, true);
         o.setOff = svc.set(agent, false);
       }
@@ -219,13 +227,13 @@ export function apply(ctx) {
     });
     if (r.flBashRegistered === true) {
       await step("flBashExec", async () => {
-        const args = { command: "echo probe-$((40+2))", workdir: process.cwd() };
+        const args = { command: 'echo probe-$((40+2)) "shell-$DSH_SHELL-$DSH_PROFILE"', workdir: process.cwd() };
         const signal = new AbortController().signal;
         const res = typeof ctx.tools.setExecutor !== 'function' && typeof ctx.tools.setRoot !== 'function'
           ? await ctx.tools.execute({ callId: 'probe-1', name: 'fl_bash', arguments: args, signal })
           : await ctx.tools.execute({ calls: [{ type: "tool-call", id: "probe-1", name: "fl_bash", arguments: JSON.stringify(args) }], signal });
         const s = JSON.stringify(res);
-        return { ok: s.includes("probe-42") && /"exitCode":0/.test(s), raw: s.slice(0, 600) };
+        return { ok: s.includes("probe-42") && /"exitCode":0/.test(s), shellEnv: s.includes("shell-1-web"), raw: s.slice(0, 600) };
       });
     }
     fs.writeFileSync(out, JSON.stringify(r, null, 2));

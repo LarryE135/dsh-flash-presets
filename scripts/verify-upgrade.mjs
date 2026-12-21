@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { aliasCandidates, loadAliasMap } from '../lib/preset-alias.js';
 import { readEffectivePreset } from './lib/session-scan.mjs';
 import { replacePatch } from './lib/patch-file.mjs';
@@ -47,7 +47,55 @@ function session(id, preset, select, folder = id) {
   return file;
 }
 
+// 模拟同进程原地更新。入口重新加载时，Node 可能仍按原 URL 复用旧依赖的模块命名空间。
+async function verifyHotUpgrade() {
+  const dir = path.join(home, 'hot-upgrade');
+  const lib = path.join(dir, 'lib');
+  const load = name => import(pathToFileURL(path.join(lib, name)).href);
+  fs.mkdirSync(path.join(lib, 'fl-bash'), { recursive: true });
+  fs.copyFileSync(path.join(repo, 'package.json'), path.join(dir, 'package.json'));
+  // 旧文件有锁和原子重命名，没有后来加的 readFileRetrySync。实际读盘，不能默默换成空设置。
+  const oldLock = [
+    'export const dshHome = () => ' + JSON.stringify(dir) + ';',
+    'export const withLock = (_, fn) => fn(), mergeSessionMap = () => {}, renameAtomicSync = () => {};',
+  ].join('\n');
+  fs.writeFileSync(path.join(lib, 'fs-lock.js'), oldLock);
+  await load('fs-lock.js');
+  // 只保留旧接口，确保新入口拿到包含新增导出的版本。空白配置不得掩盖动态导入失败。
+  const legacy = {
+    'preset-catalog.js': 'export const PRESET_IDS = [], PRESET_RATIOS = {}, defaultRatioFor = () => 0.25;',
+    'preset-alias.js': 'export const loadAliasMap = () => ({}), schedulePresetAliases = () => {};',
+    'compaction-config.js': 'export const resolveCompactionConfig = () => ({});',
+    'row-overrides.js': 'export const collectRowOverrides = () => ({}), deepMerge = () => ({});',
+    'fl-bash.js': 'export const name = "fl-bash";',
+    'fl-bash/env.js': 'export const childEnv = () => ({});',
+    'fl-bash/spill.js': 'export const SPILL_TOTAL_CAP = 0;',
+  };
+  for (const [file, source] of Object.entries(legacy)) {
+    fs.writeFileSync(path.join(lib, file), source);
+    await load(file);
+  }
+  fs.cpSync(path.join(repo, 'lib'), lib, { recursive: true });
+  fs.mkdirSync(path.join(dir, 'plan-mode-ui'));
+  fs.writeFileSync(path.join(dir, 'plan-mode-ui/state.json'), '{"default":{"tier":"assess"}}');
+  const { createPlanStore } = await load('plan-store.js');
+  assert.equal(createPlanStore().getState().default.tier, 'assess');
+  fs.mkdirSync(path.join(dir, 'flash-presets'));
+  fs.writeFileSync(path.join(dir, 'flash-presets/settings.json'), '{"context":{"presets":{"flash-lean-ptc-v3-5":{"retainTokens":12345}}}}');
+  const { createSettingsStore } = await load('settings-store.js');
+  const store = createSettingsStore({ env: { DSH_HOME: dir } });
+  assert.equal(store.getState().context.presets['flash-lean-ptc-v3-5'].retainTokens, 12345);
+  assert.equal(typeof (await load('bundle.js')).apply, 'function');
+  const row = await load('fl-bash-row.js');
+  assert.equal(row.Config?.['~standard']?.validate({}).value.enabled, true);
+  const shell = await import(new URL(row.FL_BASH_PACKAGE, pathToFileURL(path.join(lib, 'fl-bash-row.js'))));
+  assert.equal(typeof shell.cleanupSessionSpill, 'function');
+  assert.equal(shell.childEnv({}, { DSH_SHELL: '1' }).DSH_SHELL, '1');
+  console.log('✓ 旧版 ESM 依赖已缓存时可加载新版入口、计划状态、上下文设置和 fl-bash');
+}
+
 try {
+  await verifyHotUpgrade();
   for (const f of ['package.json', 'cordis.patch.yml', 'presets/legacy-preset-map.json', 'lib/preset-alias.js', 'lib/bundle.js', 'lib/hybrid.js', 'lib/hybrid-text.js', 'lib/alias-plugin.js']) {
     fs.mkdirSync(path.dirname(path.join(installed, f)), { recursive: true });
     fs.copyFileSync(path.join(repo, f), path.join(installed, f));

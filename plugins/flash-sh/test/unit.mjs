@@ -92,6 +92,12 @@ ok(mod.validateConfig({ binPath: 3 }).issues?.length === 1, "binPath 非字符�
 delete process.env.DSH_FLASH_SH_NO_SCHEMASTERY;
 const mod2 = await import(pathToFileURL(path.join(pluginDir, "lib", "index.js")).href + "?schemastery");
 if (mod2.CONFIG_SCHEMA_SOURCE === "schemastery") {
+  process.env.DSH_FLASH_SH_NO_SCHEMASTERY = "1";
+  process.env.DSH_FL_BASH_NO_SCHEMASTERY = "0";
+  const preferred = await import(pathToFileURL(path.join(pluginDir, "lib", "index.js")).href + "?preferred");
+  ok(preferred.CONFIG_SCHEMA_SOURCE === "schemastery", "新名 DSH_FL_BASH_NO_SCHEMASTERY=0 优先于旧名的 1");
+  delete process.env.DSH_FLASH_SH_NO_SCHEMASTERY;
+  delete process.env.DSH_FL_BASH_NO_SCHEMASTERY;
   const a = mod.Config["~standard"].validate({ enabled: true });
   const b = mod2.Config["~standard"].validate({ enabled: true });
   ok(JSON.stringify(a.value) === JSON.stringify(b.value), "schemastery 与手写 schema 默认值一致", JSON.stringify(a.value) + " vs " + JSON.stringify(b.value));
@@ -130,6 +136,21 @@ ok(/^[0-9a-f]{64}$/.test(mod.sha256File(exe)) && mod.sha256File(exe) === digest,
   ok(e.PATH === "/bin" && e.HOME === "/h" && e.Path === "C:\\x" && e.USERPROFILE === "u" && e.LANG === "C.UTF-8" && e.TEMP === "/t" && e.SYSTEMROOT === "C:\\Windows", "childEnv 保留 PATH/HOME/Path/USERPROFILE/LANG/TEMP/SYSTEMROOT");
   const stripped = ["OPENAI_API_KEY", "db_password", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "MyKeyFile", "DSH_FLASH_SH", "dsh_home", "DSH_LLM_API_KEY", "NPM_CONFIG_PASSWD", "GIT_CREDENTIALS"];
   ok(stripped.every((k) => !(k in e)), "childEnv 去掉 *KEY* / *PASSWORD*（不分大小写，db_password 也算）/ *SECRET* / *TOKEN* / *PASSWD* / *CREDENTIAL* / DSH_*", JSON.stringify(Object.keys(e)));
+}
+{
+  const ambient = { PATH: "/bin", dsh_home: "ambient", DSH_UNKNOWN: "ambient", DSH_SESSION_ID: "ambient" };
+  const facts = Object.freeze({
+    DSH_HOME: "/managed home", DSH_SESSION_ID: "current", DSH_REGION: "cn",
+    PATH: "/untrusted", NODE_OPTIONS: "-v", DSH_TOKEN: "sensitive", DSH_API_KEY: "sensitive",
+    DSH_URL: "https://user:pass@example.invalid", DSH_DB: "AccountKey=secret",
+    dsh_lower: "bad", "DSH_BAD=NAME": "bad", DSH_NUL: "a\0b", DSH_OBJECT: {},
+  });
+  const e = mod.childEnv(ambient, facts);
+  ok(e.DSH_HOME === "/managed home" && e.DSH_SESSION_ID === "current" && e.DSH_REGION === "cn",
+    "childEnv 注入宿主提供的受管变量，覆盖父环境的同名值");
+  ok(e.PATH === "/bin" && !("NODE_OPTIONS" in e) && Object.keys(e).filter(k => /^DSH_/i.test(k)).length === 3,
+    "受管变量仍过滤凭据、带认证 URL、连接串、非字符串、非法名称与 NUL，不能改写 PATH");
+  ok(ambient.DSH_SESSION_ID === "ambient" && !("DSH_SESSION_ID" in mod.childEnv(ambient)), "受管变量不回写父环境或污染下一次调用");
 }
 // 审计 P3-5：会改变 flash-sh 命令查找 / 解析方式的 FLASH_SH_* 不传给子进程（FLASH_SH_NO_APPLETS 会让全部内置命令改走 PATH）
 {

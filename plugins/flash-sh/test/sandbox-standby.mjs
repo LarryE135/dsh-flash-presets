@@ -61,13 +61,13 @@ if (args[0] === "--standby") {
     const envCount = buf.readUInt32LE(off); off += 4;
     const env = {};
     for (let i = 0; i < envCount; i++) env[readStr()] = readStr();
-    process.stdout.write(JSON.stringify({ via: "standby", cmd, cwd, timeoutMs, temp: env.TEMP ?? null, tmp: env.TMP ?? null, tag: process.env.FAKE_SANDBOX_TAG ?? null }) + "\\n");
+    process.stdout.write(JSON.stringify({ via: "standby", cmd, cwd, timeoutMs, temp: env.TEMP ?? null, tmp: env.TMP ?? null, tag: process.env.FAKE_SANDBOX_TAG ?? null, session: env.DSH_SESSION_ID, call: env.DSH_CALL, warmSession: process.env.DSH_SESSION_ID }) + "\\n");
     process.exit(0);
   });
 } else {
   const i = args.indexOf("-c");
   const cmd = i >= 0 ? args[i + 1] : "";
-  process.stdout.write(JSON.stringify({ via: "direct", cmd, cwd: process.cwd(), temp: process.env.TEMP ?? null, tag: process.env.FAKE_SANDBOX_TAG ?? null }) + "\\n");
+  process.stdout.write(JSON.stringify({ via: "direct", cmd, cwd: process.cwd(), temp: process.env.TEMP ?? null, tag: process.env.FAKE_SANDBOX_TAG ?? null, session: process.env.DSH_SESSION_ID, call: process.env.DSH_CALL }) + "\\n");
   process.exit(0);
 }
 `);
@@ -155,6 +155,7 @@ console.log("fl-bash 沙箱待命池（SandboxedStandbyPool）单元测试");
   };
   const services = {
     sandbox,
+    shellEnv: { collect: exec => ({ DSH_SESSION_ID: exec.agent.session.id, DSH_CALL: exec.callId }) },
     sandboxPolicy: { resolve: ({ session: s, mode: m } = {}) => ({ mode: m ?? state.mode, workspaceRoot: ws, ...(s ? { sessionId: s.id } : {}) }) },
     approval: { request: async () => "allowed-once" },
   };
@@ -165,12 +166,14 @@ console.log("fl-bash 沙箱待命池（SandboxedStandbyPool）单元测试");
   // 第一次：冷启动走 direct，然后后台预热
   const r1 = await def.execute({ command: "echo first" }, exec1);
   const p1 = JSON.parse(r1.stdout);
+  ok(p1.session === "s1" && p1.call === "c1", "沙箱冷启动传入本次调用的受管 DSH_*");
   ok(r1.exitCode === 0 && p1.via === "direct" && p1.cmd === "echo first" && pool.hits === 0, "首次冷启动走 direct confine");
   ok(await waitUntil(() => pool.readyCount === 1), "首次完成后后台预热 FSHR 就绪");
 
   // 第二次：命中沙箱待命，且 TEMP/TMP = 该会话私有目录
-  const r2 = await def.execute({ command: "echo second" }, exec1);
+  const r2 = await def.execute({ command: "echo second" }, { ...exec1, callId: "next" });
   const p2 = JSON.parse(r2.stdout);
+  ok(p2.session === "s1" && p2.call === "next" && p2.warmSession === undefined, "待命进程预热不带会话信息，执行帧按次刷新 DSH_*");
   ok(r2.exitCode === 0 && p2.via === "standby" && p2.cmd === "echo second" && pool.hits === 1 && p2.temp === tempOf("s1") && p2.tmp === tempOf("s1") && p2.tag === "workspace-write|" + tempOf("s1"), "第二次命中沙箱待命并保持会话私有 TEMP/TMP", JSON.stringify(p2));
   ok(await waitUntil(() => pool.readyCount === 1), "命中后自动后台续热");
 
@@ -304,6 +307,21 @@ for (const failure of ["EPIPE", "signal", "throw"]) {
 }
 
 // ── 6. 环境变量禁用 & 旧版自定义二进制探测 ──
+{
+  const saved = new Map(["DSH_FL_BASH_NO_STANDBY", "DSH_FLASH_SH_NO_STANDBY", "DSH_FL_BASH_SANDBOX_STANDBY"].map(k => [k, process.env[k]]));
+  try {
+    process.env.DSH_FL_BASH_SANDBOX_STANDBY = "1";
+    process.env.DSH_FLASH_SH_NO_STANDBY = "1";
+    for (const value of ["", "0", "1"]) {
+      process.env.DSH_FL_BASH_NO_STANDBY = value;
+      const pools = [new mod.StandbyPool(fakeBin), new mod.SandboxedStandbyPool(fakeBin)];
+      ok(pools.every(p => p.enabled === (value === "0")), "两种待命池按新名优先、空值回退读取 DSH_FL_BASH_NO_STANDBY=" + JSON.stringify(value));
+      for (const pool of pools) pool.dispose(true);
+    }
+  } finally {
+    for (const [k, v] of saved) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+}
 {
   const prev = process.env.DSH_FL_BASH_SANDBOX_STANDBY;
   process.env.DSH_FL_BASH_SANDBOX_STANDBY = "0";

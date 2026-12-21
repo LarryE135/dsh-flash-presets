@@ -212,7 +212,8 @@ bash scripts/install.sh --uninstall --profile web
 | **DSH 系统沙箱（默认 `sandbox: auto`）** | 经 `ctx.sandbox.confine` 跑在原生文件沙箱内，普通读写零弹窗；`SandboxedStandbyPool` 将延迟压至 **11–13 ms（10.8×）** | 沙箱越权重试（`sandbox_permissions`，单次不记忆）、写入会被当代码执行的敏感路径（`.git/`、`package.json`、`.npmrc`、`.env*`、`*.ps1`/`*.sh` 等，含 `sh -c`/内联解释器/`env`/`xargs` 隐式写）、强推 / 删远端分支 / 发布命令（`npm publish`、`cargo publish`、`gh release create` 等） |
 | **无沙箱回退（`approval: sandboxed`）** | fail-closed 按命令分类审批：工作区内纯只读命令免审批；安全写命令按命令名与特性会话内记忆（不跨命令借用） | 同上敏感写、归档解包（`tar -x`/`unzip`/`7z x`）、`rm -rf`、跨工作区/符号链接逃逸、`eval`/`source`/`. 脚本`、修改 `PATH`/`NODE_OPTIONS` 及无法解析语法 |
 
-- **凭据脱敏与关闭**：子进程自动剥离 `*KEY*`、`*SECRET*`、`*TOKEN*`、`*PASSWORD*`、`DSH_*`、`AWS_*`、`GITHUB_*`、`NPM_CONFIG_*` 等敏感变量及含凭据 URL；插件页关闭 `fl-bash` 或设 `DSH_FL_BASH=0` 即可停用，`DSH_FL_BASH_SANDBOX=0` 可退回按命令审批。
+- **环境变量**　每次执行都从 DSH 的 `shellEnv` 读取当前会话的 `DSH_HOME`、`DSH_SHELL`、`DSH_SESSION_ID` 等受管变量。子进程不会继承父进程的 `DSH_*`、`AWS_*`、`GITHUB_*`、`NPM_CONFIG_*`、密钥、口令或含凭据的 URL。
+- **关闭**　在插件页关闭 `fl-bash` 或设 `DSH_FL_BASH=0`。设 `DSH_FL_BASH_SANDBOX=0` 可退回按命令审批。
 
 ### 5. `run_code` 并发优化与交付门
 
@@ -264,6 +265,8 @@ node scripts/diag-preset-load.mjs --profile desktop
 |---|---|---|
 | 桌面端启动报 `failed to parse overlay`（#124） | `cordis.patch.yml` 首行含 UTF-8 BOM | 完全退出 DSH 后跑 `doctor.mjs --profile desktop --fix-bom` |
 | 斜杠菜单消失 / `tool executor is unavailable` | 插件热重载后已开会话未重挂 | 重启 DSH，或设 `DSH_FLASH_PRESETS_SELFCHECK_HEAL=1` |
+| 更新时报 `does not provide an export named 'readFileRetrySync'` | 新入口可能加载了旧模块 | 完全退出 DSH（含托盘）后重启。若仍报错，在原 profile 重装插件 |
+| 规划中反复出现「收到执行请求」 | 多种消息共用这个标题 | 展开消息核对来源和正文。模型可用 `ask_user_question` 澄清或用 `exit_plan_mode` 提交计划。要取消规划，输入 `/plan off` |
 | 预设列表出现重复同名项 | 脚本托管块与插件卡叠加 | 脚本 `--uninstall` 后仅保留插件卡 |
 | `js-yaml` 报 `unknown tag` | 手工复制了带 `!!js` 标签的源文件 | 运行 `doctor.mjs --profile web --fix` |
 | 升级 DSH 后预设或 `glob`/`grep` 缺失 | 旧版插件有上限，或 profile 内残留旧版 `@deepseek-ai/*` | 升级至 `0.4.3`+ 并按 `doctor.mjs` 第 `[9]` 节重装对齐 |
