@@ -2219,7 +2219,7 @@ window.__ModuleLoader__.load({
             ], s.gScope, function (id) { commit({ scope: id }, "global"); })),
           setRow("Max 模式", "注入「不用担心预算」的提示，抑制模型在预算受限时提前收手。",
             switchControl("Max 模式", s.gMax === true, function (next) { commit({ max: next }, "global"); })),
-          setRow("自动批准计划", "计划评审卡自动通过并进入执行；不影响研判提问卡（ask_user_question）。研判模式下仅在回答提问或跟进确认后生效。"
+          setRow("自动批准计划", "开启后计划评审自动通过、直接进入执行，不再等你点「批准」；只影响计划评审卡，不影响研判模式的提问卡（ask_user_question）及其它提问。研判模式下仅在本轮回答提问或跟进确认方向后生效，模型首轮跳过提问直接提交的计划仍会弹出评审卡。"
             + (s.gTier === "off" ? " 当前档位为「关闭」，不会触发。" : ""),
             switchControl("自动批准", s.gAutoApprove === true, function (next) { commit({ autoApprove: next }, "global"); }, s.gTier === "off")),
           showLegacyHealth ? setRow("运行状态", model.health.hint,
