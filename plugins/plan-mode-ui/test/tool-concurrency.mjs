@@ -279,9 +279,10 @@ if (process.env.DSH_TEST_PTC_REGISTRY === "1") {
       const tools = ctx.get("tools");
       apply(ctx);
       const registered = ["cua_run_code", "skill", "read", "zotero_search", "zotero_get"];
+      const executed = [];
       for (const name of registered) {
         tools.register({ name, description: "test", parameters: { type: "object", properties: {} },
-          output: { schema: { type: "object", properties: {} }, render: () => "" }, execute: async () => ({}) });
+          output: { schema: { type: "object", properties: {} }, render: () => "" }, execute: async () => { executed.push(name); return {}; } });
       }
       const agent = { id: "scoped" };
       const scope = createScope(ctx, agent);
@@ -292,10 +293,6 @@ if (process.env.DSH_TEST_PTC_REGISTRY === "1") {
         const ordinary = { agent, declarations: [{ name: "read" }] };
         const names = declarations.map(t => t.name);
         assert.deepEqual(names, direct ? ["run_code", "skill", "cua_run_code"] : ["run_code"]);
-        for (const name of ["run_code", ...registered]) {
-          assert.equal(tools.get(name, agent), declarations.find(t => t.name === name), name);
-        }
-
         // dsh-zotero@1.6.1 先检查 isStepBindingsRoot，再按当前步骤解析程序绑定。
         const baseRoot = tools.selectBaseRoot(agent);
         assert.equal(typeof baseRoot.declaredBy, "function", "#138: selectBaseRoot 缺少 declaredBy");
@@ -303,6 +300,11 @@ if (process.env.DSH_TEST_PTC_REGISTRY === "1") {
         assert.equal(baseRoot.declaredBy(toolStep), true);
         assert.equal(baseRoot.declaredBy(ordinary), false);
         assert.equal(baseRoot.bindings(agent).some(t => t.name === "skill"), !direct);
+        // #146 团队插件用 get 预检可达性，只有 getAll 决定模型的顶层声明。
+        const reachable = [...declarations, ...baseRoot.bindings(agent)];
+        for (const name of ["run_code", ...registered, "unknown"]) {
+          assert.equal(tools.get(name, agent), reachable.find(t => t.name === name), name);
+        }
         const bindings = baseRoot.bindings(agent, toolStep).map(t => t.name);
         assert.deepEqual(bindings.sort(), direct ? ["read", "zotero_get", "zotero_search"]
           : ["read", "skill", "zotero_get", "zotero_search"]);
@@ -326,6 +328,32 @@ if (process.env.DSH_TEST_PTC_REGISTRY === "1") {
         verify(false);
         lift();
         verify(true);
+        const scoped = agent.ctx.get("tools");
+        const restoreRead = scoped.restrict({ deny: ["read"] });
+        assert.equal(scoped.get("read", agent), undefined);
+        assert.ok(!tools.selectBaseRoot(agent).bindings(agent).some(t => t.name === "read"));
+        restoreRead();
+        assert.equal(scoped.get("read", agent).name, "read");
+        const declarations = scoped.getAll(agent);
+        const direct = await scoped.execute({ agent, signal: new AbortController().signal,
+          toolStep: { agent, declarations, declares: t => declarations.includes(t) },
+          calls: [{ id: "direct", name: "read", arguments: "{}" }] });
+        assert.equal(direct.results[0].result.isError, true, "SDK 工具不得绕过当前步骤的顶层声明");
+        assert.deepEqual(executed, []);
+        const { NativeToolRegistry } = await import("@deepseek-ai/dsh-tools/pipeline");
+        // 模拟 dsh-agent-team-presets 切换到该 Agent 的原生工具根并收紧白名单。
+        const other = { id: "unmodified" };
+        scoped.setRoot(new NativeToolRegistry("agent-team-presets"));
+        scoped.restrict({ allow: ["read"] });
+        assert.deepEqual(scoped.getAll(agent).map(t => t.name), ["read"]);
+        assert.equal(scoped.get("zotero_search", agent), undefined);
+        assert.equal(scoped.get("run_code", agent), undefined);
+        const batch = await scoped.execute({ agent, signal: new AbortController().signal,
+          calls: ["read", "zotero_search"].map(name => ({ id: name, name, arguments: "{}" })) });
+        assert.equal(batch.results.find(r => r.callId === "zotero_search").result.isError, true);
+        assert.deepEqual(executed, ["read"]);
+        assert.deepEqual(tools.getAll(other).map(t => t.name), ["run_code", "skill", "cua_run_code"]);
+        assert.equal(tools.get("zotero_search", other).name, "zotero_search");
       } finally { await scope.dispose(); }
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
