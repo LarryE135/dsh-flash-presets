@@ -212,7 +212,8 @@ Click the plan icon next to the composer to open a 4-way adaptive popover (compa
 | **DSH System Sandbox (default `sandbox: auto`)** | Wrapped with `ctx.sandbox.confine` matching native sandbox semantics with zero prompts for normal workspace edits; `SandboxedStandbyPool` cuts latency to **11–13 ms (10.8×)** | `sandbox_permissions` escalation retries (once, never remembered); writes to code-executed paths (`.git/`, `package.json`, `.npmrc`, `.env*`, `*.ps1`/`*.sh`, …, including obfuscated `sh -c`/inline-interpreter/`env`/`xargs` writes); force-push / remote-branch deletion / publish commands (`npm publish`, `cargo publish`, `gh release create`, …) |
 | **Fallback without Sandbox (`approval: sandboxed`)** | Fail-closed per-command approval: workspace-contained pure read-only commands skip prompts; safe commands are remembered per session by command name & feature without cross-command borrowing | All sensitive writes above, archive extraction (`tar -x`/`unzip`/`7z x`), `rm -rf`, out-of-workspace/symlink escapes, `eval`/`source`/`. script`, `PATH`/`NODE_OPTIONS` edits, and unparseable syntax |
 
-- **Credential scrubbing & disabling**: strips `*KEY*`, `*SECRET*`, `*TOKEN*`, `*PASSWORD*`, `DSH_*`, `AWS_*`, `GITHUB_*`, `NPM_CONFIG_*`, and credential-bearing URLs before spawning; toggle `fl-bash` off in Plugins or set `DSH_FL_BASH=0` (`DSH_FL_BASH_SANDBOX=0` falls back to per-command approval).
+- **Environment** Each call reads managed variables such as `DSH_HOME`, `DSH_SHELL` and `DSH_SESSION_ID` from the host's `shellEnv` for the current session. The shell filters inherited `DSH_*`, `AWS_*`, `GITHUB_*`, `NPM_CONFIG_*`, keys, passwords, tokens and URLs containing credentials.
+- **Disabling** Switch off `fl-bash` in Plugins or set `DSH_FL_BASH=0`. Set `DSH_FL_BASH_SANDBOX=0` to use per-command approval.
 
 ### 5. `run_code` Concurrency & Delivery Gate
 
@@ -264,6 +265,8 @@ node scripts/diag-preset-load.mjs --profile desktop
 |---|---|---|
 | Desktop fails with `failed to parse overlay` (#124) | Leading UTF-8 BOM in `cordis.patch.yml` | Quit DSH completely and run `doctor.mjs --profile desktop --fix-bom` |
 | Slash menu vanishes / `tool executor is unavailable` | Hot reload disposed an open session | Restart DSH, or set `DSH_FLASH_PRESETS_SELFCHECK_HEAL=1` |
+| Update reports `does not provide an export named 'readFileRetrySync'` | The new entry point may have loaded an older module | Quit DSH completely, including the tray app, and restart. If the error persists, reinstall the plugin in the same profile |
+| Repeated execution requests while planning | Several message types share this heading | Expand the message to check its source and text. The model can ask via `ask_user_question` or submit via `exit_plan_mode`. To cancel planning, enter `/plan off` |
 | Duplicate presets in picker | Script managed block stacked with plugin card | Run script `--uninstall` and keep only the plugin card |
 | `js-yaml` reports `unknown tag` | Raw source containing `!!js` copied manually | Run `doctor.mjs --profile web --fix` |
 | Presets or `glob`/`grep` missing after DSH upgrade | Older bundle ceiling or stale local `@deepseek-ai/*` copy | Upgrade to `0.4.3`+ and follow section `[9]` of `doctor.mjs` |

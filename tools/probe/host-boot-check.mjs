@@ -64,6 +64,10 @@ check(r.guard29?.allowedWith600000 === true, "#29：timeoutMs 600000 放行");
 // 原生计划模式（#45 依赖的宿主契约）
 const p = r.plan || r.planPartial || {};
 check(p.service === true, "lean-v3.5 会话里拿得到 planMode 服务");
+for (const name of ["exit_plan_mode", "ask_user_question"]) {
+  check(p.planTools?.includes(name), "计划模式下可按名查询 " + name, JSON.stringify(p.planTools));
+  if (p.planSdk) check(p.planSdk.includes(name), "计划模式下 run_code 可调用 " + name, JSON.stringify(p.planSdk));
+}
 check(p.setOn === "committed" && p.setOnAgain === "noop" && p.setOff === "committed", "planMode.set 返回 committed / noop / committed", [p.setOn, p.setOnAgain, p.setOff].join("/"));
 check(p.cmdPlan === "success" && p.activeAfterPlan === true, "commands.execute(agent, \"/plan\") → success 且进入计划模式", p.cmdPlan + "/" + p.activeAfterPlan);
 check(p.cmdPlanOff === "success" && p.activeAfterOff === false, "\"/plan off\" → success 且退出", p.cmdPlanOff + "/" + p.activeAfterOff);
@@ -98,6 +102,7 @@ if (flBash === "default") {
   check(r.flBashRegistered === true, "fl_bash 已注册");
   check((r.tools || []).filter((t) => t === "fl_bash").length === 1, "fl_bash 只注册一次");
   check(r.flBashExec?.ok === true, "fl_bash 经 ctx.tools.execute 输出 probe-42、exitCode 0", r.flBashExec?.raw);
+  check(r.flBashExec?.shellEnv === true, "fl_bash 收到 web profile 的 DSH_SHELL 和 DSH_PROFILE", r.flBashExec?.raw);
 } else {
   check(r.flBashRegistered === false, flBash === "skipped" ? "fl_bash 未注册（非 Windows x64，优雅跳过）" : "fl_bash 未注册（已关掉）");
 }
