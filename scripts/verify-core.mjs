@@ -1002,7 +1002,7 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
 
       // 校验器：拒绝非法预设、原型污染、越界比例、非法 retainTokens 与互斥字段
       check(!ss.validateContextPatch({ context: { presets: { unknown: { thresholdRatio: 0.5 } } } }).ok, "settings-store：拒绝未知 preset id");
-      check(!ss.validateContextPatch({ context: { presets: { __proto__: { thresholdRatio: 0.5 } } } }).ok, "settings-store：拒绝原型污染键");
+      check(!ss.validateContextPatch(JSON.parse('{"context":{"presets":{"__proto__":{"thresholdRatio":0.5}}}}')).ok, "settings-store：拒绝 JSON 原型污染键");
       check(!ss.validateContextPatch({ context: { presets: { "flash-lean-ptc-v3-5": { thresholdRatio: 0.05 } } } }).ok, "settings-store：拒绝低于 0.10 的滑块值");
       check(!ss.validateContextPatch({ context: { presets: { "flash-lean-ptc-v3-5": { thresholdRatio: 0.99 } } } }).ok, "settings-store：拒绝高于 0.95 的滑块值");
       check(!ss.validateContextPatch({ context: { presets: { "flash-lean-ptc-v3-5": { retainTokens: -1 } } } }).ok, "settings-store：拒绝负 retainTokens");
@@ -1133,6 +1133,31 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
       check(rReset.status === 200 && liveCfgV35.thresholdRatio === 0.25 && liveCfgV35.auto === true
         && rReset.body.context.presets.every((p) => p.modified === false),
         "settings-route：resetAll 清空面板覆盖并同步恢复出厂默认", JSON.stringify(liveCfgV35));
+
+      // 部分只读配置回滚：thresholdRatio 不可写时必须回滚已赋值的 auto，避免半写入漂移
+      const partialCfg = { auto: true, retainTokens: 20000 };
+      Object.defineProperty(partialCfg, "thresholdRatio", { value: 0.25, writable: false, enumerable: true });
+      const partialAgent = { id: "a4", session: { id: "s4", header: { agentPreset: "flash-lean-ptc-v3-5" } }, ctx: { get: (k) => k === "compaction" ? { config: partialCfg } : undefined } };
+      const partialSync = sr.createCompactionSynchronizer({ get: () => undefined }, {
+        getPresetCompactionById: () => ({ "flash-lean-ptc-v3-5": { auto: false, thresholdRatio: 0.65, retainTokens: 40000 } }),
+      });
+      check(partialSync.syncAgent(partialAgent) === "readonly" && partialCfg.auto === true && partialCfg.thresholdRatio === 0.25 && partialCfg.retainTokens === 20000,
+        "settings-route：部分只读 compaction.config 失败时完整回滚已改字段", JSON.stringify(partialCfg));
+
+      // disposed 后拒绝写入（503）
+      const disposedHandler = sr.createSettingsHandler({
+        version: pkgJ.version, store, profileCompactionCfg: {}, userBasicCfg: null, env,
+        isDisposed: () => true,
+      });
+      const rDisp = await (async () => {
+        const req = new EventEmitter(); req.method = "POST"; req.url = sr.SETTINGS_API_PATH;
+        req.headers = { host: "127.0.0.1:3081", "x-plan-mode-client": "1", "content-type": "application/json" };
+        let st = 0; const res = { writeHead: (s) => { st = s; }, end: () => {} };
+        const p = disposedHandler(req, res, fakeCtx, { principal: { kind: "owner" } });
+        req.emit("data", Buffer.from('{"context":{"resetAll":true}}')); req.emit("end");
+        await p; return st;
+      })();
+      check(rDisp === 503, "settings-route：dispose 后拒绝请求（503）", String(rDisp));
     } finally {
       fs.rmSync(sHome, { recursive: true, force: true });
     }

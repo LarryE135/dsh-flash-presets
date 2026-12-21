@@ -243,8 +243,20 @@ ok("组合包拉取设置成功并解析 3 个可扩展分区",
     && sliders[0].props.min === 10 && sliders[0].props.max === 95 && sliders[0].props.step === 1 && sliders[0].props.value === 25
     && sliders[1].props.value === 40);
 
+  // 滑块拖动松手：pointerup + mouseup + blur 连续触发只应发一次 POST（防重复提交）
+  postedBodies = [];
+  sliders[0].props.onChange({ target: { value: "62" } });
+  sliders[0].props.onPointerUp();
+  sliders[0].props.onMouseUp();
+  sliders[0].props.onBlur();
+  await new Promise((r) => setTimeout(r, 15));
+  ok("滑块松手连续触发 pointerup/mouseup/blur 仅提交 1 次 POST",
+    postedBodies.length === 1 && postedBodies[0].context?.presets?.["flash-lean-ptc-v3-5"]?.thresholdRatio === 0.62,
+    postedBodies);
+
   // 点击第一张卡的快捷按钮「保守 90%」，验证 POST 仅修改该预设
   postedBodies = [];
+  cur = mini2.render(bundled.__PlanSettings, sm);
   const quick90 = mini2.findAll(cur.tree, (n) => n.type === "button" && n.props && n.props.className === "pmo-ctx-quick" && mini2.textOf(n) === "保守 90%")[0];
   quick90.props.onClick();
   await new Promise((r) => setTimeout(r, 15));

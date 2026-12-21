@@ -63,7 +63,7 @@ window.__ModuleLoader__.load({
       // 有界 LRU（最多 32 个会话），避免长跑标签页里无界累积。
       by: Object.create(null), byOrder: [], pendingBy: Object.create(null), core: null, error: "",
       // 组合包统一设置工作台状态（独立 plan-mode-ui 遇 404 自动降级为单页计划模式）
-      bundleSettings: null, bundleSettingsStatus: "idle", bundleSettingsError: "", bundleSaveState: "", bundleSaveNote: "" };
+      bundleSettings: null, bundleSettingsStatus: "idle", bundleSettingsError: "", bundleSaveState: "", bundleSaveNote: "", settingsTab: "plan" };
     var BY_LIMIT = 32;
     var mountedEntries = new Set();
     var pullingSids = new Map();
@@ -2251,14 +2251,21 @@ window.__ModuleLoader__.load({
       var advOpen = advState[0];
       var setAdvOpen = advState[1];
       var timersRef = React.useRef({});
+      // 同步脏值与提交代次：防止 pointerup + mouseup 同帧双 POST、防止提交在途滑块回弹、防止旧防抖覆写后续点击
+      var dirtyRef = React.useRef({});
+      var commitSeqRef = React.useRef({});
+      var aliveRef = React.useRef(true);
 
       React.useEffect(function () {
+        aliveRef.current = true;
         return function () {
+          aliveRef.current = false;
           var map = timersRef.current;
           Object.keys(map).forEach(function (k) {
             try { window.clearTimeout(map[k]); } catch (e) {}
           });
           timersRef.current = {};
+          dirtyRef.current = {};
         };
       }, []);
 
@@ -2271,22 +2278,60 @@ window.__ModuleLoader__.load({
         });
       }
 
+      function cancelPendingSlider(id) {
+        if (timersRef.current[id]) {
+          try { window.clearTimeout(timersRef.current[id]); } catch (e) {}
+          delete timersRef.current[id];
+        }
+        delete dirtyRef.current[id];
+        commitSeqRef.current[id] = (commitSeqRef.current[id] || 0) + 1;
+        clearDraft(id);
+      }
+
+      function cancelAllPendingSliders() {
+        Object.keys(timersRef.current).forEach(function (k) {
+          try { window.clearTimeout(timersRef.current[k]); } catch (e) {}
+        });
+        timersRef.current = {};
+        dirtyRef.current = {};
+        Object.keys(commitSeqRef.current).forEach(function (k) {
+          commitSeqRef.current[k] = (commitSeqRef.current[k] || 0) + 1;
+        });
+        setDrafts({});
+      }
+
       function commitRatio(id, pct, serverRatio) {
         if (timersRef.current[id]) {
           try { window.clearTimeout(timersRef.current[id]); } catch (e) {}
           delete timersRef.current[id];
         }
+        delete dirtyRef.current[id];
         var clamped = Math.min(maxPct, Math.max(minPct, Math.round(pct)));
         var ratio = Math.round(clamped) / 100;
-        clearDraft(id);
-        if (Math.abs(ratio - serverRatio) < 0.0001) return;
+        var seq = (commitSeqRef.current[id] || 0) + 1;
+        commitSeqRef.current[id] = seq;
+        if (Math.abs(ratio - serverRatio) < 0.0001) {
+          clearDraft(id);
+          return;
+        }
+        // 在途期间保留乐观值，避免拖动松手后滑块短暂回弹至旧值；待请求落定且无更新拖动后再清草稿
+        setDrafts(function (prev) {
+          if (prev[id] === clamped) return prev;
+          var next = Object.assign({}, prev);
+          next[id] = clamped;
+          return next;
+        });
         var map = {};
         map[id] = { thresholdRatio: ratio };
-        saveBundleSettings({ context: { presets: map } });
+        saveBundleSettings({ context: { presets: map } }).finally(function () {
+          if (aliveRef.current && commitSeqRef.current[id] === seq) clearDraft(id);
+        });
       }
 
       function onSliderChange(id, rawPct, serverRatio) {
         var pct = Math.min(maxPct, Math.max(minPct, Math.round(Number(rawPct))));
+        dirtyRef.current[id] = pct;
+        commitSeqRef.current[id] = (commitSeqRef.current[id] || 0) + 1;
         setDrafts(function (prev) {
           var next = Object.assign({}, prev);
           next[id] = pct;
@@ -2297,13 +2342,14 @@ window.__ModuleLoader__.load({
         }
         // 键盘方向键步进或未触发 pointerup 时 240ms 防抖落盘，避免拖动中高频 POST
         timersRef.current[id] = window.setTimeout(function () {
-          commitRatio(id, pct, serverRatio);
+          if (!Object.prototype.hasOwnProperty.call(dirtyRef.current, id)) return;
+          commitRatio(id, dirtyRef.current[id], serverRatio);
         }, 240);
       }
 
       function flushSlider(id, serverRatio) {
-        if (!Object.prototype.hasOwnProperty.call(drafts, id)) return;
-        commitRatio(id, drafts[id], serverRatio);
+        if (!Object.prototype.hasOwnProperty.call(dirtyRef.current, id)) return;
+        commitRatio(id, dirtyRef.current[id], serverRatio);
       }
 
       var anyModified = presets.some(function (p) { return p.modified === true; });
@@ -2329,7 +2375,7 @@ window.__ModuleLoader__.load({
             type: "button", className: "pmo-set-link",
             disabled: !anyModified || allEnvLocked,
             onClick: function () {
-              setDrafts({});
+              cancelAllPendingSliders();
               saveBundleSettings({ context: { resetAll: true } });
             }
           }, "全部恢复默认")
@@ -2382,7 +2428,7 @@ window.__ModuleLoader__.load({
                     type: "button", className: "pmo-set-link",
                     disabled: allEnvLocked,
                     onClick: function () {
-                      clearDraft(p.id);
+                      cancelPendingSlider(p.id);
                       var m = {}; m[p.id] = { reset: true };
                       saveBundleSettings({ context: { presets: m } });
                     }
@@ -2441,7 +2487,7 @@ window.__ModuleLoader__.load({
                       "data-active": active ? "true" : "false",
                       disabled: sliderDisabled,
                       onClick: function () {
-                        clearDraft(p.id);
+                        cancelPendingSlider(p.id);
                         var m = {}; m[p.id] = { thresholdRatio: q.r };
                         saveBundleSettings({ context: { presets: m } });
                       }
@@ -2597,9 +2643,12 @@ window.__ModuleLoader__.load({
       var coreState = React.useState(S.core);
       var coreInfo = coreState[0];
       var setCoreInfo = coreState[1];
-      var tabState = React.useState("plan");
+      var tabState = React.useState(S.settingsTab || "plan");
       var activeTab = tabState[0];
-      var setActiveTab = tabState[1];
+      var setActiveTab = function (id) {
+        S.settingsTab = id;
+        tabState[1](id);
+      };
 
       React.useEffect(function () {
         ensureCss();
@@ -2635,10 +2684,11 @@ window.__ModuleLoader__.load({
       var errText = s.bundleSettingsError || s.globalCommitError || s.error;
       var h = React.createElement;
 
+      var bundleTitle = hasTabs || (BUNDLE_CLIENT && s.bundleSettingsStatus !== "unavailable");
       return h("div", { className: "pmo-set" },
         h("div", { className: "pmo-set-head" },
           h("div", { className: "pmo-set-title-row" },
-            h("div", { className: "pmo-set-title" }, hasTabs ? "Flash 预设" : "计划模式"),
+            h("div", { className: "pmo-set-title" }, bundleTitle ? "Flash 预设" : "计划模式"),
             hasTabs && versionText ? h("span", { className: "pmo-set-ver" }, "v" + versionText) : null,
             h("span", { className: "pmo-set-phase" },
               h("span", { className: "pmo-set-phase-dot", "aria-hidden": "true" }),
@@ -2812,6 +2862,7 @@ window.__ModuleLoader__.load({
       S.bundleSettingsError = "";
       S.bundleSaveState = "";
       S.bundleSaveNote = "";
+      S.settingsTab = "plan";
       bundleSettingsGen += 1;
       bundleWriteChain = Promise.resolve();
       try { if (bundleSaveTimer) window.clearTimeout(bundleSaveTimer); } catch (e) {}

@@ -1,12 +1,12 @@
 {
   "version": 1,
   "files": {
-    "cordis.patch.yml": "9012c7d6822a59589454427e1b2588f50d3fb3226296dcdabcb27251d7abf6c7",
+    "cordis.patch.yml": "41f72fda2e4ce4f1caa0c9853098a7e7c0c55f48149bacbfef2ed0f961e1dc2b",
     "lib/acceptance.js": "c9f34f3a96a5f687e960ab521efa69485920e1ed689fa83ad5a2810b1ca1c13c",
     "lib/alias-plugin.js": "82ee57d5db82410eb3ef8e7072b5a1861a69c74ac5e3fa5515a537ec62676ce7",
-    "lib/bundle.js": "a420ebd0c0b0987893a04f331894b4be566cd14f6df2e73440014afbfead066f",
-    "lib/client.js": "f13317043e9107b03b2b274159e497ed567e1a21f313fd720973a012acfe6a79",
-    "lib/compaction-config.js": "235f658efedbf5498737a36cae6b541836d575d48705dd0ea34ade39e9d56e08",
+    "lib/bundle.js": "a84ee378fbdfd6abd147399f1c19bcc6d1d2261a610050ae832e740d9b8ee3c2",
+    "lib/client.js": "86d2b6d435a874205f00c816b958818529d5066cb0e5e654b591bfa8b78f48b1",
+    "lib/compaction-config.js": "a652813df741ca838cdb6365d7947e2e9270d3a262b02fb34c0af98de6cb114b",
     "lib/composition-check.js": "2c288ebfc8c117f9025a224bc6fd3f86180fe5d6e2bb1725a762d6292cc8d4fc",
     "lib/core.js": "d8eed0a33a2913976d2b69ee72cda93cf6f6e3e533b487802fbaf7fa462c89a4",
     "lib/delivery-gate.js": "d4ea7d0847907cd0bcabd0c470830809d8d3bf4448a900fc563ce44f87c4737e",
@@ -38,12 +38,12 @@
     "lib/prompt-cache.js": "6bd0ef67d1c9d58533e7d5857476075f820bbf7b402d73fd1708c33d27bbd4b9",
     "lib/review-guard.js": "cb4fca03bbb9edfcc56effd9192fc021fc4eb3238403005ab57ebe9d46ffa06c",
     "lib/row-overrides.js": "ee16045395476bdccf58427944efb8bbbe751a2ad08c14389203e334b0181fe4",
-    "lib/settings-route.js": "5dd5942954909837c59181c555d5d32e11c399f2f23dc1500dec50cede82cb79",
-    "lib/settings-store.js": "651c9df3e98d524aa1dae2bfb44164051cc2bc4c5be777b6cde555222320de99",
+    "lib/settings-route.js": "69ecae10681d7e980bd8048177925160677e46f60489e10f912337e926886e90",
+    "lib/settings-store.js": "769e5dc9336f378eab92ed3dc755f1bb58c2a48759004c33496227ea925075d4",
     "lib/shell-preference.js": "92e16ba7d1b76c90989f8e375ce4d27309655e699af6e42bacb7921f9d36aaf4",
     "lib/tool-concurrency.js": "3683425eef32b1ae90e8c9112e4ef755531255cf0a903f66045d25ca2a5c1b8a",
-    "presets/flash-lean-ptc-v3-5-balance.patch.yml": "3d5fc1d9f22a66c973aad2eec67a09919da33a21e409e1e46c58c842bff92e70",
-    "presets/flash-lean-ptc-v3-5.patch.yml": "c4e63e6e9431fbf9b40aee395be01a7b62f1005a4b1fc11f1299bd34c8a5fe57",
+    "presets/flash-lean-ptc-v3-5-balance.patch.yml": "7a20d81b53e469266b8bd75ec61f7eec658a31426a1a851132889f65fca5f086",
+    "presets/flash-lean-ptc-v3-5.patch.yml": "f9cc9705cb86987dbb2cd71fb2adeb8d156a94b5fc5a99820d27b7fbb9b6c0a8",
     "presets/legacy-preset-map.json": "ff99b051dd5d458037a7ceb5b530ca80a7c99fda3aab726cfdc61c908976266b"
   }
 }

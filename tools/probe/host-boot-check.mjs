@@ -69,6 +69,7 @@ const ha = r.httpAuth || {};
 check(ha.skipped === undefined, "真实宿主已暴露 webServer，完成 HTTP 鉴权探测", ha.skipped);
 check(ha.unauthGetState === 401 && ha.unauthPostState === 401, "无 Cookie 访问 /api/plan-mode/state GET/POST 均返回 401", JSON.stringify({ g: ha.unauthGetState, p: ha.unauthPostState }));
 check(ha.unauthPostProgress === 401 && ha.unauthGetCore === 401, "无 Cookie 访问 /progress 与 /core 均返回 401", JSON.stringify({ prog: ha.unauthPostProgress, core: ha.unauthGetCore }));
+check(ha.unauthGetSettings === 401 && ha.unauthPostSettings === 401, "无 Cookie 访问 /api/flash-presets/settings GET/POST 均返回 401", JSON.stringify({ g: ha.unauthGetSettings, p: ha.unauthPostSettings }));
 check(ha.badHostPostState === 403, "伪造 Host 访问 POST /state 返回 403", ha.badHostPostState);
 check(ha.hasAuthenticatedUrl === true && ha.authCookieAvailable === true, "通过 Web 入口取得宿主签名 Cookie");
 if (ha.authCookieAvailable === true) {
@@ -76,6 +77,9 @@ if (ha.authCookieAvailable === true) {
   check(ha.authPostState === 200 && ha.authPostStateTier === "light", "携带真实 DSH 签名 Cookie 写入 /state → 200 且生效", JSON.stringify({ st: ha.authPostState, tier: ha.authPostStateTier }));
   check(ha.authCrossOriginPost === 403 && ha.authNoClientHdrPost === 403, "带 Cookie 但跨源 Origin 或缺客户端头仍拒 403", JSON.stringify({ origin: ha.authCrossOriginPost, noHdr: ha.authNoClientHdrPost }));
   check(ha.authPostProgress === 200 && ha.authGetCore === 200 && ha.authGetCoreOk === true, "带 Cookie 访问 /progress 与 /core → 200", JSON.stringify({ prog: ha.authPostProgress, core: ha.authGetCore, ok: ha.authGetCoreOk }));
+  check(ha.authGetSettings === 200 && ha.authGetSettingsContext === true && ha.authGetSettingsPresets === 2, "带 Cookie 读取 /api/flash-presets/settings → 200（含 2 个预设与 context 能力）", JSON.stringify({ st: ha.authGetSettings, ctx: ha.authGetSettingsContext, n: ha.authGetSettingsPresets }));
+  check(ha.authPostSettings === 200 && ha.authPostSettingsV35 === 0.55 && ha.authPostSettingsBal === 0.40 && ha.authPostSettingsReset === 200 && ha.authPostSettingsResetV35 === 0.25, "带 Cookie 按预设读写并重置 /api/flash-presets/settings → 独立生效互不串改", JSON.stringify({ st: ha.authPostSettings, v35: ha.authPostSettingsV35, bal: ha.authPostSettingsBal, rst: ha.authPostSettingsResetV35 }));
+  check(ha.authSettingsCrossOrigin === 403 && ha.authSettingsNoClient === 403, "/api/flash-presets/settings 拒绝跨源 Origin 与缺客户端头（403）", JSON.stringify({ origin: ha.authSettingsCrossOrigin, noHdr: ha.authSettingsNoClient }));
 }
 
 // fl-bash：关掉 / 非 Windows 上打开 → 不注册；Windows x64 上打开后 → 注册且经真实管线执行成功；
