@@ -3,7 +3,8 @@
 import { coreStatus } from "../lib/core.js";
 import core from "../lib/core.js";
 import { readFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -372,6 +373,63 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
     shell.apply(ctx, off);
     check(!events.size && section.text === "", host + " 开关关闭只撤回旧提示");
   }
+
+  // 0.3 仅预设根（无全局根）：selectBaseRoot(undefined) 抛 ToolRegistryUnavailableError 时，
+  // 单会话禁用 fl_bash 仍须通过预设根无作用域绑定保持 PowerShell 隔离；卸载 fl_bash 后才撤回。
+  {
+    const events = new Map();
+    const installed = new Map([["pwsh", { name: "pwsh" }], ["read", { name: "read" }]]);
+    const bash = { name: "fl_bash" };
+    coordinator().ours.add(bash);
+    installed.set("fl_bash", bash);
+    const listeners = [];
+    let guard;
+    const change = () => events.get("tools/change")?.();
+    const settle = async () => { change(); await Promise.resolve(); await Promise.resolve(); };
+    const visible = (name, agent) => agent?.deny.has(name) ? undefined : installed.get(name);
+    const agent = { ctx: { preset: PRESET_IDS[0] }, deny: new Set() };
+    agent.ctx.tools = {
+      restrict({ deny }) {
+        for (const n of deny) agent.deny.add(n);
+        change();
+        return () => { for (const n of deny) agent.deny.delete(n); change(); };
+      },
+    };
+    const presetRoot = {
+      bindings: (scope, step) => {
+        if (step !== undefined) throw Error("premature step snapshot");
+        return [...installed.values()].filter(t => visible(t.name, scope));
+      },
+    };
+    const ctx = {
+      agents: { list: () => [agent] },
+      agentPresets: { composedPreset: c => c.preset },
+      on: (name, fn) => events.set(name, fn),
+      effect: fn => { listeners.push(fn()); },
+      systemPrompt: { getSectionOrder: () => 100, section: () => {} },
+      tools: {
+        get: () => { throw Error("no global root"); },
+        guard: fn => { guard = fn; },
+        selectBaseRoot: scope => {
+          if (!scope) throw Object.assign(new Error("The selected tool registry is unavailable"), { name: "ToolRegistryUnavailableError" });
+          return presetRoot;
+        },
+      },
+      logger: { warn: m => { throw Error(m); } },
+    };
+    shell.apply(ctx, on);
+    await settle();
+    check(!visible("pwsh", agent) && Boolean(guard({ agent, name: "pwsh" })), "0.3 仅预设根：初始即隔离 PowerShell");
+    agent.deny.add("fl_bash");
+    await settle();
+    check(!visible("pwsh", agent) && !visible("fl_bash", agent) && Boolean(guard({ agent, name: "pwsh" })),
+      "0.3 仅预设根：单会话禁用 fl_bash 不撤销 PowerShell 隔离与执行守卫");
+    installed.delete("fl_bash");
+    await settle();
+    check(visible("pwsh", agent) && !guard({ agent, name: "pwsh" }),
+      "0.3 仅预设根：真正卸载 fl_bash 后恢复 PowerShell");
+    for (const dispose of listeners) dispose();
+  }
 }
 
 // ⑥b 自动压缩配置与包内完整性检查（默认 0.25，不覆盖用户手动配置）
@@ -600,6 +658,153 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
   check(!/import\(\s*['"]fl-bash|dsh-flash-sh['"]|createPlugin/.test(bundleSrc), "lib/bundle.js 不再加载 fl-bash（它是单独的组件）");
   const real = await import("../plugins/flash-sh/lib/index.js");
   check(typeof real.createPlugin === "function" && real.OWNERS["dsh-flash-presets"].priority > real.OWNERS["fl-bash"].priority && real.TOOL_NAME === "fl_bash" && real.name === "fl-bash", "fl-bash 导出 createPlugin、工具名 fl_bash，presets 的组件行优先于单独安装那一行");
+}
+
+// ⑨ #138：在没有 DSH 的 CI 中实际挂载 hybrid，通过 setRoot 取得第三方插件看到的根。
+{
+  const { tmpdir } = await import("node:os");
+  const { instruction, ptcOnlyInstruction } = await import("../lib/hybrid-text.js");
+  const dir = fs.mkdtempSync(path.join(tmpdir(), "dsh-hybrid-"));
+  try {
+    const write = (file, text) => fs.writeFileSync(path.join(dir, file), text);
+    write("package.json", '{"type":"module"}');
+    fs.copyFileSync(path.join(root, "lib/hybrid-text.js"), path.join(dir, "hybrid-text.js"));
+    const source = await readFile(path.join(root, "lib/hybrid.js"), "utf8");
+    // 只替换导入路径，保留缺包判断所检查的原始包名。两种宿主用不同入口，隔离 ESM 缓存。
+    function loadHybrid(ptc) {
+      const modules = {
+        "@deepseek-ai/dsh-tool-registry-ptc": "./" + ptc,
+        "@deepseek-ai/dsh-tools/pipeline": "./native.mjs",
+        "@deepseek-ai/dsh-agent-tool-presentation": "./legacy.mjs",
+      };
+      const file = "hybrid-" + ptc;
+      write(file, source.replace(/(\bimport\s*\(\s*|\bfrom\s+)(["'])(@deepseek-ai\/[^"']+)\2/g,
+        (_, prefix, quote, id) => prefix + quote + (modules[id] ?? id) + quote));
+      return import(pathToFileURL(path.join(dir, file)));
+    }
+
+    const missing = id => `
+      throw Object.assign(new Error("Cannot find package '${id}'"), { code: "ERR_MODULE_NOT_FOUND" });
+    `;
+    write("missing.mjs", missing("@deepseek-ai/dsh-tool-registry-ptc"));
+    write("broken.mjs", missing("ptc-internal-dependency"));
+    write("legacy.mjs", `
+      export const inject = ["presentation"];
+      export function apply(ctx, config) { ctx.calls.push(config); }
+    `);
+    const legacy = await loadHybrid("missing.mjs");
+    const oldCtx = { calls: [] };
+    await legacy.apply(oldCtx, { mode: "ignored" });
+    assert.deepEqual(legacy.inject, ["presentation"]);
+    assert.deepEqual(oldCtx.calls, [{ mode: "ptc" }]);
+    await assert.rejects(loadHybrid("broken.mjs"), { code: "ERR_MODULE_NOT_FOUND", message: /ptc-internal-dependency/ });
+    check(true, "hybrid：0.2 缺少独立 PTC 模块时交给宿主的 ptc 展示插件，内部缺包仍报错");
+
+    write("native.mjs", `
+      export class NativeToolRegistry {
+        #tools = new Set();
+        #sources = new Set();
+        register(tool) { this.#tools.add(tool); return () => this.#tools.delete(tool); }
+        include(source) { this.#sources.add(source); return () => this.#sources.delete(source); }
+        get(name, scope) { return this.getAll(scope).find(t => t.name === name); }
+        getAll(scope) { return [...this.#tools, ...[...this.#sources].flatMap(s => s.getAll(scope))]; }
+      }
+    `);
+    // 私有字段要求方法和 getter 的接收者都是原实例。PTC 只接收混合层过滤后的视图。
+    write("ptc.mjs", `
+      export class PtcToolRegistry {
+        #tag;
+        #view;
+        constructor(ctx, { name }) { this.ctx = ctx; this.#tag = { name }; }
+        get(name) { return name === this.#tag.name ? this.#tag : undefined; }
+        getAll() { return [this.#tag]; }
+        register() { throw new Error("root.register 绕过了 NativeToolRegistry"); }
+        include(view) {
+          if (this.#view) throw new Error("root.include 绕过了 NativeToolRegistry");
+          this.#view = view;
+        }
+        declaredBy(step) {
+          this.ctx.declarationStep = step;
+          return step?.declarations.includes(this.#tag) === true;
+        }
+        bindings(scope, step) {
+          this.ctx.lookup = { scope, step };
+          return this.#view.getAll(scope);
+        }
+        renderSdk(step) { return this.bindings(step.agent, step).map(t => t.name).join(","); }
+        get programName() { return this.#tag.name; }
+        customContractHelper() { return this.#tag; }
+        toString() { return "PtcToolRegistry#" + this.#tag.name; }
+      }
+    `);
+    const { PtcToolRegistry } = await import(pathToFileURL(path.join(dir, "ptc.mjs")));
+    const { apply } = await loadHybrid("ptc.mjs");
+    let baseRoot;
+    const sections = {};
+    const ctx = {
+      tools: { setRoot(registry) { baseRoot = registry; } },
+      systemPrompt: { getSectionOrder: () => 0, section(s) { sections[s.name] = s.text; } },
+      effect(factory) { Array.from(factory()); },
+    };
+    await apply(ctx, {});
+    const { declaredBy, bindings } = baseRoot;
+    assert.equal(typeof declaredBy, "function", "#138: 混合根缺少 declaredBy");
+    assert.equal(typeof bindings, "function", "#138: 混合根缺少 bindings");
+    assert.equal(baseRoot.declaredBy, declaredBy, "WeakMap 绑定缓存应返回稳定引用");
+    assert.equal(baseRoot instanceof PtcToolRegistry, true, "混合根应保持 instanceof PtcToolRegistry");
+    assert.equal(baseRoot.constructor, PtcToolRegistry, "混合根 constructor 不得被 Object 遮蔽或改写");
+    assert.equal(baseRoot.toString(), "PtcToolRegistry#run_code", "混合根 toString 不得被 Object.prototype 遮蔽");
+    assert.equal("declaredBy" in baseRoot && "bindings" in baseRoot && "programName" in baseRoot, true);
+    const run = baseRoot.get("run_code");
+    assert.equal(baseRoot.programName, "run_code");
+    assert.equal(baseRoot.customContractHelper(), run);
+    const skill = { name: "skill" }, zotero = { name: "zotero_search" };
+    const cua = { name: "cua" }, direct = { name: "cua_run_code" };
+    const removeSkill = baseRoot.register(skill);
+    const removeZotero = baseRoot.register(zotero);
+    const removeCua = baseRoot.include({
+      get(name, scope) { return this.getAll(scope).find(t => t.name === name); },
+      getAll(scope) { return scope?.mode === "direct" ? [cua, direct] : scope?.mode === "raw" ? [cua] : []; },
+    });
+    for (const [mode, top, inner] of [
+      ["direct", [run, skill, direct], [zotero]],
+      ["off", [run], [skill, zotero]],
+      ["raw", [run], [skill, zotero, cua]],
+    ]) {
+      const agent = { mode };
+      const toolStep = { agent, declarations: baseRoot.getAll(agent) };
+      assert.deepEqual(toolStep.declarations, top, mode);
+      for (const tool of [run, skill, direct, zotero, cua]) {
+        assert.equal(baseRoot.get(tool.name, agent), top.includes(tool) ? tool : undefined, mode + "/" + tool.name);
+      }
+      assert.equal(baseRoot.declaredBy(toolStep), true);
+      assert.equal(declaredBy(toolStep), true);
+      assert.equal(ctx.declarationStep, toolStep);
+      assert.deepEqual(baseRoot.bindings(agent, toolStep), inner);
+      assert.deepEqual(bindings(agent, toolStep), inner);
+      assert.equal(ctx.lookup.scope, agent);
+      assert.equal(ctx.lookup.step, toolStep);
+      const sdk = inner.map(t => t.name).join(",");
+      assert.equal(baseRoot.renderSdk(toolStep), sdk);
+      assert.equal(sections["tools:sdk"]({ toolStep }), sdk);
+      assert.equal(sections["tools:hybrid"]({ toolStep }), mode === "direct" ? instruction : ptcOnlyInstruction);
+      check(true, "hybrid：CUA " + mode + " 顶层工具、Zotero 绑定、私有字段和提示段落");
+    }
+    for (const toolStep of [undefined, { declarations: [] }, { declarations: [skill] }, { declarations: [{ name: "run_code" }] }]) {
+      assert.equal(declaredBy(toolStep), false);
+      assert.equal(sections["tools:hybrid"]({ toolStep }), "");
+      assert.equal(sections["tools:sdk"]({ toolStep }), "");
+    }
+    removeCua();
+    removeSkill();
+    removeZotero();
+    assert.deepEqual(bindings({ mode: "direct" }), []);
+    check(true, "hybrid：未声明本根的步骤不注入提示，register / include 可撤销");
+  } catch (error) {
+    check(false, "hybrid 混合根契约（#138）", error.stack);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 // ⑩ v3.5 / v3.5 balance 混合按需提示与 R2b 显式并列工具纠错单测（不依赖 DSH 宿主）
