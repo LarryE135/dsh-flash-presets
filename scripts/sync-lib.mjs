@@ -25,6 +25,7 @@ const FILES = [
   'host-auth.js',
   'review-guard.js',
   'fs-lock.js',
+  'fs-retry.js',
   'plan-paths.js',
   'prompt-cache.js',
   'plan-copy.js',
