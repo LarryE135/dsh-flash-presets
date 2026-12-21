@@ -180,6 +180,8 @@ Upgrades **Settings → Plan Mode** into an extensible three-tab **"Settings →
 | **Lean Hybrid v3.5 (`lean-v3.5`)** | `flash-lean-ptc-v3-5` | `25%` / 20K | **Default.** Everyday coding, scripting, and batch workflows — lowest tokens & fastest wall time |
 | **Lean Hybrid v3.5 balance** | `flash-lean-ptc-v3-5-balance` | `40%` / 20K | Long threads and large documents with fewer compactions ([details](docs/lean-v3.7-hybrid.md)) |
 
+With the Plugin Manager installation and DSH's built-in compaction engine, a target model with an effective threshold of 20,000 tokens or less uses half that threshold (rounded down) for default retention on that request. Explicit settings stay unchanged and the error reports the valid range. For YAML-only installations, set `retainTokens` manually to a nonnegative integer below the effective threshold.
+
 - **Four token-saving mechanisms**: auto turn compaction (via Settings sliders or `eager`/`late`/`off` modes) + tool output trimming (`8192` threshold, `4096` head / `1024` tail) + 6 rarely used plugins disabled + 13 concise rules ([technical write-up](docs/技术文档-省token四机制.md), Chinese).
 - **Adaptive hybrid + zero-overhead recovery**: exposes top-level `skill` and `cua_run_code` when Computer Use is active and appends targeted guidance only on tool-scope errors; collapses automatically to pure PTC when CUA is off or on older hosts (**0 extra tokens** on clean paths).
 - **Seamless legacy support**: 9 historical preset IDs route transparently in memory to `v3.5` / `v3.5 balance` — **never modifies `sessions/`** ([contract](docs/预设-id-契约与升级.md)).
