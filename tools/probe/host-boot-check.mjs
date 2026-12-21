@@ -49,6 +49,12 @@ for (const id of [legacy.canonical, 'flash-lean-ptc-v3-5-balance', ...Object.key
   const actual = r.presetMounts?.[id];
   check(r.resolveLegacy?.[id] === expected && actual?.mount === expected && actual?.document === expected,
     id + ' 解析、文档与挂载 → ' + expected, JSON.stringify({ resolve: r.resolveLegacy?.[id], ...actual }));
+  check(actual?.projected === expected && actual?.header === id,
+    '#147 ' + id + ' 会话投影与挂载一致，原始会话头未变', JSON.stringify(actual));
+  if (actual?.top) {
+    check(actual.top.includes('run_code') && actual.reachable.length === 3 && actual.reachable.every(name => !actual.top.includes(name)),
+      '#146 ' + id + ' 可按名查询 read/glob/grep，顶层保留 PTC', JSON.stringify(actual));
+  }
 }
 
 // #29 守卫在真实 tools 管线上
