@@ -257,7 +257,7 @@ await check("PTC 与普通会话分别计数；工具不可见、根卸载或绑
 
 // 只在具备新版注册表的宿主矩阵启用；入口或依赖消失必须让该 job 失败。
 if (process.env.DSH_TEST_PTC_REGISTRY === "1") {
-  await check("混合工具按会话权限切换 SDK 和顶层说明", async () => {
+  await check("混合工具按会话权限切换 SDK 和顶层说明，保留 dsh-zotero 的 PTC 绑定（#138）", async () => {
     const { Context } = await import("@deepseek-ai/cordis");
     const { default: Tools } = await import("@deepseek-ai/dsh-tools");
     const { createScope } = await import("@deepseek-ai/dsh-scope");
@@ -274,12 +274,13 @@ if (process.env.DSH_TEST_PTC_REGISTRY === "1") {
       const { instruction, ptcOnlyInstruction } = await import(pathToFileURL(join(dir, "hybrid-text.js")));
       const ctx = new Context(), sections = {};
       ctx.provide("systemPrompt", { tools() {}, getSectionOrder: () => 0, section(s) { sections[s.name] = s; } });
-      ctx.provide("ptcRuntime", { programFormat: "function-body" });
+      ctx.provide("ptcRuntime", { language: "typescript", programFormat: "function-body" });
       await ctx.plugin(Tools);
       const tools = ctx.get("tools");
       apply(ctx);
-      for (const name of ["cua_run_code", "skill", "read"]) {
-        tools.register({ name, description: "test", inputSchema: { type: "object", properties: {} },
+      const registered = ["cua_run_code", "skill", "read", "zotero_search", "zotero_get"];
+      for (const name of registered) {
+        tools.register({ name, description: "test", parameters: { type: "object", properties: {} },
           output: { schema: { type: "object", properties: {} }, render: () => "" }, execute: async () => ({}) });
       }
       const agent = { id: "scoped" };
@@ -287,12 +288,37 @@ if (process.env.DSH_TEST_PTC_REGISTRY === "1") {
       agent.ctx = scope.ctx;
       function verify(direct) {
         const declarations = tools.getAll(agent);
+        const toolStep = { agent, declarations };
+        const ordinary = { agent, declarations: [{ name: "read" }] };
         const names = declarations.map(t => t.name);
-        const text = (list) => sections["tools:hybrid"].text({ toolStep: { agent, declarations: list } });
         assert.deepEqual(names, direct ? ["run_code", "skill", "cua_run_code"] : ["run_code"]);
-        assert.equal(text(declarations), direct ? instruction : ptcOnlyInstruction);
-        if (!direct) assert.equal(text([...declarations, { name: "extra" }]), "");
-        assert.equal(tools.selectBaseRoot(agent).bindings(agent).some(t => t.name === "skill"), !direct);
+        for (const name of ["run_code", ...registered]) {
+          assert.equal(tools.get(name, agent), declarations.find(t => t.name === name), name);
+        }
+
+        // dsh-zotero@1.6.1 先检查 isStepBindingsRoot，再按当前步骤解析程序绑定。
+        const baseRoot = tools.selectBaseRoot(agent);
+        assert.equal(typeof baseRoot.declaredBy, "function", "#138: selectBaseRoot 缺少 declaredBy");
+        assert.equal(typeof baseRoot.bindings, "function", "#138: selectBaseRoot 缺少 bindings");
+        assert.equal(baseRoot.declaredBy(toolStep), true);
+        assert.equal(baseRoot.declaredBy(ordinary), false);
+        assert.equal(baseRoot.bindings(agent).some(t => t.name === "skill"), !direct);
+        const bindings = baseRoot.bindings(agent, toolStep).map(t => t.name);
+        assert.deepEqual(bindings.sort(), direct ? ["read", "zotero_get", "zotero_search"]
+          : ["read", "skill", "zotero_get", "zotero_search"]);
+
+        const hybrid = sections["tools:hybrid"].text;
+        const sdk = sections["tools:sdk"].text;
+        assert.equal(hybrid({ toolStep }), direct ? instruction : ptcOnlyInstruction);
+        if (!direct) assert.equal(hybrid({ toolStep: { agent, declarations: [...declarations, { name: "extra" }] } }), "");
+        assert.equal(hybrid({ toolStep: ordinary }), "");
+        assert.equal(sdk({ toolStep: ordinary }), "");
+        const rendered = sdk({ toolStep });
+        assert.match(rendered, /\bzotero_search\b/);
+        assert.match(rendered, /\bzotero_get\b/);
+        assert.doesNotMatch(rendered, /\bcua_run_code\b/);
+        assert.equal(/\bskill\b/.test(rendered), !direct);
+        if (typeof baseRoot.renderSdk === "function") assert.equal(baseRoot.renderSdk(toolStep), rendered);
       }
       try {
         verify(true);
@@ -324,6 +350,66 @@ if (process.env.DSH_TEST_PTC_REGISTRY === "1") {
       });
     } finally { remove(); }
     assert.equal((await probeStatus(tools, [agent])).mode, "standby");
+  });
+
+  await check("真实 ToolsService + 仅预设根：单会话禁用 fl_bash 不撤销 PowerShell 隔离", async () => {
+    const { Context } = await import("@deepseek-ai/cordis");
+    const { default: Tools } = await import("@deepseek-ai/dsh-tools");
+    const { createScope } = await import("@deepseek-ai/dsh-scope");
+    const { mkdtempSync, copyFileSync, mkdirSync, rmSync } = await import("node:fs");
+    const { fileURLToPath, pathToFileURL } = await import("node:url");
+    const { join } = await import("node:path");
+    const dir = mkdtempSync(fileURLToPath(new URL("./.shellpref-", import.meta.url)));
+    try {
+      mkdirSync(join(dir, "fl-bash"), { recursive: true });
+      for (const file of ["hybrid.js", "hybrid-text.js", "shell-preference.js", "preset-catalog.js", "fl-bash/coordinator.js"]) {
+        copyFileSync(new URL("../../../lib/" + file, import.meta.url), join(dir, file));
+      }
+      const hybridMod = await import(pathToFileURL(join(dir, "hybrid.js")));
+      const shellPref = await import(pathToFileURL(join(dir, "shell-preference.js")));
+      const { coordinator } = await import(pathToFileURL(join(dir, "fl-bash/coordinator.js")));
+      const { PRESET_IDS } = await import(pathToFileURL(join(dir, "preset-catalog.js")));
+      const ctx = new Context();
+      const agents = [];
+      ctx.provide("systemPrompt", { tools() {}, getSectionOrder: () => 0, section() {} });
+      ctx.provide("ptcRuntime", { language: "typescript", programFormat: "function-body" });
+      ctx.provide("agents", { list: () => agents.slice() });
+      ctx.provide("agentPresets", { composedPreset: () => PRESET_IDS[0] });
+      await ctx.plugin(Tools);
+      const tools = ctx.get("tools");
+      const def = (name) => ({
+        name, description: "test", parameters: { type: "object", properties: {} },
+        output: { schema: { type: "object", properties: {} }, render: () => "" }, execute: async () => ({}),
+      });
+      const flBash = def("fl_bash");
+      const disposeBash = tools.register(flBash);
+      coordinator().ours.add(flBash);
+      tools.register(def("pwsh"));
+      const agent = { id: "preset-only" };
+      const scope = createScope(ctx, agent);
+      agent.ctx = scope.ctx;
+      agents.push(agent);
+      let shellFork;
+      try {
+        await agent.ctx.plugin(hybridMod);
+        shellFork = ctx.plugin(shellPref, { enabled: true });
+        await shellFork;
+        await new Promise(r => setTimeout(r, 0));
+        const root = tools.selectBaseRoot(agent);
+        const names = () => root.bindings(agent).map(t => t.name);
+        assert.deepEqual(names(), ["fl_bash"]);
+        const liftDeny = agent.ctx.get("tools").restrict({ deny: ["fl_bash"] });
+        await new Promise(r => setTimeout(r, 0));
+        assert.deepEqual(names(), [], "仅预设根下禁用 fl_bash 后仍应保持 pwsh 隔离");
+        disposeBash();
+        await new Promise(r => setTimeout(r, 0));
+        assert.deepEqual(names(), ["pwsh"], "卸载 fl_bash 后应恢复 pwsh");
+        liftDeny();
+      } finally {
+        await shellFork?.dispose?.();
+        await scope.dispose();
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 }
 
