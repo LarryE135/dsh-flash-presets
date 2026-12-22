@@ -1,13 +1,19 @@
-# macOS 专项校验工作流：与 verify.yml 拆开，保留 main / 定时 / 手动全量 macOS 覆盖，
-# 同时避免 GitHub 托管 macOS arm64 执行器排队超时把主 verify.yml 徽章与发版 CI 门禁拖红。
+# macOS 专项校验工作流：按需手动触发（workflow_dispatch），保留全量 18 步 macOS 校验能力，
+# 同时避免 GitHub 托管 macOS arm64 执行器排队 15 分钟分配超时把 main 提交状态与定期巡检拖红。
 name: verify-macos
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
-  schedule:
-    - cron: '0 3 * * 1'   # 与 verify.yml 同步每周一 03:00 UTC 巡检
+    inputs:
+      runner:
+        description: 'GitHub 托管 macOS runner 标签'
+        required: false
+        default: 'macos-latest'
+        type: choice
+        options:
+          - macos-latest
+          - macos-15
+          - macos-14
 
 permissions:
   contents: read
@@ -18,8 +24,8 @@ concurrency:
 
 jobs:
   verify:
-    name: verify (macos-latest)
-    runs-on: macos-latest
+    name: verify (${{ inputs.runner || 'macos-latest' }})
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
