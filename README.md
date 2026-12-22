@@ -129,7 +129,8 @@ dsh plugin --profile web add ./dsh-flash-presets-0.4.4.tgz
 ```
 
 > [!TIP]
-> - `--profile` 填 `web`（刷新页面生效）或 `desktop`（**完全退出并重启**桌面端生效）；桌面端 GUI 的「插件 → 添加插件」输入相同地址即可。
+> - **Web** 使用上面的命令，安装后刷新页面。
+> - **Desktop** 在「插件 → 添加插件」中粘贴 `github:LarryE135/dsh-flash-presets#v0.4.4` 或下载的 `.tgz` 文件的绝对路径，安装后**完全退出并重启**。DSH `0.3.0-rc.4` 的 npm 版 CLI 会拒绝 `--profile desktop`。
 > - 建议始终锁定精确版本；升级时重新执行 `add` 指向新版本即可。CI 覆盖 DSH `0.2.1-rc.5` 至 `0.3.0-rc.4` 共 10 个版本（`0.3.0+` 宿主需 Node `^24.22.3` 或 `>=26.13.1`）。
 
 ### 体检与卸载

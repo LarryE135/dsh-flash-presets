@@ -129,7 +129,8 @@ dsh plugin --profile web add ./dsh-flash-presets-0.4.4.tgz
 ```
 
 > [!TIP]
-> - Use `web` (reload page to apply) or `desktop` (**fully quit and restart** to apply); in Desktop GUI, paste the same spec under **Plugins → Add plugin**.
+> - **Web** users can run the commands above and reload the page.
+> - **Desktop** users can paste `github:LarryE135/dsh-flash-presets#v0.4.4` or the absolute path to the downloaded `.tgz` file into **Plugins → Add plugin**. **Quit and restart** the app after installation. The npm CLI for DSH `0.3.0-rc.4` rejects `--profile desktop`.
 > - Always pin exact versions; to upgrade later, re-run `add` with the new version. CI covers 10 DSH releases from `0.2.1-rc.5` through `0.3.0-rc.4` (`0.3.0+` requires Node `^24.22.3` or `>=26.13.1`).
 
 ### Diagnostics & Uninstall

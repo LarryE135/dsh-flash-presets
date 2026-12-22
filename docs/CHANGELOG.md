@@ -26,7 +26,7 @@
 dsh plugin --profile web add ./dsh-flash-presets-0.4.4.tgz
 ```
 
-Desktop 用户可将 `web` 换为 `desktop`，安装后完全退出并重启客户端。也可以直接在插件管理器中安装 `github:LarryE135/dsh-flash-presets#v0.4.4`。npm 渠道请以 registry 实际上架版本为准。
+**Desktop** 请打开「插件 → 添加插件」，粘贴 `github:LarryE135/dsh-flash-presets#v0.4.4`，也可以填入下载的 `.tgz` 文件的绝对路径。安装后完全退出并重启客户端。DSH `0.3.0-rc.4` 的 npm 版 CLI 会拒绝 `--profile desktop`。npm 渠道请以 registry 实际上架版本为准。
 
 ## 0.4.3（2026-12-20，正式版）自适应混合预设 `lean v3.5` / `v3.5 balance`、双轨兼容、fl-bash 1.0.10 与安全加固
 
