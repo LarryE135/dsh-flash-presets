@@ -20,7 +20,7 @@ const requireAll = ARGV.includes('--all');
 
 const EXPECT = {
   'flash-lean-ptc-v3-5': { rules: 13, ptc: true, hybrid: true, order: 27, thr: '0.25', retain: '20000' },
-  'flash-lean-ptc-v3-5-balance': { rules: 13, ptc: true, hybrid: true, bundleOnly: true, order: 30, thr: '0.40', retain: '20000' },
+  'flash-lean-ptc-v3-5-balance': { rules: 4, ptc: true, hybrid: true, bundleOnly: true, order: 30, thr: '0.35', retain: '20000' },
 };
 const thrPattern = (thr) => {
   const forms = [...new Set([String(thr), String(Number(thr))])].map((s) => s.replace('.', '\\.'));

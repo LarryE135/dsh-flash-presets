@@ -16,7 +16,7 @@ import { resolveCompactionConfig } from '../lib/compaction-config.js';
 import { BUNDLE_ONLY_PRESET_IDS } from '../lib/preset-catalog.js';
 const EXPECT = {
   'flash-lean-ptc-v3-5': { order: 27, rules: 13, thr: '0.25', retain: '20000', hybrid: true },
-  'flash-lean-ptc-v3-5-balance': { order: 30, rules: 13, thr: '0.40', retain: '20000', hybrid: true },
+  'flash-lean-ptc-v3-5-balance': { order: 30, rules: 4, thr: '0.35', retain: '20000', hybrid: true },
 };
 const BUNDLE_ONLY = new Set(BUNDLE_ONLY_PRESET_IDS);
 const argv = process.argv.slice(2);

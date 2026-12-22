@@ -177,10 +177,10 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
   check(logs.some((l) => /没能读取 profile 补丁/.test(l)), "读不到 profile 补丁时显性告警（不静默跳过旧覆盖）");
   const effectiveById = st.presetCompactionById;
   check(effectiveById['flash-lean-ptc-v3-5'].thresholdRatio === 0.25 &&
-    effectiveById['flash-lean-ptc-v3-5-balance'].thresholdRatio === 0.40 &&
+    effectiveById['flash-lean-ptc-v3-5-balance'].thresholdRatio === 0.35 &&
     Object.keys(effectiveById).length === 2 &&
     Object.values(effectiveById).every(x => x.retainTokens === 20000 && x.sources.thresholdRatio === 'default'),
-    '组合包按会话预设区分默认压缩配置（v3.5=0.25 / v3.5 balance=0.40）');
+    '组合包按会话预设区分默认压缩配置（v3.5=0.25 / v3.5 balance=0.35）');
   const aliasMount = mounted.find((m) => m.name === "dsh-flash-presets/alias");
   check(!!aliasMount && JSON.stringify(aliasMount.inject) === '["agentPresets"]', "别名层作为子插件只 inject agentPresets");
   const coreMount = mounted.find((m) => m.name === "flash-presets-core");
@@ -1236,7 +1236,7 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
       check(rPanel.thresholdRatio === 0.36 && rPanel.sources.thresholdRatio === "panel" && rPanel.retainTokens === 40000 && rPanel.sources.retainTokens === "panel",
         "compaction-config：面板设置优先于 profile 与 compaction-basic", JSON.stringify(rPanel));
       const rOther = cc.resolveCompactionConfig({}, {}, null, "flash-lean-ptc-v3-5-balance", reloaded);
-      check(rOther.thresholdRatio === 0.40 && rOther.sources.thresholdRatio === "default",
+      check(rOther.thresholdRatio === 0.35 && rOther.sources.thresholdRatio === "default",
         "compaction-config：未覆盖预设不受另一预设面板滑块影响", JSON.stringify(rOther));
       const rEnvLock = cc.resolveCompactionConfig({}, { DSH_FLASH_PRESETS_COMPACTION_RATIO: "0.75" }, null, "flash-lean-ptc-v3-5", reloaded);
       check(rEnvLock.thresholdRatio === 0.75 && rEnvLock.sources.thresholdRatio === "env" && rEnvLock.retainTokens === 40000 && rEnvLock.sources.retainTokens === "panel",
@@ -1248,10 +1248,10 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
       // settings-route HTTP 鉴权 + GET/POST + 运行期热同步（含历史别名会话与只读配置回退）
       const byId = {
         "flash-lean-ptc-v3-5": { auto: true, thresholdRatio: 0.36, retainTokens: 40000, sources: { auto: "default", thresholdRatio: "panel", retainTokens: "panel" } },
-        "flash-lean-ptc-v3-5-balance": { auto: true, thresholdRatio: 0.40, retainTokens: 20000, sources: { auto: "default", thresholdRatio: "default", retainTokens: "default" } },
+        "flash-lean-ptc-v3-5-balance": { auto: true, thresholdRatio: 0.35, retainTokens: 20000, sources: { auto: "default", thresholdRatio: "default", retainTokens: "default" } },
       };
       const liveCfgV35 = { auto: true, thresholdRatio: 0.25, retainTokens: 20000 };
-      const frozenCfgBal = Object.freeze({ auto: true, thresholdRatio: 0.40, retainTokens: 20000 });
+      const frozenCfgBal = Object.freeze({ auto: true, thresholdRatio: 0.35, retainTokens: 20000 });
       const otherCfg = { auto: true, thresholdRatio: 0.90, retainTokens: 20000 };
       const agentV35 = { id: "a1", session: { id: "s1", header: { agentPreset: "flash-lean-ptc-v3" } }, ctx: {} };
       const agentBal = { id: "a2", session: { id: "s2", header: { agentPreset: "flash-lean-ptc-v3-5-balance" } }, ctx: {} };

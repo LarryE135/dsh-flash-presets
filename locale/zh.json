@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Flash 精简预设",
-    "description": "为 DeepSeek V4.1 Flash 调校的两个现役自适应混合预设（lean v3.5 阈值 0.25 效率优先，v3.5 balance 阈值 0.40 长文均衡），附计划模式、run_code 优化、自适应混合工具与 R2b 纠错、旧会话双轨无感隐藏兼容及交付门（默认关）。Windows x64 上默认只提供 fl_bash 作为 Shell。可关闭隔离以恢复 pwsh。",
+    "description": "为 DeepSeek V4.1 Flash 调校的两个现役自适应混合预设（lean v3.5 阈值 0.25，默认效率预设；v3.5 balance 阈值 0.35，4 条底线规则的弱约束均衡预设，面向复杂长任务），附计划模式、run_code 优化、自适应混合工具与 R2b 纠错、旧会话双轨无感隐藏兼容及交付门（默认关）。Windows x64 上默认只提供 fl_bash 作为 Shell。可关闭隔离以恢复 pwsh。",
     "detail": "docs/plugin-detail.zh.md"
   }
 }

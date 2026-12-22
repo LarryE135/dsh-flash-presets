@@ -91,8 +91,8 @@ const EXPECT = {
     thresholdRatio: 0.25, retainTokens: 20000, compactionRetries: 1,
   },
   'flash-lean-ptc-v3-5-balance.patch.yml': {
-    preset: 'flash-lean-ptc-v3-5-balance', order: 30, rules: 13, ptcRow: true, hybridRow: true,
-    thresholdRatio: 0.40, retainTokens: 20000, compactionRetries: 1,
+    preset: 'flash-lean-ptc-v3-5-balance', order: 30, rules: 4, ptcRow: true, hybridRow: true,
+    thresholdRatio: 0.35, retainTokens: 20000, compactionRetries: 1,
   },
 };
 const BUNDLE_IDS = Object.values(EXPECT).map(exp => exp.preset);
@@ -190,10 +190,21 @@ function checkPatchFile(file, exp) {
       const normalize = rows => rows.map(r => r.id === 'persona'
         ? { ...r, config: { ...r.config, suffix: null } }
         : r);
-      check(/Context discipline/.test(suffix) && /Never put secrets, tokens/.test(suffix) && /Keep desktop access separate/.test(suffix),
-            'v3.5 balance 含上下文纪律、转录敏感及混合规则 7');
+      check(/FLASH BALANCE RULES/.test(suffix)
+            && /Verify, don't assume/.test(suffix)
+            && /Pivot when stuck/.test(suffix)
+            && /Keep tool use lean/.test(suffix)
+            && /keep desktop separate from coding/i.test(suffix)
+            && /Scope and secrets/.test(suffix)
+            && /never place secrets/i.test(suffix),
+            'v3.5 balance 含 4 条底线规则（实测验证、受阻换路、工具与上下文卫生、范围与密钥安全）');
+      check(!/Target <=20 turns/.test(suffix)
+            && !/SMALLEST artifact/.test(suffix)
+            && !/Acting beats more planning/.test(suffix)
+            && !/never use the shell to browse/i.test(suffix),
+            'v3.5 balance 已移除早停、最小产物与硬禁 shell 浏览等强约束');
       check(JSON.stringify(normalize(plugins)) === JSON.stringify(normalize(v35.plugins)),
-            'v3.5 balance 与 v3.5 共用工具、混合展示层、插件顺序和裁切配置（仅差异在规则 7 与默认阈值）');
+            'v3.5 balance 与 v3.5 共用工具、混合展示层、插件顺序和裁切配置（仅差异在 persona 与默认阈值）');
     } else if (exp.preset === 'flash-lean-ptc-v3-5') {
       check(/Context discipline/.test(suffix) && /Never put secrets, tokens/.test(suffix) && /Fold 3\+/.test(suffix) && /keep desktop access separate/i.test(suffix),
             'v3.5 含上下文纪律、转录敏感、3+ 折叠与混合规则 7');

@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Flash lean presets",
-    "description": "Two active adaptive hybrid presets for DeepSeek V4.1 Flash (lean v3.5 at 0.25 for efficiency and v3.5 balance at 0.40 for long-context balance), plus plan mode, run_code optimizations, adaptive hybrid tools with R2b recovery, transparent two-track legacy session compatibility and an opt-in delivery gate. Windows x64 sessions expose fl_bash as the only shell by default. Disable isolation to restore pwsh.",
+    "description": "Two active adaptive hybrid presets for DeepSeek V4.1 Flash (lean v3.5 at 0.25 for default everyday efficiency and v3.5 balance at 0.35 with 4 baseline rules for complex long tasks), plus plan mode, run_code optimizations, adaptive hybrid tools with R2b recovery, transparent two-track legacy session compatibility and an opt-in delivery gate. Windows x64 sessions expose fl_bash as the only shell by default. Disable isolation to restore pwsh.",
     "detail": "docs/plugin-detail.en.md"
   }
 }

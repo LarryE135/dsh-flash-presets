@@ -103,9 +103,9 @@ let mockBundleSnapshot = {
         override: null, modified: false,
       },
       {
-        id: "flash-lean-ptc-v3-5-balance", name: "精简·混合 v3.5 balance", role: "长文均衡",
-        defaults: { auto: true, thresholdRatio: 0.40, retainTokens: 20000 },
-        effective: { auto: true, thresholdRatio: 0.40, retainTokens: 20000, mode: "custom" },
+        id: "flash-lean-ptc-v3-5-balance", name: "精简·混合 v3.5 balance", role: "复杂长任务",
+        defaults: { auto: true, thresholdRatio: 0.35, retainTokens: 20000 },
+        effective: { auto: true, thresholdRatio: 0.35, retainTokens: 20000, mode: "custom" },
         sources: { auto: "default", thresholdRatio: "default", retainTokens: "default" },
         override: null, modified: false,
       },
@@ -241,7 +241,7 @@ ok("组合包拉取设置成功并解析 3 个可扩展分区",
   ok("上下文管理页为每个预设渲染独立滑块（10%–95%，步长 1%）",
     sliders.length === 2
     && sliders[0].props.min === 10 && sliders[0].props.max === 95 && sliders[0].props.step === 1 && sliders[0].props.value === 25
-    && sliders[1].props.value === 40);
+    && sliders[1].props.value === 35);
 
   // 滑块拖动松手：pointerup + mouseup + blur 连续触发只应发一次 POST（防重复提交）
   postedBodies = [];

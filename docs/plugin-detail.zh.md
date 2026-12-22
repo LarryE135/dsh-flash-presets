@@ -1,11 +1,11 @@
-为 DeepSeek V4.1 Flash 调校的 DeepSeek Harness 预设：自适应混合预设 lean v3.5 默认 25%、v3.5 balance 默认 40% 自动压缩（支持 `eager`/`late`/`off` 三档切换且保留用户手动配置）、裁切过长的工具输出、关掉低频工具、用 run_code 合并调用。它不改变模型能力上限，只让能力范围内的任务花更少的预算。
+为 DeepSeek V4.1 Flash 调校的 DeepSeek Harness 预设：自适应混合预设 lean v3.5 默认 25%、v3.5 balance 默认 35%（1M 窗口 ≈ 350K）自动压缩（支持 `eager`/`late`/`off` 三档切换且保留用户手动配置）、裁切过长的工具输出、关掉低频工具、用 run_code 合并调用。它不改变模型能力上限，只让能力范围内的任务花更少的预算。
 
 ### 两个现役预设
 
 | 预设 | id | 规则 | 何时用 |
 | --- | --- | --- | --- |
-| 精简·混合 v3.5（lean-v3.5） | `flash-lean-ptc-v3-5` | 13 条 | 默认，效率优先（0.25 / 20k）：保留 3+ 批量折叠，有桌面直调 `skill`/`cua_run_code` + R2b 纠错，无桌面自动退回纯 PTC |
-| 精简·混合 v3.5 balance（自适应 + R2b） | `flash-lean-ptc-v3-5-balance` | 13 条 | 长文均衡（原 `v3.7`，0.40 / 20k）：有桌面直调 `skill`/`cua_run_code` + R2b 纠错，无桌面自动退回纯 PTC |
+| 精简·混合 v3.5（lean-v3.5） | `flash-lean-ptc-v3-5` | 13 条 | 默认效率预设（0.25 / 20k）：日常开发与批量任务最省最快，保留 3+ 批量折叠，有桌面直调 `skill`/`cua_run_code` + R2b 纠错，无桌面自动退回纯 PTC |
+| 精简·混合 v3.5 balance（自适应 + R2b） | `flash-lean-ptc-v3-5-balance` | 4 条 | 弱约束均衡预设（0.35 / 20k）：去除早停与轮次限制，适合复杂排障、重构与长上下文，有桌面直调 `skill`/`cua_run_code` + R2b 纠错，无桌面自动退回纯 PTC |
 
 在新会话中选择预设。两张卡默认都保留 20k。压缩优先级：环境变量 > 「设置 → Flash 预设 → 上下文管理」面板（写入 `$DSH_HOME/flash-presets/settings.json`）> `flash-presets.config.compaction` > 顶层 `compaction-basic` > 预设默认。显式 `eager` 会让两张卡都采用 0.25。旧效率轨 `v3`（及更早 5 条历史 id）由运行时别名无感映射至 `v3.5`；原 `v3.7` / `v3 balance` / `v3.6` 映射至 `v3.5 balance`（缺少混合注册表时使用宿主原生 PTC，仅当目标不可用时回落 `v3.5`），不在 GUI 与插件页重复建卡。
 
@@ -23,6 +23,6 @@
 
 在 profile 补丁的 `id: flash-presets` 行下，可通过 `config` 中的 `planMode`、`toolConcurrency`、`promptCache`、`preferFlBash`、`hybridGuidance`、`compaction`、`alias` 或 `deliveryGate` 单独调整各项功能。升级会覆盖 `node_modules/` 下的包内文件。0.3.2 及以前按旧组件 id（`flash-presets-core` / `plan-mode-ui` / `flash-presets-alias` / `delivery-gate`）写的覆盖升级后仍然生效。关掉整行会连旧会话兼容一起关掉。
 
-Windows 上的 Bash 工具 **fl-bash** 是插件页上单独的组件（**默认开启**，随本包发行，装好即用；exe 约 1.9 MB，只在 Windows x64 上注册工具，其他平台这一行只写一行说明）。不想要就在插件页关掉这一行，或给 `id: fl-bash` 写 `config.enabled: false`（环境变量 `DSH_FL_BASH=0` 也行）。有 DSH 沙箱时它和原生 pwsh 一样在沙箱里运行，只在升级沙箱权限、写 `.git/`、`package.json` 这类会被当代码执行的文件、强推或发布时问你；沙箱不可用时退回按命令审批：纯只读命令（ls、cat、grep 等，命令行上的文件都在工作区内）免问，其余命令按命令名记忆、一个会话只问一次，危险命令每次都问。
+Windows 上的 Bash 工具 **fl-bash** 是插件页上单独的组件（**默认开启**，随本包发行，装好即用；exe 约 2.1 MB，只在 Windows x64 上注册工具，其他平台这一行只写一行说明）。不想要就在插件页关掉这一行，或给 `id: fl-bash` 写 `config.enabled: false`（环境变量 `DSH_FL_BASH=0` 也行）。有 DSH 沙箱时它和原生 pwsh 一样在沙箱里运行，只在升级沙箱权限、写 `.git/`、`package.json` 这类会被当代码执行的文件、强推或发布时问你；沙箱不可用时退回按命令审批：纯只读命令（ls、cat、grep 等，命令行上的文件都在工作区内）免问，其余命令按命令名记忆、一个会话只问一次，危险命令每次都问。
 
 开关示例、实测数据与版本兼容表见 [GitHub](https://github.com/LarryE135/dsh-flash-presets)。

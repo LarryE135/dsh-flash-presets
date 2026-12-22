@@ -23,7 +23,7 @@ for (const id of ['flash-lean-ptc-v3-7', 'flash-lean-ptc-v3-balance', 'flash-lea
   assert.equal(map.aliases[id].target, 'flash-lean-ptc-v3-5-balance');
   assert.equal(map.aliases[id].fallback, 'flash-lean-ptc-v3-5');
 }
-assert.equal(map.aliases['flash-lean-ptc-v3-7'].rulesDiffer, false);
+assert.equal(map.aliases['flash-lean-ptc-v3-7'].rulesDiffer, true);
 assert.equal(map.aliases['flash-lean-ptc-v3-balance'].rulesDiffer, true);
 assert.equal(map.aliases['flash-lean-ptc-v3-6'].rulesDiffer, true);
 assert.equal(map.aliases['flash-lean-ptc-v3'].rulesDiffer, true);
