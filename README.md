@@ -331,3 +331,7 @@ bash scripts/selftest.sh                   # 安装 / 卸载 / 发布守卫自�
 完整记录见 [docs/CHANGELOG.md](docs/CHANGELOG.md)。
 
 </details>
+
+---
+
+本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
