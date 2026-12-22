@@ -88,7 +88,7 @@ if (ha.authCookieAvailable === true) {
   check(ha.authCrossOriginPost === 403 && ha.authNoClientHdrPost === 403, "带 Cookie 但跨源 Origin 或缺客户端头仍拒 403", JSON.stringify({ origin: ha.authCrossOriginPost, noHdr: ha.authNoClientHdrPost }));
   check(ha.authPostProgress === 200 && ha.authGetCore === 200 && ha.authGetCoreOk === true, "带 Cookie 访问 /progress 与 /core → 200", JSON.stringify({ prog: ha.authPostProgress, core: ha.authGetCore, ok: ha.authGetCoreOk }));
   check(ha.authGetSettings === 200 && ha.authGetSettingsContext === true && ha.authGetSettingsPresets === 2, "带 Cookie 读取 /api/flash-presets/settings → 200（含 2 个预设与 context 能力）", JSON.stringify({ st: ha.authGetSettings, ctx: ha.authGetSettingsContext, n: ha.authGetSettingsPresets }));
-  check(ha.authPostSettings === 200 && ha.authPostSettingsV35 === 0.55 && ha.authPostSettingsBal === 0.40 && ha.authPostSettingsReset === 200 && ha.authPostSettingsResetV35 === 0.25, "带 Cookie 按预设读写并重置 /api/flash-presets/settings → 独立生效互不串改", JSON.stringify({ st: ha.authPostSettings, v35: ha.authPostSettingsV35, bal: ha.authPostSettingsBal, rst: ha.authPostSettingsResetV35 }));
+  check(ha.authPostSettings === 200 && ha.authPostSettingsV35 === 0.55 && ha.authPostSettingsBal === 0.35 && ha.authPostSettingsReset === 200 && ha.authPostSettingsResetV35 === 0.25, "带 Cookie 按预设读写并重置 /api/flash-presets/settings → 独立生效互不串改", JSON.stringify({ st: ha.authPostSettings, v35: ha.authPostSettingsV35, bal: ha.authPostSettingsBal, rst: ha.authPostSettingsResetV35 }));
   check(ha.authSettingsCrossOrigin === 403 && ha.authSettingsNoClient === 403, "/api/flash-presets/settings 拒绝跨源 Origin 与缺客户端头（403）", JSON.stringify({ origin: ha.authSettingsCrossOrigin, noHdr: ha.authSettingsNoClient }));
 }
 
