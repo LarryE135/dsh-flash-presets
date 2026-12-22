@@ -19,7 +19,7 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/LarryE135/dsh-flash-presets?style=flat-square&color=5d6762"></a>
 </p>
 
-<p><sub>当前版本：v0.4.3 · 计划模式 1.0.0 · fl-bash 1.1.2 · 要求 DSH &gt;=0.2.1-rc.5</sub></p>
+<p><sub>当前版本：v0.4.4 · 计划模式 1.0.0 · fl-bash 1.1.2 · 要求 DSH &gt;=0.2.1-rc.5</sub></p>
 
 <p>
   <a href="#包含内容">包含内容</a> ·
@@ -41,7 +41,7 @@
 
 ```console
 # 一行安装（无需修改宿主源码）
-dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.3
+dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.4
 ```
 
 > 不改变模型能力上限，专注用更低的 Token、费用与等待时间完成模型能力范围内的工程任务。
@@ -57,7 +57,7 @@ dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.3
 | **`lean-v3.5`**（默认预设） | 开启 | 默认效率预设（13 条强纪律、默认 `25%` 压缩）：日常开发与批量任务最省最快；启用桌面控制时自动切换混合工具，纯编程自动退回纯 PTC |
 | **`lean-v3.5 balance`** | 开启 | 弱约束均衡预设（4 条底线规则、默认 `35%` / ≈ 350K 压缩）：去除早停与轮次限制，适合复杂排障、重构与长上下文任务 |
 | **Flash 精简预设**（`flash-presets`） | 开启 | 「设置 → Flash 预设」工作台与按预设上下文滑块、研判计划模式、零 Token 效率/验收面板、前缀缓存保护、`glob`/`grep` 只读并发、Windows `pwsh` 隔离与可选交付门 |
-| **`fl-bash`**（Windows Bash） | Win x64 开启 | 内置 2.11 MiB 单文件原生 Bash（`1.1.2`，免装 Git Bash / WSL），接入 DSH 系统沙箱与待命池提速 10.8×；非 Win x64 自动跳过 |
+| **`fl-bash`**（Windows Bash） | Win x64 开启 | 内置 2.11 MiB 单文件原生 Bash（`1.1.2`，免装 Git Bash / WSL），接入 DSH 系统沙箱与待命池；非 Win x64 自动跳过 |
 
 > **Profile 级增强**：`glob`/`grep` 只读并发（`DSH_FLASH_PRESETS_CONCURRENCY=0` 可关）与旧预设 ID 内存兼容层（`DSH_FLASH_PRESETS_ALIAS=0` 可关）对目标 profile 全局生效，并附带 `tool-skill.catalogDescriptionMaxLength: 60` 等轻量上下文瘦身。
 
@@ -84,7 +84,7 @@ dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.3
 
 ### 2. Windows Shell 实测：`fl-bash 1.0.10` vs Git Bash vs `pwsh`
 
-内置 [`fl-bash 1.0.10`](https://github.com/LarryE135/fl-bash)（单文件 Rust 解释器 + 沙箱待命池）在不放松任何 OS 沙箱边界的前提下，将 DSH 沙箱内单次调用延迟从 **141 ms 降至 11–13 ms（10.8×，15/15 命中）**。
+以下数据来自 [`fl-bash 1.0.10`](https://github.com/LarryE135/fl-bash) 的历史测试。启用待命池后，DSH 沙箱内单次调用延迟从 **141 ms 降至 11–13 ms（10.8×，15/15 命中）**。
 
 ![fl-bash 1.0.10 沙箱加速与 Windows Shell 横向实测](https://raw.githubusercontent.com/LarryE135/dsh-flash-presets/main/docs/images/bench-v043-fl-bash.webp)
 
@@ -119,13 +119,13 @@ dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.3
 
 ```console
 # 1) GitHub 标签安装（推荐，锁定精确版本且不受 npm 冷却影响）
-dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.3
+dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.4
 
-# 2) npm 安装（锁定精确版本）
-dsh plugin --profile web add dsh-flash-presets@0.4.3
+# 2) npm 上架该版本后可用
+dsh plugin --profile web add dsh-flash-presets@0.4.4
 
 # 3) 离线安装：下载 Release 的 .tgz，在同目录运行并保留该文件
-dsh plugin --profile web add ./dsh-flash-presets-0.4.3.tgz
+dsh plugin --profile web add ./dsh-flash-presets-0.4.4.tgz
 ```
 
 > [!TIP]
@@ -148,7 +148,7 @@ dsh plugin --profile web remove dsh-flash-presets
 若只需静态预设（不含设置工作台、计划模式、并发优化与 `fl-bash`），可使用基于 DSH `0.1.7`+ 插件行机制的安装脚本（切勿与插件卡叠加）：
 
 ```bash
-git clone --depth 1 -b v0.4.3 https://github.com/LarryE135/dsh-flash-presets.git
+git clone --depth 1 -b v0.4.4 https://github.com/LarryE135/dsh-flash-presets.git
 cd dsh-flash-presets
 bash scripts/install.sh --profile web            # Windows：scripts\install.ps1 -Profile web
 bash scripts/install.sh --uninstall --profile web
@@ -209,7 +209,7 @@ bash scripts/install.sh --uninstall --profile web
 
 | 运行路线 | 默认行为 | 始终单独确认 |
 |---|---|---|
-| **DSH 系统沙箱（默认 `sandbox: auto`）** | 经 `ctx.sandbox.confine` 跑在原生文件沙箱内，普通读写零弹窗；`SandboxedStandbyPool` 将延迟压至 **11–13 ms（10.8×）** | 沙箱越权重试（`sandbox_permissions`，单次不记忆）、写入会被当代码执行的敏感路径（`.git/`、`package.json`、`.npmrc`、`.env*`、`*.ps1`/`*.sh` 等，含 `sh -c`/内联解释器/`env`/`xargs` 隐式写）、强推 / 删远端分支 / 发布命令（`npm publish`、`cargo publish`、`gh release create` 等） |
+| **DSH 系统沙箱（默认 `sandbox: auto`）** | 经 `ctx.sandbox.confine` 跑在原生文件沙箱内，普通读写零弹窗；`SandboxedStandbyPool` 在 1.0.10 实测延迟为 **11–13 ms（10.8×）** | 沙箱越权重试（`sandbox_permissions`，单次不记忆）、写入会被当代码执行的敏感路径（`.git/`、`package.json`、`.npmrc`、`.env*`、`*.ps1`/`*.sh` 等，含 `sh -c`/内联解释器/`env`/`xargs` 隐式写）、强推 / 删远端分支 / 发布命令（`npm publish`、`cargo publish`、`gh release create` 等） |
 | **无沙箱回退（`approval: sandboxed`）** | fail-closed 按命令分类审批：工作区内纯只读命令免审批；安全写命令按命令名与特性会话内记忆（不跨命令借用） | 同上敏感写、归档解包（`tar -x`/`unzip`/`7z x`）、`rm -rf`、跨工作区/符号链接逃逸、`eval`/`source`/`. 脚本`、修改 `PATH`/`NODE_OPTIONS` 及无法解析语法 |
 
 - **环境变量**　每次执行都从 DSH 的 `shellEnv` 读取当前会话的 `DSH_HOME`、`DSH_SHELL`、`DSH_SESSION_ID` 等受管变量。子进程不会继承父进程的 `DSH_*`、`AWS_*`、`GITHUB_*`、`NPM_CONFIG_*`、密钥、口令或含凭据的 URL。
@@ -309,12 +309,17 @@ bash scripts/selftest.sh                   # 安装 / 卸载 / 发布守卫自�
 
 ## 版本历史
 
+### v0.4.4（2026-12-22）
+
+- **上下文设置**。可以在「Flash 预设」面板分别调整两张预设的压缩阈值和保留量。已有手动配置继续生效。
+- **均衡预设**。`v3.5 balance` 从 13 条规则精简为 4 条，默认压缩阈值从 40% 降至 35%。`lean v3.5` 仍为 25%。旧会话沿用原 ID。
+- **兼容性**。内置 [fl-bash 1.1.2](https://github.com/LarryE135/fl-bash/releases/tag/v1.1.2)，修复计划模式退出、工具可见性、热更新与 Windows 沙箱并发问题。
+
 ### v0.4.3（2026-12-20）
 
 - **自适应混合双预设**：正式上线 `lean-v3.5`（默认 `25%` 效率优先）与 `lean-v3.5 balance`（默认 `40%` 长文均衡），开桌面直调 `skill`/`cua_run_code` + 零开销纠错，无桌面自动退回纯 PTC；9 个历史预设 ID 双轨无感承接。
 - **Windows `fl-bash 1.0.10` 与 `pwsh` 隔离**：升级内置 [fl-bash 1.0.10](https://github.com/LarryE135/fl-bash/releases/tag/v1.0.10)，Windows Flash 预设默认隔离 `pwsh`，独立副本启动消除升级锁文件。
 - **全仓安全审计加固**：覆盖 DSH `0.2.1-rc.5` 至 `0.3.0-rc.4` 共 10 个版本回归验证。
-- **`main` 最新合入（PR #137 / #139 / #140 及后续）**：新增可扩展「Flash 预设」三标签设置工作台与按预设上下文滑块（独立 `settings.json` + 实时热同步）；将 `v3.5 balance` 精简为 4 条底线规则、默认压缩阈值调至 `35%`（≈ 350K），并同步内置 [fl-bash 1.1.2](https://github.com/LarryE135/fl-bash/releases/tag/v1.1.2)。
 
 <details>
 <summary>更早版本速览（完整日志见 CHANGELOG.md）</summary>

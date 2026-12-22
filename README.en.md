@@ -19,7 +19,7 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/LarryE135/dsh-flash-presets?style=flat-square&color=5d6762"></a>
 </p>
 
-<p><sub>Current version: 0.4.3 · Plan Mode 1.0.0 · fl-bash 1.1.2 · Requires DSH &gt;=0.2.1-rc.5</sub></p>
+<p><sub>Current version: 0.4.4 · Plan Mode 1.0.0 · fl-bash 1.1.2 · Requires DSH &gt;=0.2.1-rc.5</sub></p>
 
 <p>
   <a href="#whats-included">What's Included</a> ·
@@ -41,7 +41,7 @@
 
 ```console
 # One-line install (zero host source edits)
-dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.3
+dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.4
 ```
 
 > Does not raise the model's reasoning ceiling — focuses on finishing tasks inside the model's capability with far lower token, cost, and latency overhead.
@@ -57,7 +57,7 @@ One plugin card adds 4 ready-to-use modules to DSH, keeping the preset picker cl
 | **`lean-v3.5`** (Default preset) | Enabled | Default efficiency preset (13 rules, `25%` compaction): lowest tokens and fastest turnaround for everyday coding and batch work; switches automatically to hybrid tools with Computer Use on, pure PTC otherwise |
 | **`lean-v3.5 balance`** | Enabled | Looser-constraint preset (4 baseline rules, `35%` / ~350K compaction): drops early-stop and turn-cap limits for complex debugging, refactors, and long-context work |
 | **Flash Lean Presets** (`flash-presets`) | Enabled | "Settings → Flash Presets" workbench with per-preset context sliders, assess plan mode, zero-token efficiency/acceptance panels, prefix-cache protection, `glob`/`grep` concurrency, Windows `pwsh` isolation & opt-in delivery gate |
-| **`fl-bash`** (Windows Bash) | Win x64 on | Bundled 2.11 MiB single-binary native Bash (`1.1.2`, no Git Bash/WSL required), running inside the DSH sandbox with a 10.8× standby pool; skipped gracefully on other platforms |
+| **`fl-bash`** (Windows Bash) | Win x64 on | Bundled 2.11 MiB single-binary native Bash (`1.1.2`, no Git Bash/WSL required), running inside the DSH sandbox with a standby pool; skipped gracefully on other platforms |
 
 > **Profile-wide scope**: read-only `glob`/`grep` concurrency (`DSH_FLASH_PRESETS_CONCURRENCY=0` disables) and the in-memory legacy preset-ID alias layer (`DSH_FLASH_PRESETS_ALIAS=0` disables) apply across the target profile, alongside lightweight input trimming (`tool-skill.catalogDescriptionMaxLength: 60`).
 
@@ -84,7 +84,7 @@ Same task suite and model (`deepseek-v4.1-flash`, high effort): **accuracy holds
 
 ### 2. Windows Shell Performance — `fl-bash 1.0.10` vs Git Bash vs `pwsh`
 
-Bundled [`fl-bash 1.0.10`](https://github.com/LarryE135/fl-bash) (single-binary Rust interpreter + sandboxed standby pool) cuts single-call latency inside the DSH OS sandbox from **141 ms down to 11–13 ms (10.8×, 15/15 standby hits)** without loosening sandbox boundaries.
+In the [`fl-bash 1.0.10`](https://github.com/LarryE135/fl-bash) benchmark, the standby pool reduced single-call latency inside the DSH OS sandbox from **141 ms down to 11–13 ms (10.8×, 15/15 standby hits)** without loosening sandbox boundaries.
 
 ![fl-bash 1.0.10 sandbox speedup and Windows shell benchmark](https://raw.githubusercontent.com/LarryE135/dsh-flash-presets/main/docs/images/bench-v043-fl-bash-en.webp)
 
@@ -119,13 +119,13 @@ Bundled [`fl-bash 1.0.10`](https://github.com/LarryE135/fl-bash) (single-binary 
 
 ```console
 # 1) GitHub tag (recommended — pinned exact version, bypasses npm cooldown)
-dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.3
+dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.4
 
-# 2) npm (pin exact version)
-dsh plugin --profile web add dsh-flash-presets@0.4.3
+# 2) npm (once this version is available on the registry)
+dsh plugin --profile web add dsh-flash-presets@0.4.4
 
 # 3) Offline: download the release .tgz, run in its folder and keep the file
-dsh plugin --profile web add ./dsh-flash-presets-0.4.3.tgz
+dsh plugin --profile web add ./dsh-flash-presets-0.4.4.tgz
 ```
 
 > [!TIP]
@@ -148,7 +148,7 @@ dsh plugin --profile web remove dsh-flash-presets
 If you only need static YAML presets (without Settings Workbench, plan mode, concurrency speed-ups, or `fl-bash`), use the DSH `0.1.7`+ plugin-row install script (do not stack with the plugin card):
 
 ```bash
-git clone --depth 1 -b v0.4.3 https://github.com/LarryE135/dsh-flash-presets.git
+git clone --depth 1 -b v0.4.4 https://github.com/LarryE135/dsh-flash-presets.git
 cd dsh-flash-presets
 bash scripts/install.sh --profile web            # Windows: scripts\install.ps1 -Profile web
 bash scripts/install.sh --uninstall --profile web
@@ -209,7 +209,7 @@ Click the plan icon next to the composer to open a 4-way adaptive popover (compa
 
 | Execution Mode | Default Behavior | Always Prompts |
 |---|---|---|
-| **DSH System Sandbox (default `sandbox: auto`)** | Wrapped with `ctx.sandbox.confine` matching native sandbox semantics with zero prompts for normal workspace edits; `SandboxedStandbyPool` cuts latency to **11–13 ms (10.8×)** | `sandbox_permissions` escalation retries (once, never remembered); writes to code-executed paths (`.git/`, `package.json`, `.npmrc`, `.env*`, `*.ps1`/`*.sh`, …, including obfuscated `sh -c`/inline-interpreter/`env`/`xargs` writes); force-push / remote-branch deletion / publish commands (`npm publish`, `cargo publish`, `gh release create`, …) |
+| **DSH System Sandbox (default `sandbox: auto`)** | Wrapped with `ctx.sandbox.confine` matching native sandbox semantics with zero prompts for normal workspace edits; `SandboxedStandbyPool` measured on 1.0.10 at **11–13 ms (10.8×)** | `sandbox_permissions` escalation retries (once, never remembered); writes to code-executed paths (`.git/`, `package.json`, `.npmrc`, `.env*`, `*.ps1`/`*.sh`, …, including obfuscated `sh -c`/inline-interpreter/`env`/`xargs` writes); force-push / remote-branch deletion / publish commands (`npm publish`, `cargo publish`, `gh release create`, …) |
 | **Fallback without Sandbox (`approval: sandboxed`)** | Fail-closed per-command approval: workspace-contained pure read-only commands skip prompts; safe commands are remembered per session by command name & feature without cross-command borrowing | All sensitive writes above, archive extraction (`tar -x`/`unzip`/`7z x`), `rm -rf`, out-of-workspace/symlink escapes, `eval`/`source`/`. script`, `PATH`/`NODE_OPTIONS` edits, and unparseable syntax |
 
 - **Environment** Each call reads managed variables such as `DSH_HOME`, `DSH_SHELL` and `DSH_SESSION_ID` from the host's `shellEnv` for the current session. The shell filters inherited `DSH_*`, `AWS_*`, `GITHUB_*`, `NPM_CONFIG_*`, keys, passwords, tokens and URLs containing credentials.
@@ -309,12 +309,17 @@ bash scripts/selftest.sh                   # Installer / uninstall / publish-gua
 
 ## Version History
 
+### v0.4.4 (2026-12-22)
+
+- **Context settings**. Adjust the compaction threshold and retained tokens for each preset in Flash Presets. Existing manual overrides still apply.
+- **Balance preset**. `v3.5 balance` now uses 4 rules instead of 13 and defaults to 35% compaction, down from 40%. `lean v3.5` stays at 25%. Existing sessions keep their preset IDs.
+- **Compatibility**. Bundles [fl-bash 1.1.2](https://github.com/LarryE135/fl-bash/releases/tag/v1.1.2) and fixes plan mode exit, tool visibility, hot upgrades and Windows sandbox concurrency.
+
 ### v0.4.3 (2026-12-20)
 
 - **Adaptive hybrid presets**: shipped `lean-v3.5` (`25%` efficiency-first) and `lean-v3.5 balance` (`40%` long-context balance) with direct `skill`/`cua_run_code` + zero-overhead recovery under Computer Use, automatic pure PTC fallback otherwise, and two-track routing for 9 legacy preset IDs.
 - **Windows `fl-bash 1.0.10` & `pwsh` isolation**: updated bundled [fl-bash 1.0.10](https://github.com/LarryE135/fl-bash/releases/tag/v1.0.10), isolated `pwsh` by default in Windows Flash presets, and added staged execution to eliminate upgrade file locks.
 - **Full-repo audit hardening**: verified across 10 DSH releases (`0.2.1-rc.5` through `0.3.0-rc.4`).
-- **Latest on `main` (PR #137 / #139 / #140 & follow-ups)**: added the extensible three-tab **"Flash Presets" Settings Workbench** with per-preset context sliders (`settings.json` persistence + live session sync), refined `v3.5 balance` to 4 baseline rules at a `35%` (~350K) default compaction threshold, and synced bundled [fl-bash 1.1.2](https://github.com/LarryE135/fl-bash/releases/tag/v1.1.2).
 
 <details>
 <summary>Earlier releases overview (full notes in CHANGELOG.md)</summary>
