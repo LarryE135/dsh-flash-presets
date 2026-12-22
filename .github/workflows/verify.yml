@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 主工作流固定跑 Ubuntu + Windows；macOS 拆至独立工作流 verify-macos.yml，避免托管 macOS arm64 排队拥堵把主 verify 徽章拖红
+        # 主工作流固定跑 Ubuntu + Windows；macOS 拆至按需手动工作流 verify-macos.yml，避免托管 macOS arm64 排队超时把 main 状态拖红
         os: [ubuntu-24.04, windows-latest]
     steps:
       # fetch-depth: 0 + fetch-tags: 兼容性闸门靠「历史上打过 tag 的 preset id」判定，
