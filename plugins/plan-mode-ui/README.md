@@ -258,7 +258,7 @@ dsh plugin --profile web remove dsh-plan-mode-ui
 | 4 | 交付前一次性过闸，过闸即停，不追加随机/压测轮 | 执行阶段只做一次集中验收，不要连跑多轮"再确认一下" |
 | 7 | ≥3 个独立调用折进一个 `run_code` | 这就是 PTC 的来源，也是上面第 2 条判据必须绕开工具名的原因 |
 
-完整规则原文和组件清单在 主仓库的 `presets/flash-lean-ptc-v3-5.patch.yml` 和 `presets/flash-lean-ptc-v3-5-balance.patch.yml`（13 条人设规则 + 工具/压缩/委派配置）。**换预设不需要改插件**，但如果新预设改了呈现模式（比如从 PTC 切回原生工具），第 2 条判据要重新验一遍。
+完整规则原文和组件清单在 主仓库的 `presets/flash-lean-ptc-v3-5.patch.yml` 和 `presets/flash-lean-ptc-v3-5-balance.patch.yml`（分别含 13 条 / 4 条人设规则 + 工具/压缩/委派配置）。**换预设不需要改插件**，但如果新预设改了呈现模式（比如从 PTC 切回原生工具），第 2 条判据要重新验一遍。
 
 ## v0.7.0（2026-11-01）：`DSH_PLAN_MODE_UI_HEADLESS=prompt` —— 只注入、不桥接
 

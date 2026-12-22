@@ -9,7 +9,7 @@ const presetCompaction = {
   auto: true, thresholdRatio: 0.25, retainTokens: 12000, warnings: ["PRIVATE"],
   sources: { auto: "default", thresholdRatio: "default", retainTokens: "compaction-basic" },
 };
-const v35Balance = { ...presetCompaction, thresholdRatio: 0.40, retainTokens: 20000 };
+const v35Balance = { ...presetCompaction, thresholdRatio: 0.35, retainTokens: 20000 };
 const presetCompactionById = { "flash-lean-ptc-v3-5-balance": v35Balance };
 const services = {};
 const { session, call, fire } = await boot("off", { config: { presetCompaction, presetCompactionById }, services });
@@ -73,12 +73,12 @@ assert.equal(isolated.runtime.preset, "flash-lean-ptc-v3-balance");
 assert.equal(isolated.runtime.compaction.live, true);
 assert.equal(isolated.runtime.compaction.thresholdRatio, 0.25);
 assert.equal(isolated.runtime.compaction.sources.thresholdRatio, "default");
-// 旧 v3-balance 会话经别名层挂载至 v3.5 balance 后，效率面板按实际挂载的 v3.5 balance 展示 0.40 压缩配置
+// 旧 v3-balance 会话经别名层挂载至 v3.5 balance 后，效率面板按实际挂载的 v3.5 balance 展示 0.35 压缩配置
 services.agentPresets.composedPreset = () => "flash-lean-ptc-v3-5-balance";
 services.agentPresets.serviceFor = (_, key) => key === "compaction" ? { config: v35Balance } : undefined;
 const aliasedBal = await read();
 assert.equal(aliasedBal.runtime.preset, "flash-lean-ptc-v3-balance");
-assert.equal(aliasedBal.runtime.compaction.thresholdRatio, 0.40);
+assert.equal(aliasedBal.runtime.compaction.thresholdRatio, 0.35);
 assert.equal(aliasedBal.runtime.compaction.sources.thresholdRatio, "default");
 // 面板设置覆盖（settings.json）透传 source="panel" 至效率快照
 const panelOverride = { auto: true, thresholdRatio: 0.55, retainTokens: 40000, sources: { auto: "default", thresholdRatio: "panel", retainTokens: "panel" } };
@@ -96,7 +96,7 @@ delete services.agentPresets;
   old.session.seq = 0;
   old.session.readEvents = async () => [];
   const reply = await old.call("GET", path, null, old.session.id);
-  assert.equal(reply.body.runtime?.compaction?.thresholdRatio, 0.40, "旧宿主无 composedPreset 时使用别名目标的压缩配置");
+  assert.equal(reply.body.runtime?.compaction?.thresholdRatio, 0.35, "旧宿主无 composedPreset 时使用别名目标的压缩配置");
 }
 
 emit("assistant/message", { usage: { inputTokens: 900, outputTokens: 900 } });

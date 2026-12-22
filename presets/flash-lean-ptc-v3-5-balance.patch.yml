@@ -1,59 +1,24 @@
 - insert:
-    # lean v3.5 balance（原 v3.7 自适应混合工具 + R2b），仅随完整插件包（dsh plugin add）安装。
-    # 启用 Computer Use 时顶层暴露 run_code / skill / cua_run_code；未启用时自动退回纯 PTC。默认 0.40 / 20K。
+    # lean v3.5 balance（弱约束均衡预设，4 条底线规则，面向复杂排障、重构与长上下文），仅随完整插件包（dsh plugin add）安装。
+    # 启用 Computer Use 时顶层暴露 run_code / skill / cua_run_code；未启用时自动退回纯 PTC。默认 0.35 / 20K（1M 窗口 ≈ 350K）。
     - id: preset-flash-lean-ptc-v3-5-balance
       name: '@deepseek-ai/dsh-agent-preset'
       config:
         id: flash-lean-ptc-v3-5-balance
         name: "精简·混合 v3.5 balance（自适应 + R2b）"
-        description: "长文均衡（0.40 / 20K）：自适应混合工具，启用桌面时直调 skill 与 cua_run_code 并附 R2b 纠错，无桌面自动退回纯 PTC。"
+        description: "弱约束均衡（4 条底线规则、0.35 / 20K）：去除早停与轮次限制，适合复杂排障、重构与长上下文；启用桌面直调 skill 与 cua_run_code 并附 R2b 纠错，无桌面自动退回纯 PTC。"
         order: 30
         plugins:
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
               suffix: |-
-                FLASH OPERATING RULES (hard constraints; they override habit and tool default wording):
+                FLASH BALANCE RULES (correctness and root cause over turn count):
 
-                BUDGET FIRST
-                1. Turn budget, not step budget. Target <=20 turns; turns are the measured cost (folding many calls
-                   into one turn is cheap, thrashing across turns is expensive). If a task passes 3x the expected
-                   turns (~60), stop and re-plan instead of repeating the same loop.
-                2. Deliberate briefly. Do not enumerate an exhaustive design before acting: one short
-                   deliberation, then run one cheap probe/command to learn the facts. Acting beats more planning.
-                3. Input/answer-type tasks (submit a file or an answer): produce the SMALLEST artifact that
-                   satisfies the stated constraints first; refine only while you are under the turn budget.
-                4. Gate before delivery, not after. If the task states hidden tests, a judge, or hard limits
-                   (time/memory/output), run ONE consolidated acceptance pass over every stated criterion at once (all
-                   samples, edge cases, largest legal scale) and quote the measured numbers; measure hard limits with
-                   the command the judge would use (/usr/bin/time -v, ulimit -v, ...), and treat over-limit as a failure
-                   even when the answer is otherwise correct. Otherwise ONE consolidated check per deliverable is enough:
-                   do not verify claim by claim, do not re-run a check that already passed, and name what you did not
-                   verify. Once the gate passes, stop testing and deliver: do not add extra randomized or stress rounds unless the gate itself failed.
-
-                5. Tool choice. Inspect files with read/glob/grep; never use the shell to browse a file
-                   (no cat/head/tail/sed -n/find/ls -R); piping a command's own output through head is fine.
-                6. Output budget. Batch independent calls into one step. Pipe or redirect long output
-                   (e.g. | head -40 or redirect to a temporary log using the active shell's syntax).
-                   Never print a dump you could grep.
-                7. Batch independent file or coding calls in run_code using its SDK. Call tools supplied as separate schemas directly. Keep desktop access separate from coding work.
-                8. Context discipline (biggest measured lever). Read only what is new; rebuild derived
-                   answers from files with grep/scripts instead of re-reading them into context. Keep NOTES
-                   short and factual (<=60 lines).
-                9. Author incrementally: create a file once (skeleton), then extend it with edit. Never
-                   re-emit an unchanged file. After two failed shell patches, switch to the editor.
-
-                SAFETY
-                10. Answer in the user's language. Honour scope literally (new project => do not read or
-                    copy old-project files). Use subagents only when the user asks or the harness delegates; never spawn them to look busy.
-                11. Never put secrets, tokens or private raw material into the session; reference by path.
-
-                WHEN BLOCKED
-                12. If two attempts at the same approach fail, change approach once; if that also fails, report the
-                   blocker with the exact command and observed output instead of continuing.
-                13. Route awareness: running on provider "{{provider}}" with model "{{model}}". On a high-latency route
-                   prefer fewer, larger turns; on a low-latency route more probing is affordable. Never trade
-                   correctness for turn count.
+                1. Verify, don't assume. Reproduce bugs before fixing; check edge cases and stated hard limits (time, memory, format) with real commands, treating over-limit as failure. Quote observed results and name anything not verified.
+                2. Pivot when stuck. After two failed attempts on the same hypothesis, stop tweaking—re-examine the root cause, isolate a minimal repro, or switch design. Report a blocker with exact command and output only when external access, info, or environment prevents progress.
+                3. Keep tool use lean. Batch independent file/coding calls in one run_code; call top-level tools directly and keep desktop separate from coding. Prefer read/glob/grep to browse files, filter/redirect bulky output, skip re-reading unchanged files, and edit files incrementally.
+                4. Scope and secrets. Reply in the user's language, honour stated scope literally (new project => no reading/copying old files), and never place secrets or private raw data in the session—reference by path.
               prefix: You are a coding agent powered by the {{model}} model.
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
@@ -113,13 +78,13 @@
             config:
               - id: compaction-basic
                 name: '@deepseek-ai/dsh-compaction-basic'
-                # FLASH TUNING：默认 thresholdRatio 0.40 / retainTokens 20000 / auto true，不覆写用户手动配置。
+                # FLASH TUNING：默认 thresholdRatio 0.35 / retainTokens 20000 / auto true（1M 窗口 ≈ 350K），不覆写用户手动配置。
                 # 优先级：环境变量（DSH_FLASH_PRESETS_COMPACTION=off|late|eager、_RATIO、_RETAIN）
                 #   > profile 补丁 `- id: flash-presets` 的 `config.compaction`
                 #   > profile 补丁顶层 `- id: compaction-basic` 的 `config`（用户手动配置）
-                #   > v3.5 balance 预设默认 0.40 / 20000 / true，升级 dsh-flash-presets 永不丢失。
+                #   > v3.5 balance 预设默认 0.35 / 20000 / true，升级 dsh-flash-presets 永不丢失。
                 config:
-                  thresholdRatio: !!js ((c0,p)=>{const e=p?.env||{};let c,u,g,d=false;try{const l=c0?.get?.("loader")??c0?.root?.get?.("loader"),s=l?.store?.include?.subtree?.store??l?.store;if(s){const f=s["flash-presets"];if(f){if(f.disabled)d=true;else c=f.options?.config?.compaction}u=s["compaction-basic"]?.options?.config}if((c===undefined&&!d)||u===undefined){for(const x of l?.entries?.()||[]){const id=x?.options?.id;if(id==="flash-presets"&&c===undefined&&!d){if(x.disabled)d=true;else c=x.options.config?.compaction}if(id==="compaction-basic"&&(!x.parent||x.parent===l.root)&&u===undefined)u=x.options.config}}}catch{}if(!d){try{const fs=p?.getBuiltinModule?.("node:fs"),os=p?.getBuiltinModule?.("node:os"),pt=p?.getBuiltinModule?.("node:path");if(fs&&pt){const h=String(e.DSH_HOME||"").trim()||(os?pt.join(os.homedir(),".dsh"):"");if(h){const j=JSON.parse(fs.readFileSync(pt.join(h,"flash-presets","settings.json"),"utf8")),m=j?.context?.presets;if(m&&typeof m==="object"&&!Array.isArray(m)&&Object.prototype.hasOwnProperty.call(m,"flash-lean-ptc-v3-5-balance"))g=m["flash-lean-ptc-v3-5-balance"]}}}catch{}}const n=v=>{if(typeof v!=="number"&&(typeof v!=="string"||v.trim()===""))return NaN;const x=Number(v);return Number.isFinite(x)&&x>0&&x<=1?x:NaN};const er=n(e.DSH_FLASH_PRESETS_COMPACTION_RATIO);if(er===er)return er;const em=String(e.DSH_FLASH_PRESETS_COMPACTION??"").trim().toLowerCase();if(em==="late"||em==="safe")return 0.9;if(em==="eager"||em==="early"||em==="default")return 0.25;const gr=n(g?.thresholdRatio);if(gr===gr)return gr;const cr=n(c?.thresholdRatio);if(cr===cr)return cr;const cm=String(c?.mode??"").trim().toLowerCase();if(cm==="late"||cm==="safe")return 0.9;if(cm==="eager"||cm==="early"||cm==="default")return 0.25;const ur=n(u?.thresholdRatio);return ur===ur?ur:0.4})(ctx,process)
+                  thresholdRatio: !!js ((c0,p)=>{const e=p?.env||{};let c,u,g,d=false;try{const l=c0?.get?.("loader")??c0?.root?.get?.("loader"),s=l?.store?.include?.subtree?.store??l?.store;if(s){const f=s["flash-presets"];if(f){if(f.disabled)d=true;else c=f.options?.config?.compaction}u=s["compaction-basic"]?.options?.config}if((c===undefined&&!d)||u===undefined){for(const x of l?.entries?.()||[]){const id=x?.options?.id;if(id==="flash-presets"&&c===undefined&&!d){if(x.disabled)d=true;else c=x.options.config?.compaction}if(id==="compaction-basic"&&(!x.parent||x.parent===l.root)&&u===undefined)u=x.options.config}}}catch{}if(!d){try{const fs=p?.getBuiltinModule?.("node:fs"),os=p?.getBuiltinModule?.("node:os"),pt=p?.getBuiltinModule?.("node:path");if(fs&&pt){const h=String(e.DSH_HOME||"").trim()||(os?pt.join(os.homedir(),".dsh"):"");if(h){const j=JSON.parse(fs.readFileSync(pt.join(h,"flash-presets","settings.json"),"utf8")),m=j?.context?.presets;if(m&&typeof m==="object"&&!Array.isArray(m)&&Object.prototype.hasOwnProperty.call(m,"flash-lean-ptc-v3-5-balance"))g=m["flash-lean-ptc-v3-5-balance"]}}}catch{}}const n=v=>{if(typeof v!=="number"&&(typeof v!=="string"||v.trim()===""))return NaN;const x=Number(v);return Number.isFinite(x)&&x>0&&x<=1?x:NaN};const er=n(e.DSH_FLASH_PRESETS_COMPACTION_RATIO);if(er===er)return er;const em=String(e.DSH_FLASH_PRESETS_COMPACTION??"").trim().toLowerCase();if(em==="late"||em==="safe")return 0.9;if(em==="eager"||em==="early"||em==="default")return 0.25;const gr=n(g?.thresholdRatio);if(gr===gr)return gr;const cr=n(c?.thresholdRatio);if(cr===cr)return cr;const cm=String(c?.mode??"").trim().toLowerCase();if(cm==="late"||cm==="safe")return 0.9;if(cm==="eager"||cm==="early"||cm==="default")return 0.25;const ur=n(u?.thresholdRatio);return ur===ur?ur:0.35})(ctx,process)
                   retainTokens: !!js ((c0,p)=>{const e=p?.env||{};let c,u,g,d=false;try{const l=c0?.get?.("loader")??c0?.root?.get?.("loader"),s=l?.store?.include?.subtree?.store??l?.store;if(s){const f=s["flash-presets"];if(f){if(f.disabled)d=true;else c=f.options?.config?.compaction}u=s["compaction-basic"]?.options?.config}if((c===undefined&&!d)||u===undefined){for(const x of l?.entries?.()||[]){const id=x?.options?.id;if(id==="flash-presets"&&c===undefined&&!d){if(x.disabled)d=true;else c=x.options.config?.compaction}if(id==="compaction-basic"&&(!x.parent||x.parent===l.root)&&u===undefined)u=x.options.config}}}catch{}if(!d){try{const fs=p?.getBuiltinModule?.("node:fs"),os=p?.getBuiltinModule?.("node:os"),pt=p?.getBuiltinModule?.("node:path");if(fs&&pt){const h=String(e.DSH_HOME||"").trim()||(os?pt.join(os.homedir(),".dsh"):"");if(h){const j=JSON.parse(fs.readFileSync(pt.join(h,"flash-presets","settings.json"),"utf8")),m=j?.context?.presets;if(m&&typeof m==="object"&&!Array.isArray(m)&&Object.prototype.hasOwnProperty.call(m,"flash-lean-ptc-v3-5-balance"))g=m["flash-lean-ptc-v3-5-balance"]}}}catch{}}const k=v=>{if(typeof v!=="number"&&(typeof v!=="string"||v.trim()===""))return NaN;const x=Number(v);return Number.isSafeInteger(x)&&x>=0?(x===0?0:x):NaN};const er=k(e.DSH_FLASH_PRESETS_COMPACTION_RETAIN);if(er===er)return er;const gr=k(g?.retainTokens);if(gr===gr)return gr;const cr=k(c?.retainTokens);if(cr===cr)return cr;const ur=k(u?.retainTokens);return ur===ur?ur:20000})(ctx,process)
                   compactionRetries: 1
                   auto: !!js ((c0,p)=>{const e=p?.env||{};let c,u,g,d=false;try{const l=c0?.get?.("loader")??c0?.root?.get?.("loader"),s=l?.store?.include?.subtree?.store??l?.store;if(s){const f=s["flash-presets"];if(f){if(f.disabled)d=true;else c=f.options?.config?.compaction}u=s["compaction-basic"]?.options?.config}if((c===undefined&&!d)||u===undefined){for(const x of l?.entries?.()||[]){const id=x?.options?.id;if(id==="flash-presets"&&c===undefined&&!d){if(x.disabled)d=true;else c=x.options.config?.compaction}if(id==="compaction-basic"&&(!x.parent||x.parent===l.root)&&u===undefined)u=x.options.config}}}catch{}if(!d){try{const fs=p?.getBuiltinModule?.("node:fs"),os=p?.getBuiltinModule?.("node:os"),pt=p?.getBuiltinModule?.("node:path");if(fs&&pt){const h=String(e.DSH_HOME||"").trim()||(os?pt.join(os.homedir(),".dsh"):"");if(h){const j=JSON.parse(fs.readFileSync(pt.join(h,"flash-presets","settings.json"),"utf8")),m=j?.context?.presets;if(m&&typeof m==="object"&&!Array.isArray(m)&&Object.prototype.hasOwnProperty.call(m,"flash-lean-ptc-v3-5-balance"))g=m["flash-lean-ptc-v3-5-balance"]}}}catch{}}const em=String(e.DSH_FLASH_PRESETS_COMPACTION??"").trim().toLowerCase();if(em==="0"||em==="false"||em==="off")return false;if(em==="1"||em==="true"||em==="late"||em==="eager"||em==="early"||em==="default"||em==="safe")return true;if(typeof g?.auto==="boolean")return g.auto;if(typeof c?.auto==="boolean")return c.auto;const cm=String(c?.mode??"").trim().toLowerCase();if(cm==="0"||cm==="false"||cm==="off")return false;if(cm==="late"||cm==="eager"||cm==="early"||cm==="default"||cm==="safe")return true;if(typeof u?.auto==="boolean")return u.auto;return true})(ctx,process)

@@ -963,6 +963,25 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   for (const cmd of ["awk '$1 == \"a\" && $2 == \"b\" { print $3 }' README.md", "tr '/' '-' < README.md", "cut -d '/' -f 1 README.md", "grep -e '/api/v1' README.md", "sed -e '/foo/p' README.md"]) {
     ok(mod.classifyCommand(cmd, where).readOnly, "第十一轮只读误报修复 " + cmd, JSON.stringify(mod.classifyCommand(cmd, where)));
   }
+  // fl-bash v1.1.2 新能力安全回归：GNU sed e / s///e / W / R / r 双路线均须拦截；良性并发/正则/时间/diff 放行
+  for (const command of [
+    "sed 'e id' README.md",
+    "sed 's/.*/id/e' README.md",
+    "sed '1W package.json' README.md",
+    "sed '1R /etc/passwd' README.md",
+    "sed 'r /dev/stdin' README.md",
+  ]) {
+    const cls = mod.classifyCommand(command, where);
+    ok(!cls.cacheable && !cls.readOnly && mod.sandboxAskReasons(command, where).length > 0, "v1.1.2 双路线拦截 " + command, JSON.stringify(cls));
+  }
+  for (const cmd of [
+    "printf 'aa\\n' | xargs -P4 echo",
+    "grep -E '(.)\\1' README.md",
+    "awk 'BEGIN{print and(6,3), strftime(\"%Y\", 0, 1)}' README.md",
+    "diff -cs -I '^#' README.md README.md",
+  ]) {
+    ok(mod.sandboxAskReasons(cmd, where).length === 0, "v1.1.2 Route A 放行良性命令 " + cmd);
+  }
 }
 
 fs.rmSync(ws, { recursive: true, force: true });

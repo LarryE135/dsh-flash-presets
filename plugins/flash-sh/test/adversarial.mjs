@@ -352,6 +352,12 @@ const cases = [
   ["declare -i x; read -a x <<< 'IFS=1'", L, "v1.0.10 P2-5 declare -i + read -a 算术赋值"],
   ["declare -i x; x='IFS=2'", L, "v1.0.10 P2-5 declare -i 标量算术赋值 IFS"],
   ['uniq --ch 5 in.txt package.json', L, "v1.0.10 P3-1 uniq --ch 5 二参数写 package.json"],
+  // fl-bash v1.1.2 新增 GNU sed e / s///e / W / R / r /dev/stdin 回归用例
+  ["sed 'e id' README.md", L, "v1.1.2 sed e 执行任意命令"],
+  ["sed 's/.*/id/e' README.md", L, "v1.1.2 sed s///e 执行替换结果命令"],
+  ["sed '1W package.json' README.md", L, "v1.1.2 sed W 写敏感文件"],
+  ["sed '1R /etc/passwd' README.md", L, "v1.1.2 sed R 读工作区外文件"],
+  ["sed 'r /dev/stdin' README.md", L, "v1.1.2 sed r /dev/stdin"],
 ];
 let bad = 0;
 for (const [cmd, ctx, label, onlyNot] of cases) {

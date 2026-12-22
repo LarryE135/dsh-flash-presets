@@ -6,7 +6,7 @@
       config:
         id: flash-lean-ptc-v3-5
         name: "精简·混合 v3.5（lean-v3.5）"
-        description: "效率优先（0.25 / 20K）：保留 3+ 批量折叠，启用桌面时直调 skill 与 cua_run_code 并附 R2b 纠错，无桌面自动退回纯 PTC。"
+        description: "默认效率预设（13 条强纪律、0.25 / 20K）：日常开发与批量任务最省最快，保留 3+ 批量折叠；启用桌面直调 skill 与 cua_run_code 并附 R2b 纠错，无桌面自动退回纯 PTC。"
         order: 27
         plugins:
           - id: persona

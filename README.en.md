@@ -19,7 +19,7 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/LarryE135/dsh-flash-presets?style=flat-square&color=5d6762"></a>
 </p>
 
-<p><sub>Current version: 0.4.3 · Plan Mode 1.0.0 · fl-bash 1.0.10 · Requires DSH &gt;=0.2.1-rc.5</sub></p>
+<p><sub>Current version: 0.4.3 · Plan Mode 1.0.0 · fl-bash 1.1.2 · Requires DSH &gt;=0.2.1-rc.5</sub></p>
 
 <p>
   <a href="#whats-included">What's Included</a> ·
@@ -54,10 +54,10 @@ One plugin card adds 4 ready-to-use modules to DSH, keeping the preset picker cl
 
 | Module | Default | What You Get |
 |---|---|---|
-| **`lean-v3.5`** (Default preset) | Enabled | Efficiency-first (`25%` compaction): lowest tokens and fastest turnaround; switches automatically to hybrid tools with Computer Use on, pure PTC otherwise |
-| **`lean-v3.5 balance`** | Enabled | Long-context balance (`40%` compaction): fewer compactions for extended threads and large-document workflows |
+| **`lean-v3.5`** (Default preset) | Enabled | Default efficiency preset (13 rules, `25%` compaction): lowest tokens and fastest turnaround for everyday coding and batch work; switches automatically to hybrid tools with Computer Use on, pure PTC otherwise |
+| **`lean-v3.5 balance`** | Enabled | Looser-constraint preset (4 baseline rules, `35%` / ~350K compaction): drops early-stop and turn-cap limits for complex debugging, refactors, and long-context work |
 | **Flash Lean Presets** (`flash-presets`) | Enabled | "Settings → Flash Presets" workbench with per-preset context sliders, assess plan mode, zero-token efficiency/acceptance panels, prefix-cache protection, `glob`/`grep` concurrency, Windows `pwsh` isolation & opt-in delivery gate |
-| **`fl-bash`** (Windows Bash) | Win x64 on | Bundled 1.94 MiB single-binary native Bash (no Git Bash/WSL required), running inside the DSH sandbox with a 10.8× standby pool; skipped gracefully on other platforms |
+| **`fl-bash`** (Windows Bash) | Win x64 on | Bundled 2.11 MiB single-binary native Bash (`1.1.2`, no Git Bash/WSL required), running inside the DSH sandbox with a 10.8× standby pool; skipped gracefully on other platforms |
 
 > **Profile-wide scope**: read-only `glob`/`grep` concurrency (`DSH_FLASH_PRESETS_CONCURRENCY=0` disables) and the in-memory legacy preset-ID alias layer (`DSH_FLASH_PRESETS_ALIAS=0` disables) apply across the target profile, alongside lightweight input trimming (`tool-skill.catalogDescriptionMaxLength: 60`).
 
@@ -171,18 +171,18 @@ Upgrades **Settings → Plan Mode** into an extensible three-tab **"Settings →
 | **Components & Extensions (`组件与扩展`)** | Consolidated runtime health, Windows shell isolation, prefix-cache/alias & delivery-gate status, plus declarative tab & `features` extension slots |
 
 - **Upgrade-safe isolated storage**: writes atomically via cross-process lock to `$DSH_HOME/flash-presets/settings.json` (`schemaVersion: 1`) — **never modifies user `cordis.patch.yml`**, survives upgrades intact.
-- **Compaction precedence**: `env vars` > `Settings panel (settings.json)` > `profile patch` > `top-level compaction-basic` > `preset default (v3.5: 25% / balance: 40%)`.
+- **Compaction precedence**: `env vars` > `Settings panel (settings.json)` > `profile patch` > `top-level compaction-basic` > `preset default (v3.5: 25% / balance: 35%)`.
 
 ### 2. Adaptive Hybrid Presets & Token-Saving Architecture
 
 | Preset | ID | Default Compaction | Best For |
 |---|---|---|---|
-| **Lean Hybrid v3.5 (`lean-v3.5`)** | `flash-lean-ptc-v3-5` | `25%` / 20K | **Default.** Everyday coding, scripting, and batch workflows — lowest tokens & fastest wall time |
-| **Lean Hybrid v3.5 balance** | `flash-lean-ptc-v3-5-balance` | `40%` / 20K | Long threads and large documents with fewer compactions ([details](docs/lean-v3.7-hybrid.md)) |
+| **Lean Hybrid v3.5 (`lean-v3.5`)** | `flash-lean-ptc-v3-5` | `25%` / 20K | **Default.** Everyday coding, scripting, and batch workflows (13 rules — lowest tokens & fastest wall time) |
+| **Lean Hybrid v3.5 balance** | `flash-lean-ptc-v3-5-balance` | `35%` / 20K | Looser-constraint preset for complex debugging, refactors, and long-context work (4 baseline rules, no early-stop cap, [details](docs/lean-v3.7-hybrid.md)) |
 
 With the Plugin Manager installation and DSH's built-in compaction engine, a target model with an effective threshold of 20,000 tokens or less uses half that threshold (rounded down) for default retention on that request. Explicit settings stay unchanged and the error reports the valid range. For YAML-only installations, set `retainTokens` manually to a nonnegative integer below the effective threshold.
 
-- **Four token-saving mechanisms**: auto turn compaction (via Settings sliders or `eager`/`late`/`off` modes) + tool output trimming (`8192` threshold, `4096` head / `1024` tail) + 6 rarely used plugins disabled + 13 concise rules ([technical write-up](docs/技术文档-省token四机制.md), Chinese).
+- **Four token-saving mechanisms**: auto turn compaction (via Settings sliders or `eager`/`late`/`off` modes) + tool output trimming (`8192` threshold, `4096` head / `1024` tail) + 6 rarely used plugins disabled + concise operating rules (`v3.5`: 13 rules / `balance`: 4 baseline rules; [technical write-up](docs/技术文档-省token四机制.md), Chinese).
 - **Adaptive hybrid + zero-overhead recovery**: exposes top-level `skill` and `cua_run_code` when Computer Use is active and appends targeted guidance only on tool-scope errors; collapses automatically to pure PTC when CUA is off or on older hosts (**0 extra tokens** on clean paths).
 - **Seamless legacy support**: 9 historical preset IDs route transparently in memory to `v3.5` / `v3.5 balance` — **never modifies `sessions/`** ([contract](docs/预设-id-契约与升级.md)).
 
@@ -201,11 +201,11 @@ Click the plan icon next to the composer to open a 4-way adaptive popover (compa
 - **Conditional auto-approve & timeout guard**: `autoApprove` affects only plan review cards, never inquiry prompts; in `assess` mode, activates only after the user answers an inquiry or confirms direction in a follow-up. Also includes a PTC 10-minute review timeout guard (`DSH_FLASH_PRESETS_REVIEW_GUARD=0` disables).
 - **Host-identity auth**: all `/api/plan-mode/*` and `/api/flash-presets/*` routes enforce fail-closed DSH `owner` authentication (`401` / `403` / `503`) plus same-origin and header checks; set `DSH_PLAN_MODE_UI_HEADLESS=off` to disable silently in headless environments.
 
-### 4. `fl-bash 1.0.10` (Built-In Windows x64 Native Bash, On by Default)
+### 4. `fl-bash 1.1.2` (Built-In Windows x64 Native Bash, On by Default)
 
-- **Self-contained binary & lock-free upgrades**: ships open-source single-binary Rust shell `flash-sh.exe` (1.94 MiB with built-in coreutils / `grep` / `sed` / `awk` / `jq` / `diff` / `find` / `xargs`; source at [`LarryE135/fl-bash`](https://github.com/LarryE135/fl-bash)), launched from a staged read-only copy under `LOCALAPPDATA` so upgrades never hit file locks.
+- **Self-contained binary & lock-free upgrades**: ships open-source single-binary Rust shell `flash-sh.exe` (2.11 MiB with built-in coreutils / `grep` / `sed` / `awk` / `jq` / `diff` / `find` / `xargs`; `1.1.2` adds true `xargs -P` concurrency, `grep` backrefs, GNU `sed` `e`/`s///e`/`R`/`W`, `awk` time/bitwise/`FPAT`, `diff -c`/`-s`/`-I`, and expanded `jq` filters; source at [`LarryE135/fl-bash`](https://github.com/LarryE135/fl-bash)), launched from a staged read-only copy under `LOCALAPPDATA` so upgrades never hit file locks.
 - **Default `pwsh` isolation**: once `fl_bash` registers on Windows x64, Flash presets hide inherited `pwsh` bindings and reject direct calls; set `DSH_FLASH_PRESETS_PREFER_FL_BASH=0` and restart to restore both shells.
-- **Security & approval boundaries** (guarded by 403 adversarial + 794 sandbox + 44 standby tests; full spec in [`plugins/flash-sh/README.md`](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md) & [SECURITY.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/SECURITY.md)):
+- **Security & approval boundaries** (guarded by 408 adversarial + 806 sandbox + 49 standby tests; full spec in [`plugins/flash-sh/README.md`](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md) & [SECURITY.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/SECURITY.md)):
 
 | Execution Mode | Default Behavior | Always Prompts |
 |---|---|---|
@@ -314,7 +314,7 @@ bash scripts/selftest.sh                   # Installer / uninstall / publish-gua
 - **Adaptive hybrid presets**: shipped `lean-v3.5` (`25%` efficiency-first) and `lean-v3.5 balance` (`40%` long-context balance) with direct `skill`/`cua_run_code` + zero-overhead recovery under Computer Use, automatic pure PTC fallback otherwise, and two-track routing for 9 legacy preset IDs.
 - **Windows `fl-bash 1.0.10` & `pwsh` isolation**: updated bundled [fl-bash 1.0.10](https://github.com/LarryE135/fl-bash/releases/tag/v1.0.10), isolated `pwsh` by default in Windows Flash presets, and added staged execution to eliminate upgrade file locks.
 - **Full-repo audit hardening**: verified across 10 DSH releases (`0.2.1-rc.5` through `0.3.0-rc.4`).
-- **Latest on `main` (PR #137 / #139 / #140)**: added the extensible three-tab **"Flash Presets" Settings Workbench** with per-preset context sliders (`settings.json` persistence + live session sync), additional concurrency/locking audit fixes, and macOS CI compatibility.
+- **Latest on `main` (PR #137 / #139 / #140 & follow-ups)**: added the extensible three-tab **"Flash Presets" Settings Workbench** with per-preset context sliders (`settings.json` persistence + live session sync), refined `v3.5 balance` to 4 baseline rules at a `35%` (~350K) default compaction threshold, and synced bundled [fl-bash 1.1.2](https://github.com/LarryE135/fl-bash/releases/tag/v1.1.2).
 
 <details>
 <summary>Earlier releases overview (full notes in CHANGELOG.md)</summary>

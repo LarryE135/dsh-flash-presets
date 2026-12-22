@@ -17,6 +17,15 @@ if (!fs.existsSync(bin)) {
 }
 
 const CASES = [
+  // 1.1.0–1.1.2 修复与新特性（xargs -P 并发、grep 反向引用、awk 时间/位运算/FPAT/-0.0/空匹配、sed r/W/R、diff -c/-s/-I、jq 数组/字符串过滤器、流式 < <(cmd) 与 readonly read）
+  ["xargs -P4 真并发输出完整", "printf 'a\\nb\\nc\\nd\\n' | xargs -P4 -n1 echo | sort", "a\nb\nc\nd\n"],
+  ["grep -E 支持反向引用与 POSIX 最左最长", "printf 'aba\\nabba\\n' | grep -E '(.)\\1'; printf 'abcdef\\n' | grep -oE 'ab|abcd'", "abba\nabcd\n"],
+  ["awk 支持 strftime / 位运算 / FPAT / -0.0 与空匹配 gsub", `awk 'BEGIN{z=-0.0; s="ab"; n=gsub(/x*/,"-",s); print strftime("%Y-%m-%d",0,1), and(6,3), or(4,1), sprintf("%.1f",z), n, s}'; printf 'a,"b,c",d\\n' | awk 'BEGIN{FPAT="[^,]+|\\"[^\\"]+\\""} {print NF, $2}'`, "1970-01-01 2 5 -0.0 3 -a-b-\n3 \"b,c\"\n"],
+  ["sed 支持 r /dev/stdin 与 W / R", `d=$(mktemp -d) && printf 'a\\nb\\n' > "$d/in" && printf 'x\\ny\\n' | sed '1r /dev/stdin' "$d/in" && sed -n "1W $d/out" "$d/in" && cat "$d/out"; rm -rf "$d"`, "a\nx\ny\nb\na\n"],
+  ["diff 支持 -s 与 -I 忽略匹配行", `d=$(mktemp -d) && printf '# ts1\\nhello\\n' > "$d/a" && printf '# ts2\\nhello\\n' > "$d/b" && diff -s -I '^#' "$d/a" "$d/b" >/dev/null && echo same; rm -rf "$d"`, "same\n"],
+  ["jq 内置支持 sort_by / group_by / startswith / split / join", `FLASH_SH_JQ=builtin jq -c 'sort_by(.k) | map(.v) | join(",")' <<< '[{"k":2,"v":"b"},{"k":1,"v":"a"}]'; FLASH_SH_JQ=builtin jq -c 'startswith("fl")' <<< '"fl-bash"'`, "\"a,b\"\ntrue\n"],
+  ["流式 < <(cmd) 支持 read -t 实时超时", `read -r -t 0.05 x < <(sleep 0.3); echo "rc=$? x=[$x]"`, "rc=142 x=[]\n"],
+  ["read 只读变量非末尾返回 2、末尾返回 1", `readonly RO=keep; printf '1 2\\n' | { read RO b 2>/dev/null; echo "rc1=$? ro=$RO b=$b"; }; printf '1\\n' | { read RO 2>/dev/null; echo "rc2=$? ro=$RO"; }`, "rc1=2 ro=keep b=\nrc2=1 ro=keep\n"],
   // 1.0.10 修复与新特性（xargs 命令行预算切批、awk gawk 扩展、sed F、mv -b -S、jq 重复 --arg）
   ["xargs 自动按命令行预算分批处理大输入", "seq 1 8000 | xargs echo | wc -w", "8000\n"],
   ["awk 支持 gensub / strtonum / asort", `awk 'BEGIN{a[1]="b"; a[2]="a"; asort(a); print gensub(/x/,"Y","g","x1x"), strtonum("0x10"), a[1] a[2]}'`, "Y1Y 16 ab\n"],
