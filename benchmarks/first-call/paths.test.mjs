@@ -1,9 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { DESCRIPTION } from '../../lib/fl-bash.js';
 import { arms, cases, descriptions, example, groups, requests, schedule } from './paths.mjs';
 import { breakdown, paired, python, readError, scores, triples } from './paths-report.mjs';
 import { jsonLines } from './stability.mjs';
 import { usage } from './stability-report.mjs';
+
+test('the bundled fl_bash description uses the tested rule and example exactly once', () => {
+  assert.equal(DESCRIPTION.split(descriptions.example).length, 2);
+  assert.ok(!DESCRIPTION.includes(descriptions.current));
+});
 
 test('each task sees all six orders and each preset rotates all three positions', () => {
   const plan = schedule();

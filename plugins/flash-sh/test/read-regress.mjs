@@ -17,6 +17,10 @@ if (!fs.existsSync(bin)) {
 }
 
 const CASES = [
+  // 1.1.3–1.1.4：整条命令与脚本文件都要保留逐行解析和内置工具的新行为。
+  ["alias 按行展开", "shopt -s expand_aliases\nalias greet='echo hello'\ngreet world", "hello world\n"],
+  ["grep -P 前后断言", "printf 'id=42;\\nid=7,\\n' | grep -oP '(?<=id=)[0-9]+(?=;)'", "42\n"],
+  ["awk 按键排序", 'awk \'BEGIN {a["b"]=1; a["a"]=2; PROCINFO["sorted_in"]="@ind_str_asc"; for (i in a) print i, a[i]}\'', "a 2\nb 1\n"],
   // 1.1.0–1.1.2 修复与新特性（xargs -P 并发、grep 反向引用、awk 时间/位运算/FPAT/-0.0/空匹配、sed r/W/R、diff -c/-s/-I、jq 数组/字符串过滤器、流式 < <(cmd) 与 readonly read）
   ["xargs -P4 真并发输出完整", "printf 'a\\nb\\nc\\nd\\n' | xargs -P4 -n1 echo | sort", "a\nb\nc\nd\n"],
   ["grep -E 支持反向引用与 POSIX 最左最长", "printf 'aba\\nabba\\n' | grep -E '(.)\\1'; printf 'abcdef\\n' | grep -oE 'ab|abcd'", "abba\nabcd\n"],

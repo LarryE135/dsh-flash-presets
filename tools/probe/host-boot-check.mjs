@@ -8,6 +8,7 @@
 //     registered 行已打开且在 Windows x64 上 → 注册一次，并经真实管线执行成功
 // 退出码：0 全部通过 · 1 有失败 · 2 报告读不了
 import fs from "node:fs";
+import { DESCRIPTION } from "../../lib/fl-bash.js";
 
 const [file, ...rest] = process.argv.slice(2);
 const flBash = rest.includes("--fl-bash") ? rest[rest.indexOf("--fl-bash") + 1] : "default";
@@ -106,6 +107,9 @@ if (ha.authCookieAvailable === true) {
 
 // fl-bash：关掉 / 非 Windows 上打开 → 不注册；Windows x64 上打开后 → 注册且经真实管线执行成功；
 // 默认（原样安装，默认开）：Windows x64 上注册一次（默认审批模式下不在这里执行命令），其他平台不注册
+if (r.flBashRegistered) {
+  check(r.flBashDescription === DESCRIPTION, "宿主注册的 fl_bash 工具说明与组合包一致");
+}
 if (flBash === "default") {
   const winx64 = r.platform === "win32" && r.arch === "x64";
   check(r.flBashRegistered === winx64, winx64 ? "默认开：fl_bash 已注册" : "默认开：fl_bash 未注册（非 Windows x64，优雅跳过）");

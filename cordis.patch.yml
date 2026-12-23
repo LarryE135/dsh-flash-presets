@@ -402,7 +402,7 @@
 # 不需要 Git Bash / WSL / MSYS2。默认开启（enabled: true）；非「完全访问」会话里执行命令前按类别请求审批。
 #   不想要：在插件页关掉这一行，或在 profile 的 cordis.patch.yml 里写 `- id: fl-bash` + `config: { enabled: false }`，
 #   或设置用户环境变量 DSH_FL_BASH=0（旧名 DSH_FLASH_SH 仍认）。配置项见 fl-bash 的 README。
-# 实现与 flash-sh.exe（约 2.11 MiB）随本包发行，从 npm 装好就能打开；只在 Windows x64 上注册工具。
+# 实现与 flash-sh.exe（约 2.21 MiB）随本包发行，从 npm 装好就能打开；只在 Windows x64 上注册工具。
 - insert:
     - id: fl-bash
       name: 'dsh-flash-presets/fl-bash'

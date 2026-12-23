@@ -967,8 +967,10 @@ ok(types.every((t) => typeof t === "string"), "输出 schema 只用单一 type")
 ok(mod.renderResult({ exitCode: 3, stdout: "a\n", stderr: "b\n", timedOut: false, truncated: false }) === "a\n[stderr]\nb\n\n[exit code: 3]", "渲染格式");
 ok(/full output: \/x\/o\.log , \/x\/e\.log/.test(mod.renderResult({ exitCode: 0, stdout: "a", stderr: "", timedOut: false, truncated: true, spillPath: "/x/o.log", stderrSpillPath: "/x/e.log" })), "截断时渲染两个溢出文件路径");
 ok(mod.DESCRIPTION.length < 1600, "工具描述 " + mod.DESCRIPTION.length + " 字符");
-ok(["workdir", "-Command '", "$_", "separate argument", "Python/Node", "exitCode/stdout/stderr"].every(s => mod.DESCRIPTION.includes(s)),
+ok(["workdir", "-Command '", "$_", "separate quoted path argument", "Never embed /tmp/x or /c/x in Python/Node code", "exitCode/stdout/stderr"].every(s => mod.DESCRIPTION.includes(s)),
   "首次使用提示覆盖工作目录、PowerShell 引号、原生程序路径与返回字段");
+ok(mod.DESCRIPTION.includes("open(sys.argv[1]") && mod.DESCRIPTION.includes('"/tmp/a b.txt"'),
+  "Python 示例从独立参数读取带空格的文件名");
 {
   const ps = 'powershell.exe -NoProfile -Command "$p=Get-Location; $p.Path"';
   const failure = "    + CategoryInfo          : ParserError: (:) [], ParentContainsErrorRecordException\r\n";

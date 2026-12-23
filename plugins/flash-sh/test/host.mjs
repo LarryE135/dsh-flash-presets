@@ -175,7 +175,8 @@ await tick();
 ok(ctx.tools.get("fl_bash") !== undefined, "enabled:true + ANY_PLATFORM + binPath → 已注册");
 ok(sawLog(/\[fl-bash\] fl_bash registered \(/), "日志含 \"[fl-bash] fl_bash registered\"", logs.join(" | "));
 const schemas = schemasOf(ctx.tools);
-ok(schemas.some((s) => s.name === "fl_bash"), "出现在模型可见 schema（native 模式）");
+ok(schemas.find((s) => s.name === "fl_bash")?.description === mod.DESCRIPTION,
+  "模型可见的 fl_bash schema 包含完整工具说明和路径示例（native 模式）");
 // PTC：SDK 投影里也有它（run_code 程序内可调）
 // ≤0.2.1 有 tools.sdkSchemas()；0.2.2 起 SDK 由 PTC executor 从定义生成，没有这个方法 → 改查定义本身带对象型输出 schema
 // （PTC executor 生成返回类型所需的就是它）。

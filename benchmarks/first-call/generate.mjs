@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DEFAULTS, toolDefinition } from '../../lib/fl-bash.js';
 import { plan } from './cases.mjs';
+import { descriptions } from './paths.mjs';
 import { releaseDescription } from './layout.mjs';
 
 if (process.argv.length !== 3) throw Error('用法: node benchmarks/first-call/generate.mjs <DSH 的 node_modules>');
@@ -126,4 +127,12 @@ const post = [
   { name: 'harness:source', text: HARNESS_SOURCE_PROMPT },
   { name: 'app:web-surface', text: WEB_SURFACE_PROMPT },
 ];
-for (const row of plan({ pre, cuText, sdk, post, skill, catalog, tools }, original)) console.log(JSON.stringify(row));
+for (const row of plan({ pre, cuText, sdk, post, skill, catalog, tools }, original)) {
+  // 后四轮按首轮请求的指纹复查。预览版已采用 example，这里还原 96af0ea 的对照文案。
+  if (row.arm !== 'release') {
+    const system = row.body.messages[0];
+    if (system.content.split(descriptions.example).length !== 2) throw Error('无法还原首轮路径说明');
+    system.content = system.content.replace(descriptions.example, () => descriptions.current);
+  }
+  console.log(JSON.stringify(row));
+}

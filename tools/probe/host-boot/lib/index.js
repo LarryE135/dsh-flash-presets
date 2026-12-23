@@ -4,6 +4,7 @@
 // 断言不写在这里（探针只采集），见 tools/probe/host-boot-check.mjs。
 import fs from "node:fs";
 import http from "node:http";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
@@ -64,8 +65,9 @@ export function apply(ctx) {
         .map((e) => ({ moduleName: e.moduleName, enabled: e.enabled, fiberPhase: e.fiberPhase, title: e.meta && e.meta.title, diagnostic: e.diagnostic }));
     });
     await step("presets", async () => await ctx.get("agentPresets").list());
-    await step("runtimeVersion", async () => ctx.get("profileContext")?.runtimeVersion ??
-      (await import("@deepseek-ai/dsh-agent-preset-registry/package.json", { with: { type: "json" } })).default.version);
+    // 较早的 DSH 没有 runtimeVersion。探针通过本地链接安装，必须从实际 CLI 所在的依赖树解析版本。
+    await step("runtimeVersion", () => ctx.get("profileContext")?.runtimeVersion ??
+      createRequire(fs.realpathSync(process.argv[1]))("@deepseek-ai/dsh-agent-preset-registry/package.json").version);
     await step("resolveLegacy", async () => {
       const ap = ctx.get("agentPresets");
       const o = {};
@@ -240,6 +242,7 @@ export function apply(ctx) {
       return out;
     });
     if (r.flBashRegistered === true) {
+      await step("flBashDescription", () => ctx.tools.get("fl_bash").description);
       await step("flBashExec", async () => {
         const args = { command: 'echo probe-$((40+2)) "shell-$DSH_SHELL-$DSH_PROFILE"', workdir: process.cwd() };
         const signal = new AbortController().signal;

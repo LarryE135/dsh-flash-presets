@@ -4404,7 +4404,8 @@ export function sandboxRoute(ctx, cfg, exec) {
 export const DESCRIPTION = [
   "Run Bash on Windows via bundled flash-sh. Use workdir (not cwd), ls, grep, $VAR and 2>/dev/null instead of CMD syntax.",
   "For PowerShell use outer single quotes: powershell -NoProfile -Command '$p=Get-Location; $p.Path'. Bash expands $p and $_ inside double quotes. Avoid -Command - (no interactive stdin).",
-  "Paths: C:/x, /c/x and /tmp work in the shell and workdir. Pass /tmp/x or /c/x as a separate argument to native apps. Inside Python/Node source use that argument or a Windows path like C:/x. pwd/mktemp/realpath print /c/... paths.",
+  "Shell and workdir accept C:/x, /c/x and /tmp. pwd/mktemp/realpath print /c/... paths. Never embed /tmp/x or /c/x in Python/Node code. Pass a separate quoted path argument for flash-sh to convert, or use C:/x in code.",
+  "Example: python -c 'import sys; print(open(sys.argv[1], encoding=\"utf-8\").readline())' \"/tmp/a b.txt\"",
   "Supports pipes, redirects, <<'EOF', substitutions, globs, loops, functions, arrays, [[ ]], set -euo pipefail and trap. No fg/bg. bash/sh self-forward to flash-sh.",
   "Built-in subsets include ls cat head tail wc sort uniq cut tr grep sed awk jq diff find xargs mkdir rm cp mv tee env date mktemp base64 sha256sum timeout. Windows apps run via PATH.",
   "Fresh shell per call with host-managed DSH_*. Output is decoded as UTF-8. Read exitCode/stdout/stderr directly without appending exit checks.",
