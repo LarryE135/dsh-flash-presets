@@ -8,6 +8,8 @@ import { layout, model, persona, replacementContext } from './layout.mjs';
 import { plan, prompts } from './cases.mjs';
 import { summarize } from './replay.mjs';
 import { report } from './report.mjs';
+import { jsonLines, schedule, variants } from './stability.mjs';
+import { compare, exactP, pairRows, usage } from './stability-report.mjs';
 
 const original = 'mock v0.4.4 shell description';
 const fixture = {
@@ -116,4 +118,65 @@ test('archived labels follow the schedule and incomplete pairs fail closed', () 
   assert.deepEqual(report(rows).map(r => r.pass), [10, 9, 12]);
   assert.throws(() => report(rows.slice(1)));
   assert.throws(() => report([rows[1], ...rows.slice(1)]));
+});
+
+test('stability pairs swap order on each repeat of the same prompt and preset', () => {
+  const rows = schedule();
+  assert.equal(rows.length, 240);
+  const first = new Map();
+  for (let i = 0; i < rows.length; i += 2) {
+    const { n, arm, ...cell } = rows[i];
+    assert.equal(n, i + 1);
+    assert.deepEqual(rows[i + 1], { ...cell, n: i + 2, arm: arm === 'guidance' ? 'after-sdk' : 'guidance' });
+    const { variant, preset, task } = cell;
+    assert.ok(variants[variant][task]);
+    const key = [variant, preset, task].join('/');
+    const orders = first.get(key) ?? [];
+    assert.notEqual(orders.at(-1), arm);
+    orders.push(arm);
+    first.set(key, orders);
+  }
+  assert.equal(first.size, 36);
+  for (const [key, orders] of first) assert.equal(orders.length, key.startsWith('original/') ? 6 : 2);
+  for (const variant of Object.values(variants)) assert.equal(variant.repair, variant.powershell);
+  for (let round = 1; round <= 10; round++) {
+    const batch = rows.filter(r => r.round === round);
+    assert.equal(new Set(batch.map(r => [r.preset, r.task, r.arm].join('/'))).size, 24);
+    assert.equal(batch.filter(r => r.n % 2 && r.arm === 'guidance').length, 6);
+  }
+});
+
+test('paired comparisons use arm labels, including reversed order and ties', () => {
+  const rows = schedule().map(r => ({ ...r, calls: [{}], decision: 'pass', input: 10, cached: 8, output: 5, ms: 10 }));
+  for (const i of [0, 3, 5, 6, 7]) rows[i].decision = 'invalid-js';
+  assert.deepEqual(compare(pairRows(rows).slice(0, 4)),
+    { pairs: 4, current: 1, moved: 2, currentOnly: 1, movedOnly: 2, both: 0, neither: 1 });
+  assert.equal(exactP(0, 0), 1);
+  assert.equal(exactP(4, 4), 1);
+  assert.equal(exactP(6, 0), 0.03125);
+  assert.equal(exactP(1, 7), 18 / 256);
+  assert.equal(exactP(7, 1), exactP(1, 7));
+  assert.throws(() => pairRows(rows.slice(1)));
+  assert.throws(() => pairRows([rows[1], ...rows.slice(1)]));
+  for (const invalid of [{ decision: 'unrated' }, { cached: 11 }, { ms: null }, { calls: [] }]) {
+    assert.throws(() => pairRows([{ ...rows[0], ...invalid }, ...rows.slice(1)]));
+  }
+  const second = { ...rows[1], input: 30, cached: 0, ms: 20 };
+  assert.deepEqual(usage([rows[0], second]), { input: 40, cached: 8, hit: '20.00%', output: 10, ms: 30, medianMs: 15 });
+});
+
+test('archived stability results reconcile by request, pair, and task', () => {
+  const rows = jsonLines(new URL('./wb-proxy-stability-20261223.jsonl', import.meta.url));
+  const pairs = pairRows(rows);
+  assert.deepEqual(compare(pairs),
+    { pairs: 120, current: 104, moved: 103, currentOnly: 6, movedOnly: 5, both: 98, neither: 11 });
+  const first = compare(pairs.filter(p => p.task !== 'repair'));
+  assert.deepEqual([first.pairs, first.current, first.moved], [100, 84, 86]);
+  const scores = Object.keys(prompts).map(task => {
+    const group = compare(pairs.filter(p => p.task === task));
+    return [group.current, group.moved];
+  });
+  assert.deepEqual(scores, [[20, 20], [20, 20], [20, 19], [4, 7], [20, 17], [20, 20]]);
+  const { input, cached, output } = usage(rows);
+  assert.deepEqual([input, cached, output], [3691024, 3333376, 65351]);
 });
