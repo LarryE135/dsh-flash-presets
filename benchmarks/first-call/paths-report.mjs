@@ -5,7 +5,8 @@ import { jsonLines } from './stability.mjs';
 import { exactP, usage } from './stability-report.mjs';
 import { arms, cases, groups, schedule } from './paths.mjs';
 
-const labels = new Set(['pass', 'embedded-path', 'setup-only', 'invalid-js', 'wrong-file']);
+const readErrors = new Set(['embedded-path', 'invalid-js', 'wrong-file']);
+const labels = new Set(['pass', 'setup-only', ...readErrors]);
 export const python = [...groups.previous, ...groups.transfer];
 
 export function triples(rows) {
@@ -28,12 +29,14 @@ export function triples(rows) {
 }
 
 const passed = (cell, arm) => cell[arm].decision === 'pass';
+// 只做准备也占一次首步机会，但无法据此判断目标读取会不会出错。
+export const readError = (cell, arm) => readErrors.has(cell[arm].decision);
 export function scores(cells) {
   return { n: cells.length, ...Object.fromEntries(arms.map(arm => [arm, cells.filter(c => passed(c, arm)).length])) };
 }
 
-export function paired(cells, a, b) {
-  const only = (x, y) => cells.filter(c => passed(c, x) && !passed(c, y)).length;
+export function paired(cells, a, b, matches = passed) {
+  const only = (x, y) => cells.filter(c => matches(c, x) && !matches(c, y)).length;
   const firstOnly = only(a, b), secondOnly = only(b, a);
   return { a, b, firstOnly, secondOnly, p: exactP(firstOnly, secondOnly) };
 }
@@ -41,7 +44,7 @@ export function paired(cells, a, b) {
 export function breakdown(cells) {
   return arms.map(arm => {
     const counts = Object.fromEntries([...labels].map(label => [label, cells.filter(c => c[arm].decision === label).length]));
-    return { arm, ...counts };
+    return { arm, ...counts, readErrors: cells.filter(c => readError(c, arm)).length };
   });
 }
 
@@ -59,7 +62,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   for (const task of Object.keys(cases)) byGroup[task] = scores(cells.filter(c => c.task === task));
   console.table(byGroup);
-  console.table(breakdown(py));
-  console.table([paired(py, 'current', 'example'), paired(py, 'current', 'rule'), paired(py, 'rule', 'example')]);
+  const subsets = {
+    python: py,
+    previous: py.filter(c => groups.previous.includes(c.task)),
+    transfer: py.filter(c => groups.transfer.includes(c.task)),
+  };
+  console.table(Object.entries(subsets).flatMap(([group, subset]) =>
+    breakdown(subset).map(row => ({ group, ...row }))));
+  const comparisons = [['current', 'example'], ['current', 'rule'], ['rule', 'example']];
+  console.table(comparisons.map(([a, b]) => ({ metric: 'pass', ...paired(py, a, b) })));
+  console.table(Object.entries(subsets).flatMap(([group, subset]) =>
+    comparisons.map(([a, b]) => ({ group, metric: 'readErrors', ...paired(subset, a, b, readError) }))));
   console.table(arms.map(arm => ({ arm, ...usage(rows.filter(r => r.arm === arm)) })));
 }

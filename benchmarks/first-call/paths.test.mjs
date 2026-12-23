@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { arms, cases, descriptions, example, groups, requests, schedule } from './paths.mjs';
-import { breakdown, paired, python, scores, triples } from './paths-report.mjs';
+import { breakdown, paired, python, readError, scores, triples } from './paths-report.mjs';
 import { jsonLines } from './stability.mjs';
 import { usage } from './stability-report.mjs';
 
@@ -64,4 +64,19 @@ test('archived path results reconcile across arms, tasks and error categories', 
   assert.ok(Math.abs(result.p - 0.01463329792022705) < 1e-12);
   const { input, cached, output } = usage(rows);
   assert.deepEqual([input, cached, output], [3236556, 2646781, 103995]);
+});
+
+test('read errors exclude setup and split differently across repeated and new Python tasks', () => {
+  const cells = triples(jsonLines(new URL('./wb-proxy-paths-20261223.jsonl', import.meta.url)));
+  const py = cells.filter(c => python.includes(c.task));
+  const previous = py.filter(c => groups.previous.includes(c.task));
+  const transfer = py.filter(c => groups.transfer.includes(c.task));
+  const outcomes = subset => breakdown(subset).map(r => [r.pass, r['setup-only'], r.readErrors]);
+  assert.deepEqual(outcomes(previous), [[7, 0, 11], [7, 0, 11], [13, 0, 5]]);
+  assert.deepEqual(outcomes(transfer), [[10, 9, 11], [16, 9, 5], [17, 4, 9]]);
+  const overall = paired(py, 'current', 'example', readError);
+  assert.deepEqual([overall.firstOnly, overall.secondOnly], [18, 10]);
+  assert.ok(Math.abs(overall.p - 0.1849333420395851) < 1e-12);
+  const added = paired(transfer, 'rule', 'example', readError);
+  assert.deepEqual([added.firstOnly, added.secondOnly], [4, 8]);
 });
