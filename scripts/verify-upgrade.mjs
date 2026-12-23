@@ -67,6 +67,7 @@ async function verifyHotUpgrade() {
     'preset-alias.js': 'export const loadAliasMap = () => ({}), schedulePresetAliases = () => {};',
     'compaction-config.js': 'export const resolveCompactionConfig = () => ({});',
     'row-overrides.js': 'export const collectRowOverrides = () => ({}), deepMerge = () => ({});',
+    'hybrid-text.js': 'export const directNote = "old text";',
     'fl-bash.js': 'export const name = "fl-bash";',
     'fl-bash/env.js': 'export const childEnv = () => ({});',
     'fl-bash/spill.js': 'export const SPILL_TOTAL_CAP = 0;',
@@ -74,6 +75,7 @@ async function verifyHotUpgrade() {
   for (const [file, source] of Object.entries(legacy)) {
     fs.writeFileSync(path.join(lib, file), source);
     await load(file);
+    if (file === 'fl-bash.js') await import(pathToFileURL(path.join(lib, file)).href + '?api=2');
   }
   fs.cpSync(path.join(repo, 'lib'), lib, { recursive: true });
   fs.mkdirSync(path.join(dir, 'plan-mode-ui'));
@@ -90,6 +92,8 @@ async function verifyHotUpgrade() {
   assert.equal(row.Config?.['~standard']?.validate({}).value.enabled, true);
   const shell = await import(new URL(row.FL_BASH_PACKAGE, pathToFileURL(path.join(lib, 'fl-bash-row.js'))));
   assert.equal(typeof shell.cleanupSessionSpill, 'function');
+  assert.equal(typeof shell.diagnoseCommand, 'function');
+  assert.equal(typeof (await load('guidance.js')).apply, 'function');
   assert.equal(shell.childEnv({}, { DSH_SHELL: '1' }).DSH_SHELL, '1');
   console.log('✓ 旧版 ESM 依赖已缓存时可加载新版入口、计划状态、上下文设置和 fl-bash');
 }
@@ -459,6 +463,40 @@ try {
   run('verify-runtime', 1, patch, '--defaults');
   fs.writeFileSync(patch, fs.readFileSync(patch, 'utf8').replaceAll('thresholdRatio: 0.51', 'thresholdRatio: 1.7'));
   run('verify-runtime', 1, patch);
+
+  // 在同一份独立安装上切换 CLI。只提供 --version，避免调用开发机的真实宿主。
+  const bin = path.join(home, 'dsh-bin');
+  fs.mkdirSync(bin);
+  const win = process.platform === 'win32';
+  const cli = path.join(bin, win ? 'dsh.cmd' : 'dsh');
+  const installFor = version => {
+    fs.writeFileSync(cli, win ? '@echo ' + version + '\r\n' : '#!/bin/sh\necho ' + version + '\n', { mode: 0o755 });
+    env.PATH = bin;
+    try { run('merge-presets', 0, '--patch', patch, '--installer'); }
+    finally { env.PATH = ''; }
+    run('verify-runtime', 0, patch);
+    return fs.readFileSync(patch, 'utf8');
+  };
+  fs.writeFileSync(patch, '[]\n');
+  const rc4 = installFor('0.3.0-rc.4');
+  assert.match(rc4, /@deepseek-ai\/dsh-agent-tool-presentation/);
+  assert.doesNotMatch(rc4, /retainTail:|compactionRetries:/);
+  const alpha = installFor('0.4.0-alpha.1');
+  assert.match(alpha, /@deepseek-ai\/dsh-tool-registry-ptc/);
+  assert.doesNotMatch(alpha, /dsh-agent-tool-presentation|compactionRetries:|!!js/);
+  assert.match(alpha, /retainTail: true/);
+  fs.writeFileSync(patch, alpha.replace(/^ +retainTail: true\r?\n/m, ''));
+  run('verify-runtime', 1, patch);
+  fs.writeFileSync(patch, alpha.replace(/^( +)retainTail: true/m, '$1compactionRetries: 1\n$&'));
+  run('verify-runtime', 1, patch);
+  assert.equal(installFor('0.3.0-rc.4'), rc4);
+  const optOut = '- id: compaction-basic\n  config: {retainTail: false}\n';
+  fs.writeFileSync(patch, optOut + rc4);
+  const custom = installFor('0.4.0-alpha.1');
+  assert.ok(custom.startsWith(optOut));
+  assert.match(custom, /^ +retainTail: false$/m);
+  assert.equal(installFor('0.4.0-alpha.1'), custom);
+  console.log('✓ 独立安装在 RC4 和 Alpha 间切换 PTC，校验保留开关并尊重手动关闭');
 
   const meta = { versions: ['0.4.2', '0.5.0-rc.7'], 'dist-tags': { latest: '0.4.2', next: '0.5.0-rc.7' } };
   for (const v of ['0.4.1', '0.5.0-rc.6', '0.5.0-rc.7']) assert.ok(checkVersion(v, 'next', meta));

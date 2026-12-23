@@ -2,6 +2,7 @@
 // 跨平台 profile 补丁托管块合并器（install.sh 与 install.ps1 共用；--patch / --remove / --check；exit 3=非块状数组）。
 import { BUNDLE_ONLY_PRESET_IDS, PRESET_IDS, STANDALONE_PRESET_IDS } from '../lib/preset-catalog.js';
 import { readOptions } from './lib/cli-options.mjs';
+import { tryDshVersion } from './lib/run-dsh.mjs';
 import { backupPatch, replacePatch } from './lib/patch-file.mjs';
 import { withoutRuntimeBlock } from './lib/runtime-block.mjs';
 import { spawnSync } from 'node:child_process';
@@ -62,11 +63,17 @@ function detectEol(s) {
   return crlf > lf ? '\r\n' : '\n';
 }
 
-// 脚本纯 YAML 安装不含本包 JS 运行时，将 dsh-flash-presets/hybrid 转为宿主原生 PTC 展示层。
-function resolveStandaloneToolPresentation(body) {
+// 独立安装只能写普通 YAML。0.4 起宿主移除了旧展示层，同时需要显式开启 retainTail。
+// 只在安装器运行时查询一次 CLI，离线合并和未安装 CLI 时沿用旧格式。
+const host = opts.installer && !opts.remove && /^v?(\d+)\.(\d+)\./.exec(tryDshVersion({ timeout: 10000 }) ?? '');
+const modern = Boolean(host && (Number(host[1]) > 0 || Number(host[2]) >= 4));
+function standaloneBody(source, userBasicCfg) {
+  const body = resolvePlatformTags(source, process.platform, process.env, userBasicCfg, modern);
   return body.replace(
     /^([ \t]*)- id: tool-presentation\n\1  name: 'dsh-flash-presets\/hybrid'\s*$/m,
-    "$1- id: tool-presentation\n$1  name: '@deepseek-ai/dsh-agent-tool-presentation'\n$1  config:\n$1    mode: ptc",
+    modern
+      ? "$1- id: tool-presentation\n$1  name: '@deepseek-ai/dsh-tool-registry-ptc'"
+      : "$1- id: tool-presentation\n$1  name: '@deepseek-ai/dsh-agent-tool-presentation'\n$1  config:\n$1    mode: ptc",
   );
 }
 
@@ -77,9 +84,7 @@ function buildCompatBody(id, name, desc, userBasicCfg = null) {
   const text = fs.readFileSync(src, 'utf8').replace(/^\uFEFF+/, '').replace(/\r\n/g, '\n');
   const m = /^- insert:\n/m.exec(text);
   if (!m) throw new Error('flash-lean-ptc-v3-5.patch.yml: 找不到行首的 - insert: 条目');
-  let body = resolveStandaloneToolPresentation(
-    resolvePlatformTags(text.slice(m.index + m[0].length).replace(/\s+$/, ''), process.platform, process.env, userBasicCfg),
-  );
+  let body = standaloneBody(text.slice(m.index + m[0].length).replace(/\s+$/, ''), userBasicCfg);
   const before = body;
   body = body.replace(/^(\s*)- id: preset-flash-lean-ptc-v3-5\s*$/m, '$1- id: preset-' + id);
   body = body.replace(/^(\s*)id: flash-lean-ptc-v3-5\s*$/m, '$1id: ' + id);
@@ -131,9 +136,7 @@ function buildBlock(eol = '\n', opts = {}) {
     const m = /^- insert:\n/m.exec(text);            // 只认行首的 - insert:（注释里也有这个词）
     if (!m) throw new Error(name + ': 找不到行首的 - insert: 条目');
     // 落盘前把 !!js 平台标签解成布尔，并将混合展示层转为宿主原生 PTC：用户机器上的独立补丁必须是普通 YAML
-    return resolveStandaloneToolPresentation(
-      resolvePlatformTags(text.slice(m.index + m[0].length).replace(/\s+$/, ''), process.platform, process.env, userBasicCfg),
-    );
+    return standaloneBody(text.slice(m.index + m[0].length).replace(/\s+$/, ''), userBasicCfg);
   }).filter((body) => !skip.has(idOfBody(body)));
   if (opts.legacyV3 === true) {
     const v3 = buildV3CompatBody(userBasicCfg);

@@ -28,14 +28,14 @@ coreutils / grep / sed / awk / diff / find / xargs 都编在 exe 里，与 GNU �
 
 ### 桌面端（推荐：插件页）
 
-1. 把 `fl-bash-1.1.2.tgz` 放到一个**不会被删的固定位置**，例如 `C:\Users\<你>\dsh-plugins\fl-bash-1.1.2.tgz`。
+1. 把 `fl-bash-1.1.4.tgz` 放到一个**不会被删的固定位置**，例如 `C:\Users\<你>\dsh-plugins\fl-bash-1.1.4.tgz`。
 2. 打开 DSH 桌面端 → 侧边栏 **插件** → **添加插件**，填 tgz 的**绝对路径**（插件管理器只接受绝对路径；
-   `C:\...\fl-bash-1.1.2.tgz` 或 `file:C:\...\fl-bash-1.1.2.tgz` 都行）。
+   `C:\...\fl-bash-1.1.4.tgz` 或 `file:C:\...\fl-bash-1.1.4.tgz` 都行）。
 3. 装好后**完全退出并重启**桌面端（桌面 profile 只在启动时应用补丁层）。
 
 > 命令行 `dsh plugin --profile desktop …` 在 npm 装的 `dsh` 上会被拒绝（"profile "desktop" is managed exclusively by the
 > Electron application"），桌面 profile 只能由桌面端自带的管理器改。web / 自定义 profile 可以用
-> `dsh plugin --profile web add C:\...\fl-bash-1.1.2.tgz`。
+> `dsh plugin --profile web add C:\...\fl-bash-1.1.4.tgz`。
 
 ### 手动安装（插件页不可用时）
 
@@ -220,17 +220,23 @@ DSH 的工具管线默认不为任何工具弹审批（审批只用于沙箱升�
 
 精简·PTC 预设下 fl_bash 在 `run_code` 程序里被调用，**等你批准的时间也算在 `run_code` 的截止时间里**（默认约 120 秒），超时会被当作取消。
 
+## 在 Windows 上调用原生程序
+
+- 在 Bash 中调用 PowerShell 时，用外层单引号保护 PowerShell 变量，例如 `powershell -NoProfile -Command '$p=Get-Location; $p.Path'`。双引号会让 Bash 先展开 `$p`、`$_` 等变量。
+- 把 `/tmp/x` 或 `/c/x` 作为带引号的独立参数传给原生程序，例如 `python -c 'import sys; print(open(sys.argv[1], encoding="utf-8").readline())' "/tmp/a b.txt"`。路径含字面量 `$` 时可用外层单引号避免变量展开。写进 Python 或 Node 源码的路径不会自动转换，源码中也可直接使用 `C:/...`。
+- `fl_bash` 按 UTF-8 解码输出。Windows 下，若宿主未设置 `PYTHONIOENCODING`，工具会为本次调用设置 `PYTHONIOENCODING=utf-8`，影响 Python 标准流。可显式指定其他编码。工具不设置 `PYTHONUTF8`，普通文件仍遵循 Python 自身的编码设置。
+
 ## 内置命令的已知差异
 
-随包版本为 [`flash-sh` 1.1.2](https://github.com/LarryE135/fl-bash/releases/tag/v1.1.2)（Windows x64，2,209,792 字节）。相较 1.0.10，新增 `xargs -P` 真实并发工作池、`grep` 反向引用（`\1..\9`）、GNU `sed` `e` / `s///e` / `R` / `W` / `r /dev/stdin`、`awk` `systime`/`strftime`/`mktime`/位运算/动态 `ARGV`/`FPAT`、`diff -c`/`-s`/`-I`、内置 `jq` 高频数组与字符串过滤器，补齐全工具链 POSIX ERE 最左最长匹配与流式 `< <(cmd)` 管道，并针对常见 CLI / Agent 热点开展多轮深度提速。动态文件描述符（`exec {fd}>file`）仍不支持，会在创建或截断目标文件之前报错。
+随包版本为 [`flash-sh` 1.1.4](https://github.com/LarryE135/fl-bash/releases/tag/v1.1.4)（Windows x64，2,321,408 字节）。新增按行解析、`shopt -s expand_aliases`、`-s` 流式标准输入、`grep -P` 后顾断言和 `sed` 的 `l [WIDTH]`。动态文件描述符（`exec {fd}>file`）仍不支持，会在创建或截断目标文件之前报错。
 Windows 程序（`git`、`node`、`python`…）按 PATH 调用，不在此列。
 
 **awk**（POSIX 语言 + 常用 gawk 扩展：`length(arr)`、`tolower`、`-v`、正则 FS / RS、空 `FS=""` 逐字符切分、`printf %c`、`ENVIRON`、`getline` 各种形式、
-`print > 文件` / `>>` / `| 命令`、`cmd | getline`、`system`、`close`、`match(s, re, arr)`、`**`；0.1.9 起完整保留非 UTF-8/GBK 原始字节；1.0.10 起支持 `gensub`、`strtonum`、`patsplit`、`asort` / `asorti`（10 种 `@...` 排序模式）、`BEGINFILE` / `ENDFILE` / `ERRNO` 与 `nextfile`；1.1.1 起支持 `systime` / `strftime` / `mktime`、位运算 `and` / `or` / `xor` / `compl` / `lshift` / `rshift`、动态 `ARGV` / `ARGC` 与 `FPAT`）。**不支持**：
+`print > 文件` / `>>` / `| 命令`、`cmd | getline`、`system`、`close`、`match(s, re, arr)`、`**`；0.1.9 起完整保留非 UTF-8/GBK 原始字节；1.0.10 起支持 `gensub`、`strtonum`、`patsplit`、`asort` / `asorti`（10 种 `@...` 排序模式）、`BEGINFILE` / `ENDFILE` / `ERRNO` 与 `nextfile`；1.1.1 起支持 `systime` / `strftime` / `mktime`、位运算 `and` / `or` / `xor` / `compl` / `lshift` / `rshift`、动态 `ARGV` / `ARGC` 与 `FPAT`。1.1.4 起支持 `PROCINFO["sorted_in"]` 的 10 种排序模式）。**不支持**：
 
 - 函数：`typeof` / `isarray`（调用时报 `function … not defined`）；`split` 的第 4 参数（分隔符数组）不会被填充。
 - 语法 / 特殊变量：`|&` 协进程、`@include` / `@load`、`RT`、`FIELDWIDTHS`、
-  `IGNORECASE`、`PROCINFO`（如 `sorted_in`）；命令行选项 `--csv` 等 gawk 长选项。
+  `IGNORECASE`，以及命令行选项 `--csv` 等 gawk 长选项。
 
 **sed**（0.1.7 起自写就地执行，0.1.8 升级为原生字节安全 `regex::bytes` + 内置反向引用回溯匹配，1.1.1 起新增 GNU `e` / `s///e` / `R` / `W` / `r /dev/stdin`：`-E` / `-r` / `-n` / `-e` / `-f` / `-i[后缀]` / `-s` / `-z`，完整保留非 UTF-8/GBK 字节，`s///` 任意分隔符与 `g`/`N`/`Ng`/`p`/`i`/`I`/`m`/`M`/`w`/`e` 标志及匹配侧/替换侧 `\1..\9`、`&`、`\n`/`\r`/`\t`、`\u`/`\U`/`\l`/`\L`/`\E`，`d` `D` `p` `P` `a` `i` `c` `q` `Q` `=` `F` `y` `n` `N` `h` `H` `g` `G` `x` `b` `t` `T` `:label` `w` `W` `r` `R` `e` `l` `z` `{...}`，`N` `$` `first~step` `/re/[IM]` `addr1,addr2` `addr1,+N` `0,/re/` `!`）。**不支持或行为不同**：
 
@@ -238,9 +244,9 @@ Windows 程序（`git`、`node`、`python`…）按 PATH 调用，不在此列�
 - 安全边界：`e`、`s///e`、`w`/`W`、`r`/`R` 在沙箱与兜底审批路线均默认要求确认。
 
 **diff**（自写，Myers 算法：普通格式、`-u` / `-U N` / `--unified=N`、`-c` / `-C N` / `--context[=N]`、`-q` / `--brief`、`-s` / `--report-identical-files`、`-r`、`-i`、`-w` / `-b` / `-B`、`-I RE` / `--ignore-matching-lines=RE`、`--label`、`-` 读 stdin、
-「\ No newline at end of file」，退出码同 GNU）。**不支持**：`-y` / `--side-by-side`、`-e` / `--normal` / `-n`、
-`-p`（显示函数名）、`-N` / `--new-file`、`-x` / `--exclude`、`-t`、`--color`、`--suppress-common-lines`；
-二进制文件不会报 `Binary files … differ`，而是按文本逐行比较。
+「\ No newline at end of file」，退出码同 GNU）。1.1.4 起支持 `-x`、`-E`、`-Z`、`-p`、`-e` 和 `-y` / `--side-by-side` 配合 `-W`。
+**不支持** `--normal`、`-n`、`-N` / `--new-file`、`-t`、`--color`、`--suppress-common-lines`。
+二进制文件按文本逐行比较。
 
 ### jq（内置最小子集）
 
@@ -288,8 +294,9 @@ PATH 上没有 jq 时用内置版本；设 `FLASH_SH_JQ=builtin` 可以强制使
 注意：下游报告里 0.1.0 的管道数字（10 万行 0.057 s）是用不数行的循环测的。按 0.1.0 源码，它在 Windows 管道上每次 `read` 读走一块
 （最多 256 B）、只用第一行、其余丢掉，循环实际只跑了一小部分行，那个数字不能当目标（CI 的 read 计时步骤对 0.1.0 计数）。需要整段读进数组时 `readarray -t a < <(cmd)` 仍然最快。
 
-Windows x64 的 `test/read-regress.mjs` 用脚本文件和 `-c` 两种方式各执行 75 条用例。
+Windows x64 的 `test/read-regress.mjs` 用脚本文件和 `-c` 两种方式各执行 78 条用例。
 
+- `alias` 按行展开、`grep -P` 前后断言和 `awk` 的 `PROCINFO["sorted_in"]` 排序。
 - `xargs -P` 并发池、`grep` 反向引用、GNU `sed` `r /dev/stdin`/`R`/`W`、`awk` 时间/位运算/`FPAT`/`-0.0` 与空匹配 `gsub`、`diff -c`/`-s`/`-I`、内置 `jq` 数组/字符串过滤器、流式 `< <(cmd)` 超时与 `read` 只读变量退出码。
 - `xargs` Windows 命令行预算分批、`awk` `gensub`/`strtonum`/`asort`/`BEGINFILE`/`ENDFILE`、`sed F`、`mv -b -S`、`jq` 重复 `--arg`。
 - `[[ -R ]]` 识别名称引用、`sort -n` 区分大整数、`awk` 修改 `FS` 后保留当前记录的字段、`sed` 插入文本、`grep` 关闭分组分隔符、`split` 轮转分组。
@@ -307,9 +314,9 @@ Windows x64 的 `test/read-regress.mjs` 用脚本文件和 `-c` 两种方式各�
 
 ### 与 bash / Git Bash 的其他已知差异
 
-以下是从 0.1.2 的实机对照（Windows 11 + DSH 0.2.2-rc.5，对照 Git Bash 5.2.37，108 个用例）延续跟踪的常见差异。1.0.4 另修正了 UTF-8 的 `read -n/-N`、`mapfile` 回调和 `sed` 的零地址范围。其他边界测试和已知限制见[上游发布说明](https://github.com/LarryE135/fl-bash/releases/tag/v1.1.2)。
+以下是从 0.1.2 的实机对照（Windows 11 + DSH 0.2.2-rc.5，对照 Git Bash 5.2.37，108 个用例）延续跟踪的常见差异。1.0.4 另修正了 UTF-8 的 `read -n/-N`、`mapfile` 回调和 `sed` 的零地址范围。其他边界测试和已知限制见[上游发布说明](https://github.com/LarryE135/fl-bash/releases/tag/v1.1.4)。
 
-| 项 | flash-sh 1.1.2 | bash / Git Bash | 说明 |
+| 项 | flash-sh 1.1.4 | bash / Git Bash | 说明 |
 | --- | --- | --- | --- |
 | `sh`、`bash` | **0.1.4 起可用**：`sh -c …`、`sh 脚本`、`bash -c …`、`bash 脚本` 都用 flash-sh 自己执行（Windows 上一律如此，不会调到 PATH 里的 Git Bash 或 System32 的 WSL `bash.exe`） | `/usr/bin/sh` | 行为等同 `bash`（不是 dash / POSIX 模式）。审批上 `sh -c` 与 `bash -c` 同等对待：每次都问 |
 | `cmp`、`nproc` | **0.1.4 起内置**（`cmp -s / -l / -b`；`nproc --all / --ignore`，认 `OMP_NUM_THREADS`） | 有 | |

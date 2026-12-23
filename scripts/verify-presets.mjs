@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolvePlatformTags } from './platform-tags.mjs';
 
 // 必须用 fileURLToPath，避免 Windows 下 URL.pathname 生成 /D:/...
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -128,8 +129,9 @@ for (const [name, exp] of Object.entries(EXPECT)) {
   check(new RegExp('^\\s*order: ' + exp.order + '$', 'm').test(text), 'order = ' + exp.order);
   const nums = [...text.matchAll(/^\s+(\d+)\. /gm)].map(m => Number(m[1]));
   check(nums.length === exp.rules, '规则条数 ' + nums.length + '（期望 ' + exp.rules + '）');
-  check(new RegExp('thresholdRatio: (?:' + thrPattern(exp.thr) + '|!!js [^\n]*DSH_FLASH_PRESETS_COMPACTION_RATIO)').test(text), '压缩阈值（默认 ' + exp.thr + '，支持三档/环境变量覆写）');
-  check(new RegExp('retainTokens: (?:' + exp.retain + '|!!js [^\n]*DSH_FLASH_PRESETS_COMPACTION_RETAIN)').test(text), '保留预算（默认 ' + exp.retain + '，支持环境变量覆写）');
+  const literal = resolvePlatformTags(text, process.platform, {});
+  check(new RegExp('^\\s*thresholdRatio: ' + thrPattern(exp.thr) + '$', 'm').test(literal), '压缩阈值（默认 ' + exp.thr + '，支持三档/环境变量覆写）');
+  check(new RegExp('^\\s*retainTokens: ' + exp.retain + '$', 'm').test(literal), '保留预算（默认 ' + exp.retain + '，支持环境变量覆写）');
   check(/thresholdChars: 8192/.test(text) && /headChars: 4096/.test(text) && /tailChars: 1024/.test(text), '裁剪阈值 8192/4096/1024');
   check(/id: tool-workflow\r?\n\s+name: '@deepseek-ai\/dsh-tool-workflow'\r?\n\s+disabled: true/.test(text), 'tool-workflow 已停用');
   check(exp.hybrid ? /name: 'dsh-flash-presets\/hybrid'/.test(text) : /mode: ptc/.test(text),
@@ -347,8 +349,9 @@ if (bundleInstalled && !scriptBlock) {
           'tool-workflow 已停用');
   }
   const installedSlice = Object.keys(EXPECT).map(sliceOf).join('\n');
-  const ptcPreset = /id: tool-presentation/.test(installedSlice) && /mode: ptc/.test(installedSlice);
-  check(ptcPreset, 'PTC 展示层 mode: ptc');
+  const ptcPreset = /id: tool-presentation/.test(installedSlice) &&
+    (/mode: ptc/.test(installedSlice) || installedSlice.includes('@deepseek-ai/dsh-tool-registry-ptc'));
+  check(ptcPreset, '宿主原生 PTC 展示层');
   check(!/\/(home|Users)\/[^ ]*\/\.dsh\//.test(installedSlice), '已装预设里未写入本机 DSH_HOME 绝对路径');
 } else if (legacyInstalled) {
   check(false, '检测到已停用的旧版目录式安装（' + legacyRoot + '），请升级至插件卡或 0.1.7+ 脚本安装');

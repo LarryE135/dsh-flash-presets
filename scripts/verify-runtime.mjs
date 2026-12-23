@@ -12,7 +12,7 @@
 import fs from 'node:fs';
 import { runDsh } from './lib/run-dsh.mjs';
 import { extractUserCompactionBasic } from './platform-tags.mjs';
-import { resolveCompactionConfig } from '../lib/compaction-config.js';
+import { compactionExpression, resolveCompactionConfig } from '../lib/compaction-config.js';
 import { BUNDLE_ONLY_PRESET_IDS } from '../lib/preset-catalog.js';
 const EXPECT = {
   'flash-lean-ptc-v3-5': { order: 27, rules: 13, thr: '0.25', retain: '20000', hybrid: true },
@@ -82,24 +82,36 @@ for (const [name, exp] of Object.entries(EXPECT)) {
   if (!slice) continue;
   check(new RegExp('^\\s*order: ' + exp.order + '$', 'm').test(slice), 'order = ' + exp.order);
   const cfg = resolveCompactionConfig(null, argv.includes('--defaults') ? {} : process.env, manual, name);
+  const nativePtc = slice.includes('@deepseek-ai/dsh-tool-registry-ptc');
   if (!isBundleDump) {
     check(!cfg.warnings.length, '手动压缩参数合法' + (cfg.warnings.length ? ' ' + cfg.warnings.join('，') : ''));
     exp.thr = cfg.thresholdRatio;
     exp.retain = cfg.retainTokens;
     check(fieldBlock(slice, 'auto').trim() === String(cfg.auto), '自动压缩 ' + cfg.auto);
+    // 0.4 的独立补丁即使漏掉 retainTail 也能加载，但不会使用保留预算。
+    if (nativePtc) {
+      const retainTail = manual?.retainTail !== false;
+      check(fieldBlock(slice, 'retainTail').trim() === String(retainTail), '近期原文保留开关 ' + retainTail);
+      check(!/^\s*compactionRetries:/m.test(slice), '不写入已移除的 compactionRetries');
+    }
   }
   const thrVal = fieldBlock(slice, 'thresholdRatio').trim();
   const retVal = fieldBlock(slice, 'retainTokens').trim();
   const thrNumOk = thrVal !== '' && Number.isFinite(Number(thrVal)) && Number(thrVal) === Number(exp.thr);
   const retNumOk = retVal !== '' && Number.isFinite(Number(retVal)) && Number(retVal) === Number(exp.retain);
-  check(thrNumOk || (isBundleDump && /^!!js\b/.test(thrVal) && thrVal.includes('DSH_FLASH_PRESETS_COMPACTION_RATIO')), '压缩阈值 ' + exp.thr + '（或动态 !!js，实际 ' + thrVal + '）');
-  check(retNumOk || (isBundleDump && /^!!js\b/.test(retVal) && retVal.includes('DSH_FLASH_PRESETS_COMPACTION_RETAIN')), '保留预算 ' + exp.retain + '（或动态 !!js，实际 ' + retVal + '）');
+  // 0.2 导出 !!js >- 块标量，0.3+ 直接按空格折行。核对压缩行的完整表达式。
+  const compact = slice.indexOf('- id: compaction-basic');
+  const expr = compact === -1 ? '' : fieldBlock(slice.slice(compact), 'config')
+    .trim().replace(/^!!js\s+>-?\s+/, '!!js ').replace(/\s+/g, ' ');
+  const dynamic = isBundleDump && expr === '!!js ' + compactionExpression(name);
+  check(dynamic || thrNumOk, '压缩阈值 ' + exp.thr);
+  check(dynamic || retNumOk, '保留预算 ' + exp.retain);
   const rules = [...slice.matchAll(/^\s+(\d{1,2})\. /gm)].map((m) => Number(m[1]))
     .filter((n, i, all) => all.indexOf(n) === i);
   check(rules.length === exp.rules, '规则条数 ' + rules.length + '（期望 ' + exp.rules + '）');
   const expectHybrid = Boolean(exp.hybrid && isBundleDump);
-  check(expectHybrid ? /dsh-flash-presets\/hybrid/.test(slice) : /mode: ptc/.test(slice),
-        expectHybrid ? '自适应混合展示层 dsh-flash-presets/hybrid' : 'PTC 展示层 mode: ptc');
+  check(expectHybrid ? /dsh-flash-presets\/hybrid/.test(slice) : nativePtc || /mode: ptc/.test(slice),
+        expectHybrid ? '自适应混合展示层 dsh-flash-presets/hybrid' : '宿主原生 PTC 展示层');
 }
 const installedIds = [...dump.matchAll(/^[ \t]*- id: preset-(flash-lean-ptc-v[\w-]*)[ \t]*$/gm)].map((m) => m[1]);
 const compatAllowed = new Set(isBundleDump ? [] : ['flash-lean-ptc-v3', 'flash-lean-ptc-v3-lite', 'flash-lean-ptc-v3-balance']);

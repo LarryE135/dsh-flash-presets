@@ -4402,18 +4402,55 @@ export function sandboxRoute(ctx, cfg, exec) {
 
 // ── 工具定义 ────────────────────────────────────────────────────────────────────────────────
 export const DESCRIPTION = [
-  "Run a Bash-syntax command or script on Windows (bundled flash-sh; no Git Bash/WSL needed).",
-  "Supports: quotes/escapes, $var ${var:-x} ${#v} ${v%x} ${v//a/b} ${v:1:2}, $(...) `...` $((...)), globs, {a,b} {1..5},",
-  "| && || ; &, redirects > >> < 2> 2>&1 &> <<EOF <<'EOF' <<<, <(cmd), >(cmd), if/elif/else, for/while/until/case, functions, local,",
-  "arrays (indexed/assoc), [[ ]] incl =~, test/[ ], read, printf, set -euo pipefail, trap EXIT, umask, source, BASH_SOURCE, FUNCNAME.",
-  "Built-in subsets: ls cat head tail wc sort uniq cut tr grep(-E -F -r -n -o -i -v -l -c -b -I -A/-B, backrefs) sed(-E -n -i, e/R/W) awk(gawk: gensub/asort/strftime/bitwise/BEGINFILE) jq(PATH preferred) diff(-u -c -q -s -r -N -B -I)",
-  "cmp find(-name -type -L -xdev -exec -printf) xargs mkdir rmdir rm cp mv ln touch basename dirname seq tee env printenv date sleep realpath mktemp tac paste comm nl fold join split shuf du nproc od base64 md5sum sha256sum timeout.",
-  "No fg/bg. bash/sh self-forward to flash-sh; Windows apps (git, node, python, npm...) run via PATH (; and : work); output is UTF-8.",
-  "Paths: use / ; C:\\x and /c/x both work; ~ is user profile; /tmp maps to temp dir (incl. workdir); pwd/mktemp/realpath print /c/... style.",
-  "Fresh workspace shell per call (no stdin; host-managed DSH_*). Read exitCode/stdout/stderr directly—never append commands to print exit code.",
+  "Run Bash on Windows via bundled flash-sh. Use workdir (not cwd), ls, grep, $VAR and 2>/dev/null instead of CMD syntax.",
+  "For PowerShell use outer single quotes: powershell -NoProfile -Command '$p=Get-Location; $p.Path'. Bash expands $p and $_ inside double quotes. Avoid -Command - (no interactive stdin).",
+  "Shell and workdir accept C:/x, /c/x and /tmp. pwd/mktemp/realpath print /c/... paths. Never embed /tmp/x or /c/x in Python/Node code. Pass a separate quoted path argument for flash-sh to convert, or use C:/x in code.",
+  "Example: python -c 'import sys; print(open(sys.argv[1], encoding=\"utf-8\").readline())' \"/tmp/a b.txt\"",
+  "Supports pipes, redirects, <<'EOF', substitutions, globs, loops, functions, arrays, [[ ]], set -euo pipefail and trap. No fg/bg. bash/sh self-forward to flash-sh.",
+  "Built-in subsets include ls cat head tail wc sort uniq cut tr grep sed awk jq diff find xargs mkdir rm cp mv tee env date mktemp base64 sha256sum timeout. Windows apps run via PATH.",
+  "Fresh shell per call with host-managed DSH_*. Output is decoded as UTF-8. Read exitCode/stdout/stderr directly without appending exit checks.",
   "May run under the DSH file sandbox: a blocked write shows `[sandbox: file access denied under <mode> mode]`; do not work around it,",
   "retry the exact command once with sandbox_permissions + justification (asks the user) or keep writes in the workspace.",
 ].join(" ");
+
+// PTC 调用成功也可能包含子命令失败（例如管道的最后一段成功）。
+// 仅返回固定分类，不把命令、路径或程序输出带入下一步提示，也不改变工具结果和审批。
+const PS_FAILURE = /^[ \t]*(?:\+[ \t]*)?(?:CategoryInfo[ \t]*:[ \t]*ParserError\b|FullyQualifiedErrorId[ \t]*:[ \t]*CommandNotFoundException\b|ParserError:)/im;
+const MISSING_NATIVE_PATH = /^(?:FileNotFoundError: \[Errno 2\]|Error: ENOENT:)[^\r\n'"]*['"](\/(?:tmp|[a-z])\/[^'"\r\n]+)['"]/im;
+
+export function diagnoseCommand(command, value) {
+  if (typeof command !== "string" || command.length > 32768 || !Number.isInteger(value?.exitCode) ||
+      value.timedOut || value.error || value.sandbox?.denied || typeof value.stderr !== "string" || typeof value.stdout !== "string") return;
+  const signals = text => {
+    const tail = text.slice(-8192);
+    const ps = PS_FAILURE.test(tail);
+    const missing = MISSING_NATIVE_PATH.exec(tail)?.[1];
+    return ps || missing ? { ps, missing } : undefined;
+  };
+  const stderr = signals(value.stderr);
+  const merged = command.includes("2>&1") ? signals(value.stdout) : undefined;
+  if (!stderr && !merged) return;
+  // 复用分类器的分词与命令边界，跳过注释、echo 参数、heredoc 正文等非命令文本。
+  for (const { words, head, redirs } of sbSegments(command)) {
+    const redirected = redirs.some(t => t.text === "1" && command.slice(t.start - 3, t.start) === "2>&");
+    const signal = redirected ? merged : stderr;
+    if (!words[head] || !signal) continue;
+    const program = path.win32.basename(words[head].text).replace(/\.exe$/i, "").toLowerCase();
+    const args = words.slice(head + 1);
+    if (signal.ps && (program === "powershell" || program === "pwsh")) {
+      const i = args.findIndex(t => /^-(command|c)$/i.test(t.text));
+      if (i < 0) continue;
+      const script = args[i + 1];
+      if (script?.raw?.startsWith('"') && script.dollar && /\$[a-z_{]/i.test(script.text)) {
+        return "powershell-quoting";
+      }
+    } else if (signal.missing && (program === "node" || /^(?:py|python(?:3(?:\.\d+)?)?)$/.test(program))) {
+      const flag = program === "node" ? /^(?:-e|--eval|-p|--print)$/ : /^-c$/;
+      const i = args.findIndex(t => flag.test(t.text));
+      if (i >= 0 && args[i + 1]?.text.includes(signal.missing)) return "native-path";
+    }
+  }
+}
 
 export const OUTPUT_SCHEMA = Object.freeze({
   type: "object",
@@ -4473,13 +4510,18 @@ function serviceOf(ctx, exec, svc) {
 
 function executionEnv(ctx, exec) {
   const shellEnv = serviceOf(ctx, exec, "shellEnv");
-  if (typeof shellEnv?.collect !== "function") return childEnv(process.env);
+  let env;
   try {
-    return childEnv(process.env, shellEnv.collect(exec));
+    env = childEnv(process.env, typeof shellEnv?.collect === "function" ? shellEnv.collect(exec) : undefined);
   } catch {
     // 贡献项可能包含敏感值。不要透传异常正文，也不能把收集失败当成沙箱故障回退。
     throw new Error("fl_bash: shellEnv.collect failed; the command did not run.");
   }
+  // 直启和待命帧共用本次调用的副本。仅调整 Python 管道编码，保留文件默认编码和宿主显式设置。
+  if (process.platform === "win32" && !Object.keys(env).some(k => k.toUpperCase() === "PYTHONIOENCODING")) {
+    env.PYTHONIOENCODING = "utf-8";
+  }
+  return env;
 }
 
 function cwdOf(agent) {

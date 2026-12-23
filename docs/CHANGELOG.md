@@ -4,6 +4,16 @@
 > **0.2.8**（GitHub tag + npm）、**0.2.9**（GitHub tag + Release + npm，2026-11-07 02:23 CST 发布）、**0.3.0**（GitHub tag + Release + npm，2026-11-07 发布；原计划名为 0.2.10）、**0.3.1**（GitHub tag `04b889e` + Release + npm，2026-11-12 发布）、**0.3.2**（GitHub tag `ea8c3d8` + Release + npm，2026-11-17 发布）、**0.3.3**（2026-11-17 **误发**：`npm publish` 已发出，现已 `npm deprecate`，不是正式版；**内容与 0.3.2 不同** —— 0.3.3 缺第四轮 6 项修复，详见下方 0.3.3 段）、**0.3.4**（GitHub tag + Release + npm，2026-11-27 发布）、**0.3.5**（GitHub tag + Release + npm，2026-12-05 发布）、**0.4.0**（2026-12-10 发布）、**0.4.1**（2026-12-12，GitHub 和 npm）、**0.4.2**（2026-12-15，GitHub 和 npm）、**0.4.3**（2026-12-20，整合本地候选 0.5.0-rc.1–rc.8 后以 0.4.3 正式发布）、**0.4.4**（2026-12-22，GitHub Release）。0.2.6 定稿时并入的迭代号 0.2.7–0.2.14 从未单独发布，与 0.2.7
 > 这个正式版本号无关 —— 那批内容现已改名为 `0.2.6-iterN`，仍作为「同日迭代」下的四级标题保留。
 
+## 0.4.5-alpha1（2026-12-24，预览版）DSH 0.4 兼容、Windows 路径传参与 fl-bash 1.1.4
+
+- 修复 DSH `0.4.0-alpha.1` 下两张 Flash 卡变灰以及旧会话无法打开的问题。由宿主管理压缩重试，按引擎支持的配置保留近期原文，保留既有预设 ID 和历史别名。见[兼容性说明](版本与兼容性.md)。
+- 独立安装脚本识别 DSH 0.4 的原生 PTC 注册表。宿主测试会释放测试会话后重新打开，并核对两张卡实际生效的压缩参数。
+- 改进 Windows 桌面与 `fl_bash` 的首次调用提示，补充 PowerShell 引号和原生程序路径传参的错误提示。仅在未配置时为 Python 子进程设置 UTF-8 输入输出编码。
+- 两张预设共用的 `fl_bash` 工具说明新增 Python `sys.argv[1]` 示例。将 `/tmp`、`/c/` 路径作为带引号的独立参数传入，Shell 才能在启动 Python 或 Node 前完成路径转换。保留原有工具布局和审批流程。
+- Windows x64 内置 [fl-bash 1.1.4](https://github.com/LarryE135/fl-bash/releases/tag/v1.1.4)。支持按行解析脚本、展开别名、`grep -P` 后顾断言与 `awk` 的 `PROCINFO["sorted_in"]`。
+
+要求 DSH `>=0.2.1-rc.5`。Web 在预览包所在目录运行 `dsh plugin --profile web add ./dsh-flash-presets-0.4.5-alpha1.tgz`。Desktop 在「插件 → 添加插件」中填入该文件的绝对路径，安装后完全退出并重启。请保留安装包和已有会话。npm 预览渠道使用 `next`。
+
 ## 0.4.4（2026-12-22，正式版）按预设管理上下文、精简 balance 规则与 fl-bash 1.1.2
 
 ### 预设与上下文管理

@@ -61,13 +61,13 @@ if (args[0] === "--standby") {
     const envCount = buf.readUInt32LE(off); off += 4;
     const env = {};
     for (let i = 0; i < envCount; i++) env[readStr()] = readStr();
-    process.stdout.write(JSON.stringify({ via: "standby", cmd, cwd, timeoutMs, temp: env.TEMP ?? null, tmp: env.TMP ?? null, tag: process.env.FAKE_SANDBOX_TAG ?? null, session: env.DSH_SESSION_ID, call: env.DSH_CALL, warmSession: process.env.DSH_SESSION_ID }) + "\\n");
+    process.stdout.write(JSON.stringify({ via: "standby", cmd, cwd, timeoutMs, temp: env.TEMP ?? null, tmp: env.TMP ?? null, tag: process.env.FAKE_SANDBOX_TAG ?? null, session: env.DSH_SESSION_ID, call: env.DSH_CALL, warmSession: process.env.DSH_SESSION_ID, encoding: env.PYTHONIOENCODING, utf8: env.PYTHONUTF8 }) + "\\n");
     process.exit(0);
   });
 } else {
   const i = args.indexOf("-c");
   const cmd = i >= 0 ? args[i + 1] : "";
-  process.stdout.write(JSON.stringify({ via: "direct", cmd, cwd: process.cwd(), temp: process.env.TEMP ?? null, tag: process.env.FAKE_SANDBOX_TAG ?? null, session: process.env.DSH_SESSION_ID, call: process.env.DSH_CALL }) + "\\n");
+  process.stdout.write(JSON.stringify({ via: "direct", cmd, cwd: process.cwd(), temp: process.env.TEMP ?? null, tag: process.env.FAKE_SANDBOX_TAG ?? null, session: process.env.DSH_SESSION_ID, call: process.env.DSH_CALL, encoding: process.env.PYTHONIOENCODING, utf8: process.env.PYTHONUTF8 }) + "\\n");
   process.exit(0);
 }
 `);
@@ -164,6 +164,8 @@ console.log("fl-bash 沙箱待命池（SandboxedStandbyPool）单元测试");
   const exec1 = { agent: { session: { id: "s1", header: { cwd: ws }, cwd: ws } }, callId: "c1" };
 
   // 第一次：冷启动走 direct，然后后台预热
+  const oldEncoding = process.env.PYTHONIOENCODING;
+  delete process.env.PYTHONIOENCODING;
   const r1 = await def.execute({ command: "echo first" }, exec1);
   const p1 = JSON.parse(r1.stdout);
   ok(p1.session === "s1" && p1.call === "c1", "沙箱冷启动传入本次调用的受管 DSH_*");
@@ -173,6 +175,10 @@ console.log("fl-bash 沙箱待命池（SandboxedStandbyPool）单元测试");
   // 第二次：命中沙箱待命，且 TEMP/TMP = 该会话私有目录
   const r2 = await def.execute({ command: "echo second" }, { ...exec1, callId: "next" });
   const p2 = JSON.parse(r2.stdout);
+  const expectedEncoding = process.platform === "win32" ? "utf-8" : undefined;
+  ok([p1, p2].every(p => p.encoding === expectedEncoding && p.utf8 === process.env.PYTHONUTF8) &&
+    process.env.PYTHONIOENCODING === undefined, "沙箱直启和待命帧仅在 Windows 默认 Python 管道 UTF-8，不改变文件编码或宿主环境");
+  if (oldEncoding !== undefined) process.env.PYTHONIOENCODING = oldEncoding;
   ok(p2.session === "s1" && p2.call === "next" && p2.warmSession === undefined, "待命进程预热不带会话信息，执行帧按次刷新 DSH_*");
   ok(r2.exitCode === 0 && p2.via === "standby" && p2.cmd === "echo second" && pool.hits === 1 && p2.temp === tempOf("s1") && p2.tmp === tempOf("s1") && p2.tag === "workspace-write|" + tempOf("s1"), "第二次命中沙箱待命并保持会话私有 TEMP/TMP", JSON.stringify(p2));
   ok(await waitUntil(() => pool.readyCount === 1), "命中后自动后台续热");

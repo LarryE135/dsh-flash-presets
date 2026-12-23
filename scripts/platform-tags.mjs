@@ -12,7 +12,7 @@
  * 脚本安装与医生工具在写盘前调用本模块，把 !!js 定型为普通 YAML 字面量。
  */
 import { PRESET_IDS, defaultRatioFor } from '../lib/preset-catalog.js';
-import { autoExpression, resolveCompactionConfig, retainTokensExpression, thresholdRatioExpression } from '../lib/compaction-config.js';
+import { autoExpression, compactionExpression, resolveCompactionConfig, retainTokensExpression, thresholdRatioExpression } from '../lib/compaction-config.js';
 
 function escapeRe(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -33,7 +33,8 @@ const PLATFORM_TAGS = [
   },
 ];
 
-// 同一表达式只登记一次。显式指定的档位和比例优先于表达式的回退值。
+// 只转换包内已知的完整表达式，绝不运行用户补丁里的 JS。旧的分字段标签仍可由 doctor 处理。
+const compactionTags = new Map(PRESET_IDS.map(id => [compactionExpression(id), id]));
 const ratioDefaults = new Map(PRESET_IDS.map(id => [thresholdRatioExpression(id), defaultRatioFor(id)]));
 const retainExpressions = [...new Set(PRESET_IDS.map(id => retainTokensExpression(id)))];
 const autoExpressions = [...new Set(PRESET_IDS.map(id => autoExpression(id)))];
@@ -103,9 +104,9 @@ export function nonScalarStructureLines(text) {
 function parseCompactionKv(key, rawVal, target) {
   const val = rawVal.trim().replace(/^['"]|['"]$/g, '');
   if (val.startsWith('!!js')) return;
-  if (key === 'auto') {
-    if (val === 'true') target.auto = true;
-    else if (val === 'false') target.auto = false;
+  if (key === 'auto' || key === 'retainTail') {
+    if (val === 'true') target[key] = true;
+    else if (val === 'false') target[key] = false;
   } else {
     const num = Number(val);
     if (Number.isFinite(num)) target[key] = num;
@@ -132,7 +133,7 @@ export function extractUserCompactionBasic(rawText) {
         const flow = /^\s+config:\s*\{([^}]*)\}\s*(?:#.*)?$/.exec(l);
         if (flow) {
           for (const part of flow[1].split(',')) {
-            const fkv = /^\s*['"]?(thresholdRatio|retainTokens|auto)['"]?\s*:\s*(.+?)\s*$/.exec(part);
+            const fkv = /^\s*['"]?(thresholdRatio|retainTokens|retainTail|auto)['"]?\s*:\s*(.+?)\s*$/.exec(part);
             if (fkv) parseCompactionKv(fkv[1], fkv[2], found);
           }
           continue;
@@ -141,7 +142,7 @@ export function extractUserCompactionBasic(rawText) {
         continue;
       }
       if (ind <= cfgIndent) { inConfig = false; continue; }
-      const kv = /^\s+(thresholdRatio|retainTokens|auto):\s*([^\n#]+?)\s*(?:#.*)?$/.exec(l);
+      const kv = /^\s+(thresholdRatio|retainTokens|retainTail|auto):\s*([^\n#]+?)\s*(?:#.*)?$/.exec(l);
       if (!kv) continue;
       parseCompactionKv(kv[1], kv[2], found);
     }
@@ -150,7 +151,7 @@ export function extractUserCompactionBasic(rawText) {
   return merged;
 }
 
-export function resolvePlatformTags(text, platform = process.platform, env = process.env, userBasicCfg = null) {
+export function resolvePlatformTags(text, platform = process.platform, env = process.env, userBasicCfg = null, supportsRetainTail = false) {
   const compaction = resolveCompactionConfig(null, env, userBasicCfg);
   // 逐行替换时跳过块标量正文（suffix: |- 等），避免误改多行字符串里的字面文本
   const rawLines = String(text).split(/(?<=\n)/);
@@ -163,6 +164,15 @@ export function resolvePlatformTags(text, platform = process.platform, env = pro
     if (scalarIndent >= 0) {
       if (trimmed === '' || ind > scalarIndent) return rawLine;
       scalarIndent = -1;
+    }
+    const tag = /^([ \t]*)config: !!js (.+)$/.exec(line);
+    const preset = tag && compactionTags.get(tag[2].trimEnd());
+    if (preset) {
+      const cfg = resolveCompactionConfig(null, env, userBasicCfg, preset);
+      const indent = tag[1];
+      const fields = ['thresholdRatio: ' + cfg.thresholdRatio, 'retainTokens: ' + cfg.retainTokens, 'auto: ' + cfg.auto];
+      if (supportsRetainTail) fields.push('retainTail: ' + (userBasicCfg?.retainTail !== false));
+      return [indent + 'config:', ...fields.map(s => indent + '  ' + s)].join(eol || '\n') + eol;
     }
     let next = line;
     for (const tag of TAGS) {

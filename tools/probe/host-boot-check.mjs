@@ -8,6 +8,7 @@
 //     registered 行已打开且在 Windows x64 上 → 注册一次，并经真实管线执行成功
 // 退出码：0 全部通过 · 1 有失败 · 2 报告读不了
 import fs from "node:fs";
+import { DESCRIPTION } from "../../lib/fl-bash.js";
 
 const [file, ...rest] = process.argv.slice(2);
 const flBash = rest.includes("--fl-bash") ? rest[rest.indexOf("--fl-bash") + 1] : "default";
@@ -49,8 +50,20 @@ for (const id of [legacy.canonical, 'flash-lean-ptc-v3-5-balance', ...Object.key
   const actual = r.presetMounts?.[id];
   check(r.resolveLegacy?.[id] === expected && actual?.mount === expected && actual?.document === expected,
     id + ' 解析、文档与挂载 → ' + expected, JSON.stringify({ resolve: r.resolveLegacy?.[id], ...actual }));
-  check(actual?.projected === expected && actual?.header === id,
-    '#147 ' + id + ' 会话投影与挂载一致，原始会话头未变', JSON.stringify(actual));
+  // 最低支持版还没有 presetForSession，仍对每个 ID 实测挂载、重开和原始会话头。
+  if (r.runtimeVersion === "0.2.1-rc.5") {
+    check(actual?.header === id, id + ' 原始会话头未变（该版本无投影接口）', JSON.stringify(actual));
+  } else {
+    check(actual?.projected === expected && actual?.header === id,
+      '#147 ' + id + ' 会话投影与挂载一致，原始会话头未变', JSON.stringify(actual));
+  }
+  check(actual?.reopened === expected && actual?.reopenedHeader === id,
+    id + ' 释放后可从存储重新打开，挂载与会话头正确', JSON.stringify(actual));
+  const cfg = actual?.compaction;
+  const ratio = expected === "flash-lean-ptc-v3-5-balance" ? 0.35 : 0.25;
+  const needsTail = r.runtimeVersion?.startsWith("0.4.") || cfg?.retainTail !== undefined;
+  check(cfg?.thresholdRatio === ratio && cfg?.retainTokens === 20000 && (!needsTail || cfg.retainTail === true),
+    id + ' 隔离引擎的阈值为 ' + ratio + '，保留近期原文 20K', JSON.stringify(cfg));
   if (actual?.top) {
     check(actual.top.includes('run_code') && actual.reachable.length === 3 && actual.reachable.every(name => !actual.top.includes(name)),
       '#146 ' + id + ' 可按名查询 read/glob/grep，顶层保留 PTC', JSON.stringify(actual));
@@ -94,6 +107,9 @@ if (ha.authCookieAvailable === true) {
 
 // fl-bash：关掉 / 非 Windows 上打开 → 不注册；Windows x64 上打开后 → 注册且经真实管线执行成功；
 // 默认（原样安装，默认开）：Windows x64 上注册一次（默认审批模式下不在这里执行命令），其他平台不注册
+if (r.flBashRegistered) {
+  check(r.flBashDescription === DESCRIPTION, "宿主注册的 fl_bash 工具说明与组合包一致");
+}
 if (flBash === "default") {
   const winx64 = r.platform === "win32" && r.arch === "x64";
   check(r.flBashRegistered === winx64, winx64 ? "默认开：fl_bash 已注册" : "默认开：fl_bash 未注册（非 Windows x64，优雅跳过）");

@@ -175,7 +175,8 @@ await tick();
 ok(ctx.tools.get("fl_bash") !== undefined, "enabled:true + ANY_PLATFORM + binPath → 已注册");
 ok(sawLog(/\[fl-bash\] fl_bash registered \(/), "日志含 \"[fl-bash] fl_bash registered\"", logs.join(" | "));
 const schemas = schemasOf(ctx.tools);
-ok(schemas.some((s) => s.name === "fl_bash"), "出现在模型可见 schema（native 模式）");
+ok(schemas.find((s) => s.name === "fl_bash")?.description === mod.DESCRIPTION,
+  "模型可见的 fl_bash schema 包含完整工具说明和路径示例（native 模式）");
 // PTC：SDK 投影里也有它（run_code 程序内可调）
 // ≤0.2.1 有 tools.sdkSchemas()；0.2.2 起 SDK 由 PTC executor 从定义生成，没有这个方法 → 改查定义本身带对象型输出 schema
 // （PTC executor 生成返回类型所需的就是它）。
@@ -230,6 +231,20 @@ v = valueOf(res);
 ok(v && v.exitCode === 0 && !/HOST_TEST_API_KEY|DSH_HOST_TEST/.test(v.stdout) && /^PATH=/im.test(v.stdout), "未挂载 shellEnv 时子进程不继承父进程凭据或 DSH_*");
 delete process.env.HOST_TEST_API_KEY;
 delete process.env.DSH_HOST_TEST;
+
+if (process.platform === "win32") {
+  const oldEncoding = process.env.PYTHONIOENCODING;
+  try {
+    delete process.env.PYTHONIOENCODING;
+    const readEncoding = async () => valueOf(await call(ctx, { command: 'printf "%s" "$PYTHONIOENCODING"', workdir: tmp }))?.stdout;
+    ok(await readEncoding() === "utf-8" && process.env.PYTHONIOENCODING === undefined, "Windows Python 管道默认 UTF-8，不污染宿主");
+    process.env.PYTHONIOENCODING = "gbk:replace";
+    ok(await readEncoding() === "gbk:replace", "Python 管道编码尊重现有设置和错误处理方式");
+  } finally {
+    if (oldEncoding === undefined) delete process.env.PYTHONIOENCODING;
+    else process.env.PYTHONIOENCODING = oldEncoding;
+  }
+}
 
 // DSH 的受管变量来自本次工具执行，不能从环境继承，也不能沿用上一次执行的快照。
 {
