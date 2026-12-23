@@ -873,6 +873,34 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
     check(rSkill35.content?.some((x) => x.text === ht.cueSkill) && rSkill.content?.some((x) => x.text === ht.cueSkill) && rSkillBare.content?.some((x) => x.text === ht.cueSkill), "R2b：v3.5 与 v3.5 balance tools.skill / bare skill 误用均附 cueSkill");
     check(rRev.content?.some((x) => x.text === ht.cueReverse) && rRevProp.content?.some((x) => x.text === ht.cueReverse), "R2b：cua_run_code 反向误用 tools 附 cueReverse");
     check(rListWin.content?.some((x) => x.text === ht.cueListWindows) && rListWinBare.content?.some((x) => x.text === ht.cueListWindows), "R2b：listWindows 误用附 cueListWindows");
+    const windowError = (text, code) => post(a35b, "cua_run_code", "TypeError: " + text + " is not a function", { arguments: { code } });
+    const badWindow = "const dw=dapp.getWindow(id); inspect(await dw.getScreenshot())";
+    assert.equal((await windowError("cua.getWindows", "await cua.getWindows()")).content.at(-1).text, ht.cueListWindows);
+    assert.equal((await windowError("dw.getScreenshot", badWindow)).content.at(-1).text, ht.cueAwaitWindow);
+    for (const [method, code] of [
+      ["dw.getScreenshot", badWindow.replace("=dapp", "=await dapp")], ["other.click", badWindow],
+      ["app.getWindows", "await app.getWindows()"], ["dw.invoke", "const dw=someObject; dw.invoke(id)"],
+    ]) assert.equal((await windowError(method, code)).content, undefined);
+    assert.equal((await post(a35b, "cua_run_code", "other error\r\nCaptured output:\r\nTypeError: dw.getScreenshot is not a function",
+      { arguments: { code: badWindow } })).content, undefined);
+    check(true, "CU：区分 cua.getWindows、已 await、同名变量漏 await 和无关日志");
+    const { coordinator } = await import("../lib/fl-bash/coordinator.js");
+    const ours = { name: "fl_bash" };
+    coordinator().ours.add(ours);
+    const coding = makeAgent("flash-lean-ptc-v3-5", ["run_code"]);
+    const step = { declarations: [{ name: "run_code" }] };
+    let sdk = [ours];
+    coding.ctx.tools.selectBaseRoot = () => ({ bindings: (agent, snapshot) => agent === coding && snapshot === step ? sdk : [] });
+    const shellError = (name, extra) => post(coding, "run_code", "TypeError: tools." + name + " is not a function", { toolStep: step, ...extra });
+    for (const name of ["pwsh", "powershell", "bash", "exec", "shell"]) assert.equal((await shellError(name)).content.at(-1).text, ht.cueShell);
+    assert.equal((await shellError("read")).content, undefined);
+    assert.equal((await shellError("bash", { parent: { token: Symbol() } })).content, undefined);
+    for (const entries of [[], [{ name: "fl_bash" }], [ours, { name: "bash" }]]) {
+      sdk = entries;
+      assert.equal((await shellError("bash")).content, undefined);
+    }
+    sdk = [ours];
+    check(true, "Shell 误调用只推荐当前步骤中确实可用的本插件 fl_bash，不误导受限会话");
     check(!("content" in rOther) && !("content" in r36) && !("content" in rCapturedFp), "R2b：无关报错、非现役预设与 Captured output 日志不误触发");
     if (noteProv) {
       // 完整读取可信 computer-use 技能后，directNote 激活且 cua 报错升级为 cuePostSkill（v3.5 与 v3.5 balance 均覆盖）
@@ -887,7 +915,29 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
       }
       check(noteProv.text({ agent: a35, modelSelection: { provider: "opencodego", model: "deepseek-v4.1-flash" } }) === ht.directNote
         && noteProv.text({ agent: a35b, modelSelection: { provider: "opencodego", model: "deepseek-v4.1-flash" } }) === ht.directNote, "读完可信技能后 v3.5 与 v3.5 balance 均注入 directNote");
-      check(noteProv.text({ agent: a35b, modelSelection: { provider: "other", model: "deepseek-v4.1-flash" } }) === "", "非 OpenCode Go 路由不注入 directNote");
+      const short = (agent, provider, model = "deepseek-v4.1-flash", toolStep) => noteProv.text({ agent, modelSelection: { provider, model }, toolStep });
+      assert.ok(ht.shortNote.length < 250 && ht.shortNote.includes("inspect(await cua.getCapabilities())") &&
+        ht.shortNote.includes("await app.getWindow(") && ht.shortNote.includes("cua_run_code"));
+      for (const provider of ["wb-proxy", "moonlink", "other"]) {
+        for (const agent of [a35, a35b]) assert.equal(short(agent, provider), ht.shortNote);
+      }
+      assert.equal(short(a35b, "other", "deepseek/deepseek-v4-flash"), ht.shortNote);
+      assert.equal(short(a35b, "other", "deepseek-v4.1-pro"), "");
+      assert.equal(short(a35b, "other", "unrelated-flash"), "");
+      assert.equal(short(a35b, "other", undefined, step), "");
+      const untrusted = makeAgent("flash-lean-ptc-v3-5", ["run_code", "skill", "cua_run_code"]);
+      const loadSkill = (provider, text, isError) => onResult({ agent: untrusted, name: "skill", arguments: { name: "computer-use" } }, {
+        isError, value: { provider, name: "computer-use", content: "FULL_BODY" }, content: [{ type: "text", text }],
+      });
+      for (const args of [["other", "FULL_BODY", false], ["dsh-cua", "FULL", false], ["dsh-cua", "FULL_BODY", true]]) {
+        loadSkill(...args);
+        assert.equal(short(untrusted, "wb-proxy"), "");
+      }
+      loadSkill("dsh-cua", "FULL_BODY", false);
+      assert.equal(short(untrusted, "wb-proxy"), ht.shortNote);
+      handlers.get("agent/disposed")({ agent: untrusted });
+      assert.equal(short(untrusted, "wb-proxy"), "");
+      check(true, "跨供应商 Flash 只在完整可信技能和桌面可用时收到一条短提示");
       // selectBaseRoot 抛异常时 context 安全降级不崩溃
       const aThrowingRoot = {
         ...a35b,
@@ -897,6 +947,7 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
       check(degradedNote === ht.directNote.slice(0, ht.directNote.lastIndexOf("\n")), "guidance：selectBaseRoot 抛错时安全降级不中断装配");
       // compaction/summary 清掉 ready；/computer-use skill-invocation 重新激活 ready
       onSession(a35b.session, { type: "compaction/summary" });
+      assert.equal(short(a35b, "moonlink"), "");
       check(noteProv.text({ agent: a35b, modelSelection: { provider: "opencodego", model: "deepseek-v4.1-flash" } }) === "", "guidance：compaction/summary 清掉陈旧 ready 状态");
       const anon = { ...a35b, session: {} };
       const note = () => noteProv.text({ agent: anon, modelSelection: { provider: "opencodego", model: "deepseek-v4.1-flash" } });
@@ -934,6 +985,54 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
     // 非 accept 或已含 content 的下游决策不被覆盖
     const rBlocked = await onPost({ agent: a35b, name: "run_code" }, { isError: true, content: [{ type: "text", text: "cua is not defined" }] }, async () => ({ kind: "reject" }));
     check(rBlocked.kind === "reject" && !("content" in rBlocked), "R2b：尊重下游 reject 决策，不覆写");
+
+    // 模拟宿主 PTC 子调用，工具成功但命令失败。临时安装只替换宿主的消息工厂。
+    if (process.platform === "win32") {
+      const { tmpdir } = await import("node:os");
+      const dir = fs.mkdtempSync(path.join(tmpdir(), "dsh-shell-guidance-"));
+      try {
+        fs.cpSync(path.join(root, "lib"), path.join(dir, "lib"), { recursive: true });
+        fs.writeFileSync(path.join(dir, "package.json"), '{"type":"module"}');
+        const llm = path.join(dir, "node_modules/@deepseek-ai/dsh-llm");
+        fs.mkdirSync(llm, { recursive: true });
+        fs.writeFileSync(path.join(llm, "package.json"), '{"type":"module","exports":"./index.js"}');
+        fs.writeFileSync(path.join(llm, "index.js"), "export const createUserMessage = m => ({ ...m, role: 'user' });");
+        const mod = await import(pathToFileURL(path.join(dir, "lib/guidance.js")));
+        const cfg = { enabled: true };
+        mod.apply(fakeCtx, cfg);
+        const hook = handlers.get("tools/post-execute");
+        const exec = { name: "fl_bash", definition: ours, parent: { token: Symbol() }, agent: coding, toolStep: step,
+          arguments: { command: 'powershell -Command "$privateVar=42" 2>&1 | head' } };
+        const value = Object.freeze({ exitCode: 0, stdout: "+ CategoryInfo : ParserError: privateOutput", stderr: "", timedOut: false });
+        const result = Object.freeze({ isError: false, value, content: Object.freeze([]) });
+        const prior = Object.freeze({ role: "user", content: [] });
+        const accept = Object.freeze({ kind: "accept", additionalContexts: Object.freeze([prior]) });
+        const run = (props = {}, r = result, decision = accept) => hook({ ...exec, ...props }, r, async () => decision);
+        for (const decision of [{ kind: "block" }, { kind: "reject" }, { kind: "accept", value }, { kind: "accept", content: [] }]) {
+          assert.equal(await run({}, result, decision), decision);
+        }
+        for (const props of [{ agent: a36 }, { definition: { name: "fl_bash" } }, { signal: AbortSignal.abort() }]) {
+          assert.equal(await run(props), accept);
+        }
+        assert.equal(await run({}, { ...result, isError: true }), accept);
+        assert.equal(await run({}, { ...result, value: { ...value, stdout: "ok" } }), accept);
+        const replies = await Promise.all([run(), run()]);
+        const annotated = replies.filter(d => d !== accept);
+        assert.equal(annotated.length, 1);
+        const expected = { role: "user", content: [{ type: "text", text: ht.shellHints["powershell-quoting"] }], source: { kind: "flash-presets:fl-bash" } };
+        assert.deepEqual(annotated[0], { kind: "accept", additionalContexts: [prior, expected] });
+        assert.ok(!JSON.stringify(annotated[0]).includes("private"));
+        assert.deepEqual((await run({ toolStep: {} })).additionalContexts, [prior, expected]);
+        const pathHint = await run({ arguments: { command: "python -c 'open(\"/tmp/example\")'" } },
+          { ...result, value: { ...value, exitCode: 1, stderr: "FileNotFoundError: [Errno 2] Missing: '/tmp/example'" } });
+        assert.equal(pathHint.additionalContexts.at(-1).content[0].text, ht.shellHints["native-path"]);
+        cfg.enabled = false;
+        assert.equal(await run({ toolStep: {} }), accept);
+        check(true, "Shell 子调用只追加固定提示，按步骤去重，尊重开关、工具归属、下游决策与取消");
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
   }
   // fl-bash-row 回归：id: fl-bash 仅改 timeoutMs 时保留旧行 enabled:false 且剥离旧行 !!js
   {

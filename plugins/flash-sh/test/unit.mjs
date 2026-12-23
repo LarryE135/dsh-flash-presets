@@ -967,6 +967,35 @@ ok(types.every((t) => typeof t === "string"), "输出 schema 只用单一 type")
 ok(mod.renderResult({ exitCode: 3, stdout: "a\n", stderr: "b\n", timedOut: false, truncated: false }) === "a\n[stderr]\nb\n\n[exit code: 3]", "渲染格式");
 ok(/full output: \/x\/o\.log , \/x\/e\.log/.test(mod.renderResult({ exitCode: 0, stdout: "a", stderr: "", timedOut: false, truncated: true, spillPath: "/x/o.log", stderrSpillPath: "/x/e.log" })), "截断时渲染两个溢出文件路径");
 ok(mod.DESCRIPTION.length < 1600, "工具描述 " + mod.DESCRIPTION.length + " 字符");
+ok(["workdir", "-Command '", "$_", "separate argument", "Python/Node", "exitCode/stdout/stderr"].every(s => mod.DESCRIPTION.includes(s)),
+  "首次使用提示覆盖工作目录、PowerShell 引号、原生程序路径与返回字段");
+{
+  const ps = 'powershell.exe -NoProfile -Command "$p=Get-Location; $p.Path"';
+  const failure = "    + CategoryInfo          : ParserError: (:) [], ParentContainsErrorRecordException\r\n";
+  const missing = "FileNotFoundError: [Errno 2] No such file or directory: '/tmp/example.json'";
+  const py = "python -c 'print(open(\"/tmp/example.json\").read())'";
+  const diagnose = (cmd, stderr, extra) => mod.diagnoseCommand(cmd, { stdout: "", stderr, exitCode: 1, ...extra });
+  ok(diagnose(ps, "    + FullyQualifiedErrorId : CommandNotFoundException") === "powershell-quoting" &&
+    diagnose('powershell -Command "Get-Item \\"x\\" | Where-Object { $_.Name }"', failure) === "powershell-quoting" &&
+    diagnose('echo ok; pwsh -c "Get-Process | Where-Object { $_.Id }" 2>&1 | head', "", { stdout: failure, exitCode: 0 }) === "powershell-quoting" &&
+    diagnose(ps + "; echo done", failure, { exitCode: 0 }) === "powershell-quoting",
+    "PowerShell 参数与真实错误同时匹配，覆盖合并 stderr 和管道退出码 0");
+  ok([
+    "powershell -Command '$p=Get-Location; $p.Path'",
+    'powershell -Command "\\$p=Get-Location; \\$p.Path"',
+    'powershell -Command "Get-Process"',
+    "echo '" + ps + "'",
+    "cat <<'TXT'\n" + ps + "\nTXT",
+  ].every(cmd => !diagnose(cmd, failure)) &&
+    !diagnose(ps, "unrelated cmdlet failure") && !diagnose(ps, "", { stdout: failure }) &&
+    !diagnose(ps, failure, { sandbox: { denied: true } }) && !diagnose(ps, failure, { timedOut: true }) &&
+    !diagnose(ps, failure, { error: "cancelled" }), "正确引号、转义、文本、非相关错误、拒绝、超时和取消不提示");
+  ok(diagnose(py, missing) === "native-path" &&
+    diagnose("node.exe -e 'fs.readFileSync(\"/c/data.txt\")'", "Error: ENOENT: no such file or directory, open '/c/data.txt'") === "native-path" &&
+    !diagnose("python -c 'import sys; print(open(sys.argv[1]))' /tmp/example.json", missing) &&
+    !diagnose(py, missing.replace("example", "other")) && !diagnose("cat /tmp/example.json", missing),
+    "只有内嵌 Python/Node 源码与缺失路径相符时提示路径转换");
+}
 // 0.1.7：resolveWorkdir 在 Windows 上把 /tmp 映射到 os.tmpdir()；runFlashSh ENOENT 统一返回 127
 ok(mod.resolveWorkdir("/tmp", "C:\\w\\proj", "C:\\w\\proj", "win32", "C:\\TempDir") === "C:\\TempDir", "resolveWorkdir('/tmp') 在 Windows 映射到 tmpdir");
 ok(mod.resolveWorkdir("/tmp/sub", "C:\\w\\proj", "C:\\w\\proj", "win32", "C:\\TempDir") === "C:\\TempDir\\sub", "resolveWorkdir('/tmp/sub') 在 Windows 映射到 tmpdir\\sub");

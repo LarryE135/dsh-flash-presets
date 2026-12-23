@@ -67,6 +67,7 @@ async function verifyHotUpgrade() {
     'preset-alias.js': 'export const loadAliasMap = () => ({}), schedulePresetAliases = () => {};',
     'compaction-config.js': 'export const resolveCompactionConfig = () => ({});',
     'row-overrides.js': 'export const collectRowOverrides = () => ({}), deepMerge = () => ({});',
+    'hybrid-text.js': 'export const directNote = "old text";',
     'fl-bash.js': 'export const name = "fl-bash";',
     'fl-bash/env.js': 'export const childEnv = () => ({});',
     'fl-bash/spill.js': 'export const SPILL_TOTAL_CAP = 0;',
@@ -74,6 +75,7 @@ async function verifyHotUpgrade() {
   for (const [file, source] of Object.entries(legacy)) {
     fs.writeFileSync(path.join(lib, file), source);
     await load(file);
+    if (file === 'fl-bash.js') await import(pathToFileURL(path.join(lib, file)).href + '?api=2');
   }
   fs.cpSync(path.join(repo, 'lib'), lib, { recursive: true });
   fs.mkdirSync(path.join(dir, 'plan-mode-ui'));
@@ -90,6 +92,8 @@ async function verifyHotUpgrade() {
   assert.equal(row.Config?.['~standard']?.validate({}).value.enabled, true);
   const shell = await import(new URL(row.FL_BASH_PACKAGE, pathToFileURL(path.join(lib, 'fl-bash-row.js'))));
   assert.equal(typeof shell.cleanupSessionSpill, 'function');
+  assert.equal(typeof shell.diagnoseCommand, 'function');
+  assert.equal(typeof (await load('guidance.js')).apply, 'function');
   assert.equal(shell.childEnv({}, { DSH_SHELL: '1' }).DSH_SHELL, '1');
   console.log('✓ 旧版 ESM 依赖已缓存时可加载新版入口、计划状态、上下文设置和 fl-bash');
 }

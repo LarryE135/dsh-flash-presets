@@ -235,7 +235,7 @@ bash scripts/install.sh --uninstall --profile web
     planMode:        { enabled: true }   # 计划模式与设置工作台
     promptCache:     { enabled: true }   # 前缀缓存零变动（DSH_FLASH_PRESETS_PROMPT_CACHE=0）
     preferFlBash:    { enabled: true }   # Win x64 隔离 pwsh（DSH_FLASH_PRESETS_PREFER_FL_BASH=0/1）
-    hybridGuidance:  { enabled: true }   # 桌面按需提示与纠错（DSH_FLASH_PRESETS_HYBRID_GUIDANCE=0）
+    hybridGuidance:  { enabled: true }   # 桌面按需提示与桌面、Shell 纠错（DSH_FLASH_PRESETS_HYBRID_GUIDANCE=0）
     compaction: {}                       # 留空尊重面板与顶层配置；可选 mode: eager|late|off、thresholdRatio、retainTokens、auto
     deliveryGate:    { enabled: false }  # 交付门（DSH_DELIVERY_GATE=0/1）
 

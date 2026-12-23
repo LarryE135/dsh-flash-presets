@@ -231,6 +231,20 @@ ok(v && v.exitCode === 0 && !/HOST_TEST_API_KEY|DSH_HOST_TEST/.test(v.stdout) &&
 delete process.env.HOST_TEST_API_KEY;
 delete process.env.DSH_HOST_TEST;
 
+if (process.platform === "win32") {
+  const oldEncoding = process.env.PYTHONIOENCODING;
+  try {
+    delete process.env.PYTHONIOENCODING;
+    const readEncoding = async () => valueOf(await call(ctx, { command: 'printf "%s" "$PYTHONIOENCODING"', workdir: tmp }))?.stdout;
+    ok(await readEncoding() === "utf-8" && process.env.PYTHONIOENCODING === undefined, "Windows Python 管道默认 UTF-8，不污染宿主");
+    process.env.PYTHONIOENCODING = "gbk:replace";
+    ok(await readEncoding() === "gbk:replace", "Python 管道编码尊重现有设置和错误处理方式");
+  } finally {
+    if (oldEncoding === undefined) delete process.env.PYTHONIOENCODING;
+    else process.env.PYTHONIOENCODING = oldEncoding;
+  }
+}
+
 // DSH 的受管变量来自本次工具执行，不能从环境继承，也不能沿用上一次执行的快照。
 {
   const { ShellEnvRegistry } = await importHost("@deepseek-ai/dsh-shell-env");

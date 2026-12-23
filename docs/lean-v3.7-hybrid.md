@@ -11,9 +11,10 @@
 
 ### 按需示例与 R2b 动态纠错
 
-- **按需 SDK 示例（`directNote`）**：在 Windows 上匹配 `opencodego` + `deepseek-v4.1-flash`、使用 `flash-lean-ptc-v3-5` 或 `flash-lean-ptc-v3-5-balance` 且完整读取可信 `dsh-cua` 的 `computer-use` 技能后，以追加式 `systemPrompt.context` 注入一次操作要点（不影响前缀缓存），明确每轮单独检查权限、无等待要求不反复轮询，以及 `w.show()` 还原截图后直接作答不尝试重新最小化。
-- **R2b 显式并列工具纠错**：仅在工具执行实际抛出匹配错误且当前会话可见 CUA 工具时于原错误后追加一句说明（无桌面会话与成功路径零开销、不自动重试、尊重审批与下游拒绝决策），覆盖读技能前后的 `cua` / `tools.cua_run_code`、`tools.skill`、反向 `cua_run_code` 内的 `tools` 误用及 `listWindows`。
-- **关闭开关**：环境变量 `DSH_FLASH_PRESETS_HYBRID_GUIDANCE=0` 或 profile 补丁 `flash-presets.config.hybridGuidance.enabled: false`。
+- **Windows 桌面示例**通过同一个 `systemPrompt.context` 按需提供。两张预设都要求桌面工具可见，并完整读取可信的 `computer-use` 技能或通过对应斜杠命令加载。OpenCode Go 的 `deepseek-v4.1-flash` 沿用完整示例。其他 DeepSeek V4 / V4.1 Flash 路由使用短示例，强调顶层 `cua_run_code`、单独检查权限和锁屏，以及异步获取窗口。未启用桌面时无此提示。
+- **R2b 纠错**在工具抛出匹配错误时追加说明。除了区分 `run_code`、`skill` 与 `cua_run_code` 的调用范围，还会提示用 `await app.getWindows()` 枚举窗口。当程序把未等待的 `app.getWindow(id)` 结果赋给变量，随后该变量的窗口方法报错时，会提示补上 `await`。
+- **Shell 纠错**独立于桌面功能。误用 Shell 工具名时，只有当前步骤能调用本插件的 `fl_bash` 才会推荐它。Windows 上，插件核对命令与错误输出，识别 PowerShell 双引号内变量被 Bash 展开、Python 或 Node 内嵌源码使用未转换路径这两类问题。支持 `additionalContexts` 的宿主会在下一步收到固定提示，同一步同类问题只提示一次。保留原始结果与审批决定，不自动重试。
+- 设置环境变量 `DSH_FLASH_PRESETS_HYBRID_GUIDANCE=0` 或在 profile 补丁中设置 `flash-presets.config.hybridGuidance.enabled: false` 可关闭上述提示。此开关不改变 `fl_bash` 的工具描述或 Python 编码设置。
 
 ## 安装与回退
 

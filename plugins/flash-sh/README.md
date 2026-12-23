@@ -220,6 +220,12 @@ DSH 的工具管线默认不为任何工具弹审批（审批只用于沙箱升�
 
 精简·PTC 预设下 fl_bash 在 `run_code` 程序里被调用，**等你批准的时间也算在 `run_code` 的截止时间里**（默认约 120 秒），超时会被当作取消。
 
+## 在 Windows 上调用原生程序
+
+- 在 Bash 中调用 PowerShell 时，用外层单引号保护 PowerShell 变量，例如 `powershell -NoProfile -Command '$p=Get-Location; $p.Path'`。双引号会让 Bash 先展开 `$p`、`$_` 等变量。
+- 把 `/tmp/x` 或 `/c/x` 作为独立参数传给原生程序，例如 `python -c 'import sys; print(sys.argv[1])' /tmp/x`。写进 Python 或 Node 源码的路径不会自动转换，源码中也可直接使用 `C:/...`。
+- `fl_bash` 按 UTF-8 解码输出。Windows 下，若宿主未设置 `PYTHONIOENCODING`，工具会为本次调用设置 `PYTHONIOENCODING=utf-8`，影响 Python 标准流。可显式指定其他编码。工具不设置 `PYTHONUTF8`，普通文件仍遵循 Python 自身的编码设置。
+
 ## 内置命令的已知差异
 
 随包版本为 [`flash-sh` 1.1.2](https://github.com/LarryE135/fl-bash/releases/tag/v1.1.2)（Windows x64，2,209,792 字节）。相较 1.0.10，新增 `xargs -P` 真实并发工作池、`grep` 反向引用（`\1..\9`）、GNU `sed` `e` / `s///e` / `R` / `W` / `r /dev/stdin`、`awk` `systime`/`strftime`/`mktime`/位运算/动态 `ARGV`/`FPAT`、`diff -c`/`-s`/`-I`、内置 `jq` 高频数组与字符串过滤器，补齐全工具链 POSIX ERE 最左最长匹配与流式 `< <(cmd)` 管道，并针对常见 CLI / Agent 热点开展多轮深度提速。动态文件描述符（`exec {fd}>file`）仍不支持，会在创建或截断目标文件之前报错。

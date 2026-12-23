@@ -235,7 +235,7 @@ Adjust plan mode and per-preset compaction sliders directly in **"Settings → F
     planMode:        { enabled: true }   # plan mode & Settings Workbench
     promptCache:     { enabled: true }   # zero-mutation prefix caching (DSH_FLASH_PRESETS_PROMPT_CACHE=0)
     preferFlBash:    { enabled: true }   # Win x64 pwsh isolation (DSH_FLASH_PRESETS_PREFER_FL_BASH=0/1)
-    hybridGuidance:  { enabled: true }   # CUA tips & recovery (DSH_FLASH_PRESETS_HYBRID_GUIDANCE=0)
+    hybridGuidance:  { enabled: true }   # CUA tips and desktop/shell error hints (DSH_FLASH_PRESETS_HYBRID_GUIDANCE=0)
     compaction: {}                       # empty respects panel & top-level config; mode: eager|late|off, thresholdRatio, retainTokens, auto
     deliveryGate:    { enabled: false }  # delivery gate (DSH_DELIVERY_GATE=0/1)
 
