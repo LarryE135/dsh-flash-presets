@@ -6,7 +6,7 @@
       config:
         id: flash-lean-ptc-v3-5-balance
         name: "精简·混合 v3.5 balance（自适应 + R2b）"
-        description: "弱约束均衡（4 条底线规则、0.35 / 20K）：去除早停与轮次限制，适合复杂排障、重构与长上下文；启用桌面直调 skill 与 cua_run_code 并附 R2b 纠错，无桌面自动退回纯 PTC。"
+        description: "约束较弱的预设，面向复杂长任务"
         order: 30
         plugins:
           - id: persona
