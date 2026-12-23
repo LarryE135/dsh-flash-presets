@@ -1,7 +1,7 @@
 {
   "version": 1,
   "files": {
-    "cordis.patch.yml": "42b97fcd816fdead4040c8e892cd0f4e471b04e2191061a1aebb40a2de0459a5",
+    "cordis.patch.yml": "6b3efa927c6d3ffc8d45aac88f77017ce1a69faa5b46a47ea1772438c178f1b8",
     "lib/acceptance.js": "ef6104fe7fcf0d32cdee517fa64b70ced84c166c3756ed488a7eebfcd046f096",
     "lib/alias-plugin.js": "536c0cf5e4a323bc30ae286bf3a6942c1b4384229ae6cb32118cbc1759d45538",
     "lib/bundle.js": "a71fc088d18081818735dc4b5b393f7ceb456445028cfa6b93b4146d356f5fb9",
@@ -44,8 +44,8 @@
     "lib/settings-store.js": "21d73af9ffe9a0731555b31aac29ed75e17e63a330a5273908f14fc9a5fb2afa",
     "lib/shell-preference.js": "436bf00377112b39ccc2ff16326b0be2ab7133eb644a43ac627a538809f3d71e",
     "lib/tool-concurrency.js": "3683425eef32b1ae90e8c9112e4ef755531255cf0a903f66045d25ca2a5c1b8a",
-    "presets/flash-lean-ptc-v3-5-balance.patch.yml": "e3cde57a0500b0933b10f6a92a450b305b6b1e5a14aab00969cc11c3a5e8c35f",
-    "presets/flash-lean-ptc-v3-5.patch.yml": "6a917a2bf933294607076a9ba2a8a7985c8cb6b48ae9b0f4bd512674fe62dd37",
+    "presets/flash-lean-ptc-v3-5-balance.patch.yml": "43e24ca6699fb751dde90ecc88a7778a4b6850cbedbb80612eb2acaf737e16ac",
+    "presets/flash-lean-ptc-v3-5.patch.yml": "9042ceefac22a753fb10dfc46018c7d1e3df10022bc7cf0d3c82e33494c5a559",
     "presets/legacy-preset-map.json": "fbd69985559304b42a05bd5d5e13c62016ac78f6d63852dd0607eb7fd2c3a030"
   }
 }

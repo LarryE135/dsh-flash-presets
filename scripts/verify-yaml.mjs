@@ -88,11 +88,11 @@ console.log('js-yaml: ' + found.from);
 const EXPECT = {
   'flash-lean-ptc-v3-5.patch.yml': {
     preset: 'flash-lean-ptc-v3-5', order: 27, rules: 13, ptcRow: true, hybridRow: true,
-    thresholdRatio: 0.25, retainTokens: 20000, compactionRetries: 1,
+    thresholdRatio: 0.25, retainTokens: 20000,
   },
   'flash-lean-ptc-v3-5-balance.patch.yml': {
     preset: 'flash-lean-ptc-v3-5-balance', order: 30, rules: 4, ptcRow: true, hybridRow: true,
-    thresholdRatio: 0.35, retainTokens: 20000, compactionRetries: 1,
+    thresholdRatio: 0.35, retainTokens: 20000,
   },
 };
 const BUNDLE_IDS = Object.values(EXPECT).map(exp => exp.preset);
@@ -320,7 +320,7 @@ function checkPatchFile(file, exp) {
       fs.rmSync(panelHome, { recursive: true, force: true });
     }
   }
-  check(cc.compactionRetries === exp.compactionRetries, '压缩重试 compactionRetries = ' + cc.compactionRetries + '（期望 ' + exp.compactionRetries + '）');
+  check(!Object.prototype.hasOwnProperty.call(cc, 'compactionRetries'), '不写入 0.4.0-alpha.1 已移除的 compactionRetries（旧宿主缺省同为 1）');
   const pc = (flat.find(p => p.id === 'tool-result-pruner') || {}).config || {};
   check(pc.thresholdChars === 8192 && pc.headChars === 4096 && pc.tailChars === 1024,
         '裁剪阈值保持出厂默认 8192/4096/1024');
