@@ -1,6 +1,7 @@
 // #145 使用 DSH 原版引擎的 pre-step、目标策略、预算校验与切换异常处理。
 import assert from 'node:assert/strict';
-import { resolveCompactionConfig } from '../../../lib/compaction-config.js';
+import { runInNewContext } from 'node:vm';
+import { compactionExpression, resolveCompactionConfig } from '../../../lib/compaction-config.js';
 import { PRESET_IDS } from '../../../lib/preset-catalog.js';
 import { createCompactionSynchronizer } from '../../../lib/settings-route.js';
 
@@ -24,19 +25,26 @@ function fixture(id, options = {}) {
   if (options.registry) ctx.provide('agentPresets', options.registry);
   ctx.provide('llm', { resolveModelInfo: async () => ({ context: { contextWindow: 131072 }, defaultMaxTokens: 49152 }) });
   const nodes = (options.tokens ?? []).map((tokens, seq) => ({ seq, tokens }));
+  const events = nodes.map(({ seq }) => seq % 2 && !options.unanswered
+    ? { seq, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: 'OK' }] } } }
+    : { seq, type: 'user/message' });
   ctx.provide('tokenMeter', { measure: session => ({ totalTokens: session.total, nodes }) });
   ctx.logger.exporter({ export(message) {
     if (message.type === 'warn') warnings.push(message.args[0]);
   } });
-  const engine = new Basic(ctx, { auto, thresholdRatio, retainTokens, ...options.engine });
+  // 用实际预设表达式探测宿主 schema。0.4 默认不保留尾部，0.3 则拒绝 retainTail 键。
+  const defaults = runInNewContext(compactionExpression(id), { ctx: { fiber: { runtime: Basic } }, process: { env: {} } });
+  const engine = new Basic(ctx, { ...defaults, auto, thresholdRatio, retainTokens, ...options.engine });
   if (nodes.length) {
-    // 宿主负责选取实际摘要范围。截获最后一步，避免向模型发出请求。
-    engine.compactRegion = async function (start, end, agent) {
+    // 宿主负责选取实际摘要范围。只替换最后的摘要写入，0.4 自动压缩直接调用 compactRange。
+    const method = typeof engine.compactRange === 'function' ? 'compactRange' : 'compactRegion';
+    engine[method] = async function (start, end, agent) {
       compacted.push({ start, end, retain: this.config.retainTokens });
-      agent.session.total = 8000;
+      const shadowedTokenCount = nodes.slice(start, end + 1).reduce((total, node) => total + node.tokens, 0);
+      agent.session.total += 1000 - shadowedTokenCount;
       return {
         shadowedSeqs: agent.session.surface.nodes.slice(start, end + 1), shadowedRange: { start, end },
-        shadowedTokenCount: nodes.slice(start, end + 1).reduce((total, node) => total + node.tokens, 0),
+        shadowedTokenCount,
       };
     };
   }
@@ -48,7 +56,8 @@ function fixture(id, options = {}) {
     const previous = { config: { provider: 'demo', model: 'before', maxTokens } };
     const agent = { ctx, session: {
       seq: nodes.length, header: { agentPreset }, requestHeader: () => previous,
-      total: options.total ?? 12000, surface: { nodes: nodes.map(n => n.seq) }, eventAt: seq => ({ seq, type: 'user/message' }),
+      total: options.total ?? 12000, surface: { nodes: nodes.map(n => n.seq) },
+      eventAt: seq => events[seq], deriveEventMessage: event => event.data.message,
     } };
     return ctx.waterfall('agent/pre-step', {
       agent, signal: new AbortController().signal, modelSelection: { provider: 'demo', model },
@@ -73,14 +82,23 @@ for (const id of PRESET_IDS) {
 }
 
 const id = PRESET_IDS[0];
-const history = fixture(id, { total: 30000, tokens: [9000, 10000, 3000, 8000] });
+// 三轮完整问答分别占 10k、9k、11k。两档压力下均留出 1k 摘要空间。
+const history = fixture(id, { total: 30000, tokens: [4000, 6000, 1000, 8000, 3000, 8000] });
 assert.equal(await history.step(49152), 'next');
-assert.equal(await history.step(45535), 'next');
+assert.equal(await history.step(40000), 'next');
 assert.deepEqual(history.compacted, [
-  { start: 0, end: 1, retain: 8192 },
-  { start: 0, end: 0, retain: 20000 },
+  { start: 0, end: 3, retain: 8192 },
+  { start: 0, end: 1, retain: 20000 },
 ]);
 history.checkRestored();
+
+// 0.4 不允许把尚无任何回复的用户输入当作已回答的历史。
+if (Basic.Config?.dict?.retainTail) {
+  const pending = fixture(id, { total: 30000, tokens: [19000, 11000], unanswered: true });
+  await assert.rejects(pending.step(49152), /no safe compaction range/);
+  assert.deepEqual(pending.compacted, []);
+  pending.checkRestored();
+}
 
 // 重挂载时日志可能仍指向 Flash。当前挂载的外部预设以及用户注册的同名预设都应走宿主原路径。
 for (const registry of [
