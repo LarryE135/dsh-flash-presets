@@ -39,12 +39,15 @@ export const groups = {
 export const fresh = [...groups.one, ...groups.many];
 
 // 每题两张卡各两轮。四种排列平衡每组的位置以及相邻组的先后关系。
-export function schedule() {
+export function fourArmSchedule(tasks, arms) {
   const orders = ['0132', '1203', '2310', '3021'];
   const rows = [], keys = Object.keys(tasks);
+  assert.equal(arms.length, 4);
+  assert.equal(new Set(arms).size, 4);
+  const stride = keys.length % 7 === 0 ? 1 : 7;
   for (const r of [0, 1]) {
     for (let i = 0; i < keys.length; i++) {
-      const t = (7 * i + 11 * r) % keys.length;
+      const t = (stride * i + 11 * r) % keys.length;
       for (const j of [0, 1]) {
         const p = (i + r + j) % 2;
         const preset = ['lean', 'balance'][p];
@@ -57,10 +60,10 @@ export function schedule() {
   return rows;
 }
 
-export function requests(source) {
+export function fourArmRequests(source, tasks, descriptions) {
   assert.equal(digest(source), 'e11665cf09a9d5b6497bd05036d0687918b7d2c1ad72a09610cb6ae5f91bbbd0',
     '需要首轮的 36 份合成请求');
-  return schedule().map(row => {
+  return fourArmSchedule(tasks, Object.keys(descriptions)).map(row => {
     const task = ['capabilities', 'powershell'].includes(row.task) ? row.task : 'path';
     const preset = 'flash-lean-ptc-v3-5' + (row.preset === 'balance' ? '-balance' : '');
     const template = source.find(r => r.arm === 'guidance' && r.task === task && r.preset === preset);
@@ -73,6 +76,9 @@ export function requests(source) {
     return { ...row, body };
   });
 }
+
+export const schedule = () => fourArmSchedule(tasks, arms);
+export const requests = source => fourArmRequests(source, tasks, descriptions);
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const file = process.argv[2] ?? new URL('../../dist/first-call-wb-proxy-20261223.jsonl', import.meta.url);
