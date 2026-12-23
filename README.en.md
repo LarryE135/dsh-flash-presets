@@ -133,6 +133,9 @@ dsh plugin --profile web add ./dsh-flash-presets-0.4.4.tgz
 > - **Desktop** users can paste `github:LarryE135/dsh-flash-presets#v0.4.4` or the absolute path to the downloaded `.tgz` file into **Plugins → Add plugin**. **Quit and restart** the app after installation. The npm CLI for DSH `0.3.0-rc.4` rejects `--profile desktop`.
 > - Always pin exact versions; to upgrade later, re-run `add` with the new version. CI covers 10 DSH releases from `0.2.1-rc.5` through `0.3.0-rc.4` (`0.3.0+` requires Node `^24.22.3` or `>=26.13.1`).
 
+> [!WARNING]
+> DSH `0.4.0-alpha.1` rejects a compaction setting in Flash `0.4.4`. Both presets may appear disabled and existing sessions may fail to open. Keep your session files. The development branch includes a fix. After installing the fix, fully quit and restart Desktop.
+
 ### Diagnostics & Uninstall
 
 ```bash

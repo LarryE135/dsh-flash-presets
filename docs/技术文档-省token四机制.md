@@ -44,7 +44,8 @@ retainTokens    = config.retainTokens ?? floor(messageBudgetTokens × retainRati
 if (retainTokens >= thresholdTokens) throw 配置错误
 ```
 
-- 到达阈值后，把较早轮次交给模型摘要，仅保留最近 `retainTokens`（默认 20,000）的近期轮次；`compactionRetries: 1` 表示摘要失败最多重试一次，避免卡死会话。
+- 到达阈值后，宿主将较早轮次交给模型摘要，近期原文的默认保留预算为 `retainTokens: 20000`。DSH `0.4.0-alpha.1` 需要显式开启 `retainTail` 才会使用这项预算。组合包检查压缩引擎的配置定义，仅在引擎支持时传入这个字段，并尊重顶层手动设置的 `retainTail: false`。
+- 重试由宿主管理。DSH `0.3.0-rc.4` 默认重试一次，`0.4.0-alpha.1` 会拒绝旧字段 `compactionRetries`。
 - **为什么 v3.5 默认保持 `0.25` 并提供 `late (0.9)` 档及手动覆写保留**：
   - 在 109 次常规基准运行中，上下文峰值中位 20k、最大 126.5k（见 [实测证据](实测证据.md)），默认 `0.25`（250k）在普通任务中几乎不触发，同时能在普通重任务中守住上下文预算上限；
   - 对于超长开发会话（2,000+ 步），若希望避免在 250k 摘要清零前缀缓存，可在 profile 中切为 `late (0.9)`、自定义 `thresholdRatio`，或直接保留顶层 `compaction-basic` 手动配置，升级不再覆盖。

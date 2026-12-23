@@ -133,6 +133,9 @@ dsh plugin --profile web add ./dsh-flash-presets-0.4.4.tgz
 > - **Desktop** 在「插件 → 添加插件」中粘贴 `github:LarryE135/dsh-flash-presets#v0.4.4` 或下载的 `.tgz` 文件的绝对路径，安装后**完全退出并重启**。DSH `0.3.0-rc.4` 的 npm 版 CLI 会拒绝 `--profile desktop`。
 > - 建议始终锁定精确版本；升级时重新执行 `add` 指向新版本即可。CI 覆盖 DSH `0.2.1-rc.5` 至 `0.3.0-rc.4` 共 10 个版本（`0.3.0+` 宿主需 Node `^24.22.3` 或 `>=26.13.1`）。
 
+> [!WARNING]
+> DSH `0.4.0-alpha.1` 会拒绝 Flash 正式包 `0.4.4` 的旧压缩字段。两张卡变灰或旧会话打不开时，请保留会话文件。开发分支已修复，详见[兼容性说明](docs/版本与兼容性.md)。
+
 ### 体检与卸载
 
 ```bash

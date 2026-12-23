@@ -25,8 +25,9 @@ import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { resolvePlatformTags } from './platform-tags.mjs';
-import { autoExpression, resolveCompactionConfig, retainTokensExpression, thresholdRatioExpression } from '../lib/compaction-config.js';
+import { compactionExpression, resolveCompactionConfig } from '../lib/compaction-config.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..');
@@ -88,11 +89,11 @@ console.log('js-yaml: ' + found.from);
 const EXPECT = {
   'flash-lean-ptc-v3-5.patch.yml': {
     preset: 'flash-lean-ptc-v3-5', order: 27, rules: 13, ptcRow: true, hybridRow: true,
-    thresholdRatio: 0.25, retainTokens: 20000, compactionRetries: 1,
+    thresholdRatio: 0.25, retainTokens: 20000,
   },
   'flash-lean-ptc-v3-5-balance.patch.yml': {
     preset: 'flash-lean-ptc-v3-5-balance', order: 30, rules: 4, ptcRow: true, hybridRow: true,
-    thresholdRatio: 0.35, retainTokens: 20000, compactionRetries: 1,
+    thresholdRatio: 0.35, retainTokens: 20000,
   },
 };
 const BUNDLE_IDS = Object.values(EXPECT).map(exp => exp.preset);
@@ -218,16 +219,24 @@ function checkPatchFile(file, exp) {
 
   const rawText = fs.readFileSync(file, 'utf8');
   const cc = (flat.find(p => p.id === 'compaction-basic') || {}).config || {};
-  const ratioM = /^\s*thresholdRatio:\s*!!js\s+([^\r\n]+)$/m.exec(rawText);
-  const retainM = /^\s*retainTokens:\s*!!js\s+([^\r\n]+)$/m.exec(rawText);
-  const autoM = /^\s*auto:\s*!!js\s+([^\r\n]+)$/m.exec(rawText);
-  check(!!ratioM && ratioM[1].trim() === thresholdRatioExpression(exp.preset),
-    '压缩阈值 thresholdRatio 使用规范 !!js 三档表达式（默认 ' + exp.thresholdRatio + '）');
-  check(!!retainM && retainM[1].trim() === retainTokensExpression(exp.preset),
-    '保留预算 retainTokens 使用规范 !!js 表达式（默认 ' + exp.retainTokens + '）');
-  check(!!autoM && autoM[1].trim() === autoExpression(exp.preset),
-    '自动压缩 auto 使用规范 !!js 表达式（默认 true）');
-  if (ratioM && retainM && autoM) {
+  const expr = compactionExpression(exp.preset);
+  const canonical = cc === '__JS__' && rawText.split(/\r?\n/).some(line => line.trim() === 'config: !!js ' + expr);
+  check(canonical, '压缩配置使用预设对应的规范 !!js 表达式，按宿主支持的字段组装');
+  if (canonical) {
+    const modern = { fiber: { runtime: { Config: { dict: { retainTail: {} } } } } };
+    const defaults = { thresholdRatio: exp.thresholdRatio, retainTokens: exp.retainTokens, auto: true };
+    for (const [label, schema, basic, extra] of [
+      ['旧版无 schema', {}, undefined, {}],
+      ['0.3 严格键名', { fiber: { runtime: { Config: { dict: { compactionRetries: {} } } } } }, undefined, {}],
+      ['0.4 开启保留近期原文', modern, undefined, { retainTail: true }],
+      ['0.4 尊重顶层显式关闭', modern, { retainTail: false }, { retainTail: false }],
+    ]) {
+      const got = evalJsTag(expr, { ...makeLoaderCtx({}, basic), ...schema }, {});
+      check(isDeepStrictEqual(got, { ...defaults, ...extra }), label + '，只传入兼容的配置键');
+      const literal = resolvePlatformTags(rawText, process.platform, {}, basic, schema === modern);
+      const installed = flatten(parseYaml(literal)[0].insert[0].config.plugins).find(p => p.id === 'compaction-basic');
+      check(isDeepStrictEqual(installed?.config, got), label + '，脚本配置与组合包一致');
+    }
     for (const [env, ratio] of [
       [{}, exp.thresholdRatio],
       [{ DSH_FLASH_PRESETS_COMPACTION: 'eager' }, 0.25],
@@ -238,7 +247,7 @@ function checkPatchFile(file, exp) {
       const literal = resolvePlatformTags(rawText, process.platform, env);
       check(Number(/^\s*thresholdRatio: (\S+)/m.exec(literal)?.[1]) === ratio &&
             Number(/^\s*retainTokens: (\S+)/m.exec(literal)?.[1]) === exp.retainTokens &&
-            evalJsTag(ratioM[1], makeLoaderCtx({}, undefined), env) === ratio,
+            evalJsTag(expr, makeLoaderCtx({}, undefined), env).thresholdRatio === ratio,
             '脚本安装与组合包的阈值都是 ' + ratio + '，保留 ' + exp.retainTokens);
     }
     const cases = [
@@ -267,11 +276,7 @@ function checkPatchFile(file, exp) {
     let allMatch = true;
     for (const tc of cases) {
       const ctx = makeLoaderCtx(tc.cfg, tc.basic, tc.opts);
-      const got = {
-        thresholdRatio: evalJsTag(ratioM[1].trim(), ctx, tc.env),
-        retainTokens: evalJsTag(retainM[1].trim(), ctx, tc.env),
-        auto: evalJsTag(autoM[1].trim(), ctx, tc.env),
-      };
+      const got = evalJsTag(expr, ctx, tc.env);
       const want = resolveCompactionConfig('resolveCfg' in tc ? tc.resolveCfg : tc.cfg, tc.env, tc.basic, exp.preset);
       if (got.thresholdRatio !== want.thresholdRatio || got.retainTokens !== want.retainTokens || got.auto !== want.auto) {
         allMatch = false;
@@ -304,11 +309,7 @@ function checkPatchFile(file, exp) {
       let panelOk = true;
       for (const tc of panelCases) {
         const ctx = makeLoaderCtx(tc.cfg, tc.basic, tc.opts);
-        const got = {
-          thresholdRatio: evalJsTag(ratioM[1].trim(), ctx, tc.env, procReal),
-          retainTokens: evalJsTag(retainM[1].trim(), ctx, tc.env, procReal),
-          auto: evalJsTag(autoM[1].trim(), ctx, tc.env, procReal),
-        };
+        const got = evalJsTag(expr, ctx, tc.env, procReal);
         const want = resolveCompactionConfig('resolveCfg' in tc ? tc.resolveCfg : tc.cfg, tc.env, tc.basic, exp.preset, tc.panel);
         if (got.thresholdRatio !== want.thresholdRatio || got.retainTokens !== want.retainTokens || got.auto !== want.auto) {
           panelOk = false;
@@ -320,7 +321,6 @@ function checkPatchFile(file, exp) {
       fs.rmSync(panelHome, { recursive: true, force: true });
     }
   }
-  check(cc.compactionRetries === exp.compactionRetries, '压缩重试 compactionRetries = ' + cc.compactionRetries + '（期望 ' + exp.compactionRetries + '）');
   const pc = (flat.find(p => p.id === 'tool-result-pruner') || {}).config || {};
   check(pc.thresholdChars === 8192 && pc.headChars === 4096 && pc.tailChars === 1024,
         '裁剪阈值保持出厂默认 8192/4096/1024');

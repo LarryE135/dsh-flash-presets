@@ -49,8 +49,20 @@ for (const id of [legacy.canonical, 'flash-lean-ptc-v3-5-balance', ...Object.key
   const actual = r.presetMounts?.[id];
   check(r.resolveLegacy?.[id] === expected && actual?.mount === expected && actual?.document === expected,
     id + ' 解析、文档与挂载 → ' + expected, JSON.stringify({ resolve: r.resolveLegacy?.[id], ...actual }));
-  check(actual?.projected === expected && actual?.header === id,
-    '#147 ' + id + ' 会话投影与挂载一致，原始会话头未变', JSON.stringify(actual));
+  // 最低支持版还没有 presetForSession，仍对每个 ID 实测挂载、重开和原始会话头。
+  if (r.runtimeVersion === "0.2.1-rc.5") {
+    check(actual?.header === id, id + ' 原始会话头未变（该版本无投影接口）', JSON.stringify(actual));
+  } else {
+    check(actual?.projected === expected && actual?.header === id,
+      '#147 ' + id + ' 会话投影与挂载一致，原始会话头未变', JSON.stringify(actual));
+  }
+  check(actual?.reopened === expected && actual?.reopenedHeader === id,
+    id + ' 释放后可从存储重新打开，挂载与会话头正确', JSON.stringify(actual));
+  const cfg = actual?.compaction;
+  const ratio = expected === "flash-lean-ptc-v3-5-balance" ? 0.35 : 0.25;
+  const needsTail = r.runtimeVersion?.startsWith("0.4.") || cfg?.retainTail !== undefined;
+  check(cfg?.thresholdRatio === ratio && cfg?.retainTokens === 20000 && (!needsTail || cfg.retainTail === true),
+    id + ' 隔离引擎的阈值为 ' + ratio + '，保留近期原文 20K', JSON.stringify(cfg));
   if (actual?.top) {
     check(actual.top.includes('run_code') && actual.reachable.length === 3 && actual.reachable.every(name => !actual.top.includes(name)),
       '#146 ' + id + ' 可按名查询 read/glob/grep，顶层保留 PTC', JSON.stringify(actual));

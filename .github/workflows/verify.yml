@@ -694,7 +694,7 @@ jobs:
           done
           test -f /tmp/pkg/x/package/NOTICE || { echo "::error::NOTICE 未随包发布"; exit 1; }
 
-  # 真实 DSH 宿主矩阵（独立前缀安装，覆盖插件卡 + host-boot 探针、脚本安装与全量插件单测；0.2.2-rc.5 和 0.3.0-rc.3/4 阻断，latest 为 canary）
+  # 真实 DSH 宿主矩阵（独立前缀安装，覆盖插件卡 + host-boot 探针、脚本安装与全量插件单测；0.2.2-rc.5 和 0.3.0-rc.3/4 阻断，Windows Alpha 和 Linux latest 为 canary）
   dsh-real:
     name: real DSH ${{ matrix.dsh }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -707,6 +707,9 @@ jobs:
         dsh: ['0.2.2-rc.5', '0.3.0-rc.3', '0.3.0-rc.4']
         canary: [false]
         include:
+          - os: windows-latest
+            dsh: 0.4.0-alpha.1
+            canary: true
           - os: ubuntu-latest
             dsh: latest
             canary: true

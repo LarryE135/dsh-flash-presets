@@ -464,6 +464,40 @@ try {
   fs.writeFileSync(patch, fs.readFileSync(patch, 'utf8').replaceAll('thresholdRatio: 0.51', 'thresholdRatio: 1.7'));
   run('verify-runtime', 1, patch);
 
+  // 在同一份独立安装上切换 CLI。只提供 --version，避免调用开发机的真实宿主。
+  const bin = path.join(home, 'dsh-bin');
+  fs.mkdirSync(bin);
+  const win = process.platform === 'win32';
+  const cli = path.join(bin, win ? 'dsh.cmd' : 'dsh');
+  const installFor = version => {
+    fs.writeFileSync(cli, win ? '@echo ' + version + '\r\n' : '#!/bin/sh\necho ' + version + '\n', { mode: 0o755 });
+    env.PATH = bin;
+    try { run('merge-presets', 0, '--patch', patch, '--installer'); }
+    finally { env.PATH = ''; }
+    run('verify-runtime', 0, patch);
+    return fs.readFileSync(patch, 'utf8');
+  };
+  fs.writeFileSync(patch, '[]\n');
+  const rc4 = installFor('0.3.0-rc.4');
+  assert.match(rc4, /@deepseek-ai\/dsh-agent-tool-presentation/);
+  assert.doesNotMatch(rc4, /retainTail:|compactionRetries:/);
+  const alpha = installFor('0.4.0-alpha.1');
+  assert.match(alpha, /@deepseek-ai\/dsh-tool-registry-ptc/);
+  assert.doesNotMatch(alpha, /dsh-agent-tool-presentation|compactionRetries:|!!js/);
+  assert.match(alpha, /retainTail: true/);
+  fs.writeFileSync(patch, alpha.replace(/^ +retainTail: true\r?\n/m, ''));
+  run('verify-runtime', 1, patch);
+  fs.writeFileSync(patch, alpha.replace(/^( +)retainTail: true/m, '$1compactionRetries: 1\n$&'));
+  run('verify-runtime', 1, patch);
+  assert.equal(installFor('0.3.0-rc.4'), rc4);
+  const optOut = '- id: compaction-basic\n  config: {retainTail: false}\n';
+  fs.writeFileSync(patch, optOut + rc4);
+  const custom = installFor('0.4.0-alpha.1');
+  assert.ok(custom.startsWith(optOut));
+  assert.match(custom, /^ +retainTail: false$/m);
+  assert.equal(installFor('0.4.0-alpha.1'), custom);
+  console.log('✓ 独立安装在 RC4 和 Alpha 间切换 PTC，校验保留开关并尊重手动关闭');
+
   const meta = { versions: ['0.4.2', '0.5.0-rc.7'], 'dist-tags': { latest: '0.4.2', next: '0.5.0-rc.7' } };
   for (const v of ['0.4.1', '0.5.0-rc.6', '0.5.0-rc.7']) assert.ok(checkVersion(v, 'next', meta));
   assert.equal(checkVersion('0.5.0-rc.8', 'next', meta), null);

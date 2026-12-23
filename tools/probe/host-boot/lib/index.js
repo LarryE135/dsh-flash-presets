@@ -64,6 +64,8 @@ export function apply(ctx) {
         .map((e) => ({ moduleName: e.moduleName, enabled: e.enabled, fiberPhase: e.fiberPhase, title: e.meta && e.meta.title, diagnostic: e.diagnostic }));
     });
     await step("presets", async () => await ctx.get("agentPresets").list());
+    await step("runtimeVersion", async () => ctx.get("profileContext")?.runtimeVersion ??
+      (await import("@deepseek-ai/dsh-agent-preset-registry/package.json", { with: { type: "json" } })).default.version);
     await step("resolveLegacy", async () => {
       const ap = ctx.get("agentPresets");
       const o = {};
@@ -86,12 +88,24 @@ export function apply(ctx) {
           setup: async agentCtx => { result.mount = (await ap.mount(agentCtx, id)).id; },
         });
         const agent = created.agent ?? created;
-        result.projected = ap.presetForSession(agent.session);
+        if (typeof ap.presetForSession === "function") result.projected = ap.presetForSession(agent.session);
         result.header = agent.session.header.agentPreset;
+        // 0.4 可以成功挂载却忽略 retainTokens。读取实际挂载的隔离引擎，不能只看 dump。
+        const cfg = ap.serviceFor?.(agent, "compaction")?.config;
+        if (cfg) result.compaction = {
+          thresholdRatio: cfg.thresholdRatio, retainTokens: cfg.retainTokens, retainTail: cfg.retainTail,
+        };
         if (typeof agent.ctx.tools.getAll === "function") {
           result.top = agent.ctx.tools.getAll(agent).map(t => t.name);
           result.reachable = ["read", "glob", "grep"].filter(name => agent.ctx.tools.get(name, agent) !== undefined);
         }
+        // 通过宿主的打开会话入口恢复刚才的测试记录，避免只验证了仍在内存中的 Agent。
+        const sessionId = agent.session.id;
+        await created.dispose();
+        const resumed = await ctx.get("sessionController").resolveAgent(sessionId);
+        if (resumed.error) throw resumed.error;
+        result.reopened = ap.composedPreset(resumed.agent.ctx);
+        result.reopenedHeader = resumed.agent.session.header.agentPreset;
       }
       return results;
     });
