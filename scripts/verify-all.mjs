@@ -51,6 +51,7 @@ run("fl-bash 单元测试（unit.mjs）", "node", ["plugins/flash-sh/test/unit.m
 run("fl-bash 安全对抗回归（adversarial.mjs）", "node", ["plugins/flash-sh/test/adversarial.mjs"]);
 run("fl-bash 沙箱策略回归（sandbox.mjs）", "node", ["plugins/flash-sh/test/sandbox.mjs"]);
 run("fl-bash 待命沙箱池（sandbox-standby.mjs）", "node", ["plugins/flash-sh/test/sandbox-standby.mjs"]);
+run("fl-bash 输出编码与退出排空（output-exit.mjs）", "node", ["plugins/flash-sh/test/output-exit.mjs"]);
 
 // 2) 别名表 × 合成配置
 run("别名表 × 合成配置", "node", ["tools/probe/alias-vs-config.mjs", "--composed"]);

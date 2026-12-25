@@ -206,6 +206,19 @@ res = await call(ctx, { command: "echo out; echo err >&2; exit 7", workdir: tmp 
 v = valueOf(res);
 ok(v && v.exitCode === 7 && v.stdout === "out\n" && v.stderr === "err\n", "退出码与 stderr 分离", JSON.stringify(v));
 
+// 非 UTF-8 与歧义字节都要经过真实工具投影、运行和渲染。
+{
+  const command = "printf '\\317\\272'; printf '\\272\\317' >&2; exit 7";
+  const raw = await call(ctx, { command, workdir: tmp, encoding: "raw" });
+  const bytes = valueOf(raw);
+  ok(bytes?.encoding === "raw" && bytes.exitCode === 7 && bytes.stdoutBytes === 2 && bytes.stderrBytes === 2 &&
+    bytes.stdout === "z7o=" && bytes.stderr === "us8=" && !bytes.stdoutInvalidUtf8 && bytes.stderrInvalidUtf8 &&
+    JSON.stringify(raw.content).includes("base64: us8="), "raw：宿主保留两条流的 Base64、字节数、标记和退出码", JSON.stringify(raw));
+  const utf8 = valueOf(await call(ctx, { command, workdir: tmp }));
+  ok(!utf8?.encoding && utf8?.stdout === "\u03fa" && utf8.stderrInvalidUtf8 && utf8.stderr.includes("us8="),
+    "单次 raw 不影响下次调用，默认保留合法 UTF-8 并标记非法字节", JSON.stringify(utf8));
+}
+
 let t0 = Date.now();
 res = await call(ctx, { command: "sleep 30", timeoutMs: 1000, workdir: tmp });
 v = valueOf(res);

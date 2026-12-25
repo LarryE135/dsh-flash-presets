@@ -1,4 +1,5 @@
 // fl-bash 有界输出捕获与磁盘溢出（64 MB FIFO 淘汰 + 24h 清理 + 流式超时标记）。
+import { isUtf8 } from "node:buffer";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -9,6 +10,8 @@ export const SPILL_TOTAL_CAP = 64 * 1024 * 1024;
 export const SPILL_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 export const SPILL_PREFIX = "fl-bash-spill-";
 export const LEGACY_SPILL_PREFIXES = Object.freeze(["dsh-flash-sh-spill-"]);
+/** 显式 raw 模式和非法 UTF-8 共用同一内联上限及落盘配额。 */
+export const RAW_INLINE_MAX = 2048;
 const ownSpillName = (n) => n.startsWith(SPILL_PREFIX) || LEGACY_SPILL_PREFIXES.some((p) => n.startsWith(p));
 export const TIMEOUT_MARK = /flash-sh: timed out after [0-9.]+s, process tree killed/;
 
@@ -181,8 +184,9 @@ export function utf8TailStart(buf, start) {
 }
 
 export class Capture {
-  constructor(limit, label, session) {
+  constructor(limit, label, session, encoding = "utf-8") {
     this.scope = scopeFor(session);
+    this.raw = encoding === "raw";
     this.limit = Math.max(2, limit);
     this.label = label;
     this.pre = [];
@@ -197,8 +201,65 @@ export class Capture {
     this.spillError = undefined;
     this.spillCapped = false;
     this.lastBytes = Buffer.alloc(0);
+    // 严格流式 UTF-8 校验：跨块保留未完成序列，结束时检查残缺尾字节。
+    // 合法 U+FFFD（EF BF BD）按普通三字节字符通过；不按码页猜测或解码。
+    this.invalidUtf8 = false;
+    this.utf8Error = undefined;
+    this.utf8Need = 0;
+    this.utf8Min = 0x80;
+    this.utf8Max = 0xbf;
+    this.utf8SeqStart = 0;
   }
   get truncated() { return this.total > this.limit; }
+  get needsSpill() {
+    // 同时限制原始字节和编码后的正文，避免 Base64 膨胀绕开用户的小输出预算。
+    return this.truncated || ((this.raw || this.invalidUtf8) && (this.total > RAW_INLINE_MAX || Math.ceil(this.total / 3) * 4 > this.limit));
+  }
+  scanUtf8(buf, base) {
+    if (this.invalidUtf8) return;
+    // 整块合法且没有跨块前缀时走原生校验，只有拆开的字符或非法输入需要逐字节定位。
+    if (this.utf8Need === 0 && isUtf8(buf)) return;
+    for (let i = 0; i < buf.length; i++) {
+      const b = buf[i];
+      const off = base + i;
+      if (this.utf8Need > 0) {
+        if (b < this.utf8Min || b > this.utf8Max) {
+          this.invalidUtf8 = true;
+          this.utf8Error = { offset: off, reason: "invalid UTF-8 continuation byte 0x" + b.toString(16).padStart(2, "0") };
+          return;
+        }
+        this.utf8Need -= 1;
+        this.utf8Min = 0x80;
+        this.utf8Max = 0xbf;
+        continue;
+      }
+      if (b <= 0x7f) continue;
+      if (b >= 0xc2 && b <= 0xdf) {
+        this.utf8Need = 1; this.utf8Min = 0x80; this.utf8Max = 0xbf; this.utf8SeqStart = off; continue;
+      }
+      if (b === 0xe0) {
+        this.utf8Need = 2; this.utf8Min = 0xa0; this.utf8Max = 0xbf; this.utf8SeqStart = off; continue;
+      }
+      if ((b >= 0xe1 && b <= 0xec) || b === 0xee || b === 0xef) {
+        this.utf8Need = 2; this.utf8Min = 0x80; this.utf8Max = 0xbf; this.utf8SeqStart = off; continue;
+      }
+      if (b === 0xed) {
+        this.utf8Need = 2; this.utf8Min = 0x80; this.utf8Max = 0x9f; this.utf8SeqStart = off; continue;
+      }
+      if (b === 0xf0) {
+        this.utf8Need = 3; this.utf8Min = 0x90; this.utf8Max = 0xbf; this.utf8SeqStart = off; continue;
+      }
+      if (b >= 0xf1 && b <= 0xf3) {
+        this.utf8Need = 3; this.utf8Min = 0x80; this.utf8Max = 0xbf; this.utf8SeqStart = off; continue;
+      }
+      if (b === 0xf4) {
+        this.utf8Need = 3; this.utf8Min = 0x80; this.utf8Max = 0x8f; this.utf8SeqStart = off; continue;
+      }
+      this.invalidUtf8 = true;
+      this.utf8Error = { offset: off, reason: "invalid UTF-8 leading byte 0x" + b.toString(16).padStart(2, "0") };
+      return;
+    }
+  }
   openSpill() {
     if (this.scope?.disposed) {
       this.spillError = "session disposed";
@@ -272,6 +333,7 @@ export class Capture {
   push(buf) {
     const before = this.total;
     this.total += buf.length;
+    this.scanUtf8(buf, before);
     const TAIL_MARK_WINDOW = 4096;
     this.lastBytes = Buffer.concat([this.lastBytes, buf.length > TAIL_MARK_WINDOW ? buf.subarray(buf.length - TAIL_MARK_WINDOW) : buf]);
     if (this.lastBytes.length > TAIL_MARK_WINDOW) this.lastBytes = this.lastBytes.subarray(this.lastBytes.length - TAIL_MARK_WINDOW);
@@ -293,15 +355,35 @@ export class Capture {
       this.write(buf);
     }
   }
-  finish() {
-    this.closeSpill();
-    this.scope?.active.delete(this);
-    if (this.file && !this.spillRecorded) {
-      spillState.files.push({ file: this.file, size: this.spilledBytes });
-      this.spillRecorded = true;
+  static finishAll(...streams) {
+    // 两条流都写完才进入 FIFO，避免写第二条流时淘汰同一次调用的第一份原文。
+    for (const c of streams) c.finishCapture();
+    for (const c of streams) {
+      if (c.file && !c.spillRecorded) {
+        spillState.files.push({ file: c.file, size: c.spilledBytes });
+        c.spillRecorded = true;
+      }
     }
   }
+  finish() { Capture.finishAll(this); }
+  finishCapture() {
+    if (!this.invalidUtf8 && this.utf8Need > 0) {
+      this.invalidUtf8 = true;
+      this.utf8Error = { offset: this.utf8SeqStart, reason: "incomplete UTF-8 sequence at end of stream" };
+    }
+    // 原文超过内联上限但未截断时，完整字节仍在 pre 里。
+    if (this.needsSpill && !this.truncated && !this.file && this.spillError === undefined && !this.spillCapped) {
+      this.openSpill();
+    }
+    this.closeSpill();
+    this.scope?.active.delete(this);
+  }
   text() {
+    // raw 的结构化结果可直接做 Base64 解码，说明和路径由 renderResult 单独呈现。
+    if (this.raw) return this.needsSpill ? "" : Buffer.concat(this.pre).toString("base64");
+    return this.invalidUtf8 ? this.invalidNotice() : this.previewText();
+  }
+  previewText() {
     const pre = Buffer.concat(this.pre);
     if (!this.truncated) return pre.toString("utf8");
     const headBudget = Math.floor(this.limit / 2);
@@ -311,6 +393,24 @@ export class Capture {
     const tailBuf = all.subarray(utf8TailStart(all, all.length - tailBudget));
     const omitted = this.total - head.length - tailBuf.length;
     return head.toString("utf8") + "\n…[" + omitted + " bytes omitted]…\n" + tailBuf.toString("utf8");
+  }
+  invalidNotice() {
+    const e = this.utf8Error ?? { offset: 0, reason: "invalid UTF-8" };
+    const lines = [
+      "[fl_bash: " + this.label + " is not valid UTF-8 (" + e.reason + " at byte " + e.offset + "); " + this.total + " raw bytes. No code page was guessed.]",
+    ];
+    if (!this.needsSpill) {
+      lines.push("[raw " + this.label + " base64: " + Buffer.concat(this.pre).toString("base64") + "]");
+    } else if (this.spillError !== undefined || this.spillCapped) {
+      const why = this.spillError ?? "spill cap reached";
+      lines.push("[full raw output could not be saved: " + why + "]");
+      if (this.file) lines.push("[partial raw output (" + this.spilledBytes + " bytes): " + this.file + "]");
+    } else if (this.file) {
+      lines.push("[full raw output saved: " + this.file + "]");
+    } else {
+      lines.push("[full raw output not saved]");
+    }
+    return lines.join("\n");
   }
   endsWithTimeoutMark() {
     return this.label !== "stdout" && TIMEOUT_MARK.test(this.lastBytes.toString("utf8"));
