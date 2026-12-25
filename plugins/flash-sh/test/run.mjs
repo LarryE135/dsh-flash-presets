@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // fl-bash 自测入口（npm test）：
-//   node test/run.mjs                                   unit + adversarial + sandbox + sandbox-standby + output-exit（必跑，无需 DSH 和二进制）
+//   node test/run.mjs                                   unit + adversarial + sandbox + sandbox-standby + output-exit，Windows x64 另测随包引擎
 //   FLASH_SH_TEST_BIN=/path/flash-sh node test/run.mjs  + host（真实 cordis + dsh-tools 宿主：注册/执行/超时/截断/取消/审批/撞名）
 //                                                       + read 回归（直接跑该可执行文件：管道 / here-string / heredoc 逐行读取）
 //                                                       + 版本一致性（--version = package.json，vendor sha256 三处一致）
@@ -19,6 +19,9 @@ ok = run(process.execPath, [path.join(dir, "adversarial.mjs")]) && ok;
 ok = run(process.execPath, [path.join(dir, "sandbox.mjs")]) && ok;
 ok = run(process.execPath, [path.join(dir, "sandbox-standby.mjs")]) && ok;
 ok = run(process.execPath, [path.join(dir, "output-exit.mjs")]) && ok;
+if (process.env.FLASH_SH_TEST_BIN || (process.platform === "win32" && process.arch === "x64")) {
+  ok = run(process.execPath, [path.join(dir, "engine-regress.mjs")]) && ok;
+}
 ok = run(process.execPath, [path.join(dir, "host.mjs")]) && ok;
 if (process.env.FLASH_SH_TEST_BIN) {
   ok = run(process.execPath, [path.join(dir, "read-regress.mjs"), process.env.FLASH_SH_TEST_BIN]) && ok;

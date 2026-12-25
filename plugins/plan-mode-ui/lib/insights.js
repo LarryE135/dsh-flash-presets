@@ -43,6 +43,15 @@ function readTarget(args) {
   return JSON.stringify([path, args.offset ?? 1]);
 }
 
+// #157: each host registry acknowledges its own user/message id. Observe
+// committed neighbours only, without filtering pre-step messages or their ids.
+function resetTool(event, message) {
+  if (event.type !== "user/message" || message?.source?.kind !== "ptc-mode") return;
+  const block = message.content?.[0];
+  if (block?.type !== "text" || typeof block.text !== "string") return;
+  return /^<system-reminder>\r?\nThis session has a fresh persistent PTC environment for `(run_code|cua_run_code)`\./.exec(block.text)?.[1];
+}
+
 function createFold(evidence) {
   const usage = usageOf();
   const checklist = createChecklist();
@@ -50,7 +59,7 @@ function createFold(evidence) {
     steps: 0, retries: 0, compactions: 0, compactionErrors: 0, prunes: 0, rereads: 0,
     repeatReads: 0, postCompactionReads: 0,
     calls: 0, timed: 0, toolMs: 0, failures: 0, ptcRuns: 0, ptcActions: 0, ptcFailures: 0,
-    repeatedFailures: 0, redeclarations: 0,
+    repeatedFailures: 0, redeclarations: 0, ptcResetPairs: 0,
   };
   const calls = new Map(), nested = new Map();
   const reads = new Map(), pruned = new Set(), summaries = new Set();
@@ -136,10 +145,16 @@ function createFold(evidence) {
     checklist.result(call, result, fact, event.seq, d.error?.code);
   }
 
+  let previousReset;
   function push(event) {
     if (!event || (count(event.seq) && event.seq <= lastSeq)) return;
-    if (count(event.seq)) lastSeq = event.seq;
     const d = event.data ?? event;
+    const reset = resetTool(event, d);
+    if (reset && previousReset && reset !== previousReset && event.seq === lastSeq + 1) {
+      stats.ptcResetPairs++;
+      previousReset = undefined;
+    } else previousReset = reset;
+    if (count(event.seq)) lastSeq = event.seq;
     switch (event.type) {
       case "turn/start":
         calls.clear(); nested.clear(); recent = []; lastFailure = null;

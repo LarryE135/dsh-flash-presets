@@ -78,7 +78,8 @@ async function verifyHotUpgrade() {
     await load(file);
     const url = pathToFileURL(path.join(lib, file)).href;
     if (['fl-bash.js', 'fl-bash/spill.js', 'fl-bash/standby.js'].includes(file)) await import(url + '?api=2');
-    if (file === 'fl-bash.js') await import(url + '?api=3');
+    if (['fl-bash.js', 'fl-bash/standby.js'].includes(file)) await import(url + '?api=3');
+    if (file === 'fl-bash.js') await import(url + '?api=4');
   }
   fs.cpSync(path.join(repo, 'lib'), lib, { recursive: true });
   fs.mkdirSync(path.join(dir, 'plan-mode-ui'));

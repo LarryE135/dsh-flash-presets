@@ -15,6 +15,7 @@ const FILES = [
   'acceptance.js',
   'insights.js',
   'insights-route.js',
+  'monitor-route.js',
   'alias-plugin.js',
   'index.js',
   'client.js',

@@ -113,6 +113,39 @@ async function bootPlanMode(opts = {}) {
   };
 }
 
+// #155: live session identity, owner-only access and exact task cancellation.
+{
+  const h = await bootPlanMode({ connection: undefined });
+  try {
+    const session = h.session, sid = session.id;
+    const q = "?session=" + sid, path = "/api/flash-presets/monitor";
+    const url = path + q, stop = path + "/abort" + q;
+    let stopped = 0, reads = 0;
+    const key = Symbol.for("dsh-flash-sh/active-tasks@1");
+    const active = globalThis[key] ??= new WeakMap();
+    const entry = { id: "one", visible: () => true, stop: () => { stopped++; }, snapshot() { reads++; return { id: "one", stdout: "private" }; } };
+    active.set(session, new Map([["one", entry], ["short", { ...entry, id: "short", visible: () => false }]]));
+    active.set({ id: sid }, new Map([["other", { ...entry, id: "other" }]]));
+    ok("监控路由需要认证", [path, path + "/abort"].every(p => h.routeSpecs.get(p)?.auth === "required"));
+    ok("缺身份服务拒绝读取", (await h.call("GET", url)).status === 503);
+    h.setConnection({ admit: () => ({ rejection: 401 }) });
+    ok("旧宿主未登录拒绝", (await h.call("GET", url)).status === 401);
+    const get = (p = url, headers = {}, peer = OWNER_PEER) => h.call("GET", p, undefined, headers, peer);
+    const cancel = (taskId, headers = {}, peer = OWNER_PEER) => h.call("POST", stop, { taskId }, headers, peer);
+    ok("访客不可读写", (await get(url, {}, GUEST_PEER)).status === 403 && (await cancel("one", {}, GUEST_PEER)).status === 403);
+    ok("缺客户端头拒绝读写", (await get(url, { "x-plan-mode-client": undefined })).status === 403 && (await cancel("one", { "x-plan-mode-client": undefined })).status === 403);
+    ok("跨站请求拒绝", (await get(url, { origin: "https://foreign.invalid" })).status === 403 && (await cancel("one", { "sec-fetch-site": "cross-site" })).status === 403);
+    ok("中止只允许 JSON POST", (await get(stop)).status === 405 && (await cancel("one", { "content-type": "text/plain" })).status === 415);
+    ok("明确选择会话", (await get(path)).status === 400 && (await get(url + "&session=b")).status === 400 && (await get(path + "?session=other")).status === 404);
+    ok("拒绝其他会话及短任务中止", (await cancel("other")).status === 404 && (await cancel("short")).status === 404 && !stopped);
+    const count = await get("/api/plan-mode/state" + q);
+    ok("状态轮询只返回长任务数", count.body.longTasks === 1 && !reads && !JSON.stringify(count).includes("private"), count);
+    const view = await get();
+    ok("日志仅读取本会话长任务", view.body.tasks?.length === 1 && view.body.tasks[0].stdout === "private" && reads === 1, view);
+    ok("中止只调用目标任务", (await cancel("one")).status === 202 && stopped === 1);
+  } finally { h.cleanup(); }
+}
+
 async function bootCore(opts = {}) {
   const coreMod = await import(pathToFileURL(join(repoRoot, "lib", "core.js")).href + "?coreauth=" + (++seq) + "-" + Date.now());
   const routeSpecs = new Map();

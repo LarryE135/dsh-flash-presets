@@ -217,6 +217,12 @@ ok(v && v.exitCode === 7 && v.stdout === "out\n" && v.stderr === "err\n", "退�
   const utf8 = valueOf(await call(ctx, { command, workdir: tmp }));
   ok(!utf8?.encoding && utf8?.stdout === "\u03fa" && utf8.stderrInvalidUtf8 && utf8.stderr.includes("us8="),
     "单次 raw 不影响下次调用，默认保留合法 UTF-8 并标记非法字节", JSON.stringify(utf8));
+  const matched = valueOf(await call(ctx, {
+    command: "p=$(printf '\\272\\317'); printf '\\272\\317\\262\\242\\n' | grep -oF \"$p\"",
+    workdir: tmp, encoding: "raw",
+  }));
+  ok(matched?.exitCode === 0 && matched.stdout === "us8K" && matched.stdoutBytes === 3 && !matched.stderrBytes,
+    "#165 / #166：命令替换的字节模式通过 grep 和 DSH raw 输出原样返回", JSON.stringify(matched));
 }
 
 let t0 = Date.now();

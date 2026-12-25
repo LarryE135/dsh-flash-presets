@@ -94,6 +94,7 @@ function harness(opts = {}) {
   const session = { id: "sess-1", header: { cwd: ws }, cwd: ws };
   const services = {
     sandbox,
+    jobs: opts.jobs,
     sandboxPolicy: policy ? { resolve: ({ session: s, mode: m } = {}) => ({ mode: m ?? state.mode, workspaceRoot: ws, ...(s ? { sessionId: s.id } : {}) }) } : undefined,
     approval: approvalSvc ? { request: async (req) => { asked.push(req); if (state.onAsk) state.onAsk(req); return state.outcomes ? state.outcomes.shift() : outcome; } } : undefined,
   };
@@ -101,7 +102,7 @@ function harness(opts = {}) {
   const logs = [];
   const full = mod.resolveConfig({ enabled: true, ...cfg }, {});
   const def = mod.toolDefinition(ctx, full, bin, { log: (lvl, m) => logs.push(lvl + ": " + m), standbyPool, sandboxStandbyPool: opts.sandboxStandbyPool });
-  const exec = { agent: { session }, callId: "call-1" };
+  const exec = { agent: { session, id: session.id }, callId: "call-1" };
   const run = (args, e = exec) => def.execute(typeof args === "string" ? { command: args } : args, e);
   return { def, run, asked, state, services, sandbox, logs, exec };
 }
@@ -114,6 +115,41 @@ const PUBLISH_CMDS = [
   "gh release create v1", "gh release upload v1 a.zip", "gh release delete v1 -y", "gh -R o/r release create v1", "npm test && npm publish", "bash -c 'npm publish'",
 ];
 console.log("fl-bash 沙箱（路线 A）单元测试");
+
+// #167: jobs.start is the sole owner of process admission.
+{
+  resetCalls();
+  const specs = [], logs = [];
+  let hooks;
+  const jobs = { start(spec) {
+    specs.push(spec);
+    hooks = spec.run({ id: "j1", append: (text, opts) => logs.push([text, opts.channel]) });
+    return "j1";
+  } };
+  const args = { command: "echo ok", run_in_background: true };
+  const legacy = harness();
+  ok(!legacy.def.parameters.properties.run_in_background && legacy.def.output.schema === mod.OUTPUT_SCHEMA, "没有 jobs 的宿主沿用前台定义");
+  await rejects(legacy.run(args), /unavailable/, "不支持后台时不静默执行");
+  const denied = harness({ jobs, outcome: "denied" });
+  await rejects(denied.run({ ...args, command: "echo x > package.json" }), /approval/, "后台敏感写入审批被拒");
+  await rejects(denied.run({ ...args, command: "npm publish" }), /approval/, "后台远端发布审批被拒");
+  await rejects(denied.run({ ...args, sandbox_permissions: "danger-full-access", justification: "test" }), /approval|denied/, "后台单次提权审批被拒");
+  await rejects(denied.run({ ...args, run_in_background: "true" }), /boolean/, "后台参数拒绝字符串");
+  await rejects(denied.run(args, { agent: { session: denied.exec.agent.session } }), /live agent/, "禁止创建无主后台任务");
+  const aborted = new AbortController();
+  const race = harness({ jobs });
+  race.state.onAsk = () => aborted.abort();
+  await rejects(race.run({ ...args, command: "echo x > package.json" }, { ...race.exec, signal: aborted.signal }), /aborted/i, "审批期间取消不会启动后台任务");
+  const fail = harness({ jobs: { start() { throw Error("job limit"); } } });
+  await rejects(fail.run(args), /job limit/, "宿主拒绝登记时不回退前台");
+  ok(!specs.length && !calls().length, "拒绝路径没有启动子进程");
+  const h = harness({ jobs, sandbox: fakeSandbox({ sim: "deny" }) });
+  const handle = await h.run(args);
+  const outcome = await hooks.done;
+  ok(handle.kind === "background" && handle.jobId === "j1" && specs[0].owner === "sess-1" && specs[0].toolCall.rootCallId === "call-1", "返回 DSH id 并绑定 owner 与调用");
+  ok(h.sandbox.confineCalls.length === 1 && outcome.exitCode === 1 && /sandbox denied/.test(outcome.detail) && logs.some(([line, chan]) => chan === "stderr" && line.includes("sandbox:")), "后台沿用隔离、拒绝诊断和 stderr");
+  resetCalls();
+}
 
 // ── 1. confine 调用参数 ──
 {

@@ -4,7 +4,7 @@ import { createUserMessage } from "@deepseek-ai/dsh-llm";
 
 import { deriveProgress, syncLine } from "./progress.js";
 import { createEvidence, resultId } from "./acceptance.js";
-import { createInsightsHandler } from "./insights-route.js";
+import { createInsightsHandler } from "./insights-route.js?api=2";
 import { scheduleCompositionCheck } from "./composition-check.js";
 import { headlessForced, headlessPromptOnly } from "./fs-lock.js";
 import { reviewTimeoutReason, planReviewOf, isInquiryRequest, hasSubstantiveAnswer, isSubstantiveQuestionReply } from "./review-guard.js";
@@ -13,7 +13,8 @@ import { resolvePlanProtocolOrder, attachPromptCacheStabilizer, isPromptCacheEna
 import { REPLAN_RE, ASSESS_RE, STEER_PREFIX_RE, isLongReplanPrompt, yieldsToUser, planNotice, TODO_SYNC, COPY, PHASE_PLAN_MISSING, PHASE_PLAN_FIRST, PHASE2, buildPlanPromptText } from "./plan-copy.js";
 import { isSafeSessionId, sessionKey, createPlanStore } from "./plan-store.js";
 import { defer, createNativeBridge } from "./plan-bridge.js";
-import { createStateHandler, createProgressHandler } from "./plan-routes.js";
+import { createStateHandler, createProgressHandler } from "./plan-routes.js?api=2";
+import { createMonitorHandler } from "./monitor-route.js";
 
 const { sessionHeader, isSubagent, resolveCwd, hasPlanFile, isPlanArtifactWrite } = createSessionInspector();
 
@@ -497,6 +498,14 @@ export default {
       const dispose = ctx.webServer.register({ kind: "exact", auth: "required", path: API + "/insights", handler });
       return () => { if (typeof dispose === "function") dispose(); };
     }, "plan-mode-ui: session insights");
+    for (const abort of [false, true]) {
+      ctx.effect(() => {
+        const path = "/api/flash-presets/monitor" + (abort ? "/abort" : "");
+        const handler = createMonitorHandler(ctx, agents, { abort });
+        const dispose = ctx.webServer.register({ kind: "exact", auth: "required", path, handler });
+        return () => { if (typeof dispose === "function") dispose(); };
+      }, "plan-mode-ui: fl_bash monitor");
+    }
     ctx.effect(() => {
       const dispose = ctx.webServer.register({ kind: "exact", auth: "required", path: API + "/state", handler: (req, res, peer) => handleState(req, res, ctx, peer) });
       return () => { if (typeof dispose === "function") dispose(); };
