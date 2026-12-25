@@ -1,6 +1,6 @@
 import { approvedReview } from "./helpers/plan-review.mjs";
 // 第六轮审计 Batch 2 回归测试：覆盖 P0-10/11/12、P1-R1..R11 及关键 P2（runtime / plan-mode-ui / delivery-gate / client / alias / concurrency / core / row-overrides）
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { EventEmitter } from "node:events";
@@ -329,7 +329,7 @@ async function bootHost(opts = {}) {
 
 // ── P0-10 & P1-R8: delivery-gate 路径约束、围栏转义、预中止不执行、子代理跳过 ──
 {
-  const dRoot = mkdtempSync(join(tmpdir(), "dg-a6-"));
+  const dRoot = (realpathSync.native ?? realpathSync)(mkdtempSync(join(tmpdir(), "dg-a6-")));
   const ws = join(dRoot, "ws");
   mkdirSync(ws, { recursive: true });
   writeFileSync(join(dRoot, "escape.sh"), "echo evil\n");
