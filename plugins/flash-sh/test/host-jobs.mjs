@@ -118,8 +118,8 @@ try {
       assert.equal(result?.ok, true, JSON.stringify(result));
       return result.tasks;
     };
-    const job = await call("fl_bash", { ...bg, command: "echo LIVE; sleep 40" });
-    foreground = call("fl_bash", { command: "echo FORE >&2; sleep 40", workdir: dir }, stopForeground.signal);
+    const job = await call("fl_bash", { ...bg, command: "echo LIVE; sleep 60" });
+    foreground = call("fl_bash", { command: "echo FORE >&2; sleep 60", workdir: dir }, stopForeground.signal);
     assert.equal((await api()).length, 0);
     await delay(10500);
     const tasks = await api();

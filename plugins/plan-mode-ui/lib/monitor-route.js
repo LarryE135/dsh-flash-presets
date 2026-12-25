@@ -81,7 +81,7 @@ async function fetchProcessRows(signal) {
     "Select-Object ProcessId,ParentProcessId,Name,WorkingSetSize,KernelModeTime,UserModeTime,@{n='Born';e={$_.CreationDate.Ticks}} | ConvertTo-Json -Compress",
   ].join("\n");
   const { stdout } = await run(exe, ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
-    { signal, cwd: win32.dirname(exe), windowsHide: true, timeout: 5000, maxBuffer: 1024 * 1024 });
+    { signal, cwd: win32.dirname(exe), windowsHide: true, timeout: 10000, maxBuffer: 1024 * 1024 });
   const parsed = JSON.parse(stdout);
   return Array.isArray(parsed) ? parsed : (parsed && typeof parsed === "object" ? [parsed] : []);
 }

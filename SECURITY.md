@@ -86,7 +86,7 @@ plainly:
   working-set MiB, and CPU seconds), validates `CreationDate` timestamps (`child.Born >= parent.Born`)
   against PID reuse, and bounds execution with a global 3 s coalesced `Win32_Process` snapshot
   cache (sharing in-flight and recent snapshots across concurrent requests, with waiter-refcount
-  cancellation that aborts the subprocess once all coalesced waiters disconnect), a 5 s timeout,
+  cancellation that aborts the subprocess once all coalesced waiters disconnect), a 10 s timeout,
   and a 64-node cap.
 
 Uninstalling restores the profile's previous dependency, bundle and patch layers.
