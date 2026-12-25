@@ -228,6 +228,20 @@ DSH 的工具管线默认不为任何工具弹审批（审批只用于沙箱升�
 
 精简·PTC 预设下 fl_bash 在 `run_code` 程序里被调用，**等你批准的时间也算在 `run_code` 的截止时间里**（默认约 120 秒），超时会被当作取消。
 
+## DSH 后台任务
+
+默认在前台执行。宿主加载 DSH jobs 服务后，工具会声明可选布尔参数 `run_in_background`。需有本会话可用的任务控制器。示例为 PTC 调用。
+
+```js
+const task = await tools.fl_bash({ command: "npm test", run_in_background: true, timeoutMs: 300000 })
+// 可继续做其他工作。需要结果时读取新增输出。
+const result = await tools.job_output({ job_id: task.jobId, wait: true })
+```
+
+后台返回 `{ kind: "background", jobId, cwd }`。用 `job_list` 查看状态，`job_output` 读取增量日志和最终退出码，`job_kill({ job_id })` 请求停止。审批、隔离和超时与前台一致。任务额度用尽或控制器拒绝时会报错，命令不会重跑。注销会话或卸载插件会取消仍在执行的进程。
+
+UTF-8 日志随进程写入逐段可读。程序自身缓冲区里的内容需等它刷新。选择 `encoding: "raw"` 时在结束后获取 Base64 或文件路径。无效 UTF-8 也会在结束后给出字节恢复信息。
+
 ## 在 Windows 上调用原生程序
 
 - 在 Bash 中调用 PowerShell 时，用外层单引号保护 PowerShell 变量，例如 `powershell -NoProfile -Command '$p=Get-Location; $p.Path'`。双引号会让 Bash 先展开 `$p`、`$_` 等变量。

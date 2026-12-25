@@ -17,6 +17,7 @@ const src = path.join(root, 'plugins', 'flash-sh');
 export const PAIRS = [
   ['lib/index.js', 'lib/fl-bash.js'],
   ['lib/fl-bash/env.js', 'lib/fl-bash/env.js'],
+  ['lib/fl-bash/jobs.js', 'lib/fl-bash/jobs.js'],
   ['lib/fl-bash/approval-ui.js', 'lib/fl-bash/approval-ui.js'],
   ['lib/fl-bash/spill.js', 'lib/fl-bash/spill.js'],
   ['lib/fl-bash/runtime-bin.js', 'lib/fl-bash/runtime-bin.js'],

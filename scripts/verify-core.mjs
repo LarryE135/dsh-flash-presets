@@ -513,6 +513,7 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
       ["lib/fl-bash/spill.js", "lib/fl-bash/spill.js"],
     ["lib/fl-bash/runtime-bin.js", "lib/fl-bash/runtime-bin.js"],
       ["lib/fl-bash/standby.js", "lib/fl-bash/standby.js"],
+      ["lib/fl-bash/jobs.js", "lib/fl-bash/jobs.js"],
       ["lib/fl-bash/coordinator.js", "lib/fl-bash/coordinator.js"],
       ["vendor/win32-x64/flash-sh.exe", "vendor/win32-x64/flash-sh.exe"],
       ["vendor/win32-x64/flash-sh.exe.sha256", "vendor/win32-x64/flash-sh.exe.sha256"],
