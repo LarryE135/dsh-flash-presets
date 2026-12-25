@@ -1,5 +1,5 @@
 // Audit 8 回归测试：lib/delivery-gate.js 完整运行时、安全与边界覆盖
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -116,7 +116,74 @@ function ok(name, cond, extra) {
     ok("宿主策略返回空值时跳过交付门", (await runSkip({ sandboxPolicy: { resolve: () => null } })) === 0);
     ok("工作区校验失败不退回过期的 session.cwd", (await runSkip({ workingDirectory: { async ensure() { throw new Error("unavailable"); } } })) === 0);
     ok("宿主作用域已释放时跳过交付门", (await runSkip({ agentPresets: { serviceFor() { throw new Error("disposed"); } } })) === 0);
-    ok("有效可写策略仍正常执行验收", (await runSkip({ sandboxPolicy: { resolve: () => ({ mode: "workspace-write" }) } })) === 1);
+    // P1-3: workspace-write 必须经 sandbox.confine 约束；无沙箱或 confine 失败/非法时 fail-closed 跳过
+    const marker = join(ws, "unsandboxed-marker.txt");
+    const markerScript = process.platform === "win32" ? "mark.ps1" : "mark.sh";
+    writeFileSync(
+      join(ws, markerScript),
+      process.platform === "win32"
+        ? `Set-Content -Path "${marker.replace(/\\/g, "\\\\")}" -Value "ran"; Write-Output FAIL; exit 1\n`
+        : `echo ran > "${marker}"; echo FAIL; exit 1\n`,
+    );
+    const runWithScript = async (services, script = scriptName) => {
+      let stopHandler = null;
+      const warnings = [];
+      const origWarn = console.warn;
+      console.warn = (...a) => warnings.push(a.join(" "));
+      try {
+        const ctx = {
+          systemPrompt: { section: () => () => {} },
+          effect: (fn) => fn(),
+          on: (ev, fn) => { if (ev === "agent/turn-stopping") stopHandler = fn; return () => {}; },
+          get: (n) => services[n],
+        };
+        dg.apply(ctx, { enabled: true, scripts: [script], timeoutMs: 5000 });
+        let steered = 0;
+        await stopHandler({ agent: { session: { id: "s-sb-" + Math.random(), cwd: ws }, steer() { steered += 1; } }, turn: 1 });
+        return { steered, warnings };
+      } finally {
+        console.warn = origWarn;
+      }
+    };
+    {
+      const noSb = await runWithScript({ sandboxPolicy: { resolve: () => ({ mode: "workspace-write", workspaceRoot: ws }) } }, markerScript);
+      ok("P1-3 workspace-write 缺 sandbox.confine 时 fail-closed 跳过（不执行脚本且打告警）",
+        noSb.steered === 0 && noSb.warnings.length > 0 && !existsSync(marker),
+        JSON.stringify(noSb));
+
+      let confineArgs = null;
+      const withSb = await runWithScript({
+        sandboxPolicy: { resolve: () => ({ mode: "workspace-write", workspaceRoot: ws }) },
+        sandbox: {
+          async confine(argv, policy) {
+            confineArgs = { argv, policy };
+            return { argv, enforcement: "full" };
+          },
+        },
+      }, scriptName);
+      ok("P1-3 workspace-write 具备有效 sandbox.confine 时按受限参数执行验收",
+        withSb.steered === 1 && Array.isArray(confineArgs?.argv) && confineArgs.argv.length >= 2 && confineArgs.policy?.mode === "workspace-write",
+        JSON.stringify({ withSb, confineArgs }));
+
+      const throwSb = await runWithScript({
+        sandboxPolicy: { resolve: () => ({ mode: "workspace-write", workspaceRoot: ws }) },
+        sandbox: { async confine() { throw new Error("sandbox backend offline"); } },
+      }, markerScript);
+      ok("P1-3 workspace-write 下 sandbox.confine 抛错时 fail-closed 跳过且不落盘执行",
+        throwSb.steered === 0 && throwSb.warnings.length > 0 && !existsSync(marker),
+        JSON.stringify(throwSb));
+
+      const invalidSb = await runWithScript({
+        sandboxPolicy: { resolve: () => ({ mode: "workspace-write", workspaceRoot: ws }) },
+        sandbox: { async confine(argv) { return { argv, enforcement: "none" }; } },
+      }, markerScript);
+      ok("P1-3 workspace-write 下无效 confinement 结果 fail-closed 跳过且不落盘执行",
+        invalidSb.steered === 0 && invalidSb.warnings.length > 0 && !existsSync(marker),
+        JSON.stringify(invalidSb));
+
+      ok("P1-3 danger-full-access 策略保留直接宿主机执行",
+        (await runSkip({ sandboxPolicy: { resolve: () => ({ mode: "danger-full-access" }) } })) === 1);
+    }
     const handlers = {};
     let observed;
     let resume;
@@ -223,6 +290,234 @@ function ok(name, cond, extra) {
     if (savedKey === undefined) delete process.env.DEEPSEEK_API_KEY; else process.env.DEEPSEEK_API_KEY = savedKey;
     if (savedGh === undefined) delete process.env.GITHUB_TOKEN; else process.env.GITHUB_TOKEN = savedGh;
     if (savedSafe === undefined) delete process.env.DG_SAFE_PROBE; else process.env.DG_SAFE_PROBE = savedSafe;
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// 6. P1-3: findWindowsPwsh 绝对路径查找与劫持防护
+if (process.platform === "win32") {
+  const root = mkdtempSync(join(tmpdir(), "dg-p13-pwsh-"));
+  try {
+    const ws = join(root, "ws");
+    const wsSub = join(ws, "tools");
+    const pf = join(root, "ProgramFiles");
+    const pf7 = join(pf, "PowerShell", "7");
+    const winApps = join(root, "Microsoft", "WindowsApps");
+    const safeBin = join(root, "safe-bin");
+    for (const d of [ws, wsSub, pf7, winApps, safeBin]) mkdirSync(d, { recursive: true });
+    writeFileSync(join(ws, "pwsh.exe"), "fake-ws");
+    writeFileSync(join(wsSub, "pwsh.exe"), "fake-ws-sub");
+    writeFileSync(join(winApps, "pwsh.exe"), "fake-winapps");
+    writeFileSync(join(safeBin, "pwsh.exe"), "fake-safe");
+    writeFileSync(join(pf7, "pwsh.exe"), "fake-pf7");
+
+    ok("P1-3 findWindowsPwsh 优先命中 ProgramFiles\\PowerShell\\7\\pwsh.exe",
+      dg.__findWindowsPwshForTest(ws, { ProgramFiles: pf, "ProgramFiles(x86)": "", PATH: safeBin }) === join(pf7, "pwsh.exe"));
+
+    ok("P1-3 findWindowsPwsh 跳过相对路径、工作区、工作区子目录、WindowsApps 桩与 UNC，命中可信 PATH 目录",
+      dg.__findWindowsPwshForTest(ws, {
+        ProgramFiles: "",
+        "ProgramFiles(x86)": "",
+        PATH: [".", ".\\tools", ws, wsSub, winApps, "\\\\server\\share", safeBin].join(";"),
+      }) === join(safeBin, "pwsh.exe"));
+
+    ok("P1-3 findWindowsPwsh 仅存在受阻目录时返回 null（干净回退 powershell.exe）",
+      dg.__findWindowsPwshForTest(ws, {
+        ProgramFiles: "",
+        "ProgramFiles(x86)": "",
+        PATH: [".", ws, wsSub, winApps].join(";"),
+      }) === null);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// 7. P1-4: 运行中途切入计划模式（plan/mode active=true）立即中止 + 运行后只读复核不消耗 maxRounds / 不卡死 inflight
+{
+  const root = mkdtempSync(join(tmpdir(), "dg-p14-abort-"));
+  const ws = join(root, "ws");
+  mkdirSync(ws, { recursive: true });
+  const isWin = process.platform === "win32";
+  const slowScript = isWin ? "slow.ps1" : "slow.sh";
+  const fastFailScript = isWin ? "fast-fail.ps1" : "fast-fail.sh";
+  writeFileSync(
+    join(ws, slowScript),
+    isWin ? "Start-Sleep -Seconds 10; Write-Output LATE; exit 1\n" : "sleep 10; echo LATE; exit 1\n",
+  );
+  writeFileSync(
+    join(ws, fastFailScript),
+    isWin ? "Start-Sleep -Milliseconds 300; Write-Output FAST_FAIL; exit 1\n" : "sleep 0.3; echo FAST_FAIL; exit 1\n",
+  );
+  try {
+    // 7a: plan/mode active=true 中途立即中止在途脚本，不 steer，且退出计划模式后后续回合仍可正常运行（未卡死 inflight）
+    let planActive = false;
+    const handlers = {};
+    const ctx = {
+      systemPrompt: { section: () => () => {} },
+      effect: (fn) => fn(),
+      on: (ev, fn) => { handlers[ev] = fn; return () => {}; },
+      get: (n) => (n === "planMode" ? { get: () => ({ active: planActive }) } : undefined),
+    };
+    dg.apply(ctx, { enabled: true, scripts: [slowScript], maxRounds: 1, timeoutMs: 15000 });
+    const steers = [];
+    const agent = { session: { id: "s-p14-plan", cwd: ws }, steer(m) { steers.push(m); } };
+    const t0 = Date.now();
+    const running = handlers["agent/turn-stopping"]({ agent, turn: 1 });
+    await new Promise((r) => setTimeout(r, 250));
+    planActive = true;
+    handlers["session/event"](agent.session, { type: "plan/mode", data: { active: true } });
+    await running;
+    const elapsed = Date.now() - t0;
+    ok("P1-4 运行中收到 plan/mode active=true 立即中止且不 steer",
+      steers.length === 0 && elapsed < 6000,
+      JSON.stringify({ steers: steers.length, elapsed }));
+
+    // 切回非计划模式并换成快速失败脚本，验证 maxRounds 未被消耗且 inflight 未卡死
+    planActive = false;
+    writeFileSync(
+      join(ws, slowScript),
+      isWin ? "Write-Output FAIL_NOW; exit 1\n" : "echo FAIL_NOW; exit 1\n",
+    );
+    await handlers["agent/turn-stopping"]({ agent, turn: 1 });
+    ok("P1-4 退出计划模式后同一回合仍可触发验收（未消耗 maxRounds 且未卡死 inflight）",
+      steers.length === 1, steers.length);
+
+    // 7b: 未发 plan/mode 事件，但脚本运行期间 sandboxPolicy 切换为 read-only → 跑完后复核拦截 steer 且不消耗 maxRounds
+    let mode = "danger-full-access";
+    const handlers2 = {};
+    const ctx2 = {
+      systemPrompt: { section: () => () => {} },
+      effect: (fn) => fn(),
+      on: (ev, fn) => { handlers2[ev] = fn; return () => {}; },
+      get: (n) => (n === "sandboxPolicy" ? { resolve: () => ({ mode }) } : undefined),
+    };
+    dg.apply(ctx2, { enabled: true, scripts: [fastFailScript], maxRounds: 1, timeoutMs: 10000 });
+    const steers2 = [];
+    const agent2 = { session: { id: "s-p14-ro", cwd: ws }, steer(m) { steers2.push(m); } };
+    const p2 = handlers2["agent/turn-stopping"]({ agent: agent2, turn: 1 });
+    await new Promise((r) => setTimeout(r, 100));
+    mode = "read-only";
+    await p2;
+    ok("P1-4 脚本运行期间切换 read-only 后，复核阻止 steer", steers2.length === 0, steers2.length);
+    mode = "danger-full-access";
+    await handlers2["agent/turn-stopping"]({ agent: agent2, turn: 1 });
+    ok("P1-4 恢复可写策略后仍保有完整 maxRounds 配额并触发 steer", steers2.length === 1, steers2.length);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// 8. P2-4 & P3-8: 纯问答/澄清提问跳过交付门、真实改动交付不跳过、顶层 origin='subagent' 跳过、registerSection 抑制
+{
+  const root = mkdtempSync(join(tmpdir(), "dg-p24-turn-"));
+  const ws = join(root, "ws");
+  mkdirSync(ws, { recursive: true });
+  const isWin = process.platform === "win32";
+  const failScript = isWin ? "fail.ps1" : "fail.sh";
+  writeFileSync(join(ws, failScript), isWin ? "Write-Output FAIL; exit 1\n" : "echo FAIL; exit 1\n");
+  try {
+    let sectionSpec = null;
+    const handlers = {};
+    let readOnlyMode = "danger-full-access";
+    const ctx = {
+      systemPrompt: { section: (spec) => { sectionSpec = spec; return () => {}; } },
+      effect: (fn) => fn(),
+      on: (ev, fn) => { handlers[ev] = fn; return () => {}; },
+      get: (n) => (n === "sandboxPolicy" ? { resolve: () => ({ mode: readOnlyMode }) } : undefined),
+    };
+    dg.apply(ctx, { enabled: true, scripts: [failScript], maxRounds: 5, timeoutMs: 10000 });
+
+    // registerSection 抑制检查
+    ok("P2-4 registerSection 无参数调用保持向后兼容", String(sectionSpec.text()).includes("acceptance script"));
+    ok("P2-4 registerSection 正常主会话注入 DELIVERY GATE",
+      String(sectionSpec.text({ agent: { session: { id: "main" } } })).includes("acceptance script"));
+    ok("P2-4 registerSection 抑制 delegationDepth>0 子代理",
+      sectionSpec.text({ agent: { session: { id: "sub1", delegationDepth: 1 } } }) === "");
+    ok("P2-4 registerSection 抑制 header.delegationDepth>0 子代理",
+      sectionSpec.text({ agent: { session: { id: "sub2", header: { delegationDepth: 2 } } } }) === "");
+    ok("P2-4 registerSection 抑制 header.origin='subagent' 子代理",
+      sectionSpec.text({ agent: { session: { id: "sub3", header: { origin: "subagent" } } } }) === "");
+    ok("P2-4 registerSection 抑制顶层 origin='subagent' 子代理",
+      sectionSpec.text({ agent: { session: { id: "sub4", origin: "subagent" } } }) === "");
+    readOnlyMode = "read-only";
+    ok("P2-4 registerSection 抑制只读会话",
+      sectionSpec.text({ agent: { session: { id: "ro" } } }) === "");
+    readOnlyMode = "danger-full-access";
+
+    const runScenario = async (sid, events, turn = 1, extraSession = {}) => {
+      const steers = [];
+      const agent = { session: { id: sid, cwd: ws, ...extraSession }, steer(m) { steers.push(m); } };
+      for (const ev of events) handlers["session/event"](agent.session, ev);
+      await handlers["agent/turn-stopping"]({ agent, turn });
+      return steers.length;
+    };
+
+    ok("P2-4 纯对话问答回合（无工具调用）跳过交付门", (await runScenario("s-qa", [
+      { type: "turn/start", turn: 1 },
+      { type: "assistant/message", turn: 1, data: { message: { content: [{ type: "text", text: "这个函数的作用是解析配置。" }] } } },
+    ])) === 0);
+
+    ok("P2-4 仅调用只读工具（read/grep/glob）的排查问答回合跳过交付门", (await runScenario("s-ro-tools", [
+      { type: "turn/start", turn: 1 },
+      { type: "tool/call", turn: 1, data: { name: "read" } },
+      { type: "tool/call", turn: 1, data: { name: "grep" } },
+      { type: "tool/call", turn: 1, data: { name: "glob" } },
+      { type: "assistant/message", turn: 1, data: { message: { content: [{ type: "text", text: "结论：定义在 lib/core.js。" }] } } },
+    ])) === 0);
+
+    ok("P2-4 即使调用过修改工具，助手末尾提问澄清仍跳过交付门", (await runScenario("s-clarify", [
+      { type: "turn/start", turn: 1 },
+      { type: "tool/call", turn: 1, data: { name: "edit" } },
+      { type: "assistant/message", turn: 1, data: { message: { content: [{ type: "text", text: "我发现两处调用点，需要一起重构吗？" }] } } },
+    ])) === 0);
+
+    ok("P2-4 助手明确等待用户确认时跳过交付门", (await runScenario("s-wait", [
+      { type: "turn/start", turn: 1 },
+      { type: "tool/call", turn: 1, data: { name: "run_code" } },
+      { type: "assistant/message", turn: 1, data: { message: { content: [{ type: "text", text: "Please confirm before I proceed with the migration." }] } } },
+    ])) === 0);
+
+    ok("P2-4 调用修改工具并报告「已修复/任务已完成」交付时必须触发交付门（不能被 yieldsToUser 误跳过）", (await runScenario("s-deliver", [
+      { type: "turn/start", turn: 1 },
+      { type: "tool/call", turn: 1, data: { name: "edit" } },
+      { type: "assistant/message", turn: 1, data: { message: { content: [{ type: "text", text: "已修复问题，任务已完成。\n- [x] 更新代码" }] } } },
+    ])) === 1);
+
+    ok("P2-4 通过 tool/ptc-dispatch-start 执行写入工具并交付时触发交付门", (await runScenario("s-ptc", [
+      { type: "turn/start", turn: 1 },
+      { type: "tool/ptc-dispatch-start", turn: 1, data: { name: "write_file" } },
+      { type: "assistant/message", turn: 1, data: { message: { content: [{ type: "text", text: "Updated verify script." }] } } },
+    ])) === 1);
+
+    ok("P3-8 顶层 session.origin='subagent' 在 turn-stopping 被跳过",
+      (await runScenario("s-sub-origin", [], 1, { origin: "subagent" })) === 0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// 9. P2-7: finish() 排空后主动销毁 stdio 管道，不被孤儿孙进程长期挂起
+{
+  const root = mkdtempSync(join(tmpdir(), "dg-p27-pipe-"));
+  const ws = join(root, "ws");
+  mkdirSync(ws, { recursive: true });
+  const isWin = process.platform === "win32";
+  const orphanScript = isWin ? "orphan.ps1" : "orphan.sh";
+  const nodeExe = process.execPath.replace(/\\/g, "\\\\");
+  writeFileSync(
+    join(ws, orphanScript),
+    isWin
+      ? `Write-Output "BEFORE_ORPHAN"\nStart-Process -NoNewWindow -FilePath "${nodeExe}" -ArgumentList "-e","setTimeout(()=>{}, 8000)"\nexit 1\n`
+      : `echo BEFORE_ORPHAN\n(sleep 8) &\nexit 1\n`,
+  );
+  try {
+    const t0 = Date.now();
+    const res = await dg.__runScriptForTest(join(ws, orphanScript), ws, 10000);
+    const dt = Date.now() - t0;
+    ok("P2-7 孙进程占用 stdio 时 runScript 按 exit 排空并销毁管道快速结束",
+      res.ok === false && res.code === 1 && res.out.includes("BEFORE_ORPHAN") && dt < 5000,
+      JSON.stringify({ res, dt }));
+  } finally {
     rmSync(root, { recursive: true, force: true });
   }
 }

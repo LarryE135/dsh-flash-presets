@@ -141,4 +141,79 @@ shared.checkRestored();
 const full = fixture(id, { total: 18000 });
 await assert.rejects(full.step(49152), /no safe compaction range/);
 full.checkRestored();
-console.log('compaction-budget: 真实 pre-step 预算边界、并发、手动来源与宿主拒绝路径通过');
+
+// P2-6: withBudget 对空 payload / 缺失 agent 安全透传 next()
+{
+  const sync = createCompactionSynchronizer({ get: () => undefined }, { getPresetCompactionById: () => ({}) });
+  assert.equal(await sync.withBudget(null, () => 'safe-null'), 'safe-null');
+  assert.equal(await sync.withBudget({}, () => 'safe-empty'), 'safe-empty');
+}
+
+// P3-6: 多跳 Cordis Proxy 解包（4 跳）+ 同 Agent 重入刷新 entry.resolved
+{
+  const CORDIS_ORIGINAL = Symbol.for('cordis.original');
+  const wrapHops = (target, hops) => {
+    let cur = target;
+    for (let i = 0; i < hops; i++) {
+      const inner = cur;
+      cur = new Proxy(inner, {
+        get(t, prop, recv) {
+          if (prop === CORDIS_ORIGINAL) return inner;
+          return Reflect.get(t, prop, recv);
+        },
+      });
+    }
+    return cur;
+  };
+  const ctx = new Context();
+  ctx.provide('sessionProjections', { register: () => ({}) });
+  ctx.provide('llm', { resolveModelInfo: async () => ({ context: { contextWindow: 131072 }, defaultMaxTokens: 49152 }) });
+  ctx.provide('tokenMeter', { measure: session => ({ totalTokens: session.total, nodes: [] }) });
+  const defaults = runInNewContext(compactionExpression(id), { ctx: { fiber: { runtime: Basic } }, process: { env: {} } });
+  const byId = { [id]: resolveCompactionConfig(undefined, {}, null, id, null) };
+  const engine = new Basic(ctx, { ...defaults, auto: true, thresholdRatio: byId[id].thresholdRatio, retainTokens: byId[id].retainTokens });
+  const wrappedEngine = wrapHops(engine, 4);
+  const original = engine.compactPressure;
+  ctx.provide('agentPresets', {
+    composedPreset: () => id,
+    serviceFor: (_agent, svc) => (svc === 'compaction' ? wrappedEngine : undefined),
+  });
+  const sync = createCompactionSynchronizer(ctx, { getPresetCompactionById: () => byId });
+  ctx.on('agent/pre-step', sync.withBudget, { prepend: true });
+  const makeAgent = () => ({
+    ctx,
+    session: {
+      seq: 0,
+      header: { agentPreset: id },
+      requestHeader: () => ({ config: { provider: 'demo', model: 'before', maxTokens: 49152 } }),
+      total: 12000,
+      surface: { nodes: [] },
+      eventAt: () => undefined,
+      deriveEventMessage: () => undefined,
+    },
+  });
+  // 4 跳 Proxy 解包后，默认 retainTokens 在模型切换触发预算回退并还原原方法
+  const a1 = makeAgent();
+  const res1 = await ctx.waterfall('agent/pre-step', {
+    agent: a1, signal: new AbortController().signal, modelSelection: { provider: 'demo', model: 'other' },
+  }, () => 'next');
+  assert.equal(res1, 'next');
+  assert.equal(engine.compactPressure, original);
+  assert.equal(Object.hasOwn(engine, 'compactPressure'), false);
+
+  // 同 Agent 重入：外层持手动配置，内层刷新为默认配置后触发预算自适应成功
+  const { withPressureBudget } = await import('../../../lib/compaction-budget.js?api=2');
+  const a2 = makeAgent();
+  const manualResolved = { ...byId[id], sources: { ...byId[id].sources, retainTokens: 'profile' } };
+  const defaultResolved = { ...byId[id], sources: { ...byId[id].sources, retainTokens: 'default' } };
+  const innerOutcome = await withPressureBudget(wrappedEngine, a2, manualResolved, async () => {
+    return await withPressureBudget(wrappedEngine, a2, defaultResolved, async () => {
+      return await engine.compactPressure(a2, { config: { provider: 'demo', model: 'other', maxTokens: 49152 } }, new AbortController().signal);
+    });
+  });
+  assert.notEqual(innerOutcome, undefined);
+  assert.equal(engine.compactPressure, original);
+  assert.equal(Object.hasOwn(engine, 'compactPressure'), false);
+}
+
+console.log('compaction-budget: 真实 pre-step 预算边界、并发、手动来源、多跳解包与重入刷新路径通过');
