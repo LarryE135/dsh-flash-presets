@@ -69,9 +69,13 @@ async function verifyHotUpgrade() {
     'row-overrides.js': 'export const collectRowOverrides = () => ({}), deepMerge = () => ({});',
     'hybrid-text.js': 'export const directNote = "old text";',
     'fl-bash.js': 'export const name = "fl-bash";',
+    'fl-bash/coordinator.js': 'export const TOOL_NAME = "fl_bash", OWNERS = {}, PRESETS_INTENT_KEY = Symbol.for("dsh-flash-sh/presets-intent@1"), DEFER = { long: 15000, short: 3000 }, SHARED_REGISTRY_KEY = {}; export const presetsIntent = () => ({ state: undefined, listeners: new Set() }), setPresetsIntent = () => {}, _setDeferTimings = () => {}, coordinator = () => ({ claims: [], seq: 0, ours: new WeakSet(), watchers: new Set() }), registryKey = () => SHARED_REGISTRY_KEY, claimTool = () => "fl_bash", lookup = () => null, elect = () => null, claimsSnapshot = () => [], presetsRowHint = () => null, configDiff = () => [];',
     'fl-bash/env.js': 'export const childEnv = () => ({});',
     'fl-bash/spill.js': 'export const SPILL_TOTAL_CAP = 0;',
     'fl-bash/standby.js': 'export const GUARD_GRACE_MS = 0;',
+    'alias-plugin.js': 'export default { name: "old-alias", apply() {} };',
+    'delivery-gate.js': 'export const name = "old-delivery-gate"; export function apply() {}',
+    'package-integrity.js': 'export const checkPackageIntegrity = () => ({ ok: false, skipped: "stale-cache", checked: 0, modified: ["stale-cache"], missing: [], extra: [] });',
   };
   for (const [file, source] of Object.entries(legacy)) {
     fs.writeFileSync(path.join(lib, file), source);
@@ -81,6 +85,9 @@ async function verifyHotUpgrade() {
     if (['fl-bash.js', 'fl-bash/standby.js'].includes(file)) await import(url + '?api=3');
     if (file === 'fl-bash.js') await import(url + '?api=4');
   }
+  // 单独预热 guidance.js?api=2（不污染裸 guidance.js，校验 bundle 升级至新版本而不命中旧 ?api=2 缓存）
+  fs.writeFileSync(path.join(lib, 'guidance.js'), 'export const isHybridGuidanceEnabled = () => false; export default { name: "old-guidance", apply() {} };');
+  await import(pathToFileURL(path.join(lib, 'guidance.js')).href + '?api=2');
   fs.cpSync(path.join(repo, 'lib'), lib, { recursive: true });
   fs.mkdirSync(path.join(dir, 'plan-mode-ui'));
   fs.writeFileSync(path.join(dir, 'plan-mode-ui/state.json'), '{"default":{"tier":"assess"}}');
@@ -91,7 +98,33 @@ async function verifyHotUpgrade() {
   const { createSettingsStore } = await load('settings-store.js');
   const store = createSettingsStore({ env: { DSH_HOME: dir } });
   assert.equal(store.getState().context.presets['flash-lean-ptc-v3-5'].retainTokens, 12345);
-  assert.equal(typeof (await load('bundle.js')).apply, 'function');
+  const bundleMod = await load('bundle.js');
+  assert.equal(typeof bundleMod.apply, 'function');
+  {
+    const mounted = [];
+    const cleanups = [];
+    const prevHome = process.env.DSH_HOME;
+    const saved = { info: console.info, warn: console.warn, error: console.error };
+    process.env.DSH_HOME = dir;
+    console.info = console.warn = console.error = () => {};
+    try {
+      await bundleMod.apply({
+        get: () => undefined,
+        effect: fn => { const d = fn(); if (typeof d === 'function') cleanups.push(d); },
+        plugin: (p, cfg) => { mounted.push({ name: p?.name, cfg }); },
+      }, bundleMod.BUNDLE_DEFAULTS);
+    } finally {
+      Object.assign(console, saved);
+      if (prevHome === undefined) delete process.env.DSH_HOME;
+      else process.env.DSH_HOME = prevHome;
+    }
+    const st = bundleMod.bundleState();
+    assert.ok(mounted.some(m => m.name === 'dsh-flash-presets/alias'), '热更新不应命中旧 alias-plugin.js 缓存');
+    assert.ok(mounted.some(m => m.name === 'dsh-flash-presets/hybrid-guidance'), '热更新不应命中旧 guidance.js?api=2 缓存');
+    assert.ok(!mounted.some(m => m.name === 'old-delivery-gate'), '热更新不应命中旧 delivery-gate.js 缓存');
+    assert.ok(!st.modifiedFiles.includes('stale-cache'), '热更新不应命中旧 package-integrity.js 缓存');
+    for (const d of cleanups) d();
+  }
   const row = await load('fl-bash-row.js');
   assert.equal(row.Config?.['~standard']?.validate({}).value.enabled, true);
   const shell = await import(new URL(row.FL_BASH_PACKAGE, pathToFileURL(path.join(lib, 'fl-bash-row.js'))));
@@ -99,6 +132,7 @@ async function verifyHotUpgrade() {
   assert.equal(typeof shell.diagnoseCommand, 'function');
   assert.equal(shell.DEFAULTS.exitDrainGraceMs, 400);
   assert.equal(typeof shell.Capture.finishAll, 'function');
+  assert.ok(shell.configDiff({ encoding: 'utf-8' }, { encoding: 'raw' }).some(s => s.startsWith('encoding ')), '热更新不应命中旧 fl-bash/coordinator.js 缓存');
   assert.equal(typeof (await load('guidance.js')).apply, 'function');
   assert.equal(shell.childEnv({}, { DSH_SHELL: '1' }).DSH_SHELL, '1');
   console.log('✓ 旧版 ESM 依赖已缓存时可加载新版入口、计划状态、上下文设置和 fl-bash');
@@ -518,6 +552,8 @@ try {
   assert.ok(compareVersions('0.5.0-rc.10', '0.5.0-rc.9') > 0);
   assert.ok(compareVersions('0.5.0-rc.10', '0.5.0') < 0);
   assert.ok(checkVersion('0.5.0-rc.6', 'next', { ...meta, 'dist-tags': {} }));
+  assert.ok(checkVersion('0.4.5-alpha1', 'next', { versions: ['0.4.4', '0.4.5-alpha2'], 'dist-tags': { latest: '0.4.4' } }));
+  assert.equal(checkVersion('0.4.5-alpha3', 'next', { versions: ['0.4.4', '0.4.5-alpha2'], 'dist-tags': { latest: '0.4.4' } }), null);
   assert.throws(() => checkVersion('0.5.0-rc.01', 'next', meta));
   console.log('✓ 自定义压缩配置、默认值检查、非法阈值与发布版本序');
 } finally {

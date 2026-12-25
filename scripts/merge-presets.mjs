@@ -414,14 +414,14 @@ const original = fs.existsSync(patchPath) ? fs.readFileSync(patchPath) : null;
 let raw;
 try {
   raw = original === null ? '[]\n' : new TextDecoder('utf-8', { fatal: true }).decode(original);
+  // 第六轮审计 P1-C10 + P2-21：先剥离全部前导 UTF-8 BOM（\uFEFF），确保 withoutRuntimeBlock 与缩进判定均不受多重 BOM 干扰。
+  raw = raw.replace(/^\uFEFF+/, '');
   // 两个安装器共用。先在内存中撤常驻块，再撤预设块，任何一步失败都不碰原文件。
   if (opts.installer && opts.remove) raw = withoutRuntimeBlock(raw);
 } catch (error) {
   console.error('✖ 无法处理原补丁，未写入。' + error.message);
   process.exit(1);
 }
-// 第六轮审计 P1-C10：Windows 记事本等编辑器可能写入 UTF-8 BOM（\uFEFF），/^\s/ 会把 BOM 当缩进误拒（exit 3）。
-raw = raw.replace(/^\uFEFF+/, '');
 const eol = detectEol(raw);
 // 旧托管块 / 旧裸行里出现过 -lite 或 -balance → 这次升级要带一行 order:99 兼容行（除非显式 --no-legacy-* 或 --remove）
 const legacyDefinitions = new Set();

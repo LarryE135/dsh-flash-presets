@@ -242,6 +242,29 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
   await bundle.apply(legacyCtx, ro.BUNDLE_DEFAULTS);
   check(bundle.bundleState().compaction.thresholdRatio === 0.6, "loader.entries 只取旧宿主顶层的 compaction-basic");
   for (const fn of cleanupsBasic) fn();
+  // 回归：bundle.js dispose 同步释放 agent/created 与 agent/pre-step 监听器（防热重载泄漏）
+  {
+    const preStepDisposed = [];
+    const createdDisposed = [];
+    const cleanupsPreStep = [];
+    const fakeCtxPreStep = {
+      get: () => undefined,
+      on: (ev) => {
+        if (ev === "agent/pre-step") return () => { preStepDisposed.push(ev); };
+        if (ev === "agent/created") return () => { createdDisposed.push(ev); };
+        return () => {};
+      },
+      effect: (fn) => { const d = fn(); if (typeof d === "function") cleanupsPreStep.push(d); },
+      plugin: () => {},
+    };
+    const savedPre = { info: console.info, warn: console.warn, error: console.error };
+    console.info = console.warn = console.error = () => {};
+    try { await bundle.apply(fakeCtxPreStep, ro.BUNDLE_DEFAULTS); } finally { Object.assign(console, savedPre); }
+    for (const fn of cleanupsPreStep) fn();
+    check(createdDisposed.length === 1 && preStepDisposed.length === 1,
+      "bundle.js：dispose 同步释放 agent/created 与 agent/pre-step 监听器",
+      JSON.stringify({ createdDisposed, preStepDisposed }));
+  }
   } finally {
     if (prevHome === undefined) delete process.env.DSH_HOME;
     else process.env.DSH_HOME = prevHome;
@@ -1054,7 +1077,7 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
     ]);
     check(e2.cfg.timeoutMs === undefined && e2.cfg.approval === "read-only", "fl-bash-row：旧行 !!js 节点已剥离且非覆盖字段保留", JSON.stringify(e2.cfg));
   }
-  // package-integrity 回归：空 files:{} 判 empty-manifest
+  // package-integrity 回归：空 files:{} 判 empty-manifest；不可读 lib 目录 / 非目录不抛未捕获异常
   {
     const os = await import("node:os");
     const pi = await import("../lib/package-integrity.js");
@@ -1065,6 +1088,35 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
       check(res.ok === false && res.skipped === "empty-manifest", "package-integrity：空 files:{} 判为 empty-manifest", JSON.stringify(res));
     } finally {
       fs.rmSync(tmpEmpty, { recursive: true, force: true });
+    }
+    const tmpUnreadable = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-pi-unreadable-"));
+    const lockedDirs = [];
+    try {
+      fs.writeFileSync(path.join(tmpUnreadable, "cordis.patch.yml"), "original\n");
+      const manifest = pi.computePackageChecksums(tmpUnreadable);
+      fs.writeFileSync(path.join(tmpUnreadable, "package-checksums.json"), JSON.stringify(manifest));
+      // 跨平台：将 lib 建为普通文件触发 ENOTDIR
+      fs.writeFileSync(path.join(tmpUnreadable, "lib"), "not-a-dir\n");
+      let threw = false;
+      let res = null;
+      try { res = pi.checkPackageIntegrity(tmpUnreadable); } catch { threw = true; }
+      check(!threw && res !== null && typeof res.ok === "boolean" && Array.isArray(res.extra),
+        "package-integrity：lib 非目录/不可读时不抛未捕获异常", JSON.stringify(res));
+      if (process.platform !== "win32" && typeof process.getuid === "function" && process.getuid() !== 0) {
+        fs.rmSync(path.join(tmpUnreadable, "lib"), { force: true });
+        const locked = path.join(tmpUnreadable, "lib", "locked");
+        fs.mkdirSync(locked, { recursive: true });
+        fs.chmodSync(locked, 0o000);
+        lockedDirs.push(locked);
+        let threwPosix = false;
+        let resPosix = null;
+        try { resPosix = pi.checkPackageIntegrity(tmpUnreadable); } catch { threwPosix = true; }
+        check(!threwPosix && resPosix !== null && typeof resPosix.ok === "boolean",
+          "package-integrity：lib 子目录 EACCES 时不抛未捕获异常", JSON.stringify(resPosix));
+      }
+    } finally {
+      for (const d of lockedDirs) { try { fs.chmodSync(d, 0o700); } catch {} }
+      fs.rmSync(tmpUnreadable, { recursive: true, force: true });
     }
   }
   // 第十轮审计 Module C 核心库回归：run-dsh quoteWin / zstd-frames 截断抛错 / platform-tags BOM+流式+块标量 / desktop-crash
@@ -1191,7 +1243,8 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
       "第十一轮 P2-12：platformTagLines 忽略列表项块标量内的 !!js");
 
     // P2-13: preset-profile blockRows 兼容 Cordis before/after/delete 与引号内 #
-    const { blockRows } = await import("./lib/preset-profile.mjs");
+    // P1-15: applyProfilePatches 支持 - delete: <id> 与 - id / delete: true（含 group 递归摘除与多重 BOM）
+    const { blockRows, resolveProfileRow, inspectProfile } = await import("./lib/preset-profile.mjs");
     const parsedRows = blockRows([
       "- before: preset-ptc",
       "  insert:",
@@ -1208,6 +1261,40 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
       && parsedRows.some((r) => r.delete === "preset-old")
       && parsedRows.some((r) => r.id === "preset-second"),
       "第十一轮 P2-13：blockRows 支持 Cordis before/after/delete 且保留引号内 #", JSON.stringify(parsedRows));
+    const delBase = { id: "preset-foo", name: "@deepseek-ai/dsh-agent-preset", config: { id: "foo" } };
+    check(resolveProfileRow(delBase, { patches: ["- delete: preset-foo\n"] }) === undefined,
+      "P1-15：preset-profile 的 - delete: <id> 摘除目标行");
+    check(resolveProfileRow(delBase, { patches: ["\uFEFF\uFEFF- id: preset-foo\n  delete: true\n"] }) === undefined,
+      "P1-15：preset-profile 支持 - id / delete: true 与多重 BOM");
+    const delHome = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-pp-del-"));
+    try {
+      const delProf = path.join(delHome, "profiles", "web");
+      fs.mkdirSync(delProf, { recursive: true });
+      fs.writeFileSync(path.join(delProf, "cordis.patch.yml"), [
+        "- insert:",
+        "    - id: grp",
+        "      group: true",
+        "- id: grp",
+        "  insert:",
+        "    - id: preset-in-group",
+        "      name: '@deepseek-ai/dsh-agent-preset'",
+        "      config:",
+        "        id: in-group",
+        "    - id: preset-keep-group",
+        "      name: '@deepseek-ai/dsh-agent-preset'",
+        "      config:",
+        "        id: keep-group",
+        "- delete: preset-in-group",
+        "- delete: preset-ptc",
+        "",
+      ].join("\n"));
+      const profInfo = inspectProfile({ home: delHome, profile: "web", offline: true });
+      check(!profInfo.ids.has("in-group") && !profInfo.ids.has("ptc") && profInfo.ids.has("keep-group"),
+        "P1-15：preset-profile delete 递归摘除 group 子行与内建行，保留同组其他行",
+        JSON.stringify([...profInfo.ids]));
+    } finally {
+      fs.rmSync(delHome, { recursive: true, force: true });
+    }
 
     // P1-16: tar-parity 内存比对（同内容通过、内容/权限/空目录差异拒绝、symlink/目录穿越拒绝）
     const { compareTgz } = await import("./lib/tar-parity.mjs");
@@ -1314,6 +1401,10 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
       check(!ss.validateContextPatch({ context: { presets: { "flash-lean-ptc-v3-5": { thresholdRatio: 0.99 } } } }).ok, "settings-store：拒绝高于 0.95 的滑块值");
       check(!ss.validateContextPatch({ context: { presets: { "flash-lean-ptc-v3-5": { retainTokens: -1 } } } }).ok, "settings-store：拒绝负 retainTokens");
       check(!ss.validateContextPatch({ context: { resetAll: true, presets: { "flash-lean-ptc-v3-5": { auto: false } } } }).ok, "settings-store：拒绝 resetAll 与 presets 混用");
+      check(!ss.validateContextPatch({ context: { resetAll: false } }).ok, "settings-store：拒绝 resetAll: false 且无 presets 的空补丁");
+      const vResetFalse = ss.validateContextPatch({ context: { resetAll: false, presets: { "flash-lean-ptc-v3-5": { thresholdRatio: 0.42 } } } });
+      check(vResetFalse.ok === true && vResetFalse.resetAll === false && vResetFalse.presets["flash-lean-ptc-v3-5"]?.thresholdRatio === 0.42,
+        "settings-store：resetAll: false 搭配 presets 时正常校验并保留 presets 变更", JSON.stringify(vResetFalse));
 
       // 写入磁盘并保留未知未来 features 命名空间
       fs.mkdirSync(path.join(sHome, "flash-presets"), { recursive: true });
@@ -1423,6 +1514,10 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
       check(rBadOrigin.status === 403, "settings-route：跨站 Origin 拒绝（403）", String(rBadOrigin.status));
       const rBadType = await callRoute("POST", "{}", { ctype: "text/plain", peer: { principal: { kind: "owner" } } });
       check(rBadType.status === 415, "settings-route：非 JSON Content-Type 拒绝（415）", String(rBadType.status));
+      const rSpoofType = await callRoute("POST", "{}", { ctype: "text/plain; x=application/json", peer: { principal: { kind: "owner" } } });
+      check(rSpoofType.status === 415, "settings-route：伪造参数 text/plain; x=application/json 拒绝（415）", String(rSpoofType.status));
+      const rUpperType = await callRoute("POST", { context: { presets: { "flash-lean-ptc-v3-5": { thresholdRatio: 0.48 } } } }, { ctype: "Application/JSON; charset=utf-8", peer: { principal: { kind: "owner" } } });
+      check(rUpperType.status === 200 && rUpperType.body?.ok === true, "settings-route：大写 Application/JSON; charset=utf-8 正常放行（200）", String(rUpperType.status));
 
       const rGet = await callRoute("GET", undefined, { peer: { principal: { kind: "owner" } } });
       check(rGet.status === 200 && rGet.body?.ok === true && rGet.body?.capabilities?.context === true && rGet.body?.context?.presets?.length === 2,

@@ -20,6 +20,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { withoutRuntimeBlock } from "./lib/runtime-block.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const REPO = join(here, "..");
@@ -215,6 +216,21 @@ const v35Bare = (v35 === null ? "" : v35[1]).replace(/^    /gm, "");
   check("写入预设后不带 BOM", !r.after.startsWith("\uFEFF"));
   const double = run("\uFEFF\uFEFF- id: ui-settings-account\r\n", [], "double-bom");
   check("#124 重复 BOM 一并去除，保留首行", double.code === 0 && double.after.startsWith("- id: ui-settings-account\r\n"));
+  // P2-21: 多重 BOM + 开头常驻运行时块在 withoutRuntimeBlock 与 --installer --remove 下都能完整撤除
+  const rtCore = "# >>> tune-runtime: PTC 常驻运行时\r\n"
+    + "# 显式启用常驻 PTC；旧版 REPL 跨调用保留顶层变量，同名声明可能报错。\r\n"
+    + "- id: ptc-runtime\r\n  config:\r\n    executionMode: persistent-in-memory\r\n"
+    + "# <<< tune-runtime <<<\r\n";
+  const directCleaned = withoutRuntimeBlock("\uFEFF\uFEFF" + rtCore);
+  check("P2-21 withoutRuntimeBlock 剥离多重 BOM 并撤除开头常驻块",
+    !directCleaned.includes("\uFEFF") && !directCleaned.includes("ptc-runtime") && directCleaned.trim() === "[]",
+    JSON.stringify(directCleaned.slice(0, 60)));
+  for (const [label, prefix] of [["双 BOM", "\uFEFF\uFEFF"], ["三 BOM", "\uFEFF\uFEFF\uFEFF"]]) {
+    const rRt = run(prefix + rtCore, ["--installer", "--remove"], "multi-bom-rt");
+    check("P2-21 " + label + " + 开头常驻块 --installer --remove 撤除干净",
+      rRt.code === 0 && !rRt.after.startsWith("\uFEFF") && !rRt.after.includes("ptc-runtime") && rRt.after.trim() === "[]",
+      "exit=" + rRt.code + " " + JSON.stringify(rRt.after.slice(0, 60)) + " " + rRt.err.trim().slice(0, 60));
+  }
 }
 
 // #124 插件卡的 profile 无需安装脚本即可修复。原文件除头部字节外必须完全不变。

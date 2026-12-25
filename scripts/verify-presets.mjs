@@ -180,7 +180,7 @@ const walkRepo = (dir) => {
     const buf = fs.readFileSync(full);
     const eol = effectiveEol(rel, entry.name);
     if (eol === "lf" && buf.includes(13)) lfViolations.push(rel);
-    if (eol === "crlf" && !buf.includes(13)) crlfViolations.push(rel);
+    if (eol === "crlf" && /(?<!\r)\n/.test(buf.toString('utf8'))) crlfViolations.push(rel);
   }
 };
 walkRepo(repo);
@@ -254,7 +254,8 @@ for (const rel of mdFiles) {
       continue;
     }
     if (target.startsWith('#')) {
-      const want = target.slice(1);
+      let want = target.slice(1);
+      try { want = decodeURIComponent(want); } catch {}
       if (want && !own.has(want)) brokenAnchors.push(rel + ' -> ' + target);
       continue;
     }
@@ -265,8 +266,10 @@ for (const rel of mdFiles) {
     const resolvedTarget = path.resolve(path.dirname(full), decodedClean);
     if (!fs.existsSync(resolvedTarget)) { brokenLinks.push(rel + ' -> ' + target); continue; }
     if (hash && decodedClean.endsWith('.md')) {
+      let decHash = hash;
+      try { decHash = decodeURIComponent(hash); } catch {}
       const targetRel = path.relative(repo, resolvedTarget).split(path.sep).join('/');
-      if (!targetRel.startsWith('..') && !anchorsOf(targetRel).has(hash)) brokenAnchors.push(rel + ' -> ' + target);
+      if (!targetRel.startsWith('..') && !anchorsOf(targetRel).has(decHash)) brokenAnchors.push(rel + ' -> ' + target);
     }
   }
 }

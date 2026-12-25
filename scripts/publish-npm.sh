@@ -159,7 +159,7 @@ if [ -z "$DIST_TAG" ]; then
   esac
 fi
 # CI 结果和版本顺序分别核对，不能用跳过 CI 的开关放行未知版本。
-PUBLISHED="$(npm_ view dsh-flash-presets versions dist-tags --json)" || fail "无法读取 npm 版本与标签" "检查网络或 npm 登录状态"
+PUBLISHED="$(npm_ view dsh-flash-presets versions dist-tags --json --prefer-online --fetch-retries=0)" || fail "无法读取 npm 版本与标签" "检查网络或 npm 登录状态"
 printf '%s' "$PUBLISHED" | node scripts/check-publish-version.mjs "$VER" "$DIST_TAG" || fail "版本序检查未通过" "请核对 registry 版本和目标标签"
 
 # CI 守卫（与 publish.sh 同口径：支持 GH_PROXY 代理探测，兼容 flash-sh / IPv6 / disabled，任何已完成的 verify.yml run 红了就拦）
@@ -243,7 +243,11 @@ if command -v gh >/dev/null 2>&1; then
       HAS_GH_RELEASE=1
       gh_ release download "$TAG" -R "$GH_USER/$REPO" -p "$REL_ASSET" -D "$TMP_WORK/gh" --clobber \
         || fail "无法下载 GitHub Release ${TAG} 的 ${REL_ASSET}" "检查网络后重试，或设 ALLOW_RELEASE_DIFF=1 跳过比对"
-      PARITY_OUT="$(node scripts/lib/tar-parity.mjs "$TMP_WORK/gh/$REL_ASSET" "$TMP_WORK/local/$REL_ASSET" 2>&1)" || {
+      PARITY_ARGS=()
+      case "${OSTYPE:-}:$(uname -s 2>/dev/null || true):${OS:-}" in
+        *msys*|*cygwin*|*MSYS*|*MINGW*|*CYGWIN*|*Windows_NT*) PARITY_ARGS=(--no-exec-check) ;;
+      esac
+      PARITY_OUT="$(node scripts/lib/tar-parity.mjs ${PARITY_ARGS[@]+"${PARITY_ARGS[@]}"} "$TMP_WORK/gh/$REL_ASSET" "$TMP_WORK/local/$REL_ASSET" 2>&1)" || {
         fail "待发布包与 GitHub Release ${TAG} 附件不一致：${PARITY_OUT}" "确保 npm 与 GitHub Release 产物一致"
       }
       if [ -n "$PARITY_OUT" ] && printf '%s' "$PARITY_OUT" | grep -qE '^[0-9]+$'; then
@@ -258,26 +262,35 @@ else
   fail "没装 gh，无法核对本次提交的 CI 是否全绿" "装 gh（gh auth login）后重跑；或 ALLOW_UNKNOWN_CI=1 自担风险跳过（与 publish.sh 同一口径）"
 fi
 
+# 再次确认工作区干净且 HEAD === TAG 提交：publish `.` 才会让 npm 写入 gitHead，同时保证与已核验的本地 tarball 一致
+[ -z "$(git status --porcelain)" ] || fail "发布前检测到工作区有未提交改动" "请保持工作区干净后再发布"
+TAG_SHA="$(git rev-parse "$TAG^{commit}")"
+[ "$(git rev-parse HEAD)" = "$TAG_SHA" ] || fail "发布前检测到 HEAD 已偏离标签 ${TAG}" "请切回标签提交后再发布"
+
 if [ "$DRY_RUN" = "1" ]; then
   echo "试发布 ${PKG_VER} 到 npm（--dry-run，dist-tag=${DIST_TAG}）…"
-  npm_ publish --dry-run "$TMP_WORK/local/$REL_ASSET" --tag "$DIST_TAG"
+  npm_ publish . --dry-run --ignore-scripts --access public --tag "$DIST_TAG"
   echo "✓ --dry-run 完成（未上传到 npm）"
   exit 0
 fi
 
-echo "发布 ${PKG_VER} 到 npm（dist-tag=${DIST_TAG}，直接上传已核验的 ${REL_ASSET}）…"
-npm_ publish "$TMP_WORK/local/$REL_ASSET" --tag "$DIST_TAG"
+echo "发布 ${PKG_VER} 到 npm（dist-tag=${DIST_TAG}，工作区已与 ${REL_ASSET} 核验一致）…"
+npm_ publish . --ignore-scripts --access public --tag "$DIST_TAG"
 echo "复核 registry…"
 node scripts/verify-published.mjs --version "$VER" --tag "$DIST_TAG"
-# gitHead 复核（发版清单 §3.4）：registry 记录的提交必须就是 tag 指向的提交。
-WANT_HEAD="$(git rev-parse "$TAG^{commit}")"
-GOT_HEAD="$(npm_ view "dsh-flash-presets@$VER" gitHead 2>/dev/null || true)"
-if [ "$GOT_HEAD" = "$WANT_HEAD" ]; then
+# gitHead 复核（发版清单 §3.4）：registry 记录的提交必须就是 tag 指向的提交（fail-closed + 最多 6 次重试）。
+GOT_HEAD=""
+for attempt in 1 2 3 4 5 6; do
+  GOT_HEAD="$(npm_ view "dsh-flash-presets@$VER" gitHead --prefer-online --fetch-retries=0 2>/dev/null | tr -d '\r\n' || true)"
+  if [ "$GOT_HEAD" = "$TAG_SHA" ]; then
+    break
+  fi
+  [ "$attempt" -lt 6 ] && sleep 5
+done
+if [ "$GOT_HEAD" = "$TAG_SHA" ]; then
   echo "gitHead 复核：${GOT_HEAD} = ${TAG}"
-elif [ -z "$GOT_HEAD" ]; then
-  echo "⚠ 暂时查不到 dsh-flash-presets@${VER} 的 gitHead（registry 缓存）：稍后手动 npm view dsh-flash-presets@${VER} gitHead，应为 ${WANT_HEAD}"
 else
-  fail "npm 上 ${VER} 的 gitHead（${GOT_HEAD}）≠ ${TAG}（${WANT_HEAD}）" "包已经发出，改不了：记进 Release 说明，下个版本从 tag 提交发"
+  fail "npm 上 ${VER} 的 gitHead（${GOT_HEAD:-缺失}）≠ ${TAG}（${TAG_SHA}）" "包已经发出，改不了：记进 Release 说明，下个版本从 tag 提交发"
 fi
 echo
 if [ "$HAS_GH_RELEASE" = "1" ]; then

@@ -99,7 +99,7 @@ function applyB(dir, st, profile) {
     return 'failed (' + error.message + ')';
   }
   const eol = /\r\n/.test(original) ? '\r\n' : '\n';
-  let body = cleaned.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+  let body = cleaned.replace(/^\uFEFF+/, '').replace(/\r\n/g, '\n');
   // 空补丁层常见写法是字面量 `[]` 或 `[ ]`（flow 数组，可能后面还跟着注释行）：
   // 直接追加 block sequence 会变成非法 YAML，若文件中没有其他实质条目则全部剥掉空数组行。
   const rawLines = body ? body.split('\n') : [];

@@ -62,9 +62,9 @@ function Restore-DshHome {
 }
 
 try {
-# profile 只能是单层目录名：挡掉 "a/b"、".." 之类，避免把补丁写到预期目录之外
+# profile 只能是单层目录名：挡掉 "a/b"、".."、前导 "."、":" 之类，避免把补丁写到预期目录之外
 if ([string]::IsNullOrWhiteSpace($Profile) -or $Profile -in @('.', '..') -or
-    $Profile.StartsWith('.') -or $Profile -match '[\\/]') {
+    $Profile.StartsWith('.') -or $Profile -match '[\\/:]') {
   throw "非法 profile 名称：${Profile}（只接受单层目录名，如 web / desktop / headless）"
 }
 
@@ -205,14 +205,22 @@ function Install-Runtime {
   $tune = Join-Path $here 'scripts\tune-runtime.mjs'
   if (-not (Test-Path -LiteralPath $tune)) { Write-Host "  未找到 tune-runtime.mjs，已跳过（不影响预设安装）。"; return }
   # --no-backup：Install-Modern 开头已经整份备份过，不必再留一份 .bak-tune-*
-  # 必须看退出码：tune-runtime 做完 dump-config 校验才返回 0（与 install.sh 对齐）
+  # 以 tune-runtime 退出码为准（含 already 状态）：它已完成写入与 dump-config 校验（与 install.sh 对齐）
   $tr = Invoke-NodeSafe @($tune, '--apply', '--profile', $Profile, '--no-backup')
   $tuneRc = $tr.Code
-  if ($tuneRc -eq 0 -and (Test-Path -LiteralPath $patch) -and (Select-String -LiteralPath $patch -Pattern 'executionMode: persistent-in-memory' -Quiet)) {
-    Write-Host "  已写入 ptc-runtime: persistent-in-memory（profile 级覆盖，对该 profile 的所有预设生效）"
-    Write-Host "  改过配置需重启 dsh 才生效；卸载时会被一并撤掉。"
+  $tuneOut = if ($tr.Output) { $tr.Output.Trim() } else { '' }
+  if ($tuneRc -eq 0) {
+    if ($tuneOut -match '\balready\b') {
+      Write-Host "  ptc-runtime 已处于常驻模式（persistent-in-memory），无需重复写入。"
+    } else {
+      Write-Host "  已写入 ptc-runtime: persistent-in-memory（profile 级覆盖，对该 profile 的所有预设生效）"
+      Write-Host "  改过配置需重启 dsh 才生效；卸载时会被一并撤掉。"
+    }
   } else {
-    Write-Host "  ⚠ 未能写入常驻运行时；预设不受影响，可手动跑 node scripts\tune-runtime.mjs --apply --profile $Profile"
+    Write-Host "  ⚠ 未能写入常驻运行时（退出码 ${tuneRc}）；预设不受影响，可手动跑 node scripts\tune-runtime.mjs --apply --profile $Profile"
+    if ($tuneOut) {
+      $tuneOut -split "`r?`n" | Select-Object -First 6 | ForEach-Object { Write-Host "    $_" }
+    }
   }
 }
 

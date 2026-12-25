@@ -34,7 +34,6 @@ say("=".repeat(46));
 // ---- ① 候选：文档/JSON 中形似数据行（使用 -z 兼容中文路径）----
 const tracked = (git(["ls-files", "-z", "benchmarks/"]) + git(["ls-files", "-z", "-o", "--exclude-standard", "benchmarks/"]))
   .split("\0").filter(Boolean);
-if (gitErrors.length > 0) hard.push(...gitErrors);
 const textFiles = tracked.filter((p) => /\.(md|txt|json|csv)$/i.test(p));
 const suspicious = [];
 for (const rel of textFiles) {
@@ -126,6 +125,7 @@ say("    → 需人眼确认：gh repo view LarryE135/dsh-office-bench-private �
 say("");
 
 // ---- 结论 ----
+if (gitErrors.length > 0) hard.push(...gitErrors);
 say("-".repeat(46));
 if (hard.length === 0) {
   say("自动硬检查 3/3 通过；剩余 2 项需人工确认（数据行候选、私有库可见性）。");

@@ -86,18 +86,18 @@ export function sessionGenerations(entries) {
 
 export function listSessionFiles(root) {
   const out = [];
-  if (!fs.existsSync(root)) return out;
-  for (const slug of fs.readdirSync(root)) {
-    const slugDir = path.join(root, slug);
-    let st;
-    try { st = fs.statSync(slugDir); } catch { continue; }
-    if (!st.isDirectory()) continue;
-    for (const name of fs.readdirSync(slugDir)) {
-      const dir = path.join(slugDir, name);
-      let dst;
-      try { dst = fs.statSync(dir); } catch { continue; }
-      if (!dst.isDirectory()) continue;
-      const entries = fs.readdirSync(dir, { withFileTypes: true });
+  let slugEntries;
+  try { slugEntries = fs.readdirSync(root, { withFileTypes: true }); } catch { return out; }
+  for (const slugEnt of slugEntries) {
+    if (!slugEnt.isDirectory()) continue;
+    const slugDir = path.join(root, slugEnt.name);
+    let sessEntries;
+    try { sessEntries = fs.readdirSync(slugDir, { withFileTypes: true }); } catch { continue; }
+    for (const sessEnt of sessEntries) {
+      if (!sessEnt.isDirectory()) continue;
+      const dir = path.join(slugDir, sessEnt.name);
+      let entries;
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
       const [current] = sessionGenerations(entries.filter(ent => ent.isFile()));
       if (current) out.push(path.join(dir, current.name));
     }
