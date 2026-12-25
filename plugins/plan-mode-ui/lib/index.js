@@ -4,7 +4,7 @@ import { createUserMessage } from "@deepseek-ai/dsh-llm";
 
 import { deriveProgress, syncLine } from "./progress.js";
 import { createEvidence, resultId } from "./acceptance.js";
-import { createInsightsHandler } from "./insights-route.js";
+import { createInsightsHandler } from "./insights-route.js?api=2";
 import { scheduleCompositionCheck } from "./composition-check.js";
 import { headlessForced, headlessPromptOnly } from "./fs-lock.js";
 import { reviewTimeoutReason, planReviewOf, isInquiryRequest, hasSubstantiveAnswer, isSubstantiveQuestionReply } from "./review-guard.js";

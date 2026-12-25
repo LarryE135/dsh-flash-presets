@@ -1588,6 +1588,7 @@ window.__ModuleLoader__.load({
         : m.repeatedFailures ? "重复失败 " + m.repeatedFailures + " 次"
         : m.failures ? "外层失败 " + m.failures + " 次"
         : m.ptcFailures ? "子调用失败 " + m.ptcFailures + " 次"
+        : m.ptcResetPairs ? "PTC 双提醒 " + m.ptcResetPairs + " 组"
         : m.retries ? "重试 " + m.retries + " 次" : m.steps + " 步";
       var readHint = m.compactionErrors ? "压缩失败 " + m.compactionErrors + " 次"
         : m.postCompactionReads ? "摘要后重读 " + m.postCompactionReads + " 次"
@@ -1608,6 +1609,8 @@ window.__ModuleLoader__.load({
             line("子调用总数 / 每次平均", m.ptcActions + " 次 / " + (m.ptcRuns ? (m.ptcActions / m.ptcRuns).toFixed(1) : "—")),
             line("外层失败 / 子调用失败", m.failures + " / " + m.ptcFailures),
             line("连续同类失败", m.repeatedFailures + " 次"),
+            m.ptcResetPairs ? h("p", { className: "pmo-foot" }, "发现 " + m.ptcResetPairs +
+              " 组相邻的 PTC 重置提醒。DSH 分别通知 run_code 和 cua_run_code，这两条提醒不代表命令执行了两次。") : null,
             m.redeclarations ? h("p", { className: "pmo-foot" }, "检测到 " + m.redeclarations + " 次变量重复声明。" +
               (runtime.ptcMode === "persistent-in-memory" ? "当前为常驻 REPL，可把临时变量放进函数内，或对照 per-call。" : "可核对报错位置和当时的 PTC 模式。")) : null,
             h("p", { className: "pmo-foot" }, "用量含摘要，不含子会话。外层耗时逐次相加，含等待，不重复加子调用。")),

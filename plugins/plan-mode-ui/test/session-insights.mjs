@@ -127,9 +127,27 @@ assert.deepEqual(first.stats, {
   steps: 1, retries: 1, compactions: 1, compactionErrors: 1, prunes: 1, rereads: 1,
   repeatReads: 1, postCompactionReads: 0,
   calls: 3, timed: 3, toolMs: 70, failures: 0, ptcRuns: 1, ptcActions: 2,
-  ptcFailures: 1, repeatedFailures: 0, redeclarations: 0,
+  ptcFailures: 1, repeatedFailures: 0, redeclarations: 0, ptcResetPairs: 0,
 });
 assert.deepEqual(await read(), first, "手动刷新不累加");
+{
+  const reset = (name, kind = "ptc-mode") => ({
+    type: "user/message", data: { source: { kind }, content: [{ type: "text",
+      text: "<system-reminder>\nThis session has a fresh persistent PTC environment for `" + name + "`. PRIVATE",
+    }] },
+  });
+  const a = reset("run_code"), b = reset("cua_run_code");
+  // Include a cross-page pair, one in reverse order, an intervening event,
+  // user-supplied lookalikes, repeated names and unrelated PTC messages.
+  const messages = [...Array(255).fill({ type: "step/end" }), b, a, a, b, a, { type: "turn/start" }, b,
+    reset("run_code", "user"), b, b, reset("other"), a, a];
+  const snapshot = JSON.stringify(messages);
+  const result = await inspectSession({ seq: messages.length, readEvents: (lo, hi) =>
+    messages.slice(lo, hi).map((event, i) => ({ ...event, seq: lo + i })) });
+  assert.equal(result.stats.ptcResetPairs, 2);
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE/);
+  assert.equal(JSON.stringify(messages), snapshot);
+}
 for (const variable of ["x", "y"]) {
   emit("tool/call", { name: "run_code", callId: variable, arguments: "{}" });
   emit("tool/result", { message: { toolCallId: variable, isError: true,
