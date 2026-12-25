@@ -19,7 +19,7 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/LarryE135/dsh-flash-presets?style=flat-square&color=5d6762"></a>
 </p>
 
-<p><sub>Current version: 0.4.5 · Plan Mode 1.0.0 · fl-bash 1.1.7 · Requires DSH &gt;=0.2.1-rc.5</sub></p>
+<p><sub>Current version: 0.4.5-alpha2 · Plan Mode 1.0.0 · fl-bash 1.1.7 · Requires DSH &gt;=0.2.1-rc.5</sub></p>
 
 <p>
   <a href="#whats-included">What's Included</a> ·
@@ -41,7 +41,7 @@
 
 ```console
 # Run in the directory containing the downloaded release archive and keep the file after installation
-dsh plugin --profile web add ./dsh-flash-presets-0.4.5.tgz
+dsh plugin --profile web add ./dsh-flash-presets-0.4.5-alpha2.tgz
 ```
 
 > Does not raise the model's reasoning ceiling — focuses on finishing tasks inside the model's capability with far lower token, cost, and latency overhead.
@@ -119,22 +119,22 @@ In the [`fl-bash 1.0.10`](https://github.com/LarryE135/fl-bash) benchmark, the s
 
 ```console
 # 1) Install from the GitHub tag
-dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.5
+dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.5-alpha2
 
 # 2) Install the exact version from npm
-dsh plugin --profile web add dsh-flash-presets@0.4.5
+dsh plugin --profile web add dsh-flash-presets@0.4.5-alpha2
 
 # 3) Offline: download the release .tgz, run in its folder and keep the file
-dsh plugin --profile web add ./dsh-flash-presets-0.4.5.tgz
+dsh plugin --profile web add ./dsh-flash-presets-0.4.5-alpha2.tgz
 ```
 
 > [!TIP]
 > - **Web** users can run the commands above and reload the page.
-> - **Desktop** users can paste `github:LarryE135/dsh-flash-presets#v0.4.5` or the absolute path to the downloaded `.tgz` file into **Plugins → Add plugin**. **Quit and restart** the app after installation. The npm CLI for DSH `0.3.0-rc.4` rejects `--profile desktop`.
+> - **Desktop** users can paste `github:LarryE135/dsh-flash-presets#v0.4.5-alpha2` or the absolute path to the downloaded `.tgz` file into **Plugins → Add plugin**. **Quit and restart** the app after installation. The npm CLI for DSH `0.3.0-rc.4` rejects `--profile desktop`.
 > - Always pin exact versions; to upgrade later, re-run `add` with the new version. CI covers 12 pinned DSH versions from `0.2.1-rc.5` through `0.4.0-alpha.1` (`0.3.0+` requires Node `^24.22.3` or `>=26.13.1`).
 
 > [!WARNING]
-> DSH `0.4.0-alpha.1` rejects a compaction setting in Flash `0.4.4`. If both presets are disabled or existing sessions fail to open, keep the session files, install `0.4.5`, then fully quit and restart Desktop.
+> DSH `0.4.0-alpha.1` rejects a compaction setting in Flash `0.4.4`. If both presets are disabled or existing sessions fail to open, keep the session files, install `0.4.5-alpha2`, then fully quit and restart Desktop.
 >
 > **Keep separate data directories when switching DSH versions.** DSH `0.3.0-rc.4` and `0.3.0-rc.5` cannot read workspace data written by `0.4.0-alpha.1`. Back up your data before trying the alpha or use a separate `DSH_HOME` for the alpha on Web.
 
@@ -154,7 +154,7 @@ dsh plugin --profile web remove dsh-flash-presets
 If you only need static YAML presets (without Settings Workbench, plan mode, concurrency speed-ups, or `fl-bash`), use the DSH `0.1.7`+ plugin-row install script (do not stack with the plugin card):
 
 ```bash
-git clone --depth 1 -b v0.4.5 https://github.com/LarryE135/dsh-flash-presets.git
+git clone --depth 1 -b v0.4.5-alpha2 https://github.com/LarryE135/dsh-flash-presets.git
 cd dsh-flash-presets
 bash scripts/install.sh --profile web            # Windows: scripts\install.ps1 -Profile web
 bash scripts/install.sh --uninstall --profile web
@@ -317,7 +317,7 @@ bash scripts/selftest.sh                   # Installer / uninstall / publish-gua
 
 ## Version History
 
-### v0.4.5 (2026-12-25)
+### v0.4.5-alpha2 (2026-12-25)
 
 - Run Windows builds and tests as DSH background jobs with `fl_bash`. After 10 seconds, the monitor shows live output and lets you inspect the process tree, check resource use or stop a command.
 - Upgrade to `fl-bash 1.1.7` for CP936 filenames and byte patterns in `grep`. The plugin preserves exit codes and supports `encoding: "raw"` for byte-exact output.

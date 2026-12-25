@@ -1,6 +1,6 @@
 # 自适应混合工具（lean v3.5 / v3.5 balance，原 v3.7 架构 + R2b）
 
-自 0.4.3 起两张预设均接入本架构。**0.4.5 的默认配置**为 **精简·混合 v3.5（`flash-lean-ptc-v3-5`，`order: 27`，13 条规则，默认 `0.25 / 20,000 tokens`，效率优先并保留 `3+` 批量折叠）** 与 **精简·混合 v3.5 balance（`flash-lean-ptc-v3-5-balance`，`order: 30`，4 条底线规则，默认 `0.35 / 20,000 tokens`，面向复杂排障、重构与长上下文的弱约束均衡预设）**，另外 9 个旧/退役 ID 通过运行时别名双轨兼容。
+自 0.4.3 起两张预设均接入本架构。**0.4.5-alpha2 的默认配置**为 **精简·混合 v3.5（`flash-lean-ptc-v3-5`，`order: 27`，13 条规则，默认 `0.25 / 20,000 tokens`，效率优先并保留 `3+` 批量折叠）** 与 **精简·混合 v3.5 balance（`flash-lean-ptc-v3-5-balance`，`order: 30`，4 条底线规则，默认 `0.35 / 20,000 tokens`，面向复杂排障、重构与长上下文的弱约束均衡预设）**，另外 9 个旧/退役 ID 通过运行时别名双轨兼容。
 
 ## 架构特点
 
@@ -23,10 +23,10 @@
 
 ```console
 # 从 GitHub 标签安装
-dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.5
+dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.5-alpha2
 
 # 或下载 Release 的 .tgz，在文件所在目录运行，安装后请保留该文件
-dsh plugin --profile web add ./dsh-flash-presets-0.4.5.tgz
+dsh plugin --profile web add ./dsh-flash-presets-0.4.5-alpha2.tgz
 ```
 
 Windows 首次从 0.4.2 或更早版本升级时，请先退出所有使用该配置的宿主，等待旧 Shell 结束。Desktop 端在插件管理中安装/更新后完全退出并重启，新建会话可按需选择 **精简·混合 v3.5（lean-v3.5）** 或 **精简·混合 v3.5 balance（自适应 + R2b）**。降级到不含新 ID 的旧包前，请先切换相关会话。

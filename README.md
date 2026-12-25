@@ -19,7 +19,7 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/LarryE135/dsh-flash-presets?style=flat-square&color=5d6762"></a>
 </p>
 
-<p><sub>当前版本：v0.4.5 · 计划模式 1.0.0 · 内置 fl-bash 1.1.7 · 要求 DSH &gt;=0.2.1-rc.5</sub></p>
+<p><sub>当前版本：v0.4.5-alpha2 · 计划模式 1.0.0 · 内置 fl-bash 1.1.7 · 要求 DSH &gt;=0.2.1-rc.5</sub></p>
 
 <p>
   <a href="#包含内容">包含内容</a> ·
@@ -41,7 +41,7 @@
 
 ```console
 # 在下载的 Release 附件所在目录运行，安装后请保留该文件
-dsh plugin --profile web add ./dsh-flash-presets-0.4.5.tgz
+dsh plugin --profile web add ./dsh-flash-presets-0.4.5-alpha2.tgz
 ```
 
 > 不改变模型能力上限，专注用更低的 Token、费用与等待时间完成模型能力范围内的工程任务。
@@ -119,22 +119,22 @@ dsh plugin --profile web add ./dsh-flash-presets-0.4.5.tgz
 
 ```console
 # 1) 指定 GitHub 版本标签
-dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.5
+dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.5-alpha2
 
 # 2) 通过 npm 安装指定版本
-dsh plugin --profile web add dsh-flash-presets@0.4.5
+dsh plugin --profile web add dsh-flash-presets@0.4.5-alpha2
 
 # 3) 离线安装：下载 Release 的 .tgz，在同目录运行并保留该文件
-dsh plugin --profile web add ./dsh-flash-presets-0.4.5.tgz
+dsh plugin --profile web add ./dsh-flash-presets-0.4.5-alpha2.tgz
 ```
 
 > [!TIP]
 > - **Web** 使用上面的命令，安装后刷新页面。
-> - **Desktop** 在「插件 → 添加插件」中粘贴 `github:LarryE135/dsh-flash-presets#v0.4.5` 或下载的 `.tgz` 文件的绝对路径，安装后**完全退出并重启**。DSH `0.3.0-rc.4` 的 npm 版 CLI 会拒绝 `--profile desktop`。
+> - **Desktop** 在「插件 → 添加插件」中粘贴 `github:LarryE135/dsh-flash-presets#v0.4.5-alpha2` 或下载的 `.tgz` 文件的绝对路径，安装后**完全退出并重启**。DSH `0.3.0-rc.4` 的 npm 版 CLI 会拒绝 `--profile desktop`。
 > - 建议始终锁定精确版本；升级时重新执行 `add` 指向新版本即可。CI 覆盖从 DSH `0.2.1-rc.5` 到 `0.4.0-alpha.1` 的 12 个指定版本（`0.3.0+` 宿主需 Node `^24.22.3` 或 `>=26.13.1`）。
 
 > [!WARNING]
-> DSH `0.4.0-alpha.1` 会拒绝 Flash 正式包 `0.4.4` 的旧压缩字段。若两张卡变灰或旧会话打不开，请保留会话文件，安装 `0.4.5` 后完全退出并重启 Desktop。详见[兼容性说明](docs/版本与兼容性.md)。
+> DSH `0.4.0-alpha.1` 会拒绝 Flash 正式包 `0.4.4` 的旧压缩字段。若两张卡变灰或旧会话打不开，请保留会话文件，安装 `0.4.5-alpha2` 后完全退出并重启 Desktop。详见[兼容性说明](docs/版本与兼容性.md)。
 >
 > **来回切换 DSH 版本时请分开存放数据。** DSH `0.3.0-rc.4` 和 `0.3.0-rc.5` 无法读取 `0.4.0-alpha.1` 写入的工作区。试用 alpha 前请备份数据，或在 Web 端为它指定独立的 `DSH_HOME`。
 
@@ -154,7 +154,7 @@ dsh plugin --profile web remove dsh-flash-presets
 若只需静态预设（不含设置工作台、计划模式、并发优化与 `fl-bash`），可使用基于 DSH `0.1.7`+ 插件行机制的安装脚本（切勿与插件卡叠加）：
 
 ```bash
-git clone --depth 1 -b v0.4.5 https://github.com/LarryE135/dsh-flash-presets.git
+git clone --depth 1 -b v0.4.5-alpha2 https://github.com/LarryE135/dsh-flash-presets.git
 cd dsh-flash-presets
 bash scripts/install.sh --profile web            # Windows：scripts\install.ps1 -Profile web
 bash scripts/install.sh --uninstall --profile web
@@ -210,7 +210,7 @@ bash scripts/install.sh --uninstall --profile web
 ### 4. `fl-bash 1.1.7`（Windows x64 原生 Bash，默认开启）
 
 - **随包引擎**。组合包内置 [fl-bash 1.1.7](https://github.com/LarryE135/fl-bash/releases/tag/v1.1.7)（2.43 MiB）。命令替换 `$(...)` 保留非 UTF-8 字节，内建 `grep` 可从参数或模式文件读取这些字节。在 CP936 环境中，`cmd.exe /d /c dir /b` 返回的中文文件名可直接用于 `test -f` 和 `cat`。运行时从 `LOCALAPPDATA` 下的只读副本启动，避免升级时占用包内文件。
-- **后台任务与监控**。宿主提供任务服务时，传入 `run_in_background: true` 会返回 DSH 的 `jobId`。用 `job_list` 查看状态、`job_output` 读取日志及退出码、`job_kill` 停止任务。默认仍在前台执行。前后台均受审批、沙箱和超时设置约束，默认超时 120 秒。运行满 10 秒即可在当前会话中打开监控面板。[调用示例](plugins/flash-sh/README.md#dsh-后台任务)
+- **后台任务与监控**。宿主提供任务服务时，传入 `run_in_background: true` 会返回 DSH 的 `jobId`。用 `job_list` 查看状态、`job_output` 读取日志及退出码、`job_kill` 停止任务。默认仍在前台执行。前后台均受审批、沙箱和超时设置约束，默认超时 120 秒。运行满 10 秒即可在当前会话中打开监控面板。[调用示例](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md#dsh-后台任务)
 - **Python 和 Node 路径**。工具说明演示如何将 `"/tmp/a b.txt"` 作为独立参数传入 Python，再用 `sys.argv[1]` 打开。`flash-sh` 会转换命令行路径参数，写进程序源码的 `/tmp/`、`/c/` 路径则保持原样。
 - **默认隔离 `pwsh`**：Windows x64 的 Flash 预设在 `fl_bash` 注册后自动隐藏 `pwsh` 并拦截同名调用；需要双 Shell 时设 `DSH_FLASH_PRESETS_PREFER_FL_BASH=0` 并重启。
 - **安全与审批边界**（由 408 对抗 + 856 沙箱策略 + 50 待命池用例持续守卫，详见 [`plugins/flash-sh/README.md`](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md) 与 [SECURITY.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/SECURITY.md)）：
@@ -317,7 +317,7 @@ bash scripts/selftest.sh                   # 安装 / 卸载 / 发布守卫自�
 
 ## 版本历史
 
-### v0.4.5（2026-12-25）
+### v0.4.5-alpha2（2026-12-25）
 
 - Windows 下的 `fl_bash` 支持 DSH 托管的后台任务。可在测试或构建期间继续工作，运行满 10 秒后可在监控面板查看日志、进程树和资源占用，或手动中止。
 - 升级至 `fl-bash 1.1.7`，修复中文文件名、非 UTF-8 模式匹配和退出码误报。新增 `encoding: "raw"`，可按字节取回输出。
