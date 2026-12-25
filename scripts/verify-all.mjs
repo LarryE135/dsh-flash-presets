@@ -5,7 +5,7 @@
 // 本脚本按 .github/workflows/verify.yml 的 ubuntu 分支顺序串起所有**不依赖 Windows/macOS、
 // 不依赖安装 DSH** 的步骤；矩阵/装 DSH/Windows-cli 那几步本地跑不了，不在此列（见文末说明）。
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -55,6 +55,17 @@ run("fl-bash 输出编码与退出排空（output-exit.mjs）", "node", ["plugin
 if (IS_WIN && process.arch === "x64") {
   run("fl-bash 随包引擎字节与路径回归", "node", ["plugins/flash-sh/test/engine-regress.mjs", "vendor/win32-x64/flash-sh.exe"]);
 }
+
+// 1c) first-call 基准脚本与协议单测（与 CI 对齐；通过 readdirSync 展开，兼容 Windows 无 shell 通配）
+const firstCallDir = join(REPO, "benchmarks", "first-call");
+const firstCallTests = [
+  "benchmarks/first-call/test.mjs",
+  ...readdirSync(firstCallDir)
+    .filter((f) => f.endsWith(".test.mjs"))
+    .sort()
+    .map((f) => "benchmarks/first-call/" + f),
+];
+run("first-call 基准脚本与协议单测", "node", ["--test", ...firstCallTests]);
 
 // 2) 别名表 × 合成配置
 run("别名表 × 合成配置", "node", ["tools/probe/alias-vs-config.mjs", "--composed"]);

@@ -128,7 +128,13 @@ say("");
 if (gitErrors.length > 0) hard.push(...gitErrors);
 say("-".repeat(46));
 if (hard.length === 0) {
-  say("自动硬检查 3/3 通过；剩余 2 项需人工确认（数据行候选、私有库可见性）。");
+  const manualItems = [
+    "数据行候选",
+    ...(insideInputs.length > 0 ? ["inputs/ 图像或二进制输入件"] : []),
+    "私有库可见性",
+  ];
+  const manualCount = 2 + (insideInputs.length > 0 ? 1 : 0);
+  say("自动硬检查 3/3 通过；剩余 " + manualCount + " 项需人工确认（" + manualItems.join("、") + "）。");
   say("完整清单：benchmarks/office/grading/发布前复核清单.md");
   console.log(lines.join("\n"));
 } else {

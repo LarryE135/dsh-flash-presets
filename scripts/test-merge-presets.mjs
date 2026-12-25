@@ -363,6 +363,74 @@ const v35Bare = (v35 === null ? "" : v35[1]).replace(/^    /gm, "");
   check("C-P1-3 doctor 不把顶层纯覆盖误报为块外残留定义", !docOut.includes("块外残留 1 份") && !docOut.includes("块外残留 1 行"), docOut.slice(0, 200));
 }
 
+/* ⑮ 第十三轮审计回归（P1-17 & P2-18）：顶层纯覆盖不阻止安装、before/after+insert 包装认领、引号包裹 id */
+{
+  // P1-17: 顶层纯覆盖 `- id: preset-flash-lean-ptc-v3-5\n  disabled: true` 不得阻断预设定义安装
+  const topOverride = "- id: preset-flash-lean-ptc-v3-5\n  disabled: true\n";
+  const rTop = run(topOverride, [], "top-override-v35");
+  check("P1-17 顶层纯覆盖不阻断安装：exit 0 且 YAML 合法", rTop.code === 0 && verifyOk(rTop.verifyCode), "code=" + rTop.code + " verify=" + rTop.verifyCode + " " + rTop.err);
+  check("P1-17 顶层纯覆盖保留且托管块写入 v3.5 定义",
+    rTop.after.startsWith(topOverride)
+    && idCount(rTop.after, "flash-lean-ptc-v3-5") === 1
+    && /preset-flash-lean-ptc-v3-5/.test(managedBlock(rTop.after) || ""),
+    "count=" + idCount(rTop.after, "flash-lean-ptc-v3-5"));
+
+  // P2-18a: `- before:` / `- after:` 包装内含缩进 `insert:` 的认领与自定义保留
+  const beforeStub = "- before: preset-ptc\n  insert:\n    - id: preset-flash-lean-ptc-v3-5\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: flash-lean-ptc-v3-5\n";
+  const rBefore = run(beforeStub, [], "before-insert-stub");
+  check("P2-18 - before: + insert: 未改存根被认领并替换为完整托管块",
+    rBefore.code === 0 && verifyOk(rBefore.verifyCode)
+    && idCount(rBefore.after, "flash-lean-ptc-v3-5") === 1
+    && !/- before:/.test(rBefore.after)
+    && /suffix/.test(managedBlock(rBefore.after) || ""),
+    "code=" + rBefore.code + " " + rBefore.err);
+
+  const afterCustom = "- after: preset-ptc\n  insert:\n    - id: preset-flash-lean-ptc-v3-5\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: flash-lean-ptc-v3-5\n        order: 99\n";
+  const rAfter = run(afterCustom, [], "after-insert-custom");
+  check("P2-18 - after: + insert: 用户自定义预设保留且不重复写入",
+    rAfter.code === 0 && verifyOk(rAfter.verifyCode)
+    && idCount(rAfter.after, "flash-lean-ptc-v3-5") === 1
+    && /order: 99/.test(rAfter.after)
+    && managedBlock(rAfter.after) === null,
+    "count=" + idCount(rAfter.after, "flash-lean-ptc-v3-5"));
+
+  const beforeMixed = "- before: preset-ptc\n  insert:\n    - id: preset-flash-lean-ptc-v3-5\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: flash-lean-ptc-v3-5\n    - id: preset-other\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: other\n";
+  const rBeforeMixed = run(beforeMixed, [], "before-insert-mixed");
+  check("P2-18 - before: + insert: 混合数组仅认领本包存根并保留他人条目",
+    rBeforeMixed.code === 0 && verifyOk(rBeforeMixed.verifyCode)
+    && idCount(rBeforeMixed.after, "flash-lean-ptc-v3-5") === 1
+    && /- before: preset-ptc/.test(rBeforeMixed.after)
+    && /preset-other/.test(rBeforeMixed.after),
+    "code=" + rBeforeMixed.code + " " + rBeforeMixed.err);
+
+  // P2-18b: 引号包裹的 id（单引号/双引号）
+  const quotedCustom = "- insert:\n    - id: 'preset-flash-lean-ptc-v3-5'\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: flash-lean-ptc-v3-5\n        order: 88\n";
+  const rQuotedCustom = run(quotedCustom, [], "quoted-id-custom");
+  check("P2-18 单引号包裹的自定义 id 被识别保留且不重复",
+    rQuotedCustom.code === 0 && verifyOk(rQuotedCustom.verifyCode)
+    && idCount(rQuotedCustom.after, "flash-lean-ptc-v3-5") === 1
+    && /order: 88/.test(rQuotedCustom.after)
+    && managedBlock(rQuotedCustom.after) === null,
+    "count=" + idCount(rQuotedCustom.after, "flash-lean-ptc-v3-5"));
+
+  const quotedStub = '- insert:\n    - id: "preset-flash-lean-ptc-v3-5"\n      name: \'@deepseek-ai/dsh-agent-preset\'\n      config:\n        id: flash-lean-ptc-v3-5\n';
+  const rQuotedStub = run(quotedStub, [], "quoted-id-stub");
+  check("P2-18 双引号包裹的未改存根被认领并替换为完整托管块",
+    rQuotedStub.code === 0 && verifyOk(rQuotedStub.verifyCode)
+    && idCount(rQuotedStub.after, "flash-lean-ptc-v3-5") === 1
+    && /suffix/.test(managedBlock(rQuotedStub.after) || ""),
+    "code=" + rQuotedStub.code + " " + rQuotedStub.err);
+
+  const quotedTopOverride = "- id: 'preset-flash-lean-ptc-v3-5'\n  disabled: true\n";
+  const rQuotedTop = run(quotedTopOverride, [], "quoted-top-override");
+  check("P1-17+P2-18 引号包裹的顶层纯覆盖同样不阻断预设安装",
+    rQuotedTop.code === 0 && verifyOk(rQuotedTop.verifyCode)
+    && rQuotedTop.after.startsWith(quotedTopOverride)
+    && idCount(rQuotedTop.after, "flash-lean-ptc-v3-5") === 1
+    && /preset-flash-lean-ptc-v3-5/.test(managedBlock(rQuotedTop.after) || ""),
+    "count=" + idCount(rQuotedTop.after, "flash-lean-ptc-v3-5"));
+}
+
 const pass = rows.filter((r) => r.ok).length;
 console.log("merge-presets 回归：" + pass + "/" + rows.length);
 for (const r of rows) console.log((r.ok ? "PASS " : "FAIL ") + r.name + (r.extra ? "  [" + r.extra + "]" : ""));

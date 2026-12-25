@@ -150,7 +150,17 @@ install_runtime() {
   local tune_rc=0
   tune_out="$(node "$HERE/scripts/tune-runtime.mjs" --apply --profile "$PROFILE" --no-backup 2>&1)" || tune_rc=$?
   if [ "$tune_rc" -eq 0 ]; then
-    if printf '%s\n' "$tune_out" | grep -q 'already'; then
+    if printf '%s\n' "$tune_out" | TUNE_PROFILE="$PROFILE" awk '
+      {
+        sub(/\r$/, "")
+        p = ENVIRON["TUNE_PROFILE"]
+        if (index($0, p) == 1) {
+          rest = substr($0, length(p) + 1)
+          if ((length(p) >= 12 || rest ~ /^[[:space:]]+/) && rest ~ /^[[:space:]]*already([[:space:]]|$)/) found = 1
+        }
+      }
+      END { exit !found }
+    '; then
       echo "  ptc-runtime 已处于常驻模式（persistent-in-memory），无需重复写入。"
     else
       echo "  已写入 ptc-runtime: persistent-in-memory（profile 级覆盖，对该 profile 的所有预设生效）"

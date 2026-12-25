@@ -10,7 +10,7 @@ import { presetRows } from './lib/preset-profile.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { extractUserCompactionBasic, resolvePlatformTags } from './platform-tags.mjs';
+import { extractUserCompactionBasic, nonScalarStructureLines, resolvePlatformTags } from './platform-tags.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url)); // never URL.pathname on Windows
 const pkgInstallSpec = (() => {
@@ -237,9 +237,30 @@ function installerEntryMap(userBasicCfg = null) {
   return map;
 }
 
+function unquoteId(raw) {
+  const s = String(raw).trim();
+  if (s.length >= 2 && ((s[0] === "'" && s[s.length - 1] === "'") || (s[0] === '"' && s[s.length - 1] === '"'))) {
+    return s.slice(1, -1);
+  }
+  return s;
+}
+
+function isTopLevelPresetDef(entryText) {
+  const norm = String(entryText).replace(/\r\n/g, '\n');
+  const rawLines = norm.split('\n');
+  const struct = nonScalarStructureLines(norm);
+  for (let idx = 1; idx < rawLines.length; idx++) {
+    if (!struct[idx] || !struct[idx].trim()) continue;
+    if (/^\s+name:\s*['"]?@deepseek-ai\/dsh-agent-preset['"]?\s*(?:#.*)?$/.test(rawLines[idx])) return true;
+  }
+  return false;
+}
+
 // 两层判据：结构匹配 + 条目每行均属于安装器已知行集 + 含根级与嵌套子插件 disabled 状态栈精确一致
 function entryLineSet(text) {
-  return new Set(normalizeEntry(text).split('\n').map((l) => l.replace(/\s+/g, ' ')));
+  return new Set(normalizeEntry(text).split('\n').map((l) =>
+    l.replace(/\s+/g, ' ').replace(/^( ?(?:-\s*)?id: )(['"])([^\s'"]+)\2$/, '$1$3')
+  ));
 }
 
 function pluginDisabledMap(text) {
@@ -252,7 +273,7 @@ function pluginDisabledMap(text) {
     while (stack.length > 0 && ind <= stack[stack.length - 1].indent) stack.pop();
     const mId = /^(\s*)-\s*id:\s*(\S+)\s*(?:#.*)?$/.exec(line);
     if (mId) {
-      const id = mId[2];
+      const id = unquoteId(mId[2]);
       stack.push({ indent: mId[1].length, id });
       if (!map.has(id)) map.set(id, null);
       continue;
@@ -275,8 +296,8 @@ function isInstallerEntry(id, text, userBasicCfg = null) {
   if (!INSTALLER_IDS.has(id)) return false;
   const bare = id.replace(/^preset-/, '');
   const body = String(text);
-  if (!/^\s*name:\s*'@deepseek-ai\/dsh-agent-preset'\s*$/m.test(body)) return false;
-  if (!new RegExp('^\\s*id:\\s*' + bare + '\\s*$', 'm').test(body)) return false;
+  if (!/^\s*name:\s*['"]?@deepseek-ai\/dsh-agent-preset['"]?\s*$/m.test(body)) return false;
+  if (!new RegExp('^\\s*id:\\s*[\'"]?' + bare + '[\'"]?\\s*$', 'm').test(body)) return false;
   const expect = installerEntryMap(userBasicCfg).get(id);
   if (expect === undefined) return false;
   const theirs = entryLineSet(expect);
@@ -330,10 +351,14 @@ function adoptForeignRows(text, userBasicCfg = null) {
   const drop = new Set();
   const removed = [];
   const kept = [];
-  const adoptOne = (start, indent, id) => {
+  const adoptOne = (start, indent, rawId) => {
+    const id = unquoteId(rawId);
     const end = entryRange(lines, start, indent);
-    if (!isInstallerEntry(id, lines.slice(start, end + 1).join(''), userBasicCfg)) {
-      if (/^preset-flash-lean-ptc/.test(id)) kept.push(id);
+    const entryText = lines.slice(start, end + 1).join('');
+    if (!isInstallerEntry(id, entryText, userBasicCfg)) {
+      if (/^preset-flash-lean-ptc/.test(id) && (indent > 0 || isTopLevelPresetDef(entryText))) {
+        kept.push(id);
+      }
       return false;
     }
     removed.push(id);
@@ -343,10 +368,12 @@ function adoptForeignRows(text, userBasicCfg = null) {
   let i = 0;
   while (i < lines.length) {
     const line = bare(i);
-    if (/^-\s*insert:\s*(?:#.*)?$/.test(line)) {
+    const isInsertHead = /^-\s*insert:\s*(?:#.*)?$/.test(line);
+    const isAnchorHead = /^-\s*(?:before|after):\s*.+$/.test(line);
+    if (isInsertHead || isAnchorHead) {
       let j = i + 1;
       const bodyIdx = [];
-      // 仅收集属于当前顶层 - insert: 项的缩进行/空行/注释；遇顶层非注释非空行（含裸 `-`）停止
+      // 仅收集属于当前顶层 - insert: / - before: / - after: 项的缩进行/空行/注释；遇顶层非注释非空行（含裸 `-`）停止
       while (j < lines.length) {
         const b = bare(j);
         if (b.trim() !== '' && !isCommentLine(b) && lead(b) === 0) break;
@@ -354,16 +381,20 @@ function adoptForeignRows(text, userBasicCfg = null) {
         j++;
       }
       // 分离属于 insert 序列的条目 vs 同级兄弟键（如 before: / after:，与 insert 同级缩进 = 2）
-      const insertIndent = lead(line.replace(/^-/, ' '));
+      const keyIndent = lead(line.replace(/^-/, ' '));
       const starts = [];
-      let hasSiblingKey = false;
-      let inInsertSeq = true;
+      let hasSiblingKey = isAnchorHead;
+      let inInsertSeq = isInsertHead;
       const seqIdx = [];
       for (const k of bodyIdx) {
         const bk = bare(k);
-        if (bk.trim() !== '' && !isCommentLine(bk) && lead(bk) === insertIndent && !/^\s*-/.test(bk)) {
-          hasSiblingKey = true;
-          inInsertSeq = false;
+        if (bk.trim() !== '' && !isCommentLine(bk) && lead(bk) === keyIndent && !/^\s*-/.test(bk)) {
+          if (/^\s*insert:\s*(?:#.*)?$/.test(bk)) {
+            inInsertSeq = true;
+          } else {
+            hasSiblingKey = true;
+            inInsertSeq = false;
+          }
           continue;
         }
         if (inInsertSeq) {
@@ -432,7 +463,7 @@ try {
   }
 } catch {
   // 其它插件可能使用额外 YAML 标签。仍只匹配已知预设行的直接子字段。
-  for (const m of raw.matchAll(/^([ \t]*)- id: preset-(flash-lean[\w-]+)[ \t]*(?:#.*)?\r?\n\1  name: ['"]?@deepseek-ai\/dsh-agent-preset['"]?[ \t]*\r?\n\1  config:\s*\r?\n\1    id: \2[ \t]*\r?$/gm))
+  for (const m of raw.matchAll(/^([ \t]*)- id: ['"]?preset-(flash-lean[\w-]+)['"]?[ \t]*(?:#.*)?\r?\n\1  name: ['"]?@deepseek-ai\/dsh-agent-preset['"]?[ \t]*\r?\n\1  config:\s*\r?\n\1    id: ['"]?\2['"]?[ \t]*\r?$/gm))
     legacyDefinitions.add(m[2]);
 }
 const hadLegacyV3 = legacyDefinitions.has('flash-lean-ptc-v3');
@@ -537,7 +568,7 @@ if (!looksLikeYamlArray(out)) {
   process.exit(3);
 }
 
-const rows = [...out.matchAll(/^\s+- id: (preset-\S+)\s*(?:#.*)?$/gm)].map(m => m[1]);
+const rows = [...out.matchAll(/^\s+- id: ['"]?(preset-[^\s'"]+)['"]?\s*(?:#.*)?$/gm)].map(m => m[1]);
 if (adopted.length > 0) {
   console.log('已认领托管块外的历史残留: ' + adopted.join(', ') + '（内容与安装器写入的一致，已由托管块取代）');
 }

@@ -13,7 +13,6 @@ on:
         options:
           - macos-latest
           - macos-15
-          - macos-14
 
 permissions:
   contents: read

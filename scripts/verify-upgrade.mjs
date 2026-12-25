@@ -51,12 +51,22 @@ function session(id, preset, select, folder = id) {
 async function verifyHotUpgrade() {
   const dir = path.join(home, 'hot-upgrade');
   const lib = path.join(dir, 'lib');
-  const load = name => import(pathToFileURL(path.join(lib, name)).href);
+  const load = (name, query = '') => import(pathToFileURL(path.join(lib, name)).href + query);
   fs.mkdirSync(path.join(lib, 'fl-bash'), { recursive: true });
   fs.copyFileSync(path.join(repo, 'package.json'), path.join(dir, 'package.json'));
+  // 提供轻量宿主 @deepseek-ai/dsh-llm 与 zod 替身，使热更新校验真正解析 index.js 与 delivery-gate.js 及其全部传递依赖
+  const dshLlmDir = path.join(dir, 'node_modules', '@deepseek-ai', 'dsh-llm');
+  fs.mkdirSync(dshLlmDir, { recursive: true });
+  fs.writeFileSync(path.join(dshLlmDir, 'package.json'), '{"name":"@deepseek-ai/dsh-llm","type":"module","exports":"./index.js"}\n');
+  fs.writeFileSync(path.join(dshLlmDir, 'index.js'), 'export const createUserMessage = (text) => ({ role: "user", content: text });\n');
+  const zodDir = path.join(dir, 'node_modules', 'zod');
+  fs.mkdirSync(zodDir, { recursive: true });
+  fs.writeFileSync(path.join(zodDir, 'package.json'), '{"name":"zod","type":"module","exports":"./index.js"}\n');
+  fs.writeFileSync(path.join(zodDir, 'index.js'), 'const c = () => ({ default: c, int: c, min: c, max: c, optional: c }); export const z = { object: c, boolean: c, array: c, string: c, number: c };\n');
   // 旧文件有锁和原子重命名，没有后来加的 readFileRetrySync。实际读盘，不能默默换成空设置。
   const oldLock = [
     'export const dshHome = () => ' + JSON.stringify(dir) + ';',
+    'export const headlessForced = () => false, headlessPromptOnly = () => false;',
     'export const withLock = (_, fn) => fn(), mergeSessionMap = () => {}, renameAtomicSync = () => {};',
   ].join('\n');
   fs.writeFileSync(path.join(lib, 'fs-lock.js'), oldLock);
@@ -64,38 +74,70 @@ async function verifyHotUpgrade() {
   // 只保留旧接口，确保新入口拿到包含新增导出的版本。空白配置不得掩盖动态导入失败。
   const legacy = {
     'preset-catalog.js': 'export const PRESET_IDS = [], PRESET_RATIOS = {}, defaultRatioFor = () => 0.25;',
-    'preset-alias.js': 'export const loadAliasMap = () => ({}), schedulePresetAliases = () => {};',
+    'preset-alias.js': 'export const loadAliasMap = () => ({});',
     'compaction-config.js': 'export const resolveCompactionConfig = () => ({});',
     'row-overrides.js': 'export const collectRowOverrides = () => ({}), deepMerge = () => ({});',
     'hybrid-text.js': 'export const directNote = "old text";',
     'fl-bash.js': 'export const name = "fl-bash";',
     'fl-bash/coordinator.js': 'export const TOOL_NAME = "fl_bash", OWNERS = {}, PRESETS_INTENT_KEY = Symbol.for("dsh-flash-sh/presets-intent@1"), DEFER = { long: 15000, short: 3000 }, SHARED_REGISTRY_KEY = {}; export const presetsIntent = () => ({ state: undefined, listeners: new Set() }), setPresetsIntent = () => {}, _setDeferTimings = () => {}, coordinator = () => ({ claims: [], seq: 0, ours: new WeakSet(), watchers: new Set() }), registryKey = () => SHARED_REGISTRY_KEY, claimTool = () => "fl_bash", lookup = () => null, elect = () => null, claimsSnapshot = () => [], presetsRowHint = () => null, configDiff = () => [];',
     'fl-bash/env.js': 'export const childEnv = () => ({});',
+    'fl-bash/jobs.js': 'export const __staleJobs = true;',
+    'fl-bash/approval-ui.js': 'export const __staleApprovalUi = true;',
     'fl-bash/spill.js': 'export const SPILL_TOTAL_CAP = 0;',
     'fl-bash/standby.js': 'export const GUARD_GRACE_MS = 0;',
     'alias-plugin.js': 'export default { name: "old-alias", apply() {} };',
+    'core.js': 'export default { name: "old-core", apply() {} };',
+    'index.js': 'export default { name: "old-plan-mode", apply() {} };',
     'delivery-gate.js': 'export const name = "old-delivery-gate"; export function apply() {}',
     'package-integrity.js': 'export const checkPackageIntegrity = () => ({ ok: false, skipped: "stale-cache", checked: 0, modified: ["stale-cache"], missing: [], extra: [] });',
+    'settings-route.js': 'export const __staleSettingsRoute = true;',
+    'settings-store.js': 'export const __staleSettingsStore = true;',
+    'host-auth.js': 'export const __staleHostAuth = true;',
+    'monitor-route.js': 'export const __staleMonitorRoute = true;',
+    'plan-routes.js': 'export const __stalePlanRoutes = true;',
+    'plan-bridge.js': 'export const __stalePlanBridge = true;',
+    'insights-route.js': 'export const __staleInsightsRoute = true;',
+    'insights.js': 'export const __staleInsights = true;',
+    'acceptance.js': 'export const __staleAcceptance = true;',
+    'plan-paths.js': 'export const __stalePlanPaths = true;',
+    'plan-store.js': 'export const __stalePlanStore = true;',
+    'composition-check.js': 'export const __staleCompositionCheck = true;',
+  };
+  const legacyApis = {
+    'fl-bash.js': [2, 3, 4, 5],
+    'fl-bash/env.js': [2],
+    'fl-bash/spill.js': [2],
+    'fl-bash/standby.js': [2, 3],
+    'alias-plugin.js': [2],
+    'core.js': [2],
+    'index.js': [2, 3],
+    'delivery-gate.js': [2],
+    'package-integrity.js': [2],
+    'settings-route.js': [2],
+    'settings-store.js': [2],
+    'preset-alias.js': [2],
+    'plan-routes.js': [2],
+    'insights-route.js': [2],
+    'insights.js': [2],
   };
   for (const [file, source] of Object.entries(legacy)) {
     fs.writeFileSync(path.join(lib, file), source);
     await load(file);
     const url = pathToFileURL(path.join(lib, file)).href;
-    if (['fl-bash.js', 'fl-bash/spill.js', 'fl-bash/standby.js'].includes(file)) await import(url + '?api=2');
-    if (['fl-bash.js', 'fl-bash/standby.js'].includes(file)) await import(url + '?api=3');
-    if (file === 'fl-bash.js') await import(url + '?api=4');
+    for (const ver of legacyApis[file] || []) await import(url + '?api=' + ver);
   }
-  // 单独预热 guidance.js?api=2（不污染裸 guidance.js，校验 bundle 升级至新版本而不命中旧 ?api=2 缓存）
+  // 单独预热 guidance.js?api=2/?api=3（不污染裸 guidance.js，校验 bundle 升级至新版本而不命中旧缓存）
   fs.writeFileSync(path.join(lib, 'guidance.js'), 'export const isHybridGuidanceEnabled = () => false; export default { name: "old-guidance", apply() {} };');
   await import(pathToFileURL(path.join(lib, 'guidance.js')).href + '?api=2');
+  await import(pathToFileURL(path.join(lib, 'guidance.js')).href + '?api=3');
   fs.cpSync(path.join(repo, 'lib'), lib, { recursive: true });
   fs.mkdirSync(path.join(dir, 'plan-mode-ui'));
   fs.writeFileSync(path.join(dir, 'plan-mode-ui/state.json'), '{"default":{"tier":"assess"}}');
-  const { createPlanStore } = await load('plan-store.js');
+  const { createPlanStore } = await load('plan-store.js', '?api=2');
   assert.equal(createPlanStore().getState().default.tier, 'assess');
   fs.mkdirSync(path.join(dir, 'flash-presets'));
   fs.writeFileSync(path.join(dir, 'flash-presets/settings.json'), '{"context":{"presets":{"flash-lean-ptc-v3-5":{"retainTokens":12345}}}}');
-  const { createSettingsStore } = await load('settings-store.js');
+  const { createSettingsStore } = await load('settings-store.js', '?api=3');
   const store = createSettingsStore({ env: { DSH_HOME: dir } });
   assert.equal(store.getState().context.presets['flash-lean-ptc-v3-5'].retainTokens, 12345);
   const bundleMod = await load('bundle.js');
@@ -119,10 +161,18 @@ async function verifyHotUpgrade() {
       else process.env.DSH_HOME = prevHome;
     }
     const st = bundleMod.bundleState();
-    assert.ok(mounted.some(m => m.name === 'dsh-flash-presets/alias'), '热更新不应命中旧 alias-plugin.js 缓存');
-    assert.ok(mounted.some(m => m.name === 'dsh-flash-presets/hybrid-guidance'), '热更新不应命中旧 guidance.js?api=2 缓存');
-    assert.ok(!mounted.some(m => m.name === 'old-delivery-gate'), '热更新不应命中旧 delivery-gate.js 缓存');
-    assert.ok(!st.modifiedFiles.includes('stale-cache'), '热更新不应命中旧 package-integrity.js 缓存');
+    assert.equal(st.features.core, 'mounted', '热更新不应命中旧 core.js?api=2 或 host-auth.js 缓存: ' + st.features.core);
+    assert.ok(mounted.some(m => m.name === 'flash-presets-core'), '热更新不应命中旧 core.js?api=2 缓存');
+    assert.equal(st.features.alias, 'mounted', '热更新不应命中旧 alias-plugin.js?api=2 或 preset-alias.js?api=2 缓存: ' + st.features.alias);
+    assert.ok(mounted.some(m => m.name === 'dsh-flash-presets/alias'), '热更新不应命中旧 alias-plugin.js?api=2 缓存');
+    assert.equal(st.features.hybridGuidance, 'mounted', '热更新不应命中旧 guidance.js?api=2/?api=3 缓存: ' + st.features.hybridGuidance);
+    assert.ok(mounted.some(m => m.name === 'dsh-flash-presets/hybrid-guidance'), '热更新不应命中旧 guidance.js?api=2/?api=3 缓存');
+    assert.equal(st.features.deliveryGate, 'mounted', '热更新不应命中旧 delivery-gate.js?api=2 或 fl-bash/env.js?api=2 缓存: ' + st.features.deliveryGate);
+    assert.ok(mounted.some(m => m.name === 'delivery-gate') && !mounted.some(m => m.name === 'old-delivery-gate'), '热更新不应命中旧 delivery-gate.js?api=2 缓存');
+    assert.equal(st.features.planMode, 'mounted', '热更新不应命中旧 index.js?api=3 或传递依赖缓存: ' + st.features.planMode);
+    assert.ok(!mounted.some(m => m.name === 'old-plan-mode'), '热更新不应命中旧 index.js?api=3 缓存');
+    assert.ok(!st.modifiedFiles.includes('stale-cache'), '热更新不应命中旧 package-integrity.js?api=2 缓存');
+    assert.equal(st.compaction.retainTokens, 12345, '热更新不应命中旧 settings-store.js?api=2 缓存');
     for (const d of cleanups) d();
   }
   const row = await load('fl-bash-row.js');
@@ -259,6 +309,10 @@ try {
   for (const audit of ['audit-align', 'audit-compat']) run(audit, 1, '--json');
   run(script, 1, ...apply, '--ids', first);
   assert.deepEqual(fs.readFileSync(files[0].file), unfinished);
+  // 第十三轮 P3-18：空首帧（仅 "\n"）绝不能被跳过从而把第 1 帧误当 session header
+  const emptyFirstFrame = Buffer.concat([zlib.zstdCompressSync(Buffer.from('\n')), head]);
+  fs.writeFileSync(files[0].file, emptyFirstFrame);
+  assert.throws(() => readEffectivePreset(files[0].file), /首帧/);
   const corrupt = Buffer.concat([files[0].before, zlib.zstdCompressSync(Buffer.from('{"type":"agent-preset/selected",\n'))]);
   fs.writeFileSync(files[0].file, corrupt);
   for (const audit of ['audit-align', 'audit-compat']) run(audit, 1, '--json');

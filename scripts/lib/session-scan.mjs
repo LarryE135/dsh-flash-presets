@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { decompressZstdFrames, splitZstdFrames } from './zstd-frames.mjs';
+import { DEFAULT_MAX_ZSTD_BYTES, decompressZstdFrames, splitZstdFrames } from './zstd-frames.mjs';
 
 const SESSION_FILE_RE = /^session(?:\.v([1-9][0-9]*))?\.jsonl(\.zstd)?$/;
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -32,13 +32,16 @@ export function parseEvent(line) {
 // DSH 要求首帧正好是一条换行结尾的 header。后续帧是连续的 JSONL 字节流，
 // 不能在帧之间补换行，也不能在 UTF-8 字符中间分别解码。
 export function readEffectivePreset(file) {
-  let bytes = fs.readFileSync(file);
   const compressed = file.endsWith('.zstd');
+  if (!compressed && fs.statSync(file).size > DEFAULT_MAX_ZSTD_BYTES) {
+    throw new Error('未压缩会话日志超过大小上限（' + DEFAULT_MAX_ZSTD_BYTES + ' 字节）');
+  }
+  let bytes = fs.readFileSync(file);
   if (compressed) {
     const { frames, truncated } = splitZstdFrames(bytes);
     if (truncated || !frames.length) throw new Error('zstd 帧不完整或为空');
     const parts = decompressZstdFrames(frames);
-    if (!parts[0].length || parts[0].indexOf(10) !== parts[0].length - 1)
+    if (parts[0].length <= 1 || parts[0].indexOf(10) !== parts[0].length - 1)
       throw new Error('首帧必须只有一条完整的 header');
     bytes = Buffer.concat(parts);
     if (bytes.at(-1) !== 10) throw new Error('末尾事件未写完');

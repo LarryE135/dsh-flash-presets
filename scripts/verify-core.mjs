@@ -1266,6 +1266,33 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
       "P1-15：preset-profile 的 - delete: <id> 摘除目标行");
     check(resolveProfileRow(delBase, { patches: ["\uFEFF\uFEFF- id: preset-foo\n  delete: true\n"] }) === undefined,
       "P1-15：preset-profile 支持 - id / delete: true 与多重 BOM");
+    // 第十三轮 P1-18：blockRows 直接剥离 BOM、解析反向 - delete: true/false + id、对列表 delete 及异常 config 缩进 fail-closed
+    const bomDirect = blockRows("\uFEFF\uFEFF- id: preset-ptc\n  disabled: true\n");
+    check(bomDirect.length === 1 && bomDirect[0].id === "preset-ptc" && bomDirect[0].disabled === true,
+      "第十三轮 P1-18：blockRows 直接剥离前导 BOM", JSON.stringify(bomDirect));
+    const revDelTrue = blockRows("- delete: true\n  id: preset-ptc\n");
+    check(revDelTrue.length === 1 && revDelTrue[0].delete === true && revDelTrue[0].id === "preset-ptc",
+      "第十三轮 P1-18：blockRows 将反向 - delete: true + id 解析为布尔与同项 id", JSON.stringify(revDelTrue));
+    const revDelFalse = blockRows("- delete: false\n  id: preset-ptc\n  disabled: true\n");
+    check(revDelFalse.length === 1 && revDelFalse[0].delete === false && revDelFalse[0].id === "preset-ptc" && revDelFalse[0].disabled === true,
+      "第十三轮 P1-18：blockRows 将反向 - delete: false + id 解析为布尔并保留同项字段", JSON.stringify(revDelFalse));
+    check(resolveProfileRow(delBase, { patches: ["- delete: true\n  id: preset-foo\n"] }) === undefined,
+      "第十三轮 P1-18：resolveProfileRow 支持反向 - delete: true + id 摘除目标行");
+    check(resolveProfileRow(delBase, { patches: ["- delete: false\n  id: preset-foo\n"] })?.id === "preset-foo",
+      "第十三轮 P1-18：resolveProfileRow 反向 - delete: false + id 不误删目标行");
+    const expectBlockFail = (yamlText, label) => {
+      let threw = false;
+      try { blockRows(yamlText); } catch (e) { threw = /js-yaml@4/.test(String(e?.message || e)); }
+      check(threw, label);
+    };
+    expectBlockFail("- delete:\n    - preset-ptc\n", "第十三轮 P1-18：列表形态 - delete:\\n    - preset-ptc fail-closed");
+    expectBlockFail("- id: preset-ptc\n  delete:\n    - foo\n", "第十三轮 P1-18：缩进列表形态 delete: fail-closed");
+    expectBlockFail("- id: ptc-runtime\n  config:\n      executionMode: persistent-in-memory\n", "第十三轮 P1-18：ptc-runtime 4 空格嵌套 config fail-closed");
+    expectBlockFail("- id: flash-presets\n  config:\n      alias: false\n", "第十三轮 P1-18：flash-presets 4 空格嵌套 alias fail-closed");
+    expectBlockFail("- id: flash-presets\n  config:\n    alias:\n        enabled: false\n", "第十三轮 P1-18：alias 下 4 空格嵌套 enabled fail-closed");
+    expectBlockFail("- id: ptc-runtime\n    config:\n      executionMode: persistent-in-memory\n", "第十三轮 P1-18：行属性 4 空格缩进 config fail-closed");
+    check(blockRows(composed).some((r) => r.id === "flash-presets" && r.config?.alias?.enabled === true),
+      "第十三轮 P1-18：标准 cordis.patch.yml 仍能被 blockRows 完整解析");
     const delHome = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-pp-del-"));
     try {
       const delProf = path.join(delHome, "profiles", "web");
