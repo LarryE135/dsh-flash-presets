@@ -366,6 +366,551 @@ ok("POST 遇 403 拒绝时记录错误状态而不静默成功",
 bundled.dispose();
 ok("dispose 清理组合包设置状态", bundled.__debug.bundleSettings === null && bundled.__debug.bundleSettingsStatus === "idle");
 
+// 4. Module 4 审计回归（直接测试源码 plugins/plan-mode-ui/lib/client.js：P1-7..P3-15）
+{
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevFetch = globalThis.fetch;
+  const prevMO = globalThis.MutationObserver;
+  try {
+    let mod4 = null;
+    const fakeTimers = [];
+    const docEventMap = new Map();
+    const headEls = [];
+    let hiddenFlag = false;
+    globalThis.window = {
+      innerWidth: 1280,
+      innerHeight: 800,
+      __ModuleLoader__: { load: (m) => { mod4 = m; } },
+      setTimeout: (fn, ms) => { const t = { id: fakeTimers.length + 1, fn, ms, cleared: false }; fakeTimers.push(t); return t.id; },
+      clearTimeout: (id) => { const t = fakeTimers.find((x) => x.id === id); if (t) t.cleared = true; },
+      setInterval: () => 0,
+      clearInterval: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      confirm: () => true,
+    };
+    globalThis.document = {
+      get hidden() { return hiddenFlag; },
+      activeElement: null,
+      head: {
+        appendChild(el) {
+          el.parentNode = {
+            removeChild(node) {
+              const i = headEls.indexOf(node);
+              if (i >= 0) headEls.splice(i, 1);
+            },
+          };
+          headEls.push(el);
+        },
+      },
+      createElement: (tag) => ({ tag, id: "", textContent: "", parentNode: null }),
+      getElementById: (id) => headEls.find((e) => e.id === id) || null,
+      querySelectorAll: (sel) => (sel.includes("pmo-style") ? headEls.slice() : []),
+      addEventListener: (ev, fn) => { docEventMap.set(ev, (docEventMap.get(ev) || []).concat(fn)); },
+      removeEventListener: (ev, fn) => { docEventMap.set(ev, (docEventMap.get(ev) || []).filter((f) => f !== fn)); },
+    };
+    const emitDoc = (ev) => { for (const fn of (docEventMap.get(ev) || []).slice()) fn(); };
+
+    await import(pathToFileURL(join(HERE, "..", "lib", "client.js")).href + "?m4=" + Date.now());
+    const mini4 = createMiniReact();
+    const m4 = mod4.factory(() => mini4.React);
+    const S4 = m4.__debug;
+
+    // 4a. P1-7: apply(ctx) 绑定 Cordis ctx.effect 生命周期，含热重载代数隔离与 ctx.on("dispose") 兜底
+    {
+      const effectDisposers = [];
+      const noopSlots = { inject: (_n, fn) => fn(), register: () => () => {} };
+      m4.apply({ slots: noopSlots, effect: (fn) => { effectDisposers.push(fn()); } });
+      ok("P1-7: apply 注入主样式与独立 hide-native 样式表",
+        headEls.some((e) => e.id.startsWith("pmo-style-v")) && headEls.some((e) => e.id === "pmo-style-hide-native"));
+      // 第二次 apply（模拟热重载）：旧 effect disposer 延迟触发不得销毁新实例
+      m4.apply({ slots: noopSlots, effect: (fn) => { effectDisposers.push(fn()); } });
+      effectDisposers[0]();
+      ok("P1-7: 热重载后旧代次 onDispose 不误杀新实例样式",
+        headEls.some((e) => e.id === "pmo-style-hide-native"));
+      effectDisposers[1]();
+      ok("P1-7: 当前代次 ctx.effect 清理回调调用 dispose 并移除全部样式表",
+        headEls.length === 0 && S4.loaded === false);
+
+      // 无 ctx.effect 时兜底 ctx.on("dispose", ...)
+      const onHandlers = [];
+      m4.apply({ slots: noopSlots, on: (ev, fn) => { if (ev === "dispose") onHandlers.push(fn); } });
+      ok("P1-7: 无 ctx.effect 时通过 ctx.on('dispose') 登记清理", onHandlers.length === 1 && headEls.length === 2);
+      onHandlers[0]();
+      ok("P1-7: ctx.on('dispose') 触发清理并移除样式表", headEls.length === 0);
+    }
+
+    // 4b. P1-8: saveBundleSettings 并发快照不丢失、部分失败不被后续成功吞掉、GET/POST 重挂竞争序列化
+    {
+      const noopSlots = { inject: (_n, fn) => fn(), register: () => () => {} };
+      m4.apply({ slots: noopSlots });
+      const mkSnap = (rA, rB) => ({
+        ok: true, schemaVersion: 1, version: "0.4.3",
+        capabilities: { planMode: true, context: true, runtime: true },
+        context: {
+          limits: { ratioMin: 0.10, ratioMax: 0.95, ratioStep: 0.01, retainMin: 0, retainMax: 500000 },
+          envLocks: { any: false, auto: false, thresholdRatio: false, retainTokens: false, vars: [] },
+          presets: [
+            { id: "p-a", name: "Preset A", defaults: { auto: true, thresholdRatio: 0.25, retainTokens: 20000 }, effective: { auto: true, thresholdRatio: rA, retainTokens: 20000 }, sources: { auto: "default", thresholdRatio: "panel", retainTokens: "default" }, modified: rA !== 0.25 },
+            { id: "p-b", name: "Preset B", defaults: { auto: true, thresholdRatio: 0.35, retainTokens: 20000 }, effective: { auto: true, thresholdRatio: rB, retainTokens: 20000 }, sources: { auto: "default", thresholdRatio: "panel", retainTokens: "default" }, modified: rB !== 0.35 },
+          ],
+        },
+        runtime: { features: { core: "mounted", promptCache: "mounted", alias: "mounted", planMode: "mounted" } },
+        liveSync: { activeAgents: 1, syncedAgents: 1, readOnlyAgents: 0 },
+      });
+
+      // 场景 1: POST A 失败 + 并发 POST B 成功 → B 快照必须生效，且 A 的错误不得被绿色已保存掩盖
+      let postIdx = 0;
+      const pendingPosts = [];
+      globalThis.fetch = (url, init = {}) => {
+        if ((init.method || "GET") === "POST") {
+          const i = postIdx++;
+          return new Promise((resolve) => pendingPosts.push({ i, body: JSON.parse(init.body), resolve }));
+        }
+        return Promise.resolve({ ok: true, status: 200, json: async () => mkSnap(0.25, 0.55) });
+      };
+      const pFailA = m4.__saveBundleSettings({ context: { presets: { "p-a": { thresholdRatio: 0.40 } } } });
+      const pOkB = m4.__saveBundleSettings({ context: { presets: { "p-b": { thresholdRatio: 0.55 } } } });
+      await new Promise((r) => setImmediate(r));
+      pendingPosts[0].resolve({ ok: false, status: 400, json: async () => ({ ok: false, message: "p-a 写入失败" }) });
+      await pFailA;
+      await new Promise((r) => setImmediate(r));
+      pendingPosts[1].resolve({ ok: true, status: 200, json: async () => mkSnap(0.25, 0.55) });
+      await pOkB;
+      ok("P1-8: A 失败 + B 成功时 B 快照落盘且保留 A 的错误（不弹绿色已保存）",
+        S4.bundleSettings?.context?.presets?.[1]?.effective?.thresholdRatio === 0.55
+        && S4.bundleSettingsError.includes("p-a 写入失败")
+        && S4.bundleSaveState === "error",
+        { err: S4.bundleSettingsError, state: S4.bundleSaveState });
+
+      // 重试 p-a 成功 → 错误清除且显示已保存
+      const pRetryA = m4.__saveBundleSettings({ context: { presets: { "p-a": { thresholdRatio: 0.42 } } } });
+      await new Promise((r) => setImmediate(r));
+      pendingPosts[2].resolve({ ok: true, status: 200, json: async () => mkSnap(0.42, 0.55) });
+      await pRetryA;
+      ok("P1-8: 重试失败项 p-a 成功后清除错误并进入 saved",
+        S4.bundleSettingsError === "" && S4.bundleSaveState === "saved"
+        && S4.bundleSettings?.context?.presets?.[0]?.effective?.thresholdRatio === 0.42);
+
+      // 场景 2: POST A 成功 + 并发 POST B 失败 → A 快照绝不因 gen !== bundleSettingsGen 被丢弃
+      const pOkA2 = m4.__saveBundleSettings({ context: { presets: { "p-a": { thresholdRatio: 0.61 } } } });
+      const pFailB2 = m4.__saveBundleSettings({ context: { presets: { "p-b": { thresholdRatio: 0.77 } } } });
+      await new Promise((r) => setImmediate(r));
+      pendingPosts[3].resolve({ ok: true, status: 200, json: async () => mkSnap(0.61, 0.55) });
+      await pOkA2;
+      await new Promise((r) => setImmediate(r));
+      pendingPosts[4].resolve({ ok: false, status: 500, json: async () => ({ ok: false, message: "p-b 500" }) });
+      await pFailB2;
+      ok("P1-8: 先发 A 成功、后发 B 失败时保留 A 已落盘快照 0.61 并报告 B 错误",
+        S4.bundleSettings?.context?.presets?.[0]?.effective?.thresholdRatio === 0.61
+        && S4.bundleSettingsError.includes("p-b 500"));
+
+      // 场景 3: POST 在途期间重挂触发 GET → GET 排在 POST 之后且不丢弃 POST 快照
+      const events = [];
+      let releaseInFlightPost;
+      globalThis.fetch = (_url, init = {}) => {
+        const m = init.method || "GET";
+        events.push(m);
+        if (m === "POST") {
+          return new Promise((resolve) => {
+            releaseInFlightPost = () => resolve({ ok: true, status: 200, json: async () => mkSnap(0.80, 0.55) });
+          });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: async () => mkSnap(0.80, 0.55) });
+      };
+      const pReset = m4.__saveBundleSettings({ context: { resetAll: true } });
+      const pRemountGet = m4.__fetchBundleSettings();
+      await new Promise((r) => setImmediate(r));
+      ok("P1-8: POST 在途期间调用 fetchBundleSettings 不会抢跑发 GET", events.length === 1 && events[0] === "POST", events);
+      releaseInFlightPost();
+      await Promise.all([pReset, pRemountGet]);
+      ok("P1-8: POST 完成后串行执行 GET，最终状态为 0.80 且错误清零",
+        events.join(",") === "POST,GET"
+        && S4.bundleSettings?.context?.presets?.[0]?.effective?.thresholdRatio === 0.80
+        && S4.bundleSettingsError === "");
+
+      // 场景 4: GET 先发、POST 后发且先落盘 → 迟到的旧 GET 响应不得覆写新 POST 状态
+      let releaseStaleGet;
+      globalThis.fetch = (_url, init = {}) => {
+        if ((init.method || "GET") === "GET") {
+          return new Promise((resolve) => {
+            releaseStaleGet = () => resolve({ ok: true, status: 200, json: async () => mkSnap(0.25, 0.35) });
+          });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: async () => mkSnap(0.88, 0.35) });
+      };
+      const pOldGet = m4.__fetchBundleSettings();
+      await new Promise((r) => setImmediate(r));
+      const pNewPost = m4.__saveBundleSettings({ context: { presets: { "p-a": { thresholdRatio: 0.88 } } } });
+      await pNewPost;
+      releaseStaleGet();
+      await pOldGet;
+      ok("P1-8: 迟到的旧 GET 不覆写后发 POST 的 0.88 新状态",
+        S4.bundleSettings?.context?.presets?.[0]?.effective?.thresholdRatio === 0.88);
+    }
+
+    // 4c. P2-17: ContextTab 回拉撤销不被误判丢弃 & 切页卸载刷新脏滑块
+    {
+      const postsCtx = [];
+      const pendingCtx = [];
+      const baseBundle = {
+        ok: true, schemaVersion: 1, version: "0.4.3",
+        capabilities: { planMode: true, context: true, runtime: true },
+        context: {
+          limits: { ratioMin: 0.10, ratioMax: 0.95, ratioStep: 0.01, retainMin: 0, retainMax: 500000 },
+          envLocks: { any: false, auto: false, thresholdRatio: false, retainTokens: false, vars: [] },
+          presets: [
+            { id: "p-undo", name: "Undo Preset", defaults: { auto: true, thresholdRatio: 0.25, retainTokens: 20000 }, effective: { auto: true, thresholdRatio: 0.25, retainTokens: 20000 }, sources: { auto: "default", thresholdRatio: "default", retainTokens: "default" }, modified: false },
+          ],
+        },
+        runtime: { features: {} },
+      };
+      globalThis.fetch = (_url, init = {}) => {
+        if ((init.method || "GET") === "POST") {
+          const body = JSON.parse(init.body);
+          postsCtx.push(body);
+          return new Promise((resolve) => pendingCtx.push({ body, resolve }));
+        }
+        return Promise.resolve({ ok: true, status: 200, json: async () => baseBundle });
+      };
+      S4.bundleSettings = baseBundle;
+      S4.bundleSettingsStatus = "ready";
+      S4.settingsTab = "context";
+      const smCtx = new Map();
+      const renderCtx = () => mini4.render(m4.__PlanSettings, smCtx);
+      const r1 = renderCtx();
+      const ctxEffects = mini4.effects();
+      const ctxCleanups = ctxEffects.map((f) => { try { return f(); } catch { return null; } });
+      const slider = mini4.findAll(r1.tree, (n) => n.type === "input" && n.props && n.props.type === "range")[0];
+      // 从 25% 拖到 62% 松手（POST #1 在途，此时 prop 仍为 25%），立刻拉回 25% 松手
+      slider.props.onChange({ target: { value: "62" } });
+      slider.props.onPointerUp();
+      slider.props.onChange({ target: { value: "25" } });
+      slider.props.onPointerUp();
+      await new Promise((r) => setImmediate(r));
+      pendingCtx[0].resolve({ ok: true, status: 200, json: async () => baseBundle });
+      await new Promise((r) => setImmediate(r));
+      if (pendingCtx[1]) pendingCtx[1].resolve({ ok: true, status: 200, json: async () => baseBundle });
+      await new Promise((r) => setImmediate(r));
+      ok("P2-17: 在途 POST 期间滑块回拉到初始值 25% 不被丢弃（依次发出 0.62 与 0.25）",
+        postsCtx.length === 2
+        && postsCtx[0].context?.presets?.["p-undo"]?.thresholdRatio === 0.62
+        && postsCtx[1].context?.presets?.["p-undo"]?.thresholdRatio === 0.25,
+        postsCtx);
+
+      // 键盘调整到 77% 后尚未过 240ms 防抖即切页卸载 → 卸载清理自动 flush
+      postsCtx.length = 0;
+      pendingCtx.length = 0;
+      slider.props.onChange({ target: { value: "77" } });
+      for (const c of ctxCleanups) { if (typeof c === "function") c(); }
+      await new Promise((r) => setImmediate(r));
+      if (pendingCtx[0]) pendingCtx[0].resolve({ ok: true, status: 200, json: async () => baseBundle });
+      await new Promise((r) => setImmediate(r));
+      ok("P2-17: ContextTab 卸载时自动刷新 240ms 防抖内的脏滑块 0.77",
+        postsCtx.length === 1 && postsCtx[0].context?.presets?.["p-undo"]?.thresholdRatio === 0.77,
+        postsCtx);
+    }
+
+    // 4d. P2-15: capabilities.planMode === false 隐藏计划 Tab、恢复原生胶囊、停轮询、Entry/Panel 返回 null、按 Tab 隔离错误
+    {
+      const noPlanSnap = {
+        ok: true, schemaVersion: 1, version: "0.4.3",
+        capabilities: { planMode: false, context: true, runtime: true },
+        context: { limits: { ratioMin: 0.1, ratioMax: 0.95, ratioStep: 0.01 }, envLocks: { any: false, vars: [] }, presets: [] },
+        runtime: { features: { core: "mounted", promptCache: "mounted", alias: "mounted", planMode: "off" } },
+      };
+      let planStateHits = 0;
+      globalThis.fetch = (url) => {
+        if (String(url).includes("/api/plan-mode/state")) { planStateHits += 1; return Promise.resolve({ ok: true, json: async () => ({ ok: true }) }); }
+        if (String(url).includes("/api/flash-presets/settings")) return Promise.resolve({ ok: true, status: 200, json: async () => noPlanSnap });
+        return Promise.resolve({ ok: false, status: 404, json: async () => ({ ok: false }) });
+      };
+      m4.__setNativePlanHidden(true);
+      S4.open = true;
+      S4.panelSid = "s-dis";
+      await m4.__fetchBundleSettings();
+      const tabIds = m4.__resolveSettingsTabs(S4.bundleSettings.capabilities).map((t) => t.id);
+      const entryDisabled = mini4.render(m4.__Entry).tree;
+      const panelDisabled = mini4.render(m4.__Panel).tree;
+      await m4.__pull("s-dis");
+      ok("P2-15: capabilities.planMode===false 移除 hide-native 样式、停轮询、隐藏 plan Tab、Entry/Panel 返回 null",
+        !headEls.some((e) => e.id === "pmo-style-hide-native")
+        && JSON.stringify(tabIds) === '["context","runtime"]'
+        && entryDisabled === null && panelDisabled === null
+        && S4.open === false && planStateHits === 0,
+        { headIds: headEls.map((e) => e.id), tabIds, entryDisabled, panelDisabled, planStateHits });
+
+      // 错误文案按激活 Tab 隔离
+      S4.error = "PLAN_ERR_ONLY";
+      S4.bundleSettingsError = "BUNDLE_ERR_ONLY";
+      S4.settingsTab = "context";
+      const ctxTabTree = mini4.render(m4.__PlanSettings).tree;
+      const ctxErrTxt = mini4.textOf(mini4.findAll(ctxTabTree, (n) => n.props && n.props.className === "pmo-err"));
+      ok("P2-15: context Tab 只显示 bundleSettingsError，不混入 plan-mode error",
+        ctxErrTxt.includes("BUNDLE_ERR_ONLY") && !ctxErrTxt.includes("PLAN_ERR_ONLY"), ctxErrTxt);
+
+      S4.bundleSettings = { ...noPlanSnap, capabilities: { planMode: true, context: true, runtime: true } };
+      S4.settingsTab = "plan";
+      const planTabTree = mini4.render(m4.__PlanSettings).tree;
+      const planErrTxt = mini4.textOf(mini4.findAll(planTabTree, (n) => n.props && n.props.className === "pmo-err"));
+      ok("P2-15: plan Tab 只显示 globalCommitError/error，不混入 bundleSettingsError",
+        planErrTxt.includes("PLAN_ERR_ONLY") && !planErrTxt.includes("BUNDLE_ERR_ONLY"), planErrTxt);
+      S4.error = "";
+      S4.bundleSettingsError = "";
+    }
+
+    // 4e. P1-9 & P2-16 & P3-14: MonitorView document.hidden 暂停/恢复、401 停止+重试、500 指数退避、abortError 独立持久、202 6s 解锁与 ANSI/Bidi 清洗
+    {
+      const sidM = "mon-m4";
+      let mode = "ok";
+      let pollCount = 0;
+      let abortMode = "500";
+      const rawTask = {
+        id: "t1", summary: "\x1b[31mbuild\x1b[0m \u202Eevil\u202C",
+        elapsedMs: 12000, idleMs: 1000, timeoutMs: 60000, stdoutBytes: 20, stderrBytes: 5,
+        stdout: "\x1b]0;bad\x07\x1b[32mOK\x1b[0m\x00\tline\n", stderr: "\x1b[31mWARN\x1b[0m\u2066",
+      };
+      globalThis.fetch = async (url, init = {}) => {
+        if (String(url).includes("/abort")) {
+          if (abortMode === "500") return { ok: false, status: 500 };
+          return { ok: true, status: 202 };
+        }
+        if (!String(url).includes("/api/flash-presets/monitor")) {
+          return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        }
+        pollCount += 1;
+        if (mode === "401") return { ok: false, status: 401 };
+        if (mode === "500") return { ok: false, status: 500 };
+        return { ok: true, status: 200, json: async () => ({ ok: true, session: sidM, tasks: [rawTask] }) };
+      };
+
+      // document.hidden === true 时暂停轮询，切回可见立刻恢复，卸载清理 listener
+      hiddenFlag = true;
+      pollCount = 0;
+      const visCountBefore = (docEventMap.get("visibilitychange") || []).length;
+      const smM = new Map();
+      const renderM = () => mini4.render(() => m4.__MonitorView({ sid: sidM }), smM).tree;
+      renderM();
+      const cleanupHidden = mini4.effects()[0]();
+      const cleanupUnmount = mini4.effects()[3]();
+      ok("P1-9: document.hidden===true 时 MonitorView 不发起轮询", pollCount === 0);
+      hiddenFlag = false;
+      emitDoc("visibilitychange");
+      await new Promise((r) => setImmediate(r));
+      ok("P1-9: visibilitychange 恢复可见后立刻触发轮询", pollCount === 1, pollCount);
+      const renderedClean = renderM();
+      const fullTxt = mini4.textOf(renderedClean);
+      ok("P3-14: MonitorView 渲染前清洗 ANSI CSI/OSC、C0 控制字符与 Unicode Bidi 覆盖符",
+        fullTxt.includes("build evil") && fullTxt.includes("OK\tline") && fullTxt.includes("WARN")
+        && !/[\x1b\x00\u202E\u202C\u2066]/.test(fullTxt),
+        JSON.stringify(fullTxt));
+
+      // P2-16: stop() 失败写 abortError，后续 poll 成功绝不清除 abortError
+      const stopBtn = mini4.findAll(renderedClean, (n) => n.type === "button" && mini4.textOf(n) === "中止任务")[0];
+      abortMode = "500";
+      stopBtn.props.onClick();
+      await new Promise((r) => setImmediate(r));
+      // 触发一次成功 poll（通过定时器回调）
+      const nextPollTimer = fakeTimers.filter((t) => !t.cleared && t.ms === 1200).at(-1);
+      if (nextPollTimer) nextPollTimer.fn();
+      await new Promise((r) => setImmediate(r));
+      const afterPollTree = renderM();
+      ok("P2-16: stop() 报错写入独立 abortError，后续 poll 成功不冲掉 abortError",
+        mini4.textOf(afterPollTree).includes("中止请求未确认"), mini4.textOf(afterPollTree));
+
+      // P2-16: 202 Accepted 后 6s 自动解锁 stopping，允许重试
+      abortMode = "202";
+      const stopBtn2 = mini4.findAll(afterPollTree, (n) => n.type === "button" && mini4.textOf(n) === "中止任务")[0];
+      const timersBefore202 = fakeTimers.length;
+      stopBtn2.props.onClick();
+      await new Promise((r) => setImmediate(r));
+      const stoppingTree = renderM();
+      const release6s = fakeTimers.slice(timersBefore202).find((t) => !t.cleared && t.ms === 6000);
+      ok("P2-16: 202 Accepted 进入中止中并注册 6 秒自动解锁定时器",
+        mini4.textOf(stoppingTree).includes("中止中…") && !!release6s);
+      release6s.fn();
+      const unlockedTree = renderM();
+      ok("P2-16: 6 秒后任务仍存活时自动解锁中止按钮供重试",
+        mini4.textOf(unlockedTree).includes("中止任务") && !mini4.textOf(unlockedTree).includes("中止中…"));
+
+      // P2-16: 卸载前触发 stop() 后立刻卸载 → aliveRef 拦截后续状态更新且不新增 6s 定时器
+      const timersBeforeUnmountStop = fakeTimers.length;
+      let releaseSlowAbort;
+      const prevMonFetch = globalThis.fetch;
+      globalThis.fetch = (url, init) => String(url).includes("/abort")
+        ? new Promise((r) => { releaseSlowAbort = () => r({ ok: true, status: 202 }); })
+        : prevMonFetch(url, init);
+      const stopBtn3 = mini4.findAll(unlockedTree, (n) => n.type === "button" && mini4.textOf(n) === "中止任务")[0];
+      stopBtn3.props.onClick();
+      cleanupUnmount();
+      releaseSlowAbort();
+      await new Promise((r) => setImmediate(r));
+      const leaked6s = fakeTimers.slice(timersBeforeUnmountStop).filter((t) => !t.cleared && t.ms === 6000);
+      ok("P2-16: MonitorView 卸载后在途 stop() 返回不再注册 6s 定时器（aliveRef 守卫）", leaked6s.length === 0);
+      globalThis.fetch = prevMonFetch;
+
+      cleanupHidden();
+      ok("P1-9: MonitorView 卸载移除 visibilitychange 监听",
+        (docEventMap.get("visibilitychange") || []).length === visCountBefore,
+        { after: (docEventMap.get("visibilitychange") || []).length, before: visCountBefore });
+
+      // P1-9: 500 瞬态错误采用有界指数退避（2400 -> 4800 -> 9600 -> 10000），成功后复位 1200
+      mode = "500";
+      const smBackoff = new Map();
+      mini4.render(() => m4.__MonitorView({ sid: sidM }), smBackoff);
+      const tStart = fakeTimers.length;
+      const cleanBackoff = mini4.effects()[0]();
+      const delays = [];
+      for (let step = 0; step < 4; step++) {
+        await new Promise((r) => setImmediate(r));
+        const t = fakeTimers.slice(tStart).filter((x) => !x.cleared && x.ms !== 8000).at(-1);
+        delays.push(t ? t.ms : -1);
+        if (step === 3) mode = "ok";
+        if (t) { t.cleared = true; t.fn(); }
+      }
+      await new Promise((r) => setImmediate(r));
+      const tReset = fakeTimers.slice(tStart).filter((x) => !x.cleared && x.ms !== 8000).at(-1);
+      cleanBackoff();
+      ok("P1-9: 连续 500 瞬态错误按 2400->4800->9600->10000ms 有界指数退避，成功后复位 1200ms",
+        JSON.stringify(delays) === "[2400,4800,9600,10000]" && tReset?.ms === 1200,
+        { delays, reset: tReset?.ms });
+
+      // P1-9: 401 终态错误停止自动轮询并展示「重试」按钮，点击「重试」可恢复轮询
+      mode = "401";
+      const sm401 = new Map();
+      mini4.render(() => m4.__MonitorView({ sid: sidM }), sm401);
+      const t401Start = fakeTimers.length;
+      const clean401 = mini4.effects()[0]();
+      await new Promise((r) => setImmediate(r));
+      const activePollTimers = fakeTimers.slice(t401Start).filter((x) => !x.cleared && x.ms !== 8000);
+      const tree401 = mini4.render(() => m4.__MonitorView({ sid: sidM }), sm401).tree;
+      const retryBtn = mini4.findAll(tree401, (n) => n.type === "button" && mini4.textOf(n) === "重试")[0];
+      ok("P1-9: 401 终态错误停止自动轮询、提示登录并渲染「重试」按钮",
+        activePollTimers.length === 0
+        && mini4.textOf(tree401).includes("已登录的宿主页面")
+        && !!retryBtn,
+        { activePollTimers: activePollTimers.length, txt: mini4.textOf(tree401) });
+      clean401();
+      mode = "ok";
+      const beforeRetryPolls = pollCount;
+      retryBtn.props.onClick();
+      mini4.render(() => m4.__MonitorView({ sid: sidM }), sm401);
+      const cleanRetry = mini4.effects()[0]();
+      await new Promise((r) => setImmediate(r));
+      ok("P1-9: 点击 401 提示旁的「重试」按钮后重新发起轮询并恢复数据",
+        pollCount === beforeRetryPolls + 1 && mini4.textOf(mini4.render(() => m4.__MonitorView({ sid: sidM }), sm401).tree).includes("build evil"));
+      cleanRetry();
+    }
+
+    // 4f. P1-10: fetchWithTimeout 超时恢复与 dispose 中止在途控制器
+    {
+      let capturedSignal = null;
+      globalThis.fetch = (_url, init = {}) => {
+        capturedSignal = init.signal || null;
+        return new Promise(() => {});
+      };
+      const tBefore = fakeTimers.length;
+      S4.sid = "s-to";
+      S4.panelSid = "s-to";
+      S4.open = true;
+      S4.tier = "off";
+      S4.by["s-to"] = { tier: "off", scope: "auto", max: false, autoApprove: false, source: "session", phase: "idle", native: false, indicator: "off", longTasks: 0, fire: "", fires: 0, firesReady: true };
+      const pPullTo = m4.__pull("s-to");
+      const pullTimer = fakeTimers.slice(tBefore).find((t) => !t.cleared && t.ms === 10000);
+      ok("P1-10: pullOne 注册 10000ms 超时与 AbortController signal", !!pullTimer && !!capturedSignal);
+      pullTimer.fn();
+      await pPullTo;
+      ok("P1-10: pullOne 超时后中止信号并报告超时、恢复状态",
+        capturedSignal.aborted === true && S4.error === "请求超时", { aborted: capturedSignal.aborted, err: S4.error });
+
+      // commit 15s 超时自动回滚乐观值
+      const tBeforeC = fakeTimers.length;
+      m4.__commit({ tier: "light" }, "session");
+      ok("P1-10: commit 先乐观切换为 light", S4.tier === "light");
+      const commitTimer = fakeTimers.slice(tBeforeC).find((t) => !t.cleared && t.ms === 15000);
+      commitTimer.fn();
+      await new Promise((r) => setImmediate(r));
+      await new Promise((r) => setImmediate(r));
+      ok("P1-10: commit 15s 超时后回滚回 off 并写入 commitError",
+        S4.tier === "off" && S4.commitError === "请求超时", { tier: S4.tier, err: S4.commitError });
+
+      // dispose 中止活跃控制器
+      let disposeSig = null;
+      globalThis.fetch = (_url, init = {}) => { disposeSig = init.signal; return new Promise(() => {}); };
+      m4.__fetchWithTimeout("/api/test", {}, 15000).catch(() => {});
+      m4.dispose();
+      ok("P1-10: dispose() 立即中止所有在途 activeControllers", disposeSig && disposeSig.aborted === true);
+    }
+
+    // 4g. P2-18 & P2-19: Entry data-has-tasks/aria-label 与 SPA 原位切换会话（MutationObserver）
+    {
+      const noopSlots = { inject: (_n, fn) => fn(), register: () => () => {} };
+      m4.apply({ slots: noopSlots });
+      const pulledSids = [];
+      globalThis.fetch = async (url) => {
+        const u = new URL(url, "http://127.0.0.1:3081");
+        if (u.pathname === "/api/plan-mode/state") {
+          pulledSids.push(u.searchParams.get("session") || "");
+          return { ok: true, status: 200, json: async () => ({ ok: true, tier: "off", scope: "auto", max: false, autoApprove: false, phase: "idle", native: false, indicator: "off", longTasks: 2, settings: { source: "default", default: { tier: "off", scope: "auto", max: false, autoApprove: false } } }) };
+        }
+        return { ok: false, status: 404, json: async () => ({ ok: false }) };
+      };
+
+      const moCallbacks = [];
+      let moDisconnected = 0;
+      globalThis.MutationObserver = class FakeMO {
+        constructor(cb) { this.cb = cb; }
+        observe(_el, opts) { moCallbacks.push({ cb: this.cb, opts }); }
+        disconnect() { moDisconnected += 1; }
+      };
+
+      let curAttrSid = "spa-1";
+      const fakeHost = { getAttribute: (k) => (k === "data-conversation-session" ? curAttrSid : null) };
+      const fakeRoot = { isConnected: true, closest: (sel) => (sel === "[data-conversation-session]" ? fakeHost : null) };
+      const fakeBtn = { isConnected: true, getBoundingClientRect: () => ({ left: 100, top: 600, right: 126, bottom: 626, width: 26, height: 26 }), closest: fakeRoot.closest };
+      S4.by["spa-1"] = { tier: "off", scope: "auto", max: false, autoApprove: false, source: "default", phase: "idle", native: false, indicator: "off", longTasks: 2, fire: "", fires: 0, firesReady: true };
+
+      const smE = new Map();
+      const rE = mini4.render(m4.__Entry, smE);
+      const btnE = mini4.findAll(rE.tree, (n) => n.type === "button")[0];
+      rE.tree.props.ref(fakeRoot);
+      btnE.props.ref(fakeBtn);
+      const cleanupsE = mini4.effects().map((fn) => { try { return fn(); } catch { return null; } });
+      const rE2 = mini4.render(m4.__Entry, smE);
+      const btnE2 = mini4.findAll(rE2.tree, (n) => n.type === "button")[0];
+      ok("P2-18: off 档存在长任务时 Entry 输出 data-has-tasks='true' 且 title/aria-label 含任务数",
+        btnE2.props["data-has-tasks"] === "true"
+        && btnE2.props["data-labelled"] === "false"
+        && btnE2.props["aria-label"].includes("2 个长任务运行中")
+        && btnE2.props.title.includes("2 个长任务运行中")
+        && m4.__css.includes(".pmo-btn[data-has-tasks='true']{width:auto;min-width:26px;padding:0 6px;gap:4px}"),
+        btnE2.props);
+
+      // 打开 Panel 锚定到 spa-1，然后原位修改 data-conversation-session 为 spa-2
+      S4.open = true;
+      S4.panelSid = "spa-1";
+      S4.el = fakeBtn;
+      pulledSids.length = 0;
+      curAttrSid = "spa-2";
+      moCallbacks[moCallbacks.length - 1].cb();
+      ok("P2-19: SPA 原位切换 data-conversation-session 立即收起旧 Panel 并拉取新会话 spa-2",
+        S4.open === false && S4.panelSid === "" && pulledSids.includes("spa-2")
+        && moCallbacks[0].opts.attributeFilter?.[0] === "data-conversation-session",
+        { open: S4.open, panelSid: S4.panelSid, pulledSids });
+
+      for (const c of cleanupsE) { if (typeof c === "function") c(); }
+      ok("P2-19: Entry 卸载时断开 MutationObserver", moDisconnected >= 1);
+      m4.dispose();
+    }
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.fetch = prevFetch;
+    globalThis.MutationObserver = prevMO;
+  }
+}
+
 if (failed > 0) {
   console.error("settings-hub failed:", failed);
   process.exit(1);
