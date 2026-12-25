@@ -13,6 +13,7 @@ export function createStateHandler(deps) {
     store,
     bridge,
     agents,
+    agentFor,
     phaseRecords,
     assessEngaged,
     planningProduced,
@@ -34,14 +35,15 @@ export function createStateHandler(deps) {
     getLastSession,
     getLastPlanCheck,
   } = deps;
+  const resolveAgent = typeof agentFor === "function" ? agentFor : (_ctx, k) => agents.get(k);
 
   function updateBridgeTier(ctx, key, tier) {
     capSet(bridge.bridgeTier, key, tier, stateMapCap);
     // 回合内 set(false) 可能只排队。切回时必须覆盖待提交的退出意图。
-    const agent = agents.get(key);
+    const agent = resolveAgent(ctx, key);
     if (!agent || !bridge.cancelIntent.has(key) || isSubagent(agent.session)) return;
     defer(() => {
-      if (agents.get(key) === agent && store.settingsFor(key).tier === tier && bridge.cancelIntent.has(key)) {
+      if (resolveAgent(ctx, key) === agent && store.settingsFor(key).tier === tier && bridge.cancelIntent.has(key)) {
         bridge.nativeEnter(ctx, agent, key, tier);
       }
     });
@@ -73,14 +75,14 @@ export function createStateHandler(deps) {
       }
       if (req.method === "POST") {
         const ctype = String(req.headers["content-type"] ?? "");
-        if (ctype.indexOf("application/json") === -1) {
+        if (ctype.split(";")[0].trim().toLowerCase() !== "application/json") {
           return sendJson(res, 415, { ok: false, message: "content-type must be application/json" });
         }
         const body = await readBody(req);
         if (!body.ok) {
           if (body.tooLarge) {
-            sendJson(res, 413, { ok: false, message: "body too large (max 8192 bytes)" });
-            try { req.resume(); } catch (error) {} // 排掉剩余数据，让 413 真的发出去
+            sendJson(res, 413, { ok: false, message: "body too large (max 8192 bytes)" }, { connection: "close" });
+            try { req.resume?.(); } catch (error) {} // 排掉剩余数据，让 413 真的发出去
           } else {
             sendJson(res, 400, { ok: false, message: "request body aborted" });
           }
@@ -112,11 +114,11 @@ export function createStateHandler(deps) {
           if (keys.length > 0 || patch.reset !== undefined) return sendJson(res, 400, { ok: false, message: "action cannot be combined with tier/scope/max/autoApprove/reset" });
           if (requested === null) return sendJson(res, 400, { ok: false, message: "session required for action=plan-off" });
           const key = "id:" + requested;
-          const agent = agents.get(key);
+          const agent = resolveAgent(ctx, key);
           if (agent === undefined) return sendJson(res, 409, { ok: false, message: "agent not attached (send a message in this session first)" });
           // 脱离当前派发栈再发退出请求。queued 只代表宿主已接收，下一次 pre-step 才真正切换。
           await new Promise(resolve => defer(resolve));
-          if (agents.get(key) !== agent) return sendJson(res, 409, { ok: false, message: "agent detached" });
+          if (resolveAgent(ctx, key) !== agent) return sendJson(res, 409, { ok: false, message: "agent detached" });
           capAdd(bridge.cancelIntent, key, stateMapCap);
           const outcome = await bridge.nativeLeave(ctx, agent, key, true);
           const native = bridge.nativeOf(ctx, requested);
@@ -177,13 +179,13 @@ export function createStateHandler(deps) {
               planningProduced.delete(onKey);
             }
             if ((onTier === "light" || onTier === "assess") && !headlessForced() && !headlessPromptOnly()) {
-              const onAgent = agents.get(onKey);
+              const onAgent = resolveAgent(ctx, onKey);
               if (bridge.bridgeTier.has(onKey) || bridge.cancelIntent.has(onKey)) {
                 updateBridgeTier(ctx, onKey, onTier);
               } else if (onAgent !== undefined && !bridge.nativeOpen.has(onKey) && !isSubagent(onAgent.session)
                   && !(effAfter.scope === "first" && store.plannedSessions.has(onKey))) {
                 defer(() => {
-                  if (agents.get(onKey) !== onAgent || store.settingsFor(onKey).tier !== onTier) return;
+                  if (resolveAgent(ctx, onKey) !== onAgent || store.settingsFor(onKey).tier !== onTier) return;
                   bridge.nativeEnter(ctx, onAgent, onKey, onTier);
                 });
               }
@@ -208,12 +210,12 @@ export function createStateHandler(deps) {
             planningProduced.delete(offKey);
             if (phaseRecords.get(offKey)?.phase === "planning") phaseRecords.delete(offKey);
             if (bridge.bridgeTier.has(offKey) || store.bridgeOwned.has(offKey)) {
-              const offAgent = agents.get(offKey);
+              const offAgent = resolveAgent(ctx, offKey);
               if (offAgent === undefined) bridge.bridgeTier.delete(offKey);
               if (offAgent !== undefined) {
                 capAdd(bridge.cancelIntent, offKey, stateMapCap); // 只有确实发起退出时才记取消，避免无 agent 时遗留脏意图（P1-R3）
                 defer(() => {
-                  if (agents.get(offKey) !== offAgent || store.settingsFor(offKey).tier !== "off") { bridge.cancelIntent.delete(offKey); return; }
+                  if (resolveAgent(ctx, offKey) !== offAgent || store.settingsFor(offKey).tier !== "off") { bridge.cancelIntent.delete(offKey); return; }
                   bridge.nativeLeave(ctx, offAgent, offKey, true);
                 });
               }
@@ -232,11 +234,11 @@ export function createStateHandler(deps) {
             }
             for (const offKey of new Set([...bridge.bridgeTier.keys(), ...store.bridgeOwned.keys()])) {
               if (store.settingsFor(offKey).tier !== "off") continue;
-              const offAgent = agents.get(offKey);
+              const offAgent = resolveAgent(ctx, offKey);
               if (offAgent === undefined) { bridge.bridgeTier.delete(offKey); continue; } // 没有活的会话：清理残留桥接态，下次回合开头由 releaseIfOff 收回
               capAdd(bridge.cancelIntent, offKey, stateMapCap);
               defer(() => {
-                if (agents.get(offKey) !== offAgent || store.settingsFor(offKey).tier !== "off") { bridge.cancelIntent.delete(offKey); return; }
+                if (resolveAgent(ctx, offKey) !== offAgent || store.settingsFor(offKey).tier !== "off") { bridge.cancelIntent.delete(offKey); return; }
                 bridge.nativeLeave(ctx, offAgent, offKey, true);
               });
             }
@@ -272,7 +274,7 @@ export function createStateHandler(deps) {
         debug: { ...sectionStats, section: requested === null ? null : (sectionProbe.get("id:" + requested) ?? null),
           headless: headlessForced(), auto: { ...autoStats, assessEngaged: requested === null ? null : assessEngaged.has("id:" + requested) }, reviewGuard: { ...reviewGuardStats },
           plan: (() => {
-            const ag = requested === null ? undefined : agents.get("id:" + requested);
+            const ag = requested === null ? undefined : resolveAgent(ctx, "id:" + requested);
             if (ag === undefined || ag === null) return { available: false, active: null };
             return bridge.planProjection(ctx, ag.session, ag);
           })(), bridge: { ...bridge.bridgeStats, sessions: bridge.bridgeTier.size }, gate: { ...gateStats }, records: phaseRecords.size, planned: store.plannedSessions.size,
@@ -293,6 +295,7 @@ export function createProgressHandler(deps) {
     store,
     bridge,
     agents,
+    agentFor,
     todoTrack,
     turnTrack,
     syncNudge,
@@ -303,6 +306,7 @@ export function createProgressHandler(deps) {
     getLagTurnsThreshold,
     plannedIconTtlMs,
   } = deps;
+  const resolveAgent = typeof agentFor === "function" ? agentFor : (_ctx, k) => agents.get(k);
 
   return async function handleProgress(req, res, ctx, peer) {
     try {
@@ -330,15 +334,15 @@ export function createProgressHandler(deps) {
         // 与 /state 同一考勤：不带客户端标记的跨站请求一律拒绝；复用 readBody 与 415/413 守卫（第六轮审计 P0-12）
         if (req.headers["x-plan-mode-client"] !== "1") { sendJson(res, 403, { ok: false, message: "forbidden" }); return; }
         const ctype = String(req.headers["content-type"] ?? "");
-        if (ctype.indexOf("application/json") === -1) {
+        if (ctype.split(";")[0].trim().toLowerCase() !== "application/json") {
           sendJson(res, 415, { ok: false, message: "content-type must be application/json" });
           return;
         }
         const body = await readBody(req);
         if (!body.ok) {
           if (body.tooLarge) {
-            sendJson(res, 413, { ok: false, message: "body too large (max 8192 bytes)" });
-            try { req.resume(); } catch (error) {}
+            sendJson(res, 413, { ok: false, message: "body too large (max 8192 bytes)" }, { connection: "close" });
+            try { req.resume?.(); } catch (error) {}
           } else {
             sendJson(res, 400, { ok: false, message: "request body aborted" });
           }
@@ -378,7 +382,7 @@ export function createProgressHandler(deps) {
       const lagTurnsThreshold = getLagTurnsThreshold();
       if (key === undefined) { sendJson(res, 200, { ok: true, session: null, available: false, reason: "no-session", mode: todoSyncMode, lagThreshold: lagTurnsThreshold }); return; }
       const pr = progressOf(ctx, key);
-      const agent = agents.get(key);
+      const agent = resolveAgent(ctx, key);
       const native = bridge.nativeState(ctx, agent?.session, key).active;
       const approvedAt = plannedAt.get(key);
       sendJson(res, 200, { ok: true, session: key.slice(3), mode: todoSyncMode, lagThreshold: lagTurnsThreshold,

@@ -256,6 +256,44 @@ assert.equal(status.selfCheck, 'ok', '多目标自检必须为 ok（T2-1）');
   assert.equal(p.service[Symbol.for('dsh-flash-presets.alias-status')], undefined, 'dispose 后清除 STATUS 标记');
 }
 
+// ⑪ P3-11：loader.await() 异步加载用户同名自定义历史预设时，自检推迟构建 probes，不得误报 mismatch 警告
+{
+  const asyncSvc = makeService({ defs: ['flash-lean-ptc-v3-5', 'flash-lean-ptc-v3-5-balance'] });
+  let finishLoader;
+  const loaderReady = new Promise((resolve) => { finishLoader = resolve; });
+  const warnBefore = warnings.length;
+  const fakeCtx = {
+    get: (name) => (name === 'loader' ? { await: () => loaderReady } : undefined),
+    effect: () => {},
+  };
+  const stAsync = installPresetAliases(fakeCtx, asyncSvc.service, map, { verbose: false });
+  assert.equal(stAsync.selfCheck, 'pending', 'P3-11: loader 未就绪前自检保持 pending');
+  // 模拟 loader 在异步初始化阶段才把用户自定义同名旧预设写入 definitions
+  asyncSvc.definitions.set('flash-lean-ptc-v3-lite', {});
+  asyncSvc.definitions.set('flash-lean-ptc-v3-balance', {});
+  asyncSvc.definitions.set('flash-lean-ptc-v3', {});
+  finishLoader();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(stAsync.selfCheck, 'ok', 'P3-11: loader 完成后跳过异步注册的自定义同名预设并自检 ok');
+  assert.equal(warnings.length, warnBefore, 'P3-11: 不得发出伪 mismatch 告警: ' + JSON.stringify(warnings.slice(warnBefore)));
+
+  // 全部别名均在 loader.await() 期间被用户自定义时同样 ok 且无告警
+  const allCustomSvc = makeService({ defs: ['flash-lean-ptc-v3-5', 'flash-lean-ptc-v3-5-balance'] });
+  let finishAll;
+  const allReady = new Promise((resolve) => { finishAll = resolve; });
+  const stAll = installPresetAliases(
+    { get: (n) => (n === 'loader' ? { await: () => allReady } : undefined), effect: () => {} },
+    allCustomSvc.service,
+    map,
+    { verbose: false },
+  );
+  for (const k of Object.keys(map.aliases)) allCustomSvc.definitions.set(k, {});
+  finishAll();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(stAll.selfCheck, 'ok', 'P3-11: 所有别名均在 loader 期间被自定义时自检仍为 ok');
+  assert.equal(warnings.length, warnBefore, 'P3-11: 全量自定义场景亦无伪告警');
+}
+
 console.warn = realWarn;
 console.info = realInfo;
 console.log('preset-alias: 全套断言通过（含双轨 v3.5 / v3.5 balance 映射、broken/invalid 自动回落与 Cordis Proxy 清理）');

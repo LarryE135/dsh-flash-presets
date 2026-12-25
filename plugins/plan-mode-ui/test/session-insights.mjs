@@ -89,7 +89,33 @@ assert.equal(panelView.runtime.compaction.thresholdRatio, 0.55);
 assert.equal(panelView.runtime.compaction.sources.thresholdRatio, "panel");
 assert.equal(panelView.runtime.compaction.sources.retainTokens, "panel");
 presetCompactionById["flash-lean-ptc-v3-5-balance"] = v35Balance;
+// P2-13: composedPreset 切到非受管预设（如 standard）时无条件优先 composedPreset，不再回落旧会话头的压缩预设配置
+services.agentPresets.composedPreset = () => "standard";
+services.agentPresets.serviceFor = (_, key) => key === "compaction" ? { config: { auto: true, thresholdRatio: 0.35, retainTokens: 20000 } } : undefined;
+const switchedStandard = await read();
+assert.equal(switchedStandard.runtime.compaction.sources.thresholdRatio, "host", "P2-13: composed=standard 不得沿用旧预设来源");
+assert.equal(switchedStandard.runtime.compaction.sources.retainTokens, "host");
+// P2-13: 用户同名自定义历史预设（definitions.has 返回 true 或抛错）跳过 legacy/alias 映射
+services.agentPresets.composedPreset = () => "flash-lean-ptc-v3-balance";
+services.agentPresets.definitions = new Map([["flash-lean-ptc-v3-balance", {}]]);
+services.agentPresets.serviceFor = (_, key) => key === "compaction" ? { config: { auto: true, thresholdRatio: 0.25, retainTokens: 12000 } } : undefined;
+const customLegacy = await read();
+assert.equal(customLegacy.runtime.compaction.sources.thresholdRatio, "host", "P2-13: 同名自定义预设不套用 legacy/alias 压缩配置");
+services.agentPresets.definitions = { has() { throw new Error("boom"); } };
+const throwingDefs = await read();
+assert.equal(throwingDefs.runtime.compaction.sources.thresholdRatio, "host", "P2-13: definitions.has 抛错时安全跳过 legacy/alias");
 delete services.agentPresets;
+// P3-10: origin="subagent" 及宿主 agents.get 权威判空（不复活已销毁本地缓存）
+{
+  const sub = { id: "sub-origin-1", origin: "subagent", seq: 0, readEvents: async () => [] };
+  fire("agent/created", { agent: { session: sub } });
+  assert.equal((await call("GET", path, null, sub.id)).status, 404, "P3-10: origin=subagent 被 insights 拒绝");
+  services.agents = { get: () => undefined };
+  assert.equal((await call("GET", path, null, session.id)).status, 404, "P3-10: agents.get 返回 undefined 时不回退陈旧本地 Map");
+  services.agents = { get: (id) => (id === sub.id ? { session: sub } : undefined) };
+  assert.equal((await call("GET", path, null, sub.id)).status, 404, "P3-10: agents.get 返回 origin=subagent 时被过滤");
+  delete services.agents;
+}
 {
   const old = await boot("off", { config: { presetCompactionById } });
   old.session.header = { agentPreset: "flash-lean-ptc-v3-balance" };
@@ -259,4 +285,74 @@ assert.equal(facts.forSession(session).size, 256);
 assert.equal(facts.forSession(session).has(1), false);
 facts.forget(session);
 assert.equal(facts.forSession(session), undefined);
+
+// P3-10: acceptance evidence 忽略 origin="subagent"
+{
+  const subOrig = { id: "acc-sub-orig", origin: "subagent" };
+  facts.observe({ name: "fl_bash", agent: { session: subOrig }, callId: "s1" }, { isError: false, value: { exitCode: 0, timedOut: false } });
+  facts.commit(subOrig, { seq: 1, type: "tool/result", data: { message: { toolCallId: "s1" } } });
+  assert.equal(facts.forSession(subOrig), undefined, "P3-10: acceptance 跳过 origin=subagent");
+}
+
+// P2-11: H1 标题含 test/验证/验收不得锁死后续非验收 H2+ 章节，同时保留单段 # 验收 与 #144 子标题规则
+{
+  const approvedMsg = [{ type: "text", text: "Plan approved — plan mode exited; carry out the plan starting with your next step." }];
+  const parsePlan = async (plan) => {
+    const evs = [
+      { seq: 0, type: "turn/start", data: { turn: 1 } },
+      { seq: 1, type: "tool/call", data: { callId: "ep", name: "exit_plan_mode", arguments: JSON.stringify({ plan }) } },
+      { seq: 2, type: "tool/result", data: { message: { toolCallId: "ep", isError: false, content: approvedMsg } } },
+    ];
+    return (await inspectSession({ seq: evs.length, readEvents: (lo, hi) => evs.slice(lo, hi) })).acceptance;
+  };
+  const withSubVerify = await parsePlan([
+    "# Fix unit test timeout",
+    "- Intro note",
+    "## Background",
+    "- Old timeout was 5s",
+    "## Implementation",
+    "- Raise timeout to 30s",
+    "## Verification",
+    "- `npm test`",
+  ].join("\n"));
+  assert.deepEqual(withSubVerify.rows.map(r => r.label), ["`npm test`"], "P2-11: H1 含 test 不污染后续 H2 章节");
+
+  const withBoxesOnly = await parsePlan([
+    "# Fix unit test timeout",
+    "- Intro note",
+    "## Background",
+    "- Old timeout was 5s",
+    "## Tasks",
+    "- [ ] Run `npm test`",
+  ].join("\n"));
+  assert.deepEqual(withBoxesOnly.rows.map(r => r.label), ["Run `npm test`"], "P2-11: 出现非验收 H2 后丢弃 topChecks，回退任务框");
+
+  const noAcceptanceSub = await parsePlan([
+    "# Fix unit test timeout",
+    "## Background",
+    "- Old timeout was 5s",
+    "## Implementation",
+    "- Raise timeout to 30s",
+  ].join("\n"));
+  assert.deepEqual(noAcceptanceSub.rows.map(r => r.label), ["Old timeout was 5s", "Raise timeout to 30s"], "P2-11: 无验收 H2 与任务框时回退普通步骤");
+
+  const singleH1 = await parsePlan("# 验收\n- `npm test`\n- 核对日志");
+  assert.deepEqual(singleH1.rows.map(r => r.label), ["`npm test`", "核对日志"], "P2-11: 单段 H1 验收继续保留");
+}
+
+// P3-9: cua_run_code 完整计入 ptcRuns / ptcActions 且不占用外层 action 计数
+{
+  const cuaEvents = [
+    { seq: 0, type: "turn/start", data: { turn: 1 } },
+    { seq: 1, type: "tool/call", time: 10, data: { callId: "cua1", name: "cua_run_code", arguments: "{}" } },
+    { seq: 2, type: "tool/ptc-dispatch-start", time: 15, data: { rootCallId: "cua1", subCallId: "sub1", name: "read", arguments: { path: "f.js", offset: 1 } } },
+    { seq: 3, type: "tool/ptc-dispatch", time: 20, data: { rootCallId: "cua1", subCallId: "sub1", isError: false, content: [] } },
+    { seq: 4, type: "tool/ptc-dispatch-start", time: 25, data: { rootCallId: "cua1", subCallId: "sub2", name: "click", arguments: {} } },
+    { seq: 5, type: "tool/ptc-dispatch", time: 30, data: { rootCallId: "cua1", subCallId: "sub2", isError: false, content: [] } },
+    { seq: 6, type: "tool/result", time: 40, data: { message: { toolCallId: "cua1", isError: false, content: [] } } },
+  ];
+  const cuaRep = await inspectSession({ seq: cuaEvents.length, readEvents: (lo, hi) => cuaEvents.slice(lo, hi) });
+  assert.equal(cuaRep.stats.ptcRuns, 1, "P3-9: cua_run_code 计入 ptcRuns");
+  assert.equal(cuaRep.stats.ptcActions, 2, "P3-9: cua_run_code 子派发计入 ptcActions");
+}
 console.log("✓ 会话快照、运行来源、PTC/裁切去重、验收证据与跨会话隔离");

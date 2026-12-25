@@ -114,6 +114,39 @@ const bridged = async (c) => {
   console.log("PASS T4 action=plan-off 执行 /plan off 且 native=false");
 }
 
+// T4b（P2-12）：命令回退 /plan off 在 !nativeOpen 时清干净 bridgeOwned、cancelIntent 与 planning phaseRecords
+{
+  const c = await boot("full", true);
+  const start = await bridged(c);
+  if (start.native !== true || start.phase !== "planning") {
+    throw new Error("T4b 前置失败：期望 native=true/planning，实际 " + start.native + "/" + start.phase);
+  }
+  const r = await c.post(c.session.id, { action: "plan-off" });
+  if (r.ok !== true || r.native !== false) throw new Error("T4b plan-off 响应异常：" + JSON.stringify(r));
+  const afterOff = await c.get(c.session.id);
+  if (afterOff.phase !== "idle" || afterOff.native !== false) {
+    throw new Error("T4b 期望 phase=idle/native=false，实际 " + afterOff.phase + "/" + afterOff.native);
+  }
+  // 1) bridgeOwned 必须已清：切到 off 后新回合不得对用户手动开的计划再发 /plan off
+  const seenBefore = c.seen.length;
+  await c.post(c.session.id, { tier: "off" });
+  c.fire("session/event", c.session, { type: "turn/start", data: { turn: 3 } });
+  await new Promise((res) => setTimeout(res, 30));
+  if (c.seen.slice(seenBefore).includes("/plan off")) {
+    throw new Error("T4b bridgeOwned 未清理，切 off 后误发了额外 /plan off：" + JSON.stringify(c.seen));
+  }
+  // 2) cancelIntent 必须已清：后续批准退出原生计划模式必须进入 executing 而非被误判取消
+  await c.post(c.session.id, { tier: "light" });
+  await new Promise((res) => setTimeout(res, 30));
+  approvedReview(c);
+  c.fire("session/event", c.session, { type: "plan/mode", data: { turn: 4, active: false } });
+  const afterApprove = await c.get(c.session.id);
+  if (afterApprove.phase !== "executing") {
+    throw new Error("T4b cancelIntent 残留吞掉了后续批准，期望 phase=executing，实际 " + afterApprove.phase);
+  }
+  console.log("PASS T4b P2-12 命令回退 /plan off 清理 bridgeOwned、cancelIntent 与 phaseRecords");
+}
+
 // T5：action 的参数校验
 {
   const c = await boot("light", true);
