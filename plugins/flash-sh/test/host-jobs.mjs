@@ -27,8 +27,11 @@ const stopForeground = new AbortController();
 let foreground;
 let seq = 0;
 async function call(name, args = {}, signal = new AbortController().signal) {
-  const calls = [{ name, id: "c-" + ++seq, arguments: JSON.stringify(args) }];
-  const r = (await ctx.tools.execute({ calls, agent, signal })).results[0].result;
+  const callId = "c-" + ++seq;
+  // DSH 0.2.1 executes one call directly. Newer runtimes delegate batches to a registry or executor.
+  const r = typeof ctx.tools.setRoot === "function" || typeof ctx.tools.setExecutor === "function"
+    ? (await ctx.tools.execute({ calls: [{ name, id: callId, arguments: JSON.stringify(args) }], agent, signal })).results[0].result
+    : await ctx.tools.execute({ agent, callId, name, arguments: args, signal });
   assert(!r.isError, JSON.stringify(r));
   return r.value ?? r.structured ?? r.output ?? r.result;
 }
@@ -39,7 +42,11 @@ try {
   }
   await ctx.plugin(SystemPrompt);
   await ctx.plugin(ToolRuntime, {});
-  await ctx.plugin(await load(typeof ctx.tools.setRoot === "function" ? "dsh-tool-registry-native" : "dsh-tool-executor-native"));
+  if (typeof ctx.tools.setRoot === "function") {
+    await ctx.plugin(await load("dsh-tool-registry-native"));
+  } else if (typeof ctx.tools.setExecutor === "function") {
+    await ctx.plugin(await load("dsh-tool-executor-native"));
+  }
   const local = (await load("dsh-jobs-local")).default;
   const acl = !!process.env.FLASH_SH_JOBS_ACL;
   const policy = { mode: "danger-full-access", workspaceRoot: dir, sessionId: owner };
