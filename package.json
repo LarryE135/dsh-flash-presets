@@ -1,6 +1,6 @@
 {
   "name": "dsh-flash-presets",
-  "version": "0.4.5-alpha1",
+  "version": "0.4.5",
   "private": false,
   "type": "module",
   "description": "DSH Flash 精简预设组合包，含精简·混合 v3.5（lean-v3.5，默认效率预设 0.25）与精简·混合 v3.5 balance（4 条底线规则弱约束均衡预设 0.35，面向复杂长任务），均集成自适应混合工具与 R2b 纠错，旧预设通过运行时别名双轨无感承接。",
@@ -159,5 +159,5 @@
       "inject": []
     }
   },
-  "publishedVersion": "0.4.5-alpha1"
+  "publishedVersion": "0.4.5"
 }

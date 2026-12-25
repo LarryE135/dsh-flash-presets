@@ -166,7 +166,7 @@ function Install-Modern {
   foreach ($presetId in $Presets) {
     if ($presetId -eq 'flash-lean-ptc-v3-5-balance' -or $presetId -eq 'flash-lean-ptc-v3-7') {
       [Console]::Error.WriteLine("✖ 预设 ${presetId} 依赖组合包运行时插件（dsh-flash-presets/hybrid），不能通过脚本安装。")
-      [Console]::Error.WriteLine("  请改用插件管理器安装组合包：dsh plugin --profile $Profile add dsh-flash-presets@0.4.5-alpha1")
+      [Console]::Error.WriteLine("  请改用插件管理器安装组合包：dsh plugin --profile $Profile add dsh-flash-presets@0.4.5")
       Restore-DshHome; exit 2
     }
   }
@@ -184,7 +184,7 @@ function Install-Modern {
   Write-Host '  本脚本会整块替换旧托管块，移除已退役的 v1、v2、v3.6、v3.7。'
   Write-Host '  未安装：精简·混合 v3.5 balance、自适应混合展示层与 R2b 纠错、计划模式组件、旧 ID 兼容层、glob/grep 只读并发、fl-bash。'
   Write-Host '  上述功能仅随插件卡提供，如需完整功能请先卸载脚本预设，再运行：'
-  Write-Host "    dsh plugin --profile $Profile add github:LarryE135/dsh-flash-presets#v0.4.5-alpha1"
+  Write-Host "    dsh plugin --profile $Profile add github:LarryE135/dsh-flash-presets#v0.4.5"
   Write-Host '    两者二选一：本脚本写过预设之后要改装插件卡，请先 -Uninstall（都装会被默认拒绝：预设会重复注册）。'
   Write-Host "  自检：dsh --profile $Profile --dump-config | Select-String 'id: preset-flash-lean-ptc-v3-5'"
   Write-Host "  体检：node scripts\doctor.mjs --profile $Profile   （版本/重复行/!!js/解析 一次过）"

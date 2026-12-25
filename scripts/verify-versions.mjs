@@ -97,7 +97,12 @@ if (existsSync(join(REPO, "dist"))) {
   const expectPlugin = "dsh-plan-mode-ui-" + plugin + ".zip";
   // 只拦「名字里带着当前版本、却又不完全对」的附件。上一版留下的 zip 是历史附件：
   // 旧写法会把它们一起判红，于是 npm 的 prepublishOnly 被自家 dist/ 卡死（本轮 P2）。
-  const nearBundle = zips.filter((f) => f.startsWith("dsh-flash-presets-") && f.includes(base) && f !== expectBundle);
+  // 正式版号也会出现在同一版本的预览包名中。只豁免版本表中有记录且命名准确的历史附件。
+  const historicalBundles = new Set(vtable.map((row) => row.split("|")[1].trim())
+    .filter((version) => SEMVER.test(version) && version !== base)
+    .map((version) => "dsh-flash-presets-v" + version + ".zip"));
+  const nearBundle = zips.filter((f) => f.startsWith("dsh-flash-presets-") && f.includes(base)
+    && f !== expectBundle && !historicalBundles.has(f));
   const nearPlugin = zips.filter((f) => f.startsWith("dsh-plan-mode-ui-") && f.includes(plugin) && f !== expectPlugin);
   check(nearBundle.length === 0, "dist/ 组合包附件名必须是 " + expectBundle, nearBundle.join(", "));
   check(nearPlugin.length === 0, "dist/ 插件附件名必须是 " + expectPlugin, nearPlugin.join(", "));
