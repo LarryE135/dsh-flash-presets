@@ -15,12 +15,13 @@
  *   ④ - insert: 数组里混别人的条目 / 注释 → 以前整数组连坐删除；
  *   ⑤ 两条都被用户改过 → 以前写一个空托管块（insert: null）。
  */
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { withoutRuntimeBlock } from "./lib/runtime-block.mjs";
+import { blockRows, resolveProfileRow } from "./lib/preset-profile.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const REPO = join(here, "..");
@@ -429,6 +430,242 @@ const v35Bare = (v35 === null ? "" : v35[1]).replace(/^    /gm, "");
     && idCount(rQuotedTop.after, "flash-lean-ptc-v3-5") === 1
     && /preset-flash-lean-ptc-v3-5/.test(managedBlock(rQuotedTop.after) || ""),
     "count=" + idCount(rQuotedTop.after, "flash-lean-ptc-v3-5"));
+}
+
+/* ⑯ 第十四轮审计回归（P1-13 / P1-14 / P1-16 / P1-17 / P2-13 / P2-14 / P2-15 / P2-17 / P2-18 / P3-15 / P3-17） */
+{
+  // P1-13: tar-parity.mjs --download 校验非法 URL / 非 HTTPS / 非 registry.npmjs.org / 自定义端口 / 缺参
+  const tarParity = join(here, "lib", "tar-parity.mjs");
+  const dlDest = join(dir, "dl.tgz");
+  for (const [label, dlArgs, expectCode, expectMsg] of [
+    ["缺参数", ["--download"], 2, "usage:"],
+    ["非法 URL", ["--download", "not-a-url", dlDest], 1, "invalid tarball URL"],
+    ["HTTP 非 HTTPS", ["--download", "http://registry.npmjs.org/a.tgz", dlDest], 1, "disallowed tarball URL origin"],
+    ["非官方域名", ["--download", "https://evil.example.com/a.tgz", dlDest], 1, "disallowed tarball URL origin"],
+    ["自定义端口", ["--download", "https://registry.npmjs.org:8443/a.tgz", dlDest], 1, "disallowed tarball URL origin"],
+  ]) {
+    const r = spawnSync(process.execPath, [tarParity, ...dlArgs], { encoding: "utf8" });
+    check("R14 P1-13 tar-parity --download 拒绝" + label,
+      r.status === expectCode && String(r.stderr || "").includes(expectMsg),
+      "status=" + r.status + " stderr=" + String(r.stderr || "").trim());
+  }
+
+  // P1-14: preset-profile.mjs 无 js-yaml 时放行 cordis:group 与用户非监控插件的点号/引号键，
+  // 同时对 6 类监控行绕过 fail-closed 并支持 YAML 1.2 布尔与 config: null/~
+  {
+    const groupOk = blockRows([
+      "- id: my-group",
+      "  name: cordis:group",
+      "  group: True",
+      "  config:",
+      "    - id: child-1",
+      "      name: '@user/child'",
+      "      config:",
+      "        nested: 1",
+      "- id: ptc-runtime",
+      "  config:",
+      "    executionMode: persistent-in-memory",
+    ].join("\n"));
+    check("R14 P1-14 cordis:group 含序列 config 正常解析且 group: True 为布尔 true",
+      groupOk.length === 2 && groupOk[0].group === true && groupOk[1].config?.executionMode === "persistent-in-memory",
+      JSON.stringify(groupOk));
+
+    const dottedUserOk = blockRows([
+      "- id: mcp-client",
+      "  name: '@user/mcp'",
+      "  config:",
+      "    server.a:",
+      "      url: https://example.com",
+      '    "server b":',
+      "      token: abc",
+      "- id: flash-presets",
+      "  config: null",
+      "- id: flash-presets-alias",
+      "  config: ~",
+    ].join("\n"));
+    check("R14 P1-14 非监控插件点号/引号键放行且 flash-presets config: null/~ 置 null",
+      dottedUserOk.length === 3 && dottedUserOk[1].config === null && dottedUserOk[2].config === null,
+      JSON.stringify(dottedUserOk));
+
+    const boolRows = blockRows([
+      "- id: preset-ptc",
+      "  disabled: False",
+      "- id: preset-minimal",
+      "  disabled: TRUE",
+      "- id: flash-presets",
+      "  config:",
+      "    alias:",
+      "      enabled: FALSE",
+    ].join("\n"));
+    check("R14 P1-14 YAML 1.2 布尔 disabled: False/TRUE 与 enabled: FALSE 正确解析",
+      boolRows[0].disabled === false && boolRows[1].disabled === true && boolRows[2].config?.alias?.enabled === false,
+      JSON.stringify(boolRows));
+
+    const delBase = { id: "preset-foo", name: "@deepseek-ai/dsh-agent-preset", config: { id: "foo" } };
+    const delTrueRows = blockRows("- delete: True\n  id: preset-foo\n");
+    check("R14 P1-14 - delete: True 解析为布尔 true 并摘除目标行",
+      delTrueRows.length === 1 && delTrueRows[0].delete === true
+      && resolveProfileRow(delBase, { patches: ["- delete: True\n  id: preset-foo\n"] }) === undefined,
+      JSON.stringify(delTrueRows));
+
+    const expectProfileFail = (yamlText, label) => {
+      let msg = "";
+      try { blockRows(yamlText); } catch (e) { msg = String(e?.message || e); }
+      check("R14 P1-14 fail-closed: " + label, /js-yaml@4/.test(msg), msg || "未抛错");
+    };
+    expectProfileFail("- id: flash-presets\n  config: &cfg\n    alias: false\n", "flash-presets config: &cfg");
+    expectProfileFail("- id: flash-presets\n  config: { enabled: false }\n", "flash-presets config: { enabled: false }");
+    expectProfileFail("- id: preset-custom\n  name: '@deepseek-ai/dsh-agent-preset'\n  config: { id: custom }\n", "preset-* 行内 config: { id: ... }");
+    expectProfileFail('- id: flash-presets\n  config:\n    alias:\n      "enabled": false\n', 'flash-presets alias 下引号键 "enabled": false');
+    expectProfileFail('- id: ptc-runtime\n  config:\n    "executionMode": per-call\n', 'ptc-runtime 引号键 "executionMode": per-call');
+    expectProfileFail("- id: flash-presets\n  config:\n    alias:\n      <<: *off\n", "flash-presets alias 下合并键 <<:");
+    expectProfileFail("- id: flash-presets\n  config:\n    alias:\n      enabled: *flag\n", "flash-presets alias 下别名值 *flag");
+    expectProfileFail("- id: custom-row\n  config: { id: x }\n  name: '@deepseek-ai/dsh-agent-preset'\n", "先写非标准 config 后写 preset name");
+  }
+
+  // P1-16: 3 空格与 4 空格 `-  id:` / `-   id:` 配合同列 `disabled: true` 保留不被覆写
+  for (const [label, gap, pad] of [["3 空格", "  ", "   "], ["4 空格", "   ", "    "]]) {
+    const customDis = `-${gap}id: preset-flash-lean-ptc-v3-5\n${pad}disabled: true\n${pad}name: '@deepseek-ai/dsh-agent-preset'\n${pad}config:\n${pad}  id: flash-lean-ptc-v3-5\n`;
+    const r = run(customDis, [], "prop-indent-" + pad.length);
+    check("R14 P1-16 " + label + " - id: + 同列 disabled: true 被保留不覆写",
+      r.code === 0 && verifyOk(r.verifyCode) && /^\s+disabled:\s*true$/m.test(r.after) && managedBlock(r.after) === null,
+      "code=" + r.code + " " + r.err);
+  }
+
+  // P1-17: Cordis 条件覆盖（同时含 name: '@deepseek-ai/dsh-agent-preset' 与 disabled: true，但无 config.id）
+  // 既不阻断 merge-presets 安装，也不被 doctor 误报为块外残留定义
+  {
+    const condOverride = "- id: preset-flash-lean-ptc-v3-5\n  name: '@deepseek-ai/dsh-agent-preset'\n  disabled: true\n";
+    const rCond = run(condOverride, [], "cond-override-v35");
+    check("R14 P1-17 Cordis 条件覆盖保留且托管块正常安装 v3.5",
+      rCond.code === 0 && verifyOk(rCond.verifyCode)
+      && rCond.after.startsWith(condOverride)
+      && idCount(rCond.after, "flash-lean-ptc-v3-5") === 1
+      && /preset-flash-lean-ptc-v3-5/.test(managedBlock(rCond.after) || ""),
+      "code=" + rCond.code + " count=" + idCount(rCond.after, "flash-lean-ptc-v3-5"));
+
+    const condHome = join(dir, "doctor-cond-override");
+    const condProf = join(condHome, "profiles", "web");
+    mkdirSync(condProf, { recursive: true });
+    // 同时验证 P3-17：带 BOM 的 profile package.json 能被 doctor 正确解析为组合包已安装
+    writeFileSync(join(condProf, "package.json"), "\uFEFF" + JSON.stringify({ dsh: { profile: { bundles: ["dsh-flash-presets"] } } }));
+    writeFileSync(join(condProf, "cordis.patch.yml"), condOverride);
+    const condDoc = execFileSync(process.execPath, [join(here, "doctor.mjs"), "--profile", "web", "--warn-only"], {
+      encoding: "utf8", env: { ...process.env, DSH_HOME: condHome }, stdio: ["ignore", "pipe", "pipe"],
+    });
+    check("R14 P1-17+P3-17 doctor 放行 Cordis 条件覆盖且正确解析带 BOM 的 profile package.json",
+      !condDoc.includes("块外残留") && condDoc.includes("组合包 dsh-flash-presets 已装"),
+      condDoc.slice(0, 260));
+
+    // P2-13: 引号包裹的真实块外残留定义仍被 doctor 检出
+    writeFileSync(join(condProf, "cordis.patch.yml"), '- id: "preset-flash-lean-ptc-v3-5"\n  name: "@deepseek-ai/dsh-agent-preset"\n  config:\n    id: \'flash-lean-ptc-v3-5\'\n');
+    const strayDoc = execFileSync(process.execPath, [join(here, "doctor.mjs"), "--profile", "web", "--warn-only"], {
+      encoding: "utf8", env: { ...process.env, DSH_HOME: condHome }, stdio: ["ignore", "pipe", "pipe"],
+    });
+    check("R14 P1-17+P2-13 doctor 检出带引号的顶层完整残留预设定义",
+      strayDoc.includes("块外残留 1 份"),
+      strayDoc.slice(0, 260));
+  }
+
+  // P2-15: 双引号 name 存根认领 + `- id: <group>\n  insert:` 包装认领与自定义保留
+  {
+    const dqNameStub = '- insert:\n    - id: preset-flash-lean-ptc-v3-5\n      name: "@deepseek-ai/dsh-agent-preset"\n      config:\n        id: flash-lean-ptc-v3-5\n';
+    const rDq = run(dqNameStub, [], "dq-name-stub");
+    check("R14 P2-15 双引号 name 存根被认领并替换为完整托管块",
+      rDq.code === 0 && verifyOk(rDq.verifyCode) && idCount(rDq.after, "flash-lean-ptc-v3-5") === 1 && /suffix/.test(managedBlock(rDq.after) || ""),
+      "code=" + rDq.code + " count=" + idCount(rDq.after, "flash-lean-ptc-v3-5"));
+
+    const groupStub = "- id: custom-group\n  insert:\n    - id: preset-flash-lean-ptc-v3-5\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: flash-lean-ptc-v3-5\n";
+    const rGrpStub = run(groupStub, [], "group-insert-stub");
+    check("R14 P2-15 - id: <group> + insert: 未改存根被认领且无重复",
+      rGrpStub.code === 0 && verifyOk(rGrpStub.verifyCode)
+      && idCount(rGrpStub.after, "flash-lean-ptc-v3-5") === 1
+      && !/custom-group/.test(rGrpStub.after)
+      && /suffix/.test(managedBlock(rGrpStub.after) || ""),
+      "code=" + rGrpStub.code + " count=" + idCount(rGrpStub.after, "flash-lean-ptc-v3-5"));
+
+    const groupCustom = "- id: custom-group\n  insert:\n    - id: preset-flash-lean-ptc-v3-5\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: flash-lean-ptc-v3-5\n        order: 77\n";
+    const rGrpCustom = run(groupCustom, [], "group-insert-custom");
+    check("R14 P2-15 - id: <group> + insert: 用户自定义预设保留且不重复写入",
+      rGrpCustom.code === 0 && verifyOk(rGrpCustom.verifyCode)
+      && idCount(rGrpCustom.after, "flash-lean-ptc-v3-5") === 1
+      && /order: 77/.test(rGrpCustom.after)
+      && managedBlock(rGrpCustom.after) === null,
+      "code=" + rGrpCustom.code + " count=" + idCount(rGrpCustom.after, "flash-lean-ptc-v3-5"));
+  }
+
+  // P2-14 & P2-17 & P3-17: 多行 dsh --version 解析 + diag-preset-load 0 预设行判失败 + @file/BOM 容错
+  {
+    const stubBin = join(dir, "dsh-multiline-bin");
+    mkdirSync(stubBin, { recursive: true });
+    const isWin = process.platform === "win32";
+    const dshStub = join(stubBin, isWin ? "dsh.cmd" : "dsh");
+    if (isWin) {
+      writeFileSync(dshStub, [
+        "@echo off",
+        'if "%1"=="--version" goto ver',
+        "echo []",
+        "exit /b 0",
+        ":ver",
+        "echo (node:1^) ExperimentalWarning: banner",
+        "echo 0.4.0-alpha.1",
+        "exit /b 0",
+        "",
+      ].join("\r\n"));
+    } else {
+      writeFileSync(dshStub, [
+        "#!/bin/sh",
+        'if [ "$1" = "--version" ]; then',
+        '  echo "(node:1) ExperimentalWarning: banner"',
+        '  echo "0.4.0-alpha.1"',
+        "  exit 0",
+        "fi",
+        'echo "[]"',
+        "exit 0",
+        "",
+      ].join("\n"), { mode: 0o755 });
+    }
+    const diagHome = join(dir, "diag-r14");
+    const diagProf = join(diagHome, "profiles", "web");
+    const diagPkg = join(diagProf, "node_modules", "dsh-flash-presets");
+    mkdirSync(join(diagPkg, "presets"), { recursive: true });
+    mkdirSync(join(diagPkg, "lib"), { recursive: true });
+    writeFileSync(join(diagProf, "package.json"), "\uFEFF" + JSON.stringify({ dsh: { profile: { bundles: ["dsh-flash-presets"] } } }));
+    writeFileSync(join(diagProf, "cordis.patch.yml"), "[]\n");
+    writeFileSync(join(diagProf, "node_modules", "@not-a-dir"), "plain file");
+    writeFileSync(join(diagPkg, "package.json"), '{"name":"dsh-flash-presets","version":"0.4.5-alpha2"}\n');
+    writeFileSync(join(diagPkg, "lib", "client.js"), '__ModuleLoader__.load({ id: "dsh-flash-presets" });\n');
+    const envStub = { ...process.env, DSH_HOME: diagHome, PATH: stubBin + (isWin ? ";" : ":") + (process.env.PATH || "") };
+    if (isWin) envStub.Path = envStub.PATH;
+
+    const docVer = spawnSync(process.execPath, [join(here, "doctor.mjs"), "--profile", "web", "--warn-only"], { encoding: "utf8", env: envStub });
+    check("R14 P2-14 doctor 解析多行 dsh --version 的最后一行",
+      docVer.status === 0 && /✓ 0\.4\.0-alpha\.1（支持插件行预设）/.test(String(docVer.stdout || "")),
+      String(docVer.stdout || "").slice(0, 260));
+
+    const diagRes = spawnSync(process.execPath, [join(here, "diag-preset-load.mjs"), "--profile", "web", "--dsh-home", diagHome], { encoding: "utf8", env: envStub });
+    const diagOut = String(diagRes.stdout || "");
+    check("R14 P2-17+P3-17 diag-preset-load 容忍 @file 与 BOM package.json 且 0 预设行判失败",
+      diagRes.status === 1 && diagOut.includes("bundles : dsh-flash-presets") && diagOut.includes("未发现任何本包预设行"),
+      "status=" + diagRes.status + " out=" + diagOut.slice(0, 260));
+  }
+
+  // P2-18 & P3-15: verify-published.mjs 参数校验与 semver 尾随点拒绝
+  {
+    const vp = join(here, "verify-published.mjs");
+    for (const [label, vpArgs] of [
+      ["尾随句点 semver", ["--version", "1.2.3-alpha1."]],
+      ["空 --version", ["--version"]],
+      ["--version 紧跟下一开关", ["--version", "--quiet"]],
+      ["空 --tag=", ["--tag="]],
+      ["未知参数", ["--ver", "1.2.3"]],
+    ]) {
+      const r = spawnSync(process.execPath, [vp, ...vpArgs], { encoding: "utf8" });
+      check("R14 P2-18+P3-15 verify-published 拒绝" + label + "（exit 2）",
+        r.status === 2,
+        "status=" + r.status + " stderr=" + String(r.stderr || "").trim());
+    }
+  }
 }
 
 const pass = rows.filter((r) => r.ok).length;

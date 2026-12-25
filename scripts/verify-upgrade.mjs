@@ -47,6 +47,80 @@ function session(id, preset, select, folder = id) {
   return file;
 }
 
+// 静态检查 lib/、plugins/plan-mode-ui/lib/ 与 plugins/flash-sh/lib/ 的传递 ?api= 图一致性：
+// 同一目标模块绝不能同时以带 ?api= 与裸路径（或不同 ?api= 版本）被导入，避免双单例与热更新命中旧缓存。
+function verifyImportApiParity() {
+  const roots = [
+    { label: 'lib', dir: path.join(repo, 'lib'), mapKey: (rel) => rel },
+    { label: 'plugins/plan-mode-ui/lib', dir: path.join(repo, 'plugins', 'plan-mode-ui', 'lib'), mapKey: (rel) => rel },
+    { label: 'plugins/flash-sh/lib', dir: path.join(repo, 'plugins', 'flash-sh', 'lib'), mapKey: (rel) => (rel === 'index.js' ? 'fl-bash.js' : rel) },
+  ];
+  const walk = (dir, out = []) => {
+    if (!fs.existsSync(dir)) return out;
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) walk(full, out);
+      else if (/\.(?:js|mjs|cjs)$/i.test(ent.name)) out.push(full);
+    }
+    return out;
+  };
+  const extractSpecifiers = (src) => {
+    const clean = src.replace(
+      /("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|`(?:\\.|[^`\\])*`)|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g,
+      (m, str) => (str !== undefined ? m : ' '),
+    );
+    const specs = [];
+    const patterns = [
+      /(?:^|[\s;{}(),])(?:import|export)\s+(?:[^'"`;]*?\bfrom\s+)?(['"])(\.\.?\/[^'"]+\.m?js(?:\?[^'"]*)?)\1/g,
+      /\b(?:import|load)\s*\(\s*(['"])(\.\.?\/[^'"]+\.m?js(?:\?[^'"]*)?)\1/g,
+      /\bexport\s+const\s+\w+\s*=\s*(['"])(\.\.?\/[^'"]+\.m?js(?:\?[^'"]*)?)\1/g,
+    ];
+    for (const re of patterns) {
+      for (const m of clean.matchAll(re)) specs.push(m[2]);
+    }
+    return specs;
+  };
+
+  const crossTree = new Map();
+  const mismatches = [];
+  for (const { label, dir, mapKey } of roots) {
+    const byTarget = new Map();
+    for (const file of walk(dir)) {
+      const src = fs.readFileSync(file, 'utf8');
+      const refRel = label + '/' + path.relative(dir, file).replace(/\\/g, '/');
+      for (const spec of extractSpecifiers(src)) {
+        const [relSpec, q = ''] = spec.split('?');
+        const abs = path.resolve(path.dirname(file), relSpec);
+        if (!fs.existsSync(abs)) continue;
+        const targetRel = path.relative(dir, abs).replace(/\\/g, '/');
+        const qKey = q ? '?' + q : '(bare)';
+        if (!byTarget.has(targetRel)) byTarget.set(targetRel, new Map());
+        const qMap = byTarget.get(targetRel);
+        if (!qMap.has(qKey)) qMap.set(qKey, []);
+        if (!qMap.get(qKey).includes(refRel)) qMap.get(qKey).push(refRel);
+
+        const canonical = mapKey(targetRel);
+        if (!crossTree.has(canonical)) crossTree.set(canonical, new Map());
+        const cMap = crossTree.get(canonical);
+        if (!cMap.has(qKey)) cMap.set(qKey, []);
+        if (!cMap.get(qKey).includes(refRel)) cMap.get(qKey).push(refRel);
+      }
+    }
+    for (const [target, qMap] of byTarget.entries()) {
+      if (qMap.size > 1) {
+        mismatches.push(`[${label}] ${target}: ${JSON.stringify(Object.fromEntries(qMap))}`);
+      }
+    }
+  }
+  for (const [canonical, qMap] of crossTree.entries()) {
+    if (qMap.size > 1) {
+      mismatches.push(`[cross-tree] ${canonical}: ${JSON.stringify(Object.fromEntries(qMap))}`);
+    }
+  }
+  assert.equal(mismatches.length, 0, '发现 ?api= 传递导入分叉（可能导致双单例或热更新命中旧缓存）：\n  ' + mismatches.join('\n  '));
+  console.log('✓ 静态 ?api= 依赖图一致（lib / plan-mode-ui / flash-sh 无分叉或混合裸导入）');
+}
+
 // 模拟同进程原地更新。入口重新加载时，Node 可能仍按原 URL 复用旧依赖的模块命名空间。
 async function verifyHotUpgrade() {
   const dir = path.join(home, 'hot-upgrade');
@@ -102,6 +176,7 @@ async function verifyHotUpgrade() {
     'plan-paths.js': 'export const __stalePlanPaths = true;',
     'plan-store.js': 'export const __stalePlanStore = true;',
     'composition-check.js': 'export const __staleCompositionCheck = true;',
+    'tool-concurrency.js': 'export const installToolConcurrency = () => { throw new Error("stale tool-concurrency"); }; export const sessionTools = () => [];',
   };
   const legacyApis = {
     'fl-bash.js': [2, 3, 4, 5],
@@ -189,6 +264,7 @@ async function verifyHotUpgrade() {
 }
 
 try {
+  verifyImportApiParity();
   await verifyHotUpgrade();
   for (const f of ['package.json', 'cordis.patch.yml', 'presets/legacy-preset-map.json', 'lib/preset-alias.js', 'lib/bundle.js', 'lib/hybrid.js', 'lib/hybrid-text.js', 'lib/alias-plugin.js']) {
     fs.mkdirSync(path.dirname(path.join(installed, f)), { recursive: true });

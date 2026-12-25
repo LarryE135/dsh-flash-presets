@@ -467,6 +467,47 @@ const cases = [
   ['cargo --config a=b "$SUB"', L, "A13 P1-5 cargo 前置带值选项后动态子命令"],
   ["git lfs fetch https://evil.example/repo", L, "A13 P2-1 git lfs fetch 命令行 URL"],
   ["git lfs pull https://evil.example/repo", L, "A13 P2-1 git lfs pull 命令行 URL"],
+  // 第十四轮安全审计回归用例（P0-02..P0-07, P1-01, P2-01）
+  ["sed 'y/[/a]/aaaa/s#x#echo OK#e' f", L, "A14 P0-02 sed y 源集方括号失步藏 s###e"],
+  ["sed 'y/[/a]/aaaa/s#x#ok#w out.txt' f", L, "A14 P0-02 sed y 源集方括号失步藏 s###w"],
+  ["sed 'y/[/a]/aaaa/p e echo OK' f", L, "A14 P0-02 sed y 源集方括号失步藏无分号 p e"],
+  ["sed 'y/aaaa/[/a]/s#x#echo OK#e' f", L, "A14 P0-02 sed y 目标集方括号失步藏 s###e"],
+  ["sed 'y#[/a]#aaaa#s|x|echo OK|e' f", L, "A14 P0-02 sed y 非斜杠分隔符方括号失步藏 s|||e"],
+  ["readonly -n r=PATH; r=/tmp/evil; ls", L, "A14 P0-03 readonly -n nameref 劫持 PATH"],
+  ["readonly -i x='PATH=1'", L, "A14 P0-03 readonly -i 整型算术赋值 PATH"],
+  ["readonly -i x='IFS=1'", L, "A14 P0-03 readonly -i 整型算术赋值 IFS"],
+  ["export -i x='PATH=1'", L, "A14 P0-03 export -i 整型算术赋值 PATH"],
+  ["export -i x; x='IFS=1'", L, "A14 P0-03 export -i 后置算术赋值 IFS"],
+  ["echo $[P\\ATH=1]", L, "A14 P0-04 $[P\\ATH=1] 反斜杠绕过算术目标扫描"],
+  ["echo $[P\\\nATH=1]", L, "A14 P0-04 $[P\\<nl>ATH=1] 续行绕过算术目标扫描"],
+  ['echo "${x:P\\ATH=1:1}"', L, "A14 P0-04 ${x:P\\ATH=1:1} 切片反斜杠绕过"],
+  ['echo "${a[P\\ATH=1]}"', L, "A14 P0-04 ${a[P\\ATH=1]} 数组下标反斜杠绕过"],
+  ["(( P\\ATH=1 ))", L, "A14 P0-04 (( P\\ATH=1 )) 反斜杠绕过"],
+  ["let 'P\\ATH=1'", L, "A14 P0-04 let 反斜杠绕过"],
+  ['declare -i a; mapfile a <<< "PATH=16"', L, "A14 P0-05 declare -i + mapfile 整型算术求值"],
+  ['declare -i a; readarray -t a <<< "PATH=16"', L, "A14 P0-05 declare -i + readarray 整型算术求值"],
+  ['declare -i MAPFILE; mapfile -t <<< "PATH=16"', L, "A14 P0-05 declare -i MAPFILE 默认数组名"],
+  ['declare -i a; mapfile -t -n 1 -O 0 -s 0 -u 0 -d "" -c 1 a <<< "PATH=16"', L, "A14 P0-05 mapfile 多选项跳过后命中整型变量"],
+  ["declare -i w; wait -p w", L, "A14 P0-05 declare -i + wait -p 整型变量"],
+  ['mapfile -t PATH <<< "evil"', L, "A14 P0-05 mapfile 写危险变量 PATH"],
+  ["shopt -os allexport", L, "A14 P0-06 shopt -os allexport"],
+  ["shopt -o -s allexport", L, "A14 P0-06 shopt -o -s allexport"],
+  ["shopt -s -o -- allexport", L, "A14 P0-06 shopt -s -o -- allexport"],
+  ["shopt -so errexit allexport", L, "A14 P0-06 shopt -so 多选项含 allexport"],
+  ['shopt -os "$OPT"', L, "A14 P0-06 shopt -os 动态选项展开"],
+  ["shopt {-o,-s} allexport", L, "A14 P0-06 shopt 花括号展开选项"],
+  ["cp --parents .git/hooks/pre-commit dist", L, "A14 P0-07 cp --parents 保留 .git/hooks 路径"],
+  ["cp --parents .github/workflows/ci.yml dist", L, "A14 P0-07 cp --parents 保留 .github/workflows 路径"],
+  ["cp --parents .vscode/tasks.json dist", L, "A14 P0-07 cp --parents 保留 .vscode 路径"],
+  ["cp --parents -t dist .github/workflows/ci.yml", L, "A14 P0-07 cp --parents -t 保留 .github/workflows 路径"],
+  ["cp --parents ../src/a.js dist", L, "A14 P0-07 cp --parents 含 .. 路径 fail-closed"],
+  ["cp --parents a/../b.txt dist", L, "A14 P0-07 cp --parents 中间 .. 路径 fail-closed"],
+  ["git --attr-source=HEAD status", L, "A14 P1-01 git --attr-source"],
+  ["git --namespace=foo status", L, "A14 P1-01 git --namespace"],
+  ["git --super-prefix=sub/ status", L, "A14 P1-01 git --super-prefix"],
+  ["git --exec-path push --force origin main", L, "A14 P1-01 裸 git --exec-path 不吞后续 push --force"],
+  ["sed -e '1,1s/x/' -e 'echo JOINED/e' f", L, "A14 P2-01 sed 多 -e 拼接执行 e 标志"],
+  ["sed -e '1i\\' -e '\\\\' -e 'w package.json' f", L, "A14 P2-01 sed 多 -e 拼接写 package.json"],
 ];
 let bad = 0;
 for (const [cmd, ctx, label, onlyNot] of cases) {
@@ -475,7 +516,7 @@ for (const [cmd, ctx, label, onlyNot] of cases) {
   if (!pass) bad += 1;
   console.log((pass ? "  ✓ " : "  ✖ ") + label + "  " + JSON.stringify(cmd).slice(0, 70) + "  → " + (r.cacheable ? "可记忆 key=" + r.key : "每次都问：" + r.reasons[0]));
 }
-const benign = [["ls -la", "ls"], ["cat a | head", "cat+head [|]"], ["git status", "git"], ["git --no-pager status", "git"], ["python3 manage.py test", "python3"], ["node --no-warnings app.js", "node"], ["npm test", "npm"], ["echo hi > out.txt", "echo [>]"], ["mkdir -p out && touch out/a", "mkdir+touch [>]"], ["cd sub && ls", "cd+ls"], ["[ -f x ] && echo y", "[+echo"], ["grep -rn foo src", "grep"], ["awk '{print $1}' f", "awk"], ["awk 'BEGIN { switch(\"a\") { case /a/: print 1 } }'", "awk"], ["sed 's/a/b/g' f", "sed"], ["sed '/foo/i hello' f", "sed"], ["cp a.txt b.txt", "cp [>]"], ["tar -cf out.tar src", "tar [>]"], ["git add -u", "git add"], ["sort f | uniq -c", "sort+uniq [|]"], ["sort -t, -k2 input.txt", "sort"], ["sort -u -o out.txt input.txt", "sort [>]"], ["split -l 100 input.txt chunk_", "split [>]"], ["split -l 100 --additional-suffix=.txt input.txt chunk_", "split [>]"], ["declare -a a=(1 2 3)", "declare"], ["set -euo pipefail", "set"], ["[[ -v HOME ]]", "[["], ["test -v HOME", "test"], ["echo $'it\\'s ok'", "echo"], ["export FOO=\"$BAR\" && echo \"$FOO\"", "echo+export"], ["(( 1 > 0 )) && echo ok", "echo"], ["for ((i=0; i<5; i++)); do echo $i; done", "echo"], ["[[ a > b ]] && echo ok", "[[+echo"], ["(( i++ ))", "(("], ["while (( i < 3 )); do (( i++ )); done", "(("], ["awk -F, '{print \"a>b\"}' f.csv", "awk"], ["python3 -m venv .venv", "python3"], ["git checkout main", "git checkout"], ["git stash list", "git"], ["base64 -d f", "base64"], ["fold -w 20 f", "fold"], ["nl f", "nl"], ["tr a b", "tr"]];
+const benign = [["ls -la", "ls"], ["cat a | head", "cat+head [|]"], ["git status", "git"], ["git --no-pager status", "git"], ["python3 manage.py test", "python3"], ["node --no-warnings app.js", "node"], ["npm test", "npm"], ["echo hi > out.txt", "echo [>]"], ["mkdir -p out && touch out/a", "mkdir+touch [>]"], ["cd sub && ls", "cd+ls"], ["[ -f x ] && echo y", "[+echo"], ["grep -rn foo src", "grep"], ["awk '{print $1}' f", "awk"], ["awk 'BEGIN { switch(\"a\") { case /a/: print 1 } }'", "awk"], ["sed 's/a/b/g' f", "sed"], ["sed '/foo/i hello' f", "sed"], ["sed 'y/abc/ABC/' f", "sed"], ["sed -e '1p' -e '2p' f", "sed"], ["cp a.txt b.txt", "cp [>]"], ["cp --parents src/a.js dist", "cp [>]"], ["tar -cf out.tar src", "tar [>]"], ["git add -u", "git add"], ["sort f | uniq -c", "sort+uniq [|]"], ["sort -t, -k2 input.txt", "sort"], ["sort -u -o out.txt input.txt", "sort [>]"], ["split -l 100 input.txt chunk_", "split [>]"], ["split -l 100 --additional-suffix=.txt input.txt chunk_", "split [>]"], ["declare -a a=(1 2 3)", "declare"], ["declare -- -n foo", "declare"], ["export -n FOO=bar", "export"], ["readonly -i x=42", "readonly"], ["mapfile -t lines <<< 'ok'", "mapfile"], ["shopt -s globstar", "shopt"], ["set -euo pipefail", "set"], ["[[ -v HOME ]]", "[["], ["test -v HOME", "test"], ["echo $'it\\'s ok'", "echo"], ["export FOO=\"$BAR\" && echo \"$FOO\"", "echo+export"], ["(( 1 > 0 )) && echo ok", "echo"], ["for ((i=0; i<5; i++)); do echo $i; done", "echo"], ["[[ a > b ]] && echo ok", "[[+echo"], ["(( i++ ))", "(("], ["while (( i < 3 )); do (( i++ )); done", "(("], ["awk -F, '{print \"a>b\"}' f.csv", "awk"], ["python3 -m venv .venv", "python3"], ["git checkout main", "git checkout"], ["git stash list", "git"], ["base64 -d f", "base64"], ["fold -w 20 f", "fold"], ["nl f", "nl"], ["tr a b", "tr"]];
 let fp = 0;
 for (const [cmd, key] of benign) {
   const r = mod.classifyCommand(cmd, L);
@@ -493,6 +534,8 @@ const roBypass = [
   ["awk '{ \"date\" | getline d }' f", "awk 管道 getline"],
   ["awk '{print | \"sh\"}' f", "awk print 管道"],
   ["sed 's/[/]/x/w out' f", "sed 方括号里的 / 藏 w 命令"],
+  ["sed 'y/[/a]/aaaa/s#x#echo OK#e' f", "A14 P0-02 sed y 源集方括号失步绕过只读免审批"],
+  ["sed 'y/aaaa/[/a]/s#x#echo OK#e' f", "A14 P0-02 sed y 目标集方括号失步绕过只读免审批"],
   ["sed -i s/a/b/ f", "sed -i"],
   ["sed --in-place s/a/b/ f", "sed --in-place"],
   ["sed '1e id' f", "sed e 命令"],

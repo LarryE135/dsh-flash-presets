@@ -184,6 +184,7 @@ export function sameOrigin(req, method) {
     try {
       const parsed = new URL(origin);
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+      if (parsed.origin !== origin) return false;
       if (parsed.username !== "" || parsed.password !== "" || parsed.pathname !== "/" || parsed.search !== "" || parsed.hash !== "") {
         return false;
       }

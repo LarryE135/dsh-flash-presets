@@ -15,7 +15,7 @@
 npm run verify:full
 ```
 
-它按 `.github/workflows/verify.yml` 的检查顺序串起 15 步不依赖装 DSH 的检查（`node scripts/verify-all.mjs` 里 `run()` 的条数；其中 Windows x64 额外执行随包引擎字节与路径回归，Linux/macOS 运行其余 14 步）。
+它按 `.github/workflows/verify.yml` 的检查顺序串起 16 步不依赖装 DSH 的检查（`node scripts/verify-all.mjs` 里 `run()` 的条数；其中 Windows x64 额外执行随包引擎字节与路径回归，Linux/macOS 运行其余 15 步）。
 Windows/macOS 专属步骤、plugin-tests 矩阵、装 DSH 后的 bundle-install / integration 仍只在 CI 跑。
 
 ## 0. 前置
@@ -261,7 +261,7 @@ npm token revoke <id>                   # 实测 403：CLI 删不掉
 ```bash
 # 0) 打包插件 + 自检（lib/ 下全部同步模块 + cordis.patch.yml、README.md、LICENSE、NOTICE.md、package.json）
 node scripts/pack-plugin.mjs            # → dist/dsh-plan-mode-ui-A.B.C.tgz
-npm test --prefix plugins/plan-mode-ui  # 51 个测试文件全跑（test/run.sh 遍历 test/*.mjs）
+npm test --prefix plugins/plan-mode-ui  # 53 个测试文件全跑（test/run.sh 遍历 test/*.mjs）
 
 # 1) 插件先上 npm（需要 OTP；两个包用同一个 OTP 窗口内连发）
 npm publish plugins/plan-mode-ui --otp <code> --access public

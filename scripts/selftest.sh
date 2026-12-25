@@ -311,6 +311,10 @@ fi
 grep -q 'sed -n' scripts/publish.sh && ok "publish.sh 从 README 解析版本" || bad "publish.sh 未从 README 解析版本"
 bash -n scripts/publish-npm.sh \
   && ok "publish-npm.sh 语法检查通过" || bad "publish-npm.sh 存在语法错误"
+if [ -f .github/scripts/npm-retry.sh ]; then
+  bash -n .github/scripts/npm-retry.sh \
+    && ok "npm-retry.sh 语法检查通过" || bad "npm-retry.sh 存在语法错误"
+fi
 if bash scripts/publish-npm.sh --help >"$TMP/pub-npm-help.log" 2>&1 \
    && grep -q 'NPM_TOKEN_FILE' "$TMP/pub-npm-help.log" \
    && grep -q -- '--dry-run' "$TMP/pub-npm-help.log"; then

@@ -3,10 +3,11 @@
 export const REVIEW_MIN_TIMEOUT_MS = 600000;
 export const REVIEW_WAIT_TOOLS = /(?<![\w$])(exit_plan_mode|ask_user_question)(?![\w$])/g;
 
-const REGEX_PRECEDING_KW = new Set(["return", "case", "throw", "typeof", "void", "delete", "in", "of", "yield", "await", "new", "else", "do"]);
+const REGEX_PRECEDING_KW = new Set(["return", "case", "throw", "typeof", "void", "delete", "in", "yield", "await", "new", "else", "do"]);
 const CONTROL_HEADER_KW = new Set(["if", "while", "for", "with"]);
 const OBJECT_OPEN_KW = new Set(["return", "throw", "yield", "await", "const", "let", "var", "case", "default", "in", "of", "typeof", "void", "delete", "new"]);
 const EXPR_PREFIX_KW = new Set([...REGEX_PRECEDING_KW, "const", "let", "var", "export", "default", "import", "extends", "implements"]);
+const isLineTerminator = (ch) => ch === "\n" || ch === "\r" || ch === "\u2028" || ch === "\u2029";
 
 function decodeUnicodeEscapes(str) {
   if (!str.includes("\\")) return str;
@@ -107,7 +108,7 @@ export function maskCodeForReview(code) {
         const ch = code[k];
         if (/\s/.test(ch)) { k += 1; continue; }
         if (ch === "/" && code[k + 1] === "/") {
-          while (k < code.length && code[k] !== "\n") k += 1;
+          while (k < code.length && !isLineTerminator(code[k])) k += 1;
           continue;
         }
         if (ch === "/" && code[k + 1] === "*") {
@@ -155,7 +156,7 @@ export function maskCodeForReview(code) {
       const n = code[i + 1];
 
       if (c === "/" && n === "/") {
-        while (i < code.length && code[i] !== "\n") { out += " "; i++; }
+        while (i < code.length && !isLineTerminator(code[i])) { out += " "; i++; }
         continue;
       }
       if (c === "/" && n === "*") {
@@ -171,12 +172,12 @@ export function maskCodeForReview(code) {
       }
 
       // 正则字面量：防止 /`/ 或 /x\/y/ 误开模板串/注释吃掉后续真实调用；缓存同行未闭合字符类边界以保证严格 O(N)
-      if (c === "/" && n !== undefined && n !== "\n" && n !== "\r" && canStartRegex()) {
+      if (c === "/" && n !== undefined && !isLineTerminator(n) && canStartRegex()) {
         let j = i + 1;
         let inClass = false;
         let firstClass = -1;
         let closed = false;
-        while (j < code.length && code[j] !== "\n" && code[j] !== "\r") {
+        while (j < code.length && !isLineTerminator(code[j])) {
           const ch = code[j];
           if (ch === "\\" && j + 1 < code.length) { j += 2; continue; }
           if (ch === "[" && !inClass) {
@@ -196,7 +197,7 @@ export function maskCodeForReview(code) {
           }
           j++;
         }
-        if (!closed && inClass && firstClass !== -1 && (j >= code.length || code[j] === "\n" || code[j] === "\r")) {
+        if (!closed && inClass && firstClass !== -1 && (j >= code.length || isLineTerminator(code[j]))) {
           unclosedClassAt = firstClass;
           unclosedClassLineEnd = j;
         }
@@ -276,8 +277,10 @@ export function maskCodeForReview(code) {
           if (/[\w$]/.test(code[j])) { j++; continue; }
           if (code[j] === "\\" && code[j + 1] === "u") {
             if (code[j + 2] === "{") {
-              const close = code.indexOf("}", j + 3);
-              if (close !== -1 && /^[0-9a-fA-F]+$/.test(code.slice(j + 3, close))) { j = close + 1; continue; }
+              let k = j + 3;
+              const limit = Math.min(code.length, k + 12);
+              while (k < limit && /[0-9a-fA-F]/.test(code[k])) k++;
+              if (k > j + 3 && k < code.length && code[k] === "}") { j = k + 1; continue; }
             } else if (/^[0-9a-fA-F]{4}$/.test(code.slice(j + 2, j + 6))) {
               j += 6; continue;
             }

@@ -92,8 +92,14 @@ function Invoke-Merge([string[]]$ExtraArgs) {
   }
   $only = ($Presets -join ',')
   $argv = @($merge, '--installer', '--patch', $patch, '--only', $only) + $ExtraArgs
-  & node @argv
-  $mergeCode = $LASTEXITCODE
+  $prevEap = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    & node @argv
+    $mergeCode = $LASTEXITCODE
+  } finally {
+    $ErrorActionPreference = $prevEap
+  }
   if ($mergeCode -ne 0) { Restore-DshHome; exit $mergeCode }
 }
 
@@ -180,7 +186,11 @@ function Install-Modern {
   $names = @{
     'flash-lean-ptc-v3-5' = '精简·混合 v3.5（lean-v3.5）'
   }
-  Write-Host ($names[$Presets] -join ' / ')
+  $displayNames = @($Presets | ForEach-Object {
+    $bare = ($_.Trim() -replace '\.patch\.yml$', '')
+    if ($names.ContainsKey($bare)) { $names[$bare] } else { $bare }
+  })
+  Write-Host ($displayNames -join ' / ')
   Write-Host '  已写入：独立纯 YAML 预设 v3.5（自动切为原生 PTC；旧托管块含 v3、v3 balance 或 v3-lite 时会自动保留 order:99 兼容行）。'
   Write-Host '  本脚本会整块替换旧托管块，移除已退役的 v1、v2、v3.6、v3.7。'
   Write-Host '  未安装：精简·混合 v3.5 balance、自适应混合展示层与 R2b 纠错、计划模式组件、旧 ID 兼容层、glob/grep 只读并发、fl-bash。'

@@ -46,7 +46,7 @@ export function coordinator() {
 }
 
 /** 没有 layers 字段时的共同身份：DSH 每个进程只有一个工具注册表（cordis 根上的 ToolsService）。 */
-export const SHARED_REGISTRY_KEY = Object.freeze({ toString: () => "[flash-sh shared tool registry]" });
+export const SHARED_REGISTRY_KEY = Symbol.for("dsh-flash-sh/shared-registry-key@1");
 
 export function registryKey(registry) {
   try {

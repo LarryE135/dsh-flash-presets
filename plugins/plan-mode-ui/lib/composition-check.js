@@ -22,8 +22,8 @@ const say = (level, text) => { try { (level === "error" ? console.error : consol
 const short = (id) => String(id).slice(0, 20);
 
 function dshHome() {
-  const fromEnv = process.env.DSH_HOME;
-  return fromEnv !== undefined && fromEnv !== "" ? fromEnv : join(homedir(), ".dsh");
+  const fromEnv = typeof process.env.DSH_HOME === "string" ? process.env.DSH_HOME.trim() : "";
+  return fromEnv !== "" ? fromEnv : join(homedir(), ".dsh");
 }
 
 function capSet(map, key, value) {
@@ -131,7 +131,13 @@ export function headerPresetOf(sessionId) {
             } catch (error) { return null; } finally { if (fd !== undefined) { try { closeSync(fd); } catch (e2) {} } }
           })();
           if (text === null) continue;
-          const meta = JSON.parse(text.split("\n")[0]);
+          let meta;
+          try {
+            meta = JSON.parse(text.split("\n")[0]);
+          } catch {
+            continue;
+          }
+          if (meta === null || typeof meta !== "object") continue;
           const id = meta.agentPreset;
           preset = typeof id === "string" && id.length > 0 ? id : null;
           break outer;

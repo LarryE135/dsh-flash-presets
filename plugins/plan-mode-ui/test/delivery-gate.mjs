@@ -1,5 +1,6 @@
 // Audit 8 回归测试：lib/delivery-gate.js 完整运行时、安全与边界覆盖
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, existsSync, realpathSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -50,7 +51,8 @@ function ok(name, cond, extra) {
 
 // 3. findScript 扩展名白名单与软链接逃逸拦截
 {
-  const root = mkdtempSync(join(tmpdir(), "dg-a8-find-"));
+  const nativeRealpath = typeof realpathSync.native === "function" ? realpathSync.native : realpathSync;
+  const root = nativeRealpath(mkdtempSync(join(tmpdir(), "dg-a8-find-")));
   const ws = join(root, "ws");
   mkdirSync(ws, { recursive: true });
   writeFileSync(join(root, "outside.sh"), "echo outside\n");
@@ -298,7 +300,8 @@ function ok(name, cond, extra) {
 
 // 6. P1-3 & P1-6: findWindowsPwsh / findWindowsBash 绝对盘符路径查找与劫持防护
 if (process.platform === "win32") {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "dg-p13-pwsh-")));
+  const nativeRealpath = typeof realpathSync.native === "function" ? realpathSync.native : realpathSync;
+  const root = nativeRealpath(mkdtempSync(join(tmpdir(), "dg-p13-pwsh-")));
   try {
     const ws = join(root, "ws");
     const wsSub = join(ws, "tools");
@@ -727,6 +730,211 @@ if (process.platform === "win32") {
       JSON.stringify({ duckErr: duckErr?.message, duckSteers: duckSteers.length, dtDuck, removedCount, remaining: listeners.size }));
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// 11. 第十四轮审计回归：P1-03 (Windows 8.3 短路径与 \\?\ 前缀)、P2-03 (SystemRoot 校验)、P3-3 (否定完成措辞 / maxRounds=0 / duck signal 竞态)
+{
+  // P1-03: stripWinExtendedPrefix 仅剥离 \\?\<Drive>:\，绝不剥离 \\?\UNC\ 与 \\?\Volume{...}\
+  ok("R14 P1-03 stripWinExtendedPrefix 剥离 \\\\?\\C:\\ 驱动器长路径前缀",
+    dg.__stripWinExtendedPrefixForTest("\\\\?\\C:\\Users\\Alice\\ws") === "C:\\Users\\Alice\\ws");
+  ok("R14 P1-03 stripWinExtendedPrefix 绝不剥离 \\\\?\\UNC\\ 前缀",
+    dg.__stripWinExtendedPrefixForTest("\\\\?\\UNC\\server\\share\\pwsh.exe") === "\\\\?\\UNC\\server\\share\\pwsh.exe");
+  ok("R14 P1-03 stripWinExtendedPrefix 不剥离 \\\\?\\Volume{...}\\ 前缀",
+    dg.__stripWinExtendedPrefixForTest("\\\\?\\Volume{0000}\\bin") === "\\\\?\\Volume{0000}\\bin");
+
+  // P2-03: taskkillExe / windowsPowershellExe 经 cleanWinDriveDir 校验 SystemRoot/windir
+  ok("R14 P2-03 taskkillExe / windowsPowershellExe 拒绝 UNC 与相对 SystemRoot 并回退 C:\\Windows",
+    dg.__taskkillExeForTest({ SystemRoot: "\\\\evil\\share", windir: "relative\\win" }) === "C:\\Windows\\System32\\taskkill.exe"
+    && dg.__windowsPowershellExeForTest({ SystemRoot: "\\/127.0.0.1/C$/Win", SYSTEMROOT: "\\Windows", windir: "C:rel", WINDIR: "" }) === "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+  ok("R14 P2-03 taskkillExe / windowsPowershellExe 接受合法带引号盘符路径并回落至有效备选变量",
+    dg.__taskkillExeForTest({ SystemRoot: "\\\\evil\\share", windir: ' "D:\\CustomWin" ' }) === "D:\\CustomWin\\System32\\taskkill.exe"
+    && dg.__windowsPowershellExeForTest({ SystemRoot: "E:\\Win11" }) === "E:\\Win11\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+
+  // P1-03: 真实 Windows 8.3 短路径拦截（工作区、WindowsApps、FakeWindows\System32、ProgramFiles 与 findScript）
+  if (process.platform === "win32") {
+    const nativeRealpath = typeof realpathSync.native === "function" ? realpathSync.native : realpathSync;
+    const toShortPath = (target) => execFileSync("cmd.exe", ["/d", "/c", "for", "%I", "in", "(" + target + ")", "do", "@echo", "%~sI"], { encoding: "utf8", windowsHide: true }).trim();
+    const root = nativeRealpath(mkdtempSync(join(tmpdir(), "dg-audit-short-")));
+    try {
+      const longWs = join(root, "workspace-long-name");
+      const winApps = join(root, "Microsoft", "WindowsApps");
+      const fakeWin = join(root, "FakeWindowsLong");
+      const fakeSys32 = join(fakeWin, "System32");
+      const pfLong = join(root, "ProgramFilesLong");
+      const pf7 = join(pfLong, "PowerShell", "7");
+      const safeBin = join(root, "safe-bin");
+      for (const d of [longWs, winApps, fakeSys32, pf7, safeBin]) mkdirSync(d, { recursive: true });
+      for (const d of [longWs, winApps, safeBin]) {
+        writeFileSync(join(d, "pwsh.exe"), "fake");
+        writeFileSync(join(d, "bash.exe"), "fake");
+      }
+      writeFileSync(join(fakeSys32, "bash.exe"), "fake-wsl");
+      writeFileSync(join(pf7, "pwsh.exe"), "fake-pf7");
+      writeFileSync(join(longWs, "ok.sh"), "echo ok\n");
+      writeFileSync(join(root, "outside.sh"), "echo outside\n");
+
+      const shortWs = toShortPath(longWs);
+      const shortWinApps = toShortPath(winApps);
+      const shortFakeSys32 = toShortPath(fakeSys32);
+      const shortPfLong = toShortPath(pfLong);
+
+      if (shortWs && shortWs.toLowerCase() !== longWs.toLowerCase()) {
+        ok("R14 P1-03 canonicalRealpath 将真实 Windows 8.3 短路径还原为长路径",
+          dg.__canonicalRealpathForTest(shortWs) === longWs,
+          JSON.stringify({ shortWs, got: dg.__canonicalRealpathForTest(shortWs), longWs }));
+        ok("R14 P1-03 findWindowsPwsh 拦截 8.3 短路径工作区与 8.3 WindowsApps（PATH 为短路径、cwd 为长路径）",
+          dg.__findWindowsPwshForTest(longWs, {
+            ProgramFiles: "",
+            "ProgramFiles(x86)": "",
+            PATH: [shortWs, shortWinApps, safeBin].join(";"),
+          }) === join(safeBin, "pwsh.exe"));
+        ok("R14 P1-03 findWindowsPwsh 拦截长路径工作区（cwd 为 8.3 短路径、PATH 为长路径）",
+          dg.__findWindowsPwshForTest(shortWs, {
+            ProgramFiles: "",
+            "ProgramFiles(x86)": "",
+            PATH: [longWs, shortWinApps, safeBin].join(";"),
+          }) === join(safeBin, "pwsh.exe"));
+        ok("R14 P1-03 findWindowsPwsh 通过 8.3 ProgramFiles 定位并规范化为长路径",
+          dg.__findWindowsPwshForTest(longWs, {
+            ProgramFiles: shortPfLong,
+            "ProgramFiles(x86)": "",
+            PATH: safeBin,
+          }) === join(pf7, "pwsh.exe"));
+        ok("R14 P1-03 findWindowsBash 拦截 8.3 短路径工作区、8.3 WindowsApps 与 8.3 System32",
+          dg.__findWindowsBashForTest(longWs, {
+            ProgramFiles: "",
+            "ProgramFiles(x86)": "",
+            SystemRoot: fakeWin,
+            PATH: [shortWs, shortWinApps, shortFakeSys32, safeBin].join(";"),
+          }) === join(safeBin, "bash.exe"));
+        ok("R14 P1-03 findScript 在 8.3 短路径 cwd 下返回规范化长路径脚本",
+          dg.__findScriptForTest(shortWs, ["ok.sh"]) === join(longWs, "ok.sh"),
+          dg.__findScriptForTest(shortWs, ["ok.sh"]));
+        // junction 指向工作区外，经 8.3 短路径访问也必须拦截
+        const junc = join(longWs, "escape-dir-long");
+        let juncCreated = false;
+        try { symlinkSync(root, junc, "junction"); juncCreated = true; } catch {}
+        if (juncCreated) {
+          const shortJunc = toShortPath(junc);
+          const shortJuncRel = shortJunc.slice(shortWs.length + 1);
+          ok("R14 P1-03 findScript 拦截 8.3 短路径指向工作区外的 junction",
+            dg.__findScriptForTest(longWs, [join(shortJuncRel, "outside.sh")]) === null);
+        }
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  // P3-3: maxRounds === 0 跳过注册 prompt section
+  {
+    let sectionCalls = 0;
+    dg.apply({
+      systemPrompt: { section: () => { sectionCalls += 1; return () => {}; } },
+      effect: (fn) => fn(),
+      on: () => () => {},
+      get: () => undefined,
+    }, { enabled: true, maxRounds: 0 });
+    ok("R14 P3-3 maxRounds === 0 跳过注册 delivery-gate systemPrompt section", sectionCalls === 0, sectionCalls);
+  }
+
+  // P3-3: 否定完成措辞（haven't fixed / not fixed / not yet fixed / still failing）+ 提问澄清跳过交付门；无提问的仍不跳过
+  {
+    const root = mkdtempSync(join(tmpdir(), "dg-r14-p33-"));
+    const ws = join(root, "ws");
+    mkdirSync(ws, { recursive: true });
+    const isWin = process.platform === "win32";
+    const failScript = isWin ? "fail.ps1" : "fail.sh";
+    writeFileSync(join(ws, failScript), isWin ? "Write-Output FAIL; exit 1\n" : "echo FAIL; exit 1\n");
+    try {
+      const handlers = {};
+      dg.apply({
+        systemPrompt: { section: () => () => {} },
+        effect: (fn) => fn(),
+        on: (ev, fn) => { handlers[ev] = fn; return () => {}; },
+        get: () => undefined,
+      }, { enabled: true, scripts: [failScript], maxRounds: 5, timeoutMs: 10000 });
+      const runMsg = async (sid, text) => {
+        const steers = [];
+        const agent = { session: { id: sid, cwd: ws }, steer(m) { steers.push(m); } };
+        handlers["session/event"](agent.session, { type: "turn/start", turn: 1 });
+        handlers["session/event"](agent.session, { type: "tool/call", turn: 1, data: { name: "edit" } });
+        handlers["session/event"](agent.session, { type: "assistant/message", turn: 1, data: { message: { content: [{ type: "text", text }] } } });
+        await handlers["agent/turn-stopping"]({ agent, turn: 1 });
+        return steers.length;
+      };
+      ok("R14 P3-3 'haven't fixed' + 澄清问句跳过交付门",
+        (await runMsg("s-neg-1", "I haven't fixed the race yet — should I change the lock strategy?")) === 0);
+      ok("R14 P3-3 'not fixed' + 等待确认跳过交付门",
+        (await runMsg("s-neg-2", "This issue is not fixed. Please confirm which fallback you want.")) === 0);
+      ok("R14 P3-3 'not yet fixed' + 问句跳过交付门",
+        (await runMsg("s-neg-3", "The parser is not yet fixed; want me to try option B?")) === 0);
+      ok("R14 P3-3 'updated ... still failing' + 问句跳过交付门",
+        (await runMsg("s-neg-4", "I updated the fixture, but the suite is still failing. Should I roll back?")) === 0);
+      ok("R14 P3-3 含 'still failing' 但无提问/等待确认的回复仍触发交付门",
+        (await runMsg("s-neg-5", "I updated the fixture, tests are still failing.")) === 1);
+
+      // P3-3: duck-typed AbortSignal 在 addEventListener 期间同步变为 aborted=true 时立即中止并解绑监听
+      let resolveCwdCalled = false;
+      const raceHandlers = {};
+      dg.apply({
+        systemPrompt: { section: () => () => {} },
+        effect: (fn) => fn(),
+        on: (ev, fn) => { raceHandlers[ev] = fn; return () => {}; },
+        get: (n) => (n === "workingDirectory" ? { async ensure() { resolveCwdCalled = true; return ws; } } : undefined),
+      }, { enabled: true, scripts: [failScript], maxRounds: 2, timeoutMs: 10000 });
+      const raceListeners = new Set();
+      let raceRemoved = 0;
+      const racingDuckSignal = {
+        aborted: false,
+        reason: new Error("raced abort"),
+        addEventListener(type, fn) {
+          if (type === "abort") {
+            raceListeners.add(fn);
+            this.aborted = true; // 模拟监听挂载窗口内已中止但未触发回调
+          }
+        },
+        removeEventListener(type, fn) {
+          if (type === "abort" && raceListeners.delete(fn)) raceRemoved += 1;
+        },
+      };
+      const raceSteers = [];
+      await raceHandlers["agent/turn-stopping"]({
+        agent: { session: { id: "s-duck-race", cwd: ws }, steer(m) { raceSteers.push(m); } },
+        turn: 1,
+        signal: racingDuckSignal,
+      });
+      ok("R14 P3-3 鸭子类型 signal 在 addEventListener 后立刻 aborted 时中止且不泄漏监听",
+        !resolveCwdCalled && raceSteers.length === 0 && raceRemoved === 1 && raceListeners.size === 0,
+        JSON.stringify({ resolveCwdCalled, steers: raceSteers.length, raceRemoved, remaining: raceListeners.size }));
+
+      // runScript 自身对 duck-typed signal 在 addEventListener 窗口内变为 aborted 的即时检查
+      const runListeners = new Set();
+      let runRemoved = 0;
+      const slowScript = isWin ? "slow-race.ps1" : "slow-race.sh";
+      writeFileSync(join(ws, slowScript), isWin ? "Start-Sleep -Seconds 6; exit 1\n" : "sleep 6; exit 1\n");
+      const runRaceSignal = {
+        aborted: false,
+        addEventListener(type, fn) {
+          if (type === "abort") {
+            runListeners.add(fn);
+            this.aborted = true;
+          }
+        },
+        removeEventListener(type, fn) {
+          if (type === "abort" && runListeners.delete(fn)) runRemoved += 1;
+        },
+      };
+      const t0 = Date.now();
+      const runRaceRes = await dg.__runScriptForTest(join(ws, slowScript), ws, 10000, runRaceSignal);
+      const dtRace = Date.now() - t0;
+      ok("R14 P3-3 runScript 挂载 duck signal 后立刻复检 aborted 并清理监听",
+        runRaceRes.aborted === true && dtRace < 5000 && runRemoved >= 1 && runListeners.size === 0,
+        JSON.stringify({ runRaceRes, dtRace, runRemoved, remaining: runListeners.size }));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   }
 }
 

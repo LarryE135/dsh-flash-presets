@@ -13,7 +13,32 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const REPO = join(ROOT, "..", "..");
 const sha = (buf) => createHash("sha256").update(buf).digest("hex");
 const shaFile = (p) => sha(readFileSync(p));
-const parseCsvHeaderCols = (line) => line.split(",").map((s) => s.trim().replace(/^"(.*)"$/, "$1").trim());
+function parseCsvHeaderCols(line) {
+  const cols = [];
+  let cur = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (line[i + 1] === '"') { cur += '"'; i++; }
+        else inQuotes = false;
+      } else {
+        cur += ch;
+      }
+    } else if (ch === '"' && cur.trim() === "") {
+      cur = "";
+      inQuotes = true;
+    } else if (ch === ",") {
+      cols.push(cur.trim());
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  cols.push(cur.trim());
+  return cols;
+}
 const quiet = process.argv.includes("--quiet");
 
 const problems = [];
@@ -50,20 +75,24 @@ function checkTask(where, dir) {
   const manifest = JSON.parse(readFileSync(join(dir, "task_manifest.json"), "utf8"));
   const inputManifest = JSON.parse(readFileSync(join(dir, "input_manifest.json"), "utf8"));
 
-  // 1) 输入逐文件 sha256
+  // 1) 输入逐文件 sha256（拒绝缺失/重复路径）
   let inputs = 0;
   let inputBytes = 0;
+  const registered = new Set();
   for (const f of inputManifest.files || []) {
-    const p = join(dir, "inputs", f.path);
-    if (!existsSync(p)) { fail(where, "输入缺文件 " + f.path); continue; }
+    const normPath = typeof f?.path === "string" ? f.path.replace(/\\/g, "/") : "";
+    if (!normPath) { fail(where, "input_manifest.json 存在缺失或非法的 path"); continue; }
+    if (registered.has(normPath)) { fail(where, "input_manifest.json 存在重复输入路径 " + normPath); continue; }
+    registered.add(normPath);
+    const p = join(dir, "inputs", normPath);
+    if (!existsSync(p)) { fail(where, "输入缺文件 " + normPath); continue; }
     const buf = readFileSync(p);
     inputs += 1;
     inputBytes += buf.length;
-    if (sha(buf) !== f.sha256) fail(where, "输入哈希不符 " + f.path);
-    if (typeof f.bytes === "number" && buf.length !== f.bytes) fail(where, "输入字节数不符 " + f.path);
+    if (sha(buf) !== f.sha256) fail(where, "输入哈希不符 " + normPath);
+    if (typeof f.bytes === "number" && buf.length !== f.bytes) fail(where, "输入字节数不符 " + normPath);
   }
   // 目录里多出来的输入（manifest 未登记）
-  const registered = new Set((inputManifest.files || []).map((f) => f.path));
   const walk = (d) => {
     for (const e of readdirSync(d, { withFileTypes: true })) {
       const p = join(d, e.name);
@@ -199,7 +228,21 @@ else {
 const addRoot = join(ROOT, "addendum-v1");
 if (!existsSync(addRoot)) fail("addendum-v1", "目录不存在");
 else {
-  const ids = readdirSync(addRoot).filter((n) => /^[A-Z]\d+$/.test(n)).sort();
+  const addDirs = readdirSync(addRoot, { withFileTypes: true })
+    .filter((e) => {
+      if (e.isDirectory()) return true;
+      if (e.isSymbolicLink()) {
+        try { return statSync(join(addRoot, e.name)).isDirectory(); } catch { return true; }
+      }
+      return false;
+    })
+    .map((e) => e.name)
+    .sort();
+  const ids = [];
+  for (const d of addDirs) {
+    if (/^[A-Z]\d+$/.test(d)) ids.push(d);
+    else fail("addendum-v1", "发现非标准题目目录：" + d);
+  }
   if (ids.length === 0) fail("addendum-v1", "没有题目目录");
   for (const id of ids) {
     const where = "addendum-v1/" + id;
@@ -224,7 +267,9 @@ if (gradePath === null) {
   fail("grading", "缺少 grading/公开评分标准/文件校验.json：评分规则没有版本锚点");
 } else {
   const doc = JSON.parse(readFileSync(gradePath, "utf8"));
-  for (const f of doc.files || []) {
+  const gradeFiles = Array.isArray(doc.files) ? doc.files : [];
+  if (gradeFiles.length === 0) fail("grading", "文件校验.json 缺少 files 列表（评分规则文件清单为空）");
+  for (const f of gradeFiles) {
     const p = join(dirname(gradePath), f.name);
     if (!existsSync(p)) { fail("grading", "缺少 " + f.name); continue; }
     const buf = readFileSync(p);
@@ -232,7 +277,7 @@ if (gradePath === null) {
     if (typeof f.bytes === "number" && buf.length !== f.bytes) fail("grading", f.name + " 字节数不符");
   }
   if ((doc.source_fingerprints || []).length === 0) fail("grading", "文件校验.json 缺少 source_fingerprints（防泄漏守卫没有黑名单）");
-  notes.push("评分规则 " + (doc.files || []).length + " 个文件自证一致，私有指纹 " + (doc.source_fingerprints || []).length + " 条");
+  notes.push("评分规则 " + gradeFiles.length + " 个文件自证一致，私有指纹 " + (doc.source_fingerprints || []).length + " 条");
 }
 
 // ---- 汇总 ----

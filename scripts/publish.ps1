@@ -248,13 +248,19 @@ try {
 
     New-Item -ItemType Directory -Force -Path dist | Out-Null
     $zip = "dist\dsh-flash-presets-$Tag.zip"
-    git archive --format=zip -o $zip $Tag
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $zip)) { throw "git archive 生成 $zip 失败" }
+    $archiveRes = Invoke-NativeCapture { git archive --format=zip -o $zip $Tag }
+    if ($archiveRes.Code -ne 0 -or -not (Test-Path -LiteralPath $zip)) {
+      $archiveDetail = if ($archiveRes.Output.Trim()) { "（$($archiveRes.Output.Trim())）" } else { '' }
+      throw "git archive 生成 $zip 失败$archiveDetail"
+    }
 
     $tgz = "dist\dsh-flash-presets-$pkgVer.tgz"
     $npmCommand = if ($env:OS -eq 'Windows_NT') { 'npm.cmd' } else { 'npm' }
-    & $npmCommand pack --ignore-scripts --pack-destination dist | Out-Null
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $tgz -PathType Leaf)) { throw "npm pack 生成 $tgz 失败" }
+    $packRes = Invoke-NativeCapture { & $npmCommand pack --ignore-scripts --pack-destination dist }
+    if ($packRes.Code -ne 0 -or -not (Test-Path -LiteralPath $tgz -PathType Leaf)) {
+      $packDetail = if ($packRes.Output.Trim()) { "（$($packRes.Output.Trim())）" } else { '' }
+      throw "npm pack 生成 $tgz 失败$packDetail"
+    }
     if (-not $AllowMissingNpm -and -not $AllowReleaseDiff) {
       $npmTarballUrl = ((Invoke-NativeQuiet { & $npmCommand view "dsh-flash-presets@$pkgVer" dist.tarball --prefer-online --registry=https://registry.npmjs.org/ }) -join '').Trim()
       if (-not $npmTarballUrl) { throw "无法获取 npm 上 dsh-flash-presets@$pkgVer 的 tarball 下载地址（设 ALLOW_RELEASE_DIFF=1 跳过）" }
@@ -262,8 +268,8 @@ try {
       New-Item -ItemType Directory -Force -Path $parityTmp | Out-Null
       try {
         $npmTgz = Join-Path $parityTmp 'npm.tgz'
-        $dlRes = Invoke-NativeCapture { & node -e 'const fs=require("node:fs");let u;try{u=new URL(process.argv[1])}catch{console.error("invalid tarball URL");process.exit(1)}if(u.protocol!=="https:"||u.hostname!=="registry.npmjs.org"){console.error("disallowed tarball URL origin: "+u.origin);process.exit(1)}fetch(u.href,{signal:AbortSignal.timeout(60000)}).then(r=>{if(!r.ok)throw new Error("HTTP "+r.status);return r.arrayBuffer()}).then(ab=>fs.writeFileSync(process.argv[2],Buffer.from(ab))).catch(e=>{console.error(e.message||e);process.exit(1)})' $npmTarballUrl $npmTgz }
-        if ($dlRes.Code -ne 0) { throw "下载 npm tarball 失败：$npmTarballUrl（$($dlRes.Output.Trim())）" }
+        $dlRes = Invoke-NativeCapture { & node scripts/lib/tar-parity.mjs --download $npmTarballUrl $npmTgz }
+        if ($dlRes.Code -ne 0) { throw "下载 npm tarball 失败：${npmTarballUrl}（$($dlRes.Output.Trim())）" }
         $isWin = ($env:OS -eq 'Windows_NT') -or ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT)
         $parityArgs = if ($isWin) { @('--no-exec-check') } else { @() }
         $parityRes = Invoke-NativeCapture { & node scripts/lib/tar-parity.mjs @parityArgs $npmTgz $tgz }
@@ -273,8 +279,11 @@ try {
         Remove-Item -LiteralPath $parityTmp -Recurse -Force -ErrorAction SilentlyContinue
       }
     }
-    git push origin $Tag
-    if ($LASTEXITCODE -ne 0) { throw "git push $Tag 失败" }
+    $pushRes = Invoke-NativeCapture { git push origin $Tag }
+    if ($pushRes.Code -ne 0) {
+      $pushDetail = if ($pushRes.Output.Trim()) { "（$($pushRes.Output.Trim())）" } else { '' }
+      throw "git push $Tag 失败$pushDetail"
+    }
 
     $releaseTitle = if ($Title) { $Title } else { $Tag }
     $preArgs = if ($Tag -like '*-*') { @('--prerelease') } else { @() }

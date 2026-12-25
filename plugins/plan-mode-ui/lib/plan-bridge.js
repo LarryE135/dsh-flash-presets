@@ -229,10 +229,7 @@ export function createNativeBridge(deps) {
         if (recNow && recNow.bridged === true) recNow.bridged = false;
         if (dropPlanned) store.forgetPlanned(key);
       };
-      if (!stillAlive()) {
-        if (!bridgeTier.has(key)) store.unmarkOwned(key);
-        return;
-      }
+      if (!stillAlive()) return;
       // 延迟执行前再次核对当前档位与 agent 存活状态：
       // - 切回 off 或无头模式时中止并清理簿记；
       // - 从 light 切到 assess（或反向）时仍继续执行 /plan，保留已更新的 bridgeTier，避免 bridgeTier 滞留 active 却从未发 /plan

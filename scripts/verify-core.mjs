@@ -156,6 +156,44 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
   ]);
   check(cb.compactionBasic && cb.compactionBasic.thresholdRatio === 0.8 && cb.compactionBasic.auto === false && cb.compactionBasic.retainTokens === undefined,
     "row-overrides：采集顶层 compaction-basic 手动配置（后写替换前写）", JSON.stringify(cb.compactionBasic));
+  // 第十四轮 P2-05：Object.prototype 属性名（toString / constructor / hasOwnProperty）不得命中 LEGACY_ROWS 污染 legacy["undefined"]
+  const protoHit = ro.collectRowOverrides([
+    { id: "toString", disabled: true, config: { enabled: false } },
+    { id: "constructor", config: { maxRounds: 9 } },
+    { id: "hasOwnProperty", disabled: true },
+  ]);
+  check(protoHit.found.length === 0 && Object.keys(protoHit.legacy).length === 0 && !Object.hasOwn(protoHit.legacy, "undefined") && ro.LEGACY_ROWS.toString === undefined,
+    "第十四轮 P2-05：LEGACY_ROWS 防原型链命中（toString/constructor 不污染 legacy）", JSON.stringify(protoHit));
+  // 第十四轮 P3-5：Windows 上 readUserPatches 去重大小写不敏感（patchPath 与 home/cordis.patch.yml 仅大小写不同时只加载一次）
+  {
+    const os = await import("node:os");
+    const roDir = fs.mkdtempSync(path.join(os.tmpdir(), "fp-ro-dedup-"));
+    try {
+      fs.writeFileSync(path.join(roDir, "package.json"), '{"type":"module"}\n');
+      fs.copyFileSync(path.join(root, "lib", "row-overrides.js"), path.join(roDir, "row-overrides.js"));
+      const bootDir = path.join(roDir, "node_modules", "@deepseek-ai", "dsh-app-boot");
+      fs.mkdirSync(bootDir, { recursive: true });
+      fs.writeFileSync(path.join(bootDir, "package.json"), '{"name":"@deepseek-ai/dsh-app-boot","type":"module","exports":"./index.js"}\n');
+      fs.writeFileSync(path.join(bootDir, "index.js"), 'export const calls = []; export function loadOptionalPatches(_app, file) { calls.push(file); return [{ id: "delivery-gate", config: { enabled: true } }]; }\n');
+      const roCopy = await import(pathToFileURL(path.join(roDir, "row-overrides.js")).href);
+      const bootCopy = await import(pathToFileURL(path.join(bootDir, "index.js")).href);
+      const homeDir = path.join(roDir, "HomeDir");
+      const upperPatch = path.join(homeDir.toUpperCase(), "CORDIS.PATCH.YML");
+      const res = await roCopy.readUserPatches({
+        get: (k) => k === "profileContext" ? { patchPath: upperPatch, home: homeDir } : undefined,
+      });
+      if (process.platform === "win32") {
+        check(res.ok === true && bootCopy.calls.length === 1 && res.patches.length === 1,
+          "第十四轮 P3-5：Windows 上 readUserPatches 大小写不敏感去重 patchPath 与 home/cordis.patch.yml",
+          JSON.stringify({ calls: bootCopy.calls, count: res.patches.length }));
+      } else {
+        check(res.ok === true && bootCopy.calls.length === 2,
+          "第十四轮 P3-5：非 Windows 保留大小写区分路径", JSON.stringify(bootCopy.calls));
+      }
+    } finally {
+      fs.rmSync(roDir, { recursive: true, force: true });
+    }
+  }
 }
 {
   const os = await import("node:os");
@@ -499,6 +537,29 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
     check(dirty.ok === false && dirty.modified.length === 1 && dirty.modified[0] === "cordis.patch.yml", "package-integrity：手工改动包内文件被准确检出", JSON.stringify(dirty));
     const backed = pi.backupModifiedFiles(tmpPkg, dirty.modified, tmpBak);
     check(backed.length === 1 && fs.readFileSync(backed[0].dest, "utf8") === "user-edited\n", "package-integrity：backupModifiedFiles 准确备份改动文件");
+    // 第十四轮 P2-07：backupRoot 尚不存在时自动建目录并完整备份，且拒绝祖先符号链接逃逸
+    const nonexistentBak = path.join(tmpBak, "fresh-backup", "nested");
+    const backedFresh = pi.backupModifiedFiles(tmpPkg, ["cordis.patch.yml", "lib/a.js"], nonexistentBak);
+    check(backedFresh.length === 2
+      && fs.readFileSync(path.join(nonexistentBak, "cordis.patch.yml"), "utf8") === "user-edited\n"
+      && fs.readFileSync(path.join(nonexistentBak, "lib", "a.js"), "utf8") === "export const a = 1;\n",
+      "第十四轮 P2-07：backupRoot 不存在时 backupModifiedFiles 自动创建并成功备份（不再静默返回 []）",
+      JSON.stringify(backedFresh));
+    {
+      const outsideTarget = fs.mkdtempSync(path.join(os.tmpdir(), "fp-bak-out-"));
+      const symParent = path.join(tmpBak, "link-out");
+      let symCreated = false;
+      try { fs.symlinkSync(outsideTarget, symParent, process.platform === "win32" ? "junction" : "dir"); symCreated = true; } catch {}
+      try {
+        if (symCreated) {
+          const escapedBak = pi.backupModifiedFiles(tmpPkg, ["cordis.patch.yml"], path.join(symParent, "sub"));
+          check(escapedBak.length === 0 && !fs.existsSync(path.join(outsideTarget, "sub")),
+            "第十四轮 P2-07：backupRoot 祖先含符号链接时拒绝创建与写入", JSON.stringify(escapedBak));
+        }
+      } finally {
+        fs.rmSync(outsideTarget, { recursive: true, force: true });
+      }
+    }
     // Audit 8：未登记的额外 lib/*.js 检出；损坏/空清单 fail-closed (ok=false)；路径穿越被拒
     fs.writeFileSync(path.join(tmpPkg, "cordis.patch.yml"), "original\n");
     fs.writeFileSync(path.join(tmpPkg, "lib", "injected.js"), "export const evil = 1;\n");
@@ -676,6 +737,29 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
       row._setLoader(undefined);
     }
     check(intentOf() === "none" && mountedLate.length === 0, "P1-F4：异步 apply 期间被 dispose → intent 保持 none 且不再挂载", JSON.stringify({ intent: intentOf(), mounted: mountedLate.length }));
+  }
+  // 第十四轮 P3-4：旧 fiber 的 dispose 不得覆盖新活跃 fiber 的 intent 与 rowState
+  {
+    row._setLoader(stub);
+    const cleanups1 = [];
+    const cleanups2 = [];
+    const saved = { info: console.info, warn: console.warn, error: console.error };
+    console.info = console.warn = console.error = () => {};
+    try {
+      await row.apply({ get: () => undefined, effect: (fn) => cleanups1.push(fn()), plugin: () => {} }, { enabled: true, allowNonWindows: true });
+      await row.apply({ get: () => undefined, effect: (fn) => cleanups2.push(fn()), plugin: () => {} }, { enabled: true, allowNonWindows: true });
+      const st2 = row.rowState();
+      for (const c of cleanups1) if (typeof c === "function") c();
+      const intentAfterOldDispose = intentOf();
+      const stAfterOldDispose = row.rowState();
+      for (const c of cleanups2) if (typeof c === "function") c();
+      check(intentAfterOldDispose === "loading" && stAfterOldDispose === st2 && intentOf() === "none" && row.rowState() === null,
+        "第十四轮 P3-4：旧 fiber dispose 不清除新活跃 fiber 的 intent('loading')，新 fiber dispose 后再置 none",
+        JSON.stringify({ intentAfterOldDispose, finalIntent: intentOf() }));
+    } finally {
+      Object.assign(console, saved);
+      row._setLoader(undefined);
+    }
   }
   for (const [k, v] of Object.entries(savedEnv)) if (v !== undefined) process.env[k] = v;
   // flash-presets 行本身不再碰 fl-bash
@@ -1201,19 +1285,105 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
     }
 
     // P2-9: shell-preference.js dispose 调用 tools.guard 返回的撤销函数
+    // 第十四轮 P3-2: shell-preference.js 经 ctx.effect 注册 systemPrompt.section disposer 并防守 null/undefined 事件参数
     const shell = await import("../lib/shell-preference.js");
     let guardDisposed = false;
+    let sectionDisposed = 0;
     const cleanups = [];
+    const shellEvents = new Map();
+    let shellGuard = null;
+    shell.apply({
+      agents: { list: () => [] },
+      on: (ev, fn) => { shellEvents.set(ev, fn); return () => {}; },
+      effect: (fn) => { const d = fn(); if (typeof d === "function") cleanups.push(d); },
+      systemPrompt: { getSectionOrder: () => 100, section: () => () => { sectionDisposed += 1; } },
+      tools: { get: () => undefined, guard: (fn) => { shellGuard = fn; return () => { guardDisposed = true; }; } },
+      logger: { warn: () => {} },
+    }, { enabled: true });
+    let shellNullThrew = false;
+    try {
+      shellEvents.get("agent/created")?.(undefined);
+      shellEvents.get("agent/created")?.(null);
+      shellEvents.get("agent/disposed")?.(undefined);
+      shellEvents.get("agent/disposed")?.(null);
+      shellGuard?.(undefined);
+      shellGuard?.(null);
+    } catch { shellNullThrew = true; }
+    for (const d of cleanups) d();
+    check(guardDisposed === true, "第十一轮 P2-9：shell-preference dispose 释放 tools.guard 回调");
+    check(sectionDisposed === 1 && !shellNullThrew, "第十四轮 P3-2：shell-preference 注册 section disposer 且防守 null/undefined 参数", JSON.stringify({ sectionDisposed, shellNullThrew }));
+    // disabled 时也通过 ctx.effect 释放撤回 section
+    const cleanupsOff = [];
+    let sectionDisposedOff = 0;
     shell.apply({
       agents: { list: () => [] },
       on: () => () => {},
-      effect: (fn) => { const d = fn(); if (typeof d === "function") cleanups.push(d); },
-      systemPrompt: { getSectionOrder: () => 100, section: () => {} },
-      tools: { get: () => undefined, guard: () => () => { guardDisposed = true; } },
+      effect: (fn) => { const d = fn(); if (typeof d === "function") cleanupsOff.push(d); },
+      systemPrompt: { getSectionOrder: () => 100, section: () => () => { sectionDisposedOff += 1; } },
+      tools: { get: () => undefined },
       logger: { warn: () => {} },
-    }, { enabled: true });
-    for (const d of cleanups) d();
-    check(guardDisposed === true, "第十一轮 P2-9：shell-preference dispose 释放 tools.guard 回调");
+    }, { enabled: false });
+    for (const d of cleanupsOff) d();
+    check(sectionDisposedOff === 1, "第十四轮 P3-2：shell-preference 关闭时仍经 ctx.effect 释放 section disposer", String(sectionDisposedOff));
+
+    // 第十四轮 P3-2：guidance.js 防守 agent/disposed 与 systemPrompt.context.text 的 null/undefined 参数
+    {
+      const gMod = await import("../lib/guidance.js");
+      const gHandlers = new Map();
+      let gCtxSpec = null;
+      let gCtxDisposed = 0;
+      const gCleanups = [];
+      gMod.apply({
+        agentPresets: { composedPreset: () => "flash-lean-ptc-v3-5" },
+        on: (ev, fn) => { gHandlers.set(ev, fn); return () => {}; },
+        effect: (fn) => { const d = fn(); if (typeof d === "function") gCleanups.push(d); },
+        systemPrompt: { context: (spec) => { gCtxSpec = spec; return () => { gCtxDisposed += 1; }; } },
+      }, { enabled: true });
+      let gNullThrew = false;
+      try {
+        gHandlers.get("agent/disposed")?.(undefined);
+        gHandlers.get("agent/disposed")?.(null);
+        if (gCtxSpec) {
+          gCtxSpec.text(undefined);
+          gCtxSpec.text(null);
+        }
+      } catch { gNullThrew = true; }
+      for (const d of gCleanups) d();
+      check(!gNullThrew && (process.platform !== "win32" || gCtxDisposed === 1),
+        "第十四轮 P3-2：guidance 防守 null/undefined 参数并经 ctx.effect 释放 context disposer",
+        JSON.stringify({ gNullThrew, gCtxDisposed }));
+    }
+
+    // 第十四轮 P3-1：compaction-config !!js 表达式与预设 YAML 在 Windows EACCES 下重试读取 settings.json
+    {
+      const exprV35 = cc.compactionExpression("flash-lean-ptc-v3-5");
+      const exprBal = cc.compactionExpression("flash-lean-ptc-v3-5-balance");
+      let attempts = 0;
+      const fakeProc = {
+        env: { DSH_HOME: "/fake-dsh" },
+        getBuiltinModule: (id) => {
+          if (id === "node:fs") {
+            return {
+              readFileSync: () => {
+                attempts += 1;
+                if (attempts === 1) throw Object.assign(new Error("locked"), { code: "EACCES" });
+                return JSON.stringify({ context: { presets: { "flash-lean-ptc-v3-5": { thresholdRatio: 0.44 } } } });
+              },
+            };
+          }
+          if (id === "node:path") return path;
+          return undefined;
+        },
+      };
+      const got = new Function("ctx", "process", "return (" + exprV35 + ")")({}, fakeProc);
+      const ymlV35 = fs.readFileSync(path.join(root, "presets", "flash-lean-ptc-v3-5.patch.yml"), "utf8");
+      const ymlBal = fs.readFileSync(path.join(root, "presets", "flash-lean-ptc-v3-5-balance.patch.yml"), "utf8");
+      check(attempts === 2 && got.thresholdRatio === 0.44
+        && ymlV35.includes("config: !!js " + exprV35)
+        && ymlBal.includes("config: !!js " + exprBal),
+        "第十四轮 P3-1：compaction !!js 在 EACCES 时重试成功且与两份预设补丁逐字节同步",
+        JSON.stringify({ attempts, got }));
+    }
   }
   // 第十一轮审计 Batch C 回归：zstd 边界、platform-tags、preset-profile、tar-parity
   {
@@ -1549,6 +1719,55 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
       const rGet = await callRoute("GET", undefined, { peer: { principal: { kind: "owner" } } });
       check(rGet.status === 200 && rGet.body?.ok === true && rGet.body?.capabilities?.context === true && rGet.body?.context?.presets?.length === 2,
         "settings-route：GET 返回完整 capabilities 与动态预设列表", JSON.stringify(rGet.body?.capabilities));
+
+      // 第十四轮 P1-11：buildSettingsSnapshot 输出 fallback / fallbackRatio（清掉 panel 层后的真实回退值）
+      {
+        const snapProfile = sr.buildSettingsSnapshot({
+          version: pkgJ.version,
+          store,
+          profileCompactionCfg: { mode: "late", retainTokens: 16000 },
+          userBasicCfg: { thresholdRatio: 0.72, auto: false },
+          env: {},
+        });
+        const p35 = snapProfile.context.presets.find((p) => p.id === "flash-lean-ptc-v3-5");
+        check(p35?.effective?.thresholdRatio === 0.48
+          && p35?.fallback?.thresholdRatio === 0.9
+          && p35?.fallback?.auto === true
+          && p35?.fallback?.retainTokens === 16000
+          && p35?.fallback?.mode === "late"
+          && p35?.fallbackRatio === 0.9,
+          "第十四轮 P1-11：buildSettingsSnapshot 在存在 profile 覆盖时准确输出 fallback 与 fallbackRatio",
+          JSON.stringify({ effective: p35?.effective, fallback: p35?.fallback, fallbackRatio: p35?.fallbackRatio }));
+
+        const snapBasic = sr.buildSettingsSnapshot({
+          version: pkgJ.version,
+          store,
+          profileCompactionCfg: {},
+          userBasicCfg: { thresholdRatio: 0.72, auto: false },
+          env: {},
+        });
+        const p35Basic = snapBasic.context.presets.find((p) => p.id === "flash-lean-ptc-v3-5");
+        check(p35Basic?.effective?.thresholdRatio === 0.48
+          && p35Basic?.fallback?.thresholdRatio === 0.72
+          && p35Basic?.fallback?.auto === false
+          && p35Basic?.fallback?.mode === "off"
+          && p35Basic?.fallbackRatio === 0.72,
+          "第十四轮 P1-11：buildSettingsSnapshot 在存在 compaction-basic 覆盖时准确输出 fallback 与 fallbackRatio",
+          JSON.stringify({ effective: p35Basic?.effective, fallback: p35Basic?.fallback, fallbackRatio: p35Basic?.fallbackRatio }));
+
+        const snapDefault = sr.buildSettingsSnapshot({
+          version: pkgJ.version,
+          store,
+          profileCompactionCfg: {},
+          userBasicCfg: null,
+          env: {},
+        });
+        const p35Def = snapDefault.context.presets.find((p) => p.id === "flash-lean-ptc-v3-5");
+        const pBalDef = snapDefault.context.presets.find((p) => p.id === "flash-lean-ptc-v3-5-balance");
+        check(p35Def?.fallbackRatio === 0.25 && pBalDef?.fallbackRatio === 0.35,
+          "第十四轮 P1-11：buildSettingsSnapshot 无下层覆盖时 fallbackRatio 回退各预设默认值",
+          JSON.stringify({ v35: p35Def?.fallbackRatio, bal: pBalDef?.fallbackRatio }));
+      }
 
       const rPost = await callRoute("POST", { context: { presets: { "flash-lean-ptc-v3-5": { thresholdRatio: 0.52, auto: false } } } }, { peer: { principal: { kind: "owner" } } });
       check(rPost.status === 200 && rPost.body?.ok === true

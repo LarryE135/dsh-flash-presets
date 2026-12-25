@@ -40,18 +40,42 @@ export function createStateHandler(deps) {
   const resolveAgent = typeof agentFor === "function" ? agentFor : (_ctx, k) => agents.get(k);
   const checkAlive = typeof isAlive === "function" ? isAlive : () => true;
   const guardAlive = typeof captureAlive === "function" ? captureAlive : () => checkAlive;
+  const tierSeq = new Map();
+  const bumpTierSeq = (key) => {
+    const next = (tierSeq.get(key) ?? 0) + 1;
+    capSet(tierSeq, key, next, stateMapCap);
+    return next;
+  };
 
   function updateBridgeTier(ctx, key, tier) {
     if (bridge.bridgeTier.has(key)) capSet(bridge.bridgeTier, key, tier, stateMapCap);
     // 回合内 set(false) 可能只排队。切回时必须覆盖待提交的退出意图。
     const agent = resolveAgent(ctx, key);
     if (!agent || !bridge.cancelIntent.has(key) || isSubagent(agent.session)) return;
+    const mySeq = bumpTierSeq(key);
     const stillAlive = guardAlive();
     defer(() => {
       if (!stillAlive()) return;
+      if (tierSeq.get(key) !== mySeq) return;
       if (resolveAgent(ctx, key) === agent && store.settingsFor(key).tier === tier && bridge.cancelIntent.has(key)) {
         bridge.nativeEnter(ctx, agent, key, tier);
       }
+    });
+  }
+
+  function scheduleDeferredOff(ctx, offKey, offAgent) {
+    const hadCancel = bridge.cancelIntent.has(offKey);
+    const mySeq = bumpTierSeq(offKey);
+    capAdd(bridge.cancelIntent, offKey, stateMapCap); // 只有确实发起退出时才记取消，避免无 agent 时遗留脏意图（P1-R3）
+    const stillAlive = guardAlive();
+    defer(() => {
+      if (!stillAlive()) return;
+      if (tierSeq.get(offKey) !== mySeq) return;
+      if (resolveAgent(ctx, offKey) !== offAgent || store.settingsFor(offKey).tier !== "off") {
+        if (!hadCancel) bridge.cancelIntent.delete(offKey);
+        return;
+      }
+      bridge.nativeLeave(ctx, offAgent, offKey, true);
     });
   }
 
@@ -191,9 +215,11 @@ export function createStateHandler(deps) {
                 updateBridgeTier(ctx, onKey, onTier);
               } else if (onAgent !== undefined && !bridge.nativeOpen.has(onKey) && !isSubagent(onAgent.session)
                   && !(effAfter.scope === "first" && store.plannedSessions.has(onKey))) {
+                const mySeq = bumpTierSeq(onKey);
                 const stillAlive = guardAlive();
                 defer(() => {
                   if (!stillAlive()) return;
+                  if (tierSeq.get(onKey) !== mySeq) return;
                   if (resolveAgent(ctx, onKey) !== onAgent || store.settingsFor(onKey).tier !== onTier) return;
                   bridge.nativeEnter(ctx, onAgent, onKey, onTier);
                 });
@@ -224,14 +250,7 @@ export function createStateHandler(deps) {
             if (bridge.bridgeTier.has(offKey) || store.bridgeOwned.has(offKey)) {
               const offAgent = resolveAgent(ctx, offKey);
               if (offAgent === undefined) bridge.bridgeTier.delete(offKey);
-              if (offAgent !== undefined) {
-                capAdd(bridge.cancelIntent, offKey, stateMapCap); // 只有确实发起退出时才记取消，避免无 agent 时遗留脏意图（P1-R3）
-                const stillAlive = guardAlive();
-                defer(() => {
-                  if (!stillAlive() || resolveAgent(ctx, offKey) !== offAgent || store.settingsFor(offKey).tier !== "off") { bridge.cancelIntent.delete(offKey); return; }
-                  bridge.nativeLeave(ctx, offAgent, offKey, true);
-                });
-              }
+              if (offAgent !== undefined) scheduleDeferredOff(ctx, offKey, offAgent);
             }
           }
           // #45：改全局默认（设置页，无 ?session=）切到关闭时，跟随全局的会话同样立刻退出本插件开的计划模式
@@ -249,12 +268,7 @@ export function createStateHandler(deps) {
               if (store.settingsFor(offKey).tier !== "off") continue;
               const offAgent = resolveAgent(ctx, offKey);
               if (offAgent === undefined) { bridge.bridgeTier.delete(offKey); continue; } // 没有活的会话：清理残留桥接态，下次回合开头由 releaseIfOff 收回
-              capAdd(bridge.cancelIntent, offKey, stateMapCap);
-              const stillAlive = guardAlive();
-              defer(() => {
-                if (!stillAlive() || resolveAgent(ctx, offKey) !== offAgent || store.settingsFor(offKey).tier !== "off") { bridge.cancelIntent.delete(offKey); return; }
-                bridge.nativeLeave(ctx, offAgent, offKey, true);
-              });
+              scheduleDeferredOff(ctx, offKey, offAgent);
             }
           }
         });

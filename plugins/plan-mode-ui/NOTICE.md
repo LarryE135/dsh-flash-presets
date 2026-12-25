@@ -10,7 +10,7 @@
 ## 目录内容
 
 - `lib/`：宿主半（`index.js`）+ 客户端半（`client.js`）及共享运行时模块（`fs-lock.js`、`host-auth.js`、`plan-paths.js`、`prompt-cache.js`、`review-guard.js`、`preset-alias.js`、`tool-concurrency.js`、`composition-check.js` 等）
-- `test/run.sh`：49 个测试文件（`bash test/run.sh`；每个文件一组断言）
+- `test/run.sh`：53 个测试文件（`bash test/run.sh`；每个文件一组断言）
 - `cordis.patch.yml`：独立插件打包时使用的 profile 补丁层
 - `兼容性-rc5.md`：DSH 0.2.1-rc.5 的兼容性实测记录
 
