@@ -119,7 +119,9 @@ if (flag('--fix-bom')) {
 console.log('[1] DSH 版本');
 let version = null;
 try {
-  version = runDsh(['--version'], { stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  const rawVer = runDsh(['--version'], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 }).trim();
+  const verLines = rawVer.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  version = verLines.length > 0 ? verLines[verLines.length - 1] : null;
 } catch (error) {
   // 区分「CLI 不存在」与「CLI 存在但调不起来」：两者的修法完全不同（issue #23）。
   // Windows 上找不到 dsh 时 resolveDsh 退回 shell-fallback，cmd.exe 返回 status=1 而非 ENOENT。
@@ -220,9 +222,11 @@ if (raw.startsWith('\uFEFF')) {
 }
 const rawNorm = raw.replace(/^\uFEFF+/, '').replace(/\r\n/g, '\n');
 // 0.2.6 起预设也可以完全由组合包提供（dsh plugin add dsh-flash-presets），此时没有托管块。
+const readJsonNoBom = (file) => JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF+/, ''));
+const escRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const bundleInstalled = (() => {
   try {
-    const pj = JSON.parse(fs.readFileSync(path.join(home, 'profiles', profile, 'package.json'), 'utf8'));
+    const pj = readJsonNoBom(path.join(home, 'profiles', profile, 'package.json'));
     const bundles = (pj.dsh && pj.dsh.profile && pj.dsh.profile.bundles) || [];
     return bundles.includes('dsh-flash-presets');
   } catch { return false; }
@@ -230,7 +234,7 @@ const bundleInstalled = (() => {
 // 旧包没有 v3.5，当前仓库的名单不能代表正在检查的 profile。
 const bundledPatch = path.join(installedPkgPath, 'cordis.patch.yml');
 const installedRows = bundleInstalled && fs.existsSync(bundledPatch) ? fs.readFileSync(bundledPatch, 'utf8') : '';
-const hasPresetRow = (text, id) => new RegExp('^\\s*-\\s*id:\\s*preset-' + id + '\\s*$', 'm').test(text);
+const hasPresetRow = (text, id) => new RegExp('^\\s*-\\s+id:\\s*([\'"]?)preset-' + escRe(id) + '\\1\\s*(?:#.*)?$', 'm').test(text);
 const blocks = rawNorm.split('\n').filter(l => l.trimEnd() === BEGIN).length;
 const ends = rawNorm.split('\n').filter(l => l.trimEnd() === END).length;
 if (blocks > 0 && bundleInstalled) {
@@ -258,32 +262,56 @@ const { insideBlock, outside } = (() => {
     outside: [...lines.slice(0, startIdx), ...lines.slice(endIdx + 1)].join('\n'),
   };
 })();
-// 区分真正的预设定义（带 name: '@deepseek-ai/dsh-agent-preset'）与用户合法的顶层覆盖（`- id: preset-xxx` 不带 name），同时跳过块标量正文
+// 区分真正的预设定义（同时带直接子字段 name: '@deepseek-ai/dsh-agent-preset' 与 config.id）与用户合法的顶层覆盖/条件覆写，同时跳过块标量正文
 const isStrayDefinition = (text, id) => {
   const lines = text.split('\n');
   const struct = nonScalarStructureLines(text);
-  const re = new RegExp('^(\\s*)-\\s*id:\\s*(?:preset-)?' + id + '(?![\\w-])\\s*(?:#.*)?$');
+  const escId = escRe(id);
+  const re = new RegExp('^(\\s*)-\\s+id:\\s*([\'"]?)(?:preset-)?' + escId + '\\2\\s*(?:#.*)?$');
+  const cfgIdRe = new RegExp('^\\s+id:\\s*([\'"]?)' + escId + '\\1\\s*(?:#.*)?$');
+  const flowIdRe = new RegExp('(?:^|,)\\s*[\'"]?id[\'"]?\\s*:\\s*([\'"]?)' + escId + '\\1(?:\\s*,|\\s*$)');
   for (let i = 0; i < lines.length; i++) {
     if (!struct[i] || !struct[i].trim()) continue;
     const m = re.exec(lines[i]);
     if (!m) continue;
     const indent = m[1].length;
     if (indent > 0) return true; // 缩进在 - insert: 内的均为定义行
-    // 顶层 - id: preset-xxx：仅当同一条目内声明了 name: '@deepseek-ai/dsh-agent-preset' 才算残留定义，纯覆盖（如 disabled/config）放行
+    // 顶层 - id: preset-xxx：必须同时声明直接子字段 name: '@deepseek-ai/dsh-agent-preset' 且直接子块 config 含匹配 id 才算残留定义；
+    // 纯覆盖或 Cordis 条件覆盖（含 name + disabled/config 覆写但无 config.id）放行
+    const propIndent = lines[i].indexOf('id:', indent);
+    let hasName = false;
+    let hasConfigId = false;
+    let inConfig = false;
+    let cfgChildIndent = -1;
     for (let j = i + 1; j < lines.length; j++) {
-      if (!struct[j] || !struct[j].trim()) continue;
       const l = lines[j];
-      if (l.trim() === '' || l.trimStart().startsWith('#')) continue;
-      if (l.length - l.trimStart().length <= indent) break;
-      if (/^\s+name:\s*['"]?@deepseek-ai\/dsh-agent-preset['"]?\s*(?:#.*)?$/.test(l)) return true;
+      const trimmed = l.trim();
+      if (trimmed !== '' && !l.trimStart().startsWith('#') && l.length - l.trimStart().length <= indent) break;
+      if (!struct[j] || !struct[j].trim()) continue;
+      if (trimmed === '' || l.trimStart().startsWith('#')) continue;
+      const lInd = l.length - l.trimStart().length;
+      if (lInd === propIndent) {
+        inConfig = false;
+        cfgChildIndent = -1;
+        if (/^\s+name:\s*(['"]?)@deepseek-ai\/dsh-agent-preset\1\s*(?:#.*)?$/.test(l)) hasName = true;
+        else if (/^\s+config:\s*(?:#.*)?$/.test(l)) inConfig = true;
+        else {
+          const flow = /^\s+config:\s*\{([^}]*)\}\s*(?:#.*)?$/.exec(l);
+          if (flow && flowIdRe.test(flow[1])) hasConfigId = true;
+        }
+      } else if (inConfig && lInd > propIndent) {
+        if (cfgChildIndent < 0) cfgChildIndent = lInd;
+        if (lInd === cfgChildIndent && cfgIdRe.test(l)) hasConfigId = true;
+      }
+      if (hasName && hasConfigId) return true;
     }
   }
   return false;
 };
 const strayRows = PRESETS.filter(id => isStrayDefinition(outside, id));
 // (?![\w-]) 而不是 \\b：`id: flash-lean-ptc-v3` 是 `-v3-lite` / `-v3-balance` 的子串，
-// 用 \\b 会把三个预设算成一个。
-const insideCount = id => (insideBlock.match(new RegExp('id: ' + id + '(?![\\w-])', 'g')) || []).length;
+// 用 \\b 会把三个预设算成一个；允许可选成对单/双引号。
+const insideCount = id => (insideBlock.match(new RegExp('(^|[^\\w-])id:\\s*([\'"]?)' + escRe(id) + '\\2(?![\\w-])', 'g')) || []).length;
 for (const id of CURRENT) {
   const n = insideCount(id) + (strayRows.includes(id) ? 1 : 0);
   if (strayRows.includes(id)) warn(id + '：块内 ' + insideCount(id) + ' 份 + 块外残留 1 份 → 预设列表会重复');
@@ -413,7 +441,7 @@ if (fs.existsSync(path.join(pluginDir, 'package.json'))) {
   try {
     const pkgFile = path.join(profileDir, 'package.json');
     if (fs.existsSync(pkgFile)) {
-      const pj = JSON.parse(fs.readFileSync(pkgFile, 'utf8'));
+      const pj = readJsonNoBom(pkgFile);
       dep = (pj.dependencies || {})[PLUGIN] || null;
     }
   } catch {}
@@ -471,7 +499,7 @@ if (fs.existsSync(path.join(pluginDir, 'package.json'))) {
     if (!new RegExp('^- id: ' + sid + '\\s*$', 'm').test(rawNorm)) continue;
     const pkgName = sid === 'fl-bash-standalone' ? 'fl-bash' : 'dsh-flash-sh';
     const standaloneInstalled = fs.existsSync(path.join(path.dirname(pluginDir), pkgName, 'cordis.patch.yml')) &&
-      (() => { try { return Object.keys(JSON.parse(fs.readFileSync(path.join(path.dirname(path.dirname(pluginDir)), 'package.json'), 'utf8')).dependencies || {}).includes(pkgName); } catch { return false; } })();
+      (() => { try { return Object.keys(readJsonNoBom(path.join(path.dirname(path.dirname(pluginDir)), 'package.json')).dependencies || {}).includes(pkgName); } catch { return false; } })();
     if (standaloneInstalled) info('用户补丁里有 ' + sid + ' 的覆盖：属于单独安装的 ' + pkgName + ' 那一行（与本包的 fl-bash 行并存时只注册一个 fl_bash，本包那一行优先）');
     else warn('用户补丁里有 ' + sid + ' 的覆盖，但 ' + pkgName + ' 没有作为独立组合包安装：这条覆盖不起作用；改用本包时写到 id: fl-bash 的 config 下');
   }
@@ -510,7 +538,7 @@ if (fs.existsSync(path.join(pluginDir, 'lib', 'fl-bash.js'))) {
     }
   }
   try {
-    const deps = Object.keys(JSON.parse(fs.readFileSync(path.join(path.dirname(path.dirname(pluginDir)), 'package.json'), 'utf8')).dependencies || {});
+    const deps = Object.keys(readJsonNoBom(path.join(path.dirname(path.dirname(pluginDir)), 'package.json')).dependencies || {});
     if (deps.includes('dsh-flash-sh')) warn('profile 里还装着旧的 dsh-flash-sh（0.1.x）：与本包的 fl-bash 同开时只注册一个工具，但可能留下旧名 flash_sh —— 建议在插件页删掉 dsh-flash-sh');
   } catch {}
 }
@@ -580,8 +608,8 @@ if (flag('--dump') || flag('--all')) {
 // ── 9. 因精确 peer 版本不兼容会被静默禁用的 @deepseek-ai/* 插件行 ────────────
 console.log('[9] profile 里有没有与本机 dsh 版本对不上、会被静默禁用的插件');
 {
-  const dshVersion = tryDshVersion();
-  const EXACT = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+  const dshVersion = tryDshVersion({ timeout: 10000 });
+  const EXACT = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
   const nm = path.join(home, 'profiles', profile, 'node_modules', '@deepseek-ai');
   const findings = [];
   let scanned = 0;
@@ -593,7 +621,7 @@ console.log('[9] profile 里有没有与本机 dsh 版本对不上、会被静�
     for (const entry of fs.readdirSync(nm)) {
       const pkgFile = path.join(nm, entry, 'package.json');
       let meta;
-      try { meta = JSON.parse(fs.readFileSync(pkgFile, 'utf8')); } catch { continue; }
+      try { meta = readJsonNoBom(pkgFile); } catch { continue; }
       scanned += 1;
       const peers = meta.peerDependencies || {};
       for (const [dep, range] of Object.entries(peers)) {

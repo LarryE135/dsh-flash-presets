@@ -265,10 +265,17 @@ export function createSessionInspector() {
             })();
             if (text === null) continue;
             const first = text.split("\n")[0];
-            const meta = JSON.parse(first);
+            let meta;
+            try {
+              meta = JSON.parse(first);
+            } catch {
+              continue;
+            }
+            if (meta === null || typeof meta !== "object") continue;
             head = {
               cwd: typeof meta.cwd === "string" && meta.cwd.length > 0 ? meta.cwd : null,
-              delegationDepth: typeof meta.delegationDepth === "number" ? meta.delegationDepth : 0
+              delegationDepth: typeof meta.delegationDepth === "number" && Number.isFinite(meta.delegationDepth) ? meta.delegationDepth : 0,
+              origin: typeof meta.origin === "string" && meta.origin.length > 0 ? meta.origin : null,
             };
             break outer;
           }
@@ -284,9 +291,9 @@ export function createSessionInspector() {
     if (session === undefined || session === null) return false;
     if (session.delegationDepth > 0 || session.header?.delegationDepth > 0) return true;
     if (session.header?.origin === "subagent" || session.origin === "subagent") return true;
-    if (typeof session.delegationDepth === "number" || typeof session.header?.delegationDepth === "number") return false;
+    if (Number.isFinite(session.delegationDepth) || Number.isFinite(session.header?.delegationDepth)) return false;
     const head = sessionHeader(session);
-    return (head === null ? 0 : head.delegationDepth) > 0;
+    return head !== null && (head.delegationDepth > 0 || head.origin === "subagent");
   }
 
   function resolveCwd(session) {

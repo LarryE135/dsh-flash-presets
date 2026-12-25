@@ -245,44 +245,71 @@ function unquoteId(raw) {
   return s;
 }
 
-function isTopLevelPresetDef(entryText) {
+const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function isTopLevelPresetDef(entryText, expectedId = '') {
   const norm = String(entryText).replace(/\r\n/g, '\n');
   const rawLines = norm.split('\n');
   const struct = nonScalarStructureLines(norm);
+  const m0 = /^(\s*)-\s+id:\s*(\S+)\s*(?:#.*)?$/.exec(rawLines[0] || '');
+  const propIndent = m0 ? rawLines[0].indexOf('id:', m0[1].length) : 2;
+  const bareId = (expectedId || (m0 ? unquoteId(m0[2]) : '')).replace(/^preset-/, '');
+  if (!bareId) return false;
+  const idValRe = new RegExp('^\\s+id:\\s*([\'"]?)' + escapeRe(bareId) + '\\1\\s*(?:#.*)?$');
+  const flowIdRe = new RegExp('(?:^|,)\\s*[\'"]?id[\'"]?\\s*:\\s*([\'"]?)' + escapeRe(bareId) + '\\1(?:\\s*,|\\s*$)');
+  let hasName = false;
+  let hasConfigId = false;
+  let inConfig = false;
+  let cfgChildIndent = -1;
   for (let idx = 1; idx < rawLines.length; idx++) {
     if (!struct[idx] || !struct[idx].trim()) continue;
-    if (/^\s+name:\s*['"]?@deepseek-ai\/dsh-agent-preset['"]?\s*(?:#.*)?$/.test(rawLines[idx])) return true;
+    const l = rawLines[idx];
+    const ind = l.length - l.trimStart().length;
+    if (ind === propIndent) {
+      inConfig = false;
+      cfgChildIndent = -1;
+      if (/^\s+name:\s*(['"]?)@deepseek-ai\/dsh-agent-preset\1\s*(?:#.*)?$/.test(l)) hasName = true;
+      else if (/^\s+config:\s*(?:#.*)?$/.test(l)) inConfig = true;
+      else {
+        const flow = /^\s+config:\s*\{([^}]*)\}\s*(?:#.*)?$/.exec(l);
+        if (flow && flowIdRe.test(flow[1])) hasConfigId = true;
+      }
+    } else if (inConfig && ind > propIndent) {
+      if (cfgChildIndent < 0) cfgChildIndent = ind;
+      if (ind === cfgChildIndent && idValRe.test(l)) hasConfigId = true;
+    }
   }
-  return false;
+  return hasName && hasConfigId;
 }
 
 // 两层判据：结构匹配 + 条目每行均属于安装器已知行集 + 含根级与嵌套子插件 disabled 状态栈精确一致
 function entryLineSet(text) {
   return new Set(normalizeEntry(text).split('\n').map((l) =>
-    l.replace(/\s+/g, ' ').replace(/^( ?(?:-\s*)?id: )(['"])([^\s'"]+)\2$/, '$1$3')
+    l.replace(/\s+/g, ' ').replace(/^( ?(?:-\s*)?(?:id|name): )(['"])([^'"\\]+)\2$/, '$1$3')
   ));
 }
 
 function pluginDisabledMap(text) {
   const map = new Map();
   const lines = normalizeEntry(text).split('\n');
-  // 维护 (indent, id, inConfig) 栈：同时捕获顶层预设 disabled: true（indent 0）与 config: 之后出现的同级 disabled: true
+  // 维护 (indent, propIndent, id) 栈：同时捕获顶层预设 disabled: true 与任意列对齐（2/3/4 空格）的子插件 disabled: true
   const stack = [];
   for (const line of lines) {
     const ind = (line.match(/^(\s*)/) || ['', ''])[1].length;
     while (stack.length > 0 && ind <= stack[stack.length - 1].indent) stack.pop();
-    const mId = /^(\s*)-\s*id:\s*(\S+)\s*(?:#.*)?$/.exec(line);
+    const mId = /^(\s*)-\s+id:\s*(\S+)\s*(?:#.*)?$/.exec(line);
     if (mId) {
       const id = unquoteId(mId[2]);
-      stack.push({ indent: mId[1].length, id });
+      const propIndent = line.indexOf('id:', mId[1].length);
+      stack.push({ indent: mId[1].length, propIndent, id });
       if (!map.has(id)) map.set(id, null);
       continue;
     }
     const mDis = /^\s*disabled:\s*(.+?)\s*(?:#.*)?$/.exec(line);
     if (mDis && stack.length > 0) {
-      // 只有挂在某 - id: 直接子级缩进（indent + 2）的 disabled 才属于该插件/预设条目
+      // 只有挂在某 - id: 直接子级缩进（与 id: 列对齐）的 disabled 才属于该插件/预设条目
       for (let s = stack.length - 1; s >= 0; s--) {
-        if (ind === stack[s].indent + 2) {
+        if (ind === stack[s].propIndent) {
           map.set(stack[s].id, mDis[1]);
           break;
         }
@@ -356,7 +383,7 @@ function adoptForeignRows(text, userBasicCfg = null) {
     const end = entryRange(lines, start, indent);
     const entryText = lines.slice(start, end + 1).join('');
     if (!isInstallerEntry(id, entryText, userBasicCfg)) {
-      if (/^preset-flash-lean-ptc/.test(id) && (indent > 0 || isTopLevelPresetDef(entryText))) {
+      if (/^preset-flash-lean-ptc/.test(id) && (indent > 0 || isTopLevelPresetDef(entryText, id))) {
         kept.push(id);
       }
       return false;
@@ -368,22 +395,33 @@ function adoptForeignRows(text, userBasicCfg = null) {
   let i = 0;
   while (i < lines.length) {
     const line = bare(i);
-    const isInsertHead = /^-\s*insert:\s*(?:#.*)?$/.test(line);
-    const isAnchorHead = /^-\s*(?:before|after):\s*.+$/.test(line);
-    if (isInsertHead || isAnchorHead) {
+    const isInsertHead = /^-\s+insert:\s*(?:#.*)?$/.test(line);
+    const isAnchorHead = /^-\s+(?:before|after):\s*.+$/.test(line);
+    const isGroupInsertHead = !isInsertHead && !isAnchorHead && /^-\s+id:\s*\S+\s*(?:#.*)?$/.test(line) && (() => {
+      const keyInd = lead(line.replace(/^-/, ' '));
+      for (let k = i + 1; k < lines.length; k++) {
+        const bk = bare(k);
+        if (bk.trim() === '' || isCommentLine(bk)) continue;
+        const ind = lead(bk);
+        if (ind === 0) break;
+        if (ind === keyInd && /^\s*insert:\s*(?:#.*)?$/.test(bk)) return true;
+      }
+      return false;
+    })();
+    if (isInsertHead || isAnchorHead || isGroupInsertHead) {
       let j = i + 1;
       const bodyIdx = [];
-      // 仅收集属于当前顶层 - insert: / - before: / - after: 项的缩进行/空行/注释；遇顶层非注释非空行（含裸 `-`）停止
+      // 仅收集属于当前顶层 - insert: / - before: / - after: / - id: <group>\n  insert: 项的缩进行/空行/注释；遇顶层非注释非空行（含裸 `-`）停止
       while (j < lines.length) {
         const b = bare(j);
         if (b.trim() !== '' && !isCommentLine(b) && lead(b) === 0) break;
         bodyIdx.push(j);
         j++;
       }
-      // 分离属于 insert 序列的条目 vs 同级兄弟键（如 before: / after:，与 insert 同级缩进 = 2）
+      // 分离属于 insert 序列的条目 vs 同级兄弟键（如 before: / after: / id:，与 insert 同级缩进）
       const keyIndent = lead(line.replace(/^-/, ' '));
       const starts = [];
-      let hasSiblingKey = isAnchorHead;
+      let hasSiblingKey = isAnchorHead || isGroupInsertHead;
       let inInsertSeq = isInsertHead;
       const seqIdx = [];
       for (const k of bodyIdx) {
@@ -399,7 +437,7 @@ function adoptForeignRows(text, userBasicCfg = null) {
         }
         if (inInsertSeq) {
           seqIdx.push(k);
-          if (/^\s*-\s*id:\s*\S+/.test(bk)) starts.push(k);
+          if (/^\s*-\s+id:\s*\S+/.test(bk)) starts.push(k);
         }
       }
       if (starts.length > 0) {
@@ -407,7 +445,7 @@ function adoptForeignRows(text, userBasicCfg = null) {
         let touched = false;
         for (const k of starts) {
           if (lead(bare(k)) !== minIndent) continue;
-          const m = bare(k).match(/^\s*-\s*id:\s*(\S+)\s*(?:#.*)?$/);
+          const m = bare(k).match(/^\s*-\s+id:\s*(\S+)\s*(?:#.*)?$/);
           if (m && adoptOne(k, minIndent, m[1])) touched = true;
         }
         const survives = seqIdx.filter((k) => !drop.has(k) && bare(k).trim() !== '');

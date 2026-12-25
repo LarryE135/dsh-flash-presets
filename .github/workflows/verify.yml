@@ -693,6 +693,8 @@ jobs:
             echo "::error::doctor --warn-only 不应退出非 0"; cat /tmp/doctor2.out; exit 1
           fi
           grep -q '已检查 0 个会话' /tmp/doctor.out
+          grep -q '\[10\] 包内文件完整性' /tmp/doctor.out || { echo "::error::doctor 缺少 [10] 包内文件完整性检查"; cat /tmp/doctor.out; exit 1; }
+          grep -q '个包内文件全部与发行一致' /tmp/doctor.out || { echo "::error::解包包内文件完整性校验未通过"; cat /tmp/doctor.out; exit 1; }
           # 解包直跑 audit-compat / diag-preset-load 冒烟
           node "$P/audit-compat.mjs" --dsh-home "$DSH_HOME" --profile web --json > /tmp/audit-clean.json
           node "$P/diag-preset-load.mjs" --help > /dev/null
@@ -760,6 +762,11 @@ jobs:
           if (Select-String -LiteralPath "$homeDir\profiles\web\cordis.patch.yml" -Pattern 'preset-flash-lean-ptc-v3-5' -Quiet) { throw "解包 install.ps1 卸载未清干净" }
           & node "$p\doctor.mjs" --profile web --all *> "$env:RUNNER_TEMP\doctor-win.out"
           if ($LASTEXITCODE -eq 0) { Get-Content "$env:RUNNER_TEMP\doctor-win.out"; throw "doctor 有 problems 却退出 0" }
+          $docWin = Get-Content -LiteralPath "$env:RUNNER_TEMP\doctor-win.out" -Raw -Encoding UTF8
+          if ($docWin -notmatch '\[10\] 包内文件完整性' -or $docWin -notmatch '个包内文件全部与发行一致') {
+            Write-Output $docWin
+            throw "Windows 解包包内文件完整性校验（[10]）未通过"
+          }
           & node "$p\doctor.mjs" --profile web --all --warn-only *> "$env:RUNNER_TEMP\doctor-win2.out"
           if ($LASTEXITCODE -ne 0) { Get-Content "$env:RUNNER_TEMP\doctor-win2.out"; throw "doctor --warn-only 不应退出非 0" }
           & node "$p\audit-compat.mjs" --dsh-home $homeDir --profile web --json | Out-Null
@@ -777,6 +784,33 @@ jobs:
           }
           if (-not (Test-Path -LiteralPath (Join-Path $pkg 'NOTICE'))) { throw "NOTICE 未随包发布" }
           Write-Host "Windows 解包侧全部冒烟通过"
+      - name: PowerShell 5.1 语法与 AST 解析检查（publish.ps1 / install.ps1）
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Write-Host "PSVersion: $($PSVersionTable.PSVersion)"
+          $pkgInstall = Join-Path $env:RUNNER_TEMP 'pkg\x\package\scripts\install.ps1'
+          $targets = @(
+            (Resolve-Path -LiteralPath 'scripts\publish.ps1').Path,
+            (Resolve-Path -LiteralPath 'scripts\install.ps1').Path,
+            $pkgInstall
+          )
+          $errs = $null; $toks = $null; $failed = $false
+          foreach ($f in $targets) {
+            if (-not (Test-Path -LiteralPath $f)) {
+              Write-Host "::error::缺少待解析脚本：$f"
+              $failed = $true
+              continue
+            }
+            $null = [System.Management.Automation.Language.Parser]::ParseFile($f, [ref]$toks, [ref]$errs)
+            if ($errs -and $errs.Count -gt 0) {
+              $failed = $true
+              foreach ($e in $errs) { Write-Host "::error::${f}:$($e.Extent.StartLineNumber): $($e.Message)" }
+            } else {
+              Write-Host "  ✓ PS 5.1 AST 解析通过：$f"
+            }
+          }
+          if ($failed) { exit 1 }
 
   # 真实 DSH 宿主矩阵（独立前缀安装，覆盖插件卡 + host-boot 探针、脚本安装与全量插件单测；固定版本均阻断，Linux latest 为 canary）
   dsh-real:

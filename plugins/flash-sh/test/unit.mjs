@@ -2100,6 +2100,105 @@ console.log(m.spillUsage().dir);`;
       const tGit = mod.approvalText({ kind: "fallback", command: "git $X push", detail: "d", reasons: ["git push (destructive, remote or runs other programs)", rGitOpt], remember: false, mode: "workspace-write" });
       ok(tGit.displayReason.zh.split("\n")[1] === "每次都问：git 参数来自变量（可能是强推）", "第十三轮 P3-1：git options expansion 排最高优先级并折叠冗余 git push 原因", tGit.displayReason.zh.split("\n")[1]);
     }
+
+    // ── 第十四轮审计回归：P0-01 (mock \\?\), P1-04 (Symbol.for), P1-05 (runtime-bin?api=2), P2-02 (onAbort try/catch), P2-03 (taskkillCommand) ──
+    {
+      // P1-04: SHARED_REGISTRY_KEY 使用进程全局 Symbol.for，跨 ESM 实例共享同一身份
+      const coordA = await import(pathToFileURL(path.join(pluginDir, "lib", "fl-bash", "coordinator.js")).href + "?r14a");
+      const coordB = await import(pathToFileURL(path.join(pluginDir, "lib", "fl-bash", "coordinator.js")).href + "?r14b");
+      const expectedSym = Symbol.for("dsh-flash-sh/shared-registry-key@1");
+      ok(
+        mod.SHARED_REGISTRY_KEY === expectedSym &&
+        coordA.SHARED_REGISTRY_KEY === expectedSym &&
+        coordA.SHARED_REGISTRY_KEY === coordB.SHARED_REGISTRY_KEY &&
+        coordA.registryKey({}) === coordB.registryKey({}),
+        "第十四轮 P1-04：SHARED_REGISTRY_KEY 为 Symbol.for 进程全局键，跨模块实例一致",
+      );
+
+      // P1-05: index.js 使用 runtime-bin.js?api=2 隔离同进程 ESM 缓存
+      ok(/from\s+["']\.\/fl-bash\/runtime-bin\.js\?api=2["']/.test(src), "第十四轮 P1-05：lib/index.js 引入 ./fl-bash/runtime-bin.js?api=2");
+      const rtV2 = await import(pathToFileURL(path.join(pluginDir, "lib", "fl-bash", "runtime-bin.js")).href + "?api=2");
+      ok(typeof rtV2.stageRuntimeBinary === "function", "第十四轮 P1-05：runtime-bin.js?api=2 正常导出 stageRuntimeBinary");
+
+      // P2-02: standby.js onAbort() 在 rootExit 后销毁 stdout/stderr 抛错或为空时仍正常收尾
+      {
+        const { EventEmitter } = await import("node:events");
+        const { PassThrough } = await import("node:stream");
+        for (const mode of ["throw", "null"]) {
+          const ac = new AbortController();
+          const fakeChild = Object.assign(new EventEmitter(), {
+            pid: 54321, exitCode: null, signalCode: null,
+            stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+          });
+          if (mode === "throw") {
+            fakeChild.stdout.destroy = () => { throw new Error("boom-stdout"); };
+            fakeChild.stderr.destroy = () => { throw new Error("boom-stderr"); };
+          }
+          const runP = mod.runFlashSh("x", {
+            command: "echo r14-p202", cwd: os.tmpdir(), timeoutMs: 5000, maxOutputBytes: 4096,
+            signal: ac.signal, standbyChild: fakeChild, exitDrainGraceMs: 5000, exitDrainMaxMs: 10000,
+          });
+          fakeChild.exitCode = 0;
+          fakeChild.emit("exit", 0, null);
+          if (mode === "null") {
+            fakeChild.stdout = null;
+            fakeChild.stderr = null;
+          }
+          let abortThrew = false;
+          try { ac.abort(); } catch { abortThrew = true; }
+          const res = await runP;
+          ok(!abortThrew && res.exitCode === 0, "第十四轮 P2-02：onAbort() 在 rootExit 后 stdout/stderr (" + mode + ") 不抛未捕获异常并正常收尾", JSON.stringify(res));
+        }
+      }
+
+      // P2-03: taskkillCommand 严格校验 Windows 盘符绝对路径根，异常值回退至后续候选或 C:\Windows
+      ok(mod.taskkillCommand(10, { SystemRoot: '  "D:\\WinDir"  ' }).file === "D:\\WinDir\\System32\\taskkill.exe", "第十四轮 P2-03：taskkillCommand 去除空白与首尾双引号");
+      ok(mod.taskkillCommand(10, { windir: "E:/Windows" }).file === "E:\\Windows\\System32\\taskkill.exe", "第十四轮 P2-03：taskkillCommand 接受盘符正斜杠绝对路径");
+      for (const [label, badEnv] of [
+        ["UNC 路径", { SystemRoot: "\\\\evil\\share" }],
+        ["相对路径", { SystemRoot: ".\\evil" }],
+        ["盘符相对路径", { SystemRoot: "C:Windows" }],
+        ["含 .. 遍历", { SystemRoot: "C:\\Windows\\..\\evil" }],
+        ["含 NUL 字节", { SystemRoot: "C:\\Windows\0evil" }],
+        ["含换行", { SystemRoot: "C:\\Windows\nevil" }],
+        ["空引号", { SystemRoot: '""' }],
+        ["非字符串", { SystemRoot: 123 }],
+      ]) {
+        const res = mod.taskkillCommand(10, badEnv);
+        ok(res.file === "C:\\Windows\\System32\\taskkill.exe", "第十四轮 P2-03：taskkillCommand 拒绝非法 SystemRoot (" + label + ") 并回退 C:\\Windows", res.file);
+      }
+      ok(mod.taskkillCommand(10, { SystemRoot: "\\\\evil\\share", windir: "D:\\Win" }).file === "D:\\Win\\System32\\taskkill.exe", "第十四轮 P2-03：非法 SystemRoot 跳过并回退至合法 windir");
+
+      // P0-01 (mocked \\?\ 前缀)：realpathSync.native 返回 \\?\C:\... 时仍命中工作区内敏感路径
+      {
+        const origNative = fs.realpathSync.native;
+        const mockWs = "C:\\MockUsers\\R14-LONG-WORKSPACE-NAME";
+        const mockShortRe = /^C:\\MockUsers\\R14-LO~1(?:\\(.*))?$/i;
+        const mockLongRe = /^C:\\MockUsers\\R14-LONG-WORKSPACE-NAME(?:\\(.*))?$/i;
+        try {
+          fs.realpathSync.native = (p) => {
+            const s = String(p);
+            const m1 = mockShortRe.exec(s);
+            if (m1) return "\\\\?\\" + mockWs + (m1[1] ? "\\" + m1[1] : "");
+            const m2 = mockLongRe.exec(s);
+            if (m2) return "\\\\?\\" + mockWs + (m2[1] ? "\\" + m2[1] : "");
+            return origNative(p);
+          };
+          const mCtx = { cwd: mockWs, workspace: mockWs, platform: "win32", tmpdir: "C:\\MockTemp", followLinks: true };
+          const cmd = "echo pwn > ../R14-LO~1/.git/hooks/pre-commit";
+          const cls = mod.classifyCommand(cmd, mCtx);
+          const sb = mod.sandboxAskReasons(cmd, mCtx);
+          ok(
+            mod.isOutsideWorkspace("../R14-LO~1/.git/hooks/pre-commit", mCtx) === true &&
+            !cls.cacheable && cls.execHits.length > 0 && sb.length > 0,
+            "第十四轮 P0-01（mock \\\\?\\ 前缀）：8.3 短路径经 realpathSync.native 返回 \\\\?\\ 时仍触发 execWriteTarget 与 Route A 审批",
+            JSON.stringify({ execHits: cls.execHits, sb }),
+          );
+        } finally {
+          fs.realpathSync.native = origNative;
+        }
+      }
+    }
   }
 }
 

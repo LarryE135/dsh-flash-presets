@@ -68,10 +68,15 @@ say('预设引用插件数 : ' + names.size + '（来自 ' + presets.length + ' 
 const pnpmDir = path.join(profileDir, 'node_modules', '.pnpm');
 const have = new Set();
 const addName = (n) => have.add(n);
-if (fs.existsSync(path.join(profileDir, 'node_modules'))) {
-  for (const scope of fs.readdirSync(path.join(profileDir, 'node_modules'))) {
+const profileNm = path.join(profileDir, 'node_modules');
+if (fs.existsSync(profileNm)) {
+  for (const scope of fs.readdirSync(profileNm)) {
     if (!scope.startsWith('@')) continue;
-    for (const sub of fs.readdirSync(path.join(profileDir, 'node_modules', scope))) addName(scope + '/' + sub);
+    const scopeDir = path.join(profileNm, scope);
+    try {
+      if (!fs.statSync(scopeDir).isDirectory()) continue;
+      for (const sub of fs.readdirSync(scopeDir)) addName(scope + '/' + sub);
+    } catch {}
   }
 }
 if (fs.existsSync(pnpmDir)) {
@@ -86,7 +91,7 @@ if (fs.existsSync(pnpmDir)) {
 }
 const bundles = (() => {
   try {
-    const pj = JSON.parse(fs.readFileSync(path.join(profileDir, 'package.json'), 'utf8'));
+    const pj = JSON.parse(fs.readFileSync(path.join(profileDir, 'package.json'), 'utf8').replace(/^\uFEFF+/, ''));
     return pj['dsh'] && pj['dsh']['profile'] ? pj['dsh']['profile']['bundles'] || [] : [];
   } catch { return []; }
 })();
@@ -156,6 +161,8 @@ if (fs.existsSync(client)) {
 {
   const r = runDshCapture(['--profile', profile, '--dump-config'], {
     encoding: 'utf8',
+    timeout: 120000,
+    maxBuffer: 64 * 1024 * 1024,
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, DSH_HOME: dshHome },
   });
@@ -163,7 +170,11 @@ if (fs.existsSync(client)) {
     const out = String(r.stdout || '');
     const err = String(r.stderr || '');
     const rows = (out.match(/id: preset-flash-lean-ptc-v[\w-]+/g) || []);
-    ok('--dump-config 解析成功，预设行 ' + rows.length + ' 条：' + [...new Set(rows)].join(', '));
+    if (rows.length === 0) {
+      bad('--dump-config 解析成功，但未发现任何本包预设行（预设行 0 条）');
+    } else {
+      ok('--dump-config 解析成功，预设行 ' + rows.length + ' 条：' + [...new Set(rows)].join(', '));
+    }
     const warns = err.split(/\r?\n/).filter((l) => /not found|mismatch|unknown|disabling profile plugin row/i.test(l));
     if (warns.length) { bad('组合期有 ' + warns.length + ' 条告警：'); warns.slice(0, 10).forEach((w) => say('      ' + w.trim())); }
   } else {

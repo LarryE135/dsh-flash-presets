@@ -13,18 +13,15 @@ import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { quoteWin } from "./lib/run-dsh.mjs";
+import { readOptions } from "./lib/cli-options.mjs";
 
 const IS_WIN = process.platform === "win32";
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 const pkg = JSON.parse(readFileSync(join(REPO, "package.json"), "utf8"));
-const argv = process.argv.slice(2);
-const opt = (name, dflt) => {
-  const i = argv.indexOf(name);
-  return i >= 0 && argv[i + 1] ? argv[i + 1] : dflt;
-};
-const want = opt("--version", pkg.version);
-const wantTag = opt("--tag", want.includes("-") ? "next" : "latest");
-if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(String(want))) {
+const opts = readOptions(["version", "tag", "timeout"], ["quiet"]);
+const want = opts.version ?? pkg.version;
+const wantTag = opts.tag ?? (want.includes("-") ? "next" : "latest");
+if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(String(want))) {
   console.error("✖ 非法 semver 版本号：" + String(want));
   process.exit(2);
 }
@@ -36,12 +33,13 @@ if (!/^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/.test(String(pkg.
   console.error("✖ 非法 npm 包名：" + String(pkg.name));
   process.exit(2);
 }
-const budget = Number(opt("--timeout", process.env.PUBLISH_VERIFY_TIMEOUT || 120));
+const rawBudget = opts.timeout ?? process.env.PUBLISH_VERIFY_TIMEOUT ?? "120";
+const budget = String(rawBudget).trim() ? Number(rawBudget) : NaN;
 if (!Number.isFinite(budget) || budget < 0) {
   console.error("✖ --timeout 必须是非负秒数");
   process.exit(2);
 }
-const quiet = argv.includes("--quiet");
+const quiet = opts.quiet === true;
 
 const view = (spec, field) => {
   try {
@@ -69,7 +67,7 @@ const started = Date.now();
 const deadline = started + budget * 1000;
 let last = null;
 let tagVal = null;
-const requireTag = want === pkg.version || argv.includes("--tag");
+const requireTag = want === pkg.version || opts.tag !== undefined;
 
 while (true) {
   last = view(pkg.name + "@" + want, "version");

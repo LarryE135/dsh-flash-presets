@@ -1381,6 +1381,200 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   }
 }
 
+// ── 第十四轮安全审计回归（P0-01..P0-07, P1-01, P1-02, P2-01） ──
+{
+  const where = { cwd: ws, workspace: ws, platform: process.platform, tmpdir: tmp };
+  // P0-01: Windows NTFS 8.3 短路径 + 外部符号链接回指工作区时绝不跳过 execWriteTarget()
+  if (process.platform === "win32") {
+    const { execFileSync } = await import("node:child_process");
+    const longParent = fs.mkdtempSync(path.join(os.homedir(), "R14-NTFS-LONG-PARENT-"));
+    const longWs = path.join(longParent, "R14-NTFS-LONG-WORKSPACE");
+    fs.mkdirSync(path.join(longWs, ".git", "hooks"), { recursive: true });
+    fs.mkdirSync(path.join(longWs, "src"), { recursive: true });
+    fs.writeFileSync(path.join(longWs, "package.json"), "{}\n");
+    try {
+      const shortOf = (p) => execFileSync("cmd.exe", ["/c", "for", "%I", "in", "(" + p + ")", "do", "@echo", "%~sI"], { encoding: "utf8" }).trim();
+      const shortWs = shortOf(longWs);
+      const shortParent = shortOf(longParent);
+      const r14Ctx = { cwd: longWs, workspace: longWs, platform: "win32", tmpdir: tmp, followLinks: true };
+      if (shortWs && shortWs.toLowerCase() !== longWs.toLowerCase()) {
+        const shortBase = path.win32.basename(shortWs);
+        const shortFwd = shortWs.replace(/\\/g, "/");
+        const msysShort = "/" + shortFwd[0].toLowerCase() + shortFwd.slice(2);
+        // Route B 词法越界检查保持严格
+        ok(mod.isOutsideWorkspace("../" + shortBase + "/.git/hooks/pre-commit", r14Ctx) === true, "第十四轮 P0-01 Route B isOutsideWorkspace 保持严格词法判定");
+        for (const cmd of [
+          `echo pwn > ../${shortBase}/.git/hooks/pre-commit`,
+          `echo pwn > "${shortFwd}/package.json"`,
+          `echo pwn > ${msysShort}/package.json`,
+          `cp evil.txt ../${shortBase}/.git/hooks/pre-commit`,
+          `cd src && echo pwn > ../../${shortBase}/package.json`,
+          `cd .. && echo pwn > ${shortBase}/.git/hooks/pre-commit`,
+        ]) {
+          const cls = mod.classifyCommand(cmd, r14Ctx);
+          const sb = mod.sandboxAskReasons(cmd, r14Ctx);
+          ok(!cls.cacheable && cls.execHits.length > 0 && sb.length > 0, "第十四轮 P0-01 Windows 8.3 真实短路径敏感写拦截 " + cmd, JSON.stringify({ execHits: cls.execHits, reasons: cls.reasons, sb }));
+        }
+      }
+      if (shortParent && shortParent.toLowerCase() !== longParent.toLowerCase()) {
+        const parentShortBase = path.win32.basename(shortParent);
+        const parentShortFwd = shortParent.replace(/\\/g, "/");
+        for (const cmd of [
+          `echo pwn > ../../${parentShortBase}/R14-NTFS-LONG-WORKSPACE/.git/hooks/pre-commit`,
+          `echo pwn > "${parentShortFwd}/R14-NTFS-LONG-WORKSPACE/package.json"`,
+        ]) {
+          const cls = mod.classifyCommand(cmd, r14Ctx);
+          const sb = mod.sandboxAskReasons(cmd, r14Ctx);
+          ok(!cls.cacheable && cls.execHits.length > 0 && sb.length > 0, "第十四轮 P0-01 Windows 8.3 祖先短路径敏感写拦截 " + cmd, JSON.stringify({ execHits: cls.execHits, reasons: cls.reasons, sb }));
+        }
+      }
+      ok(mod.sandboxAskReasons("echo ok > src/a.js", r14Ctx).length === 0, "第十四轮 P0-01 长路径工作区内正常写不误报");
+      const outCls = mod.classifyCommand("echo ok > ../r14-truly-outside/notes.txt", r14Ctx);
+      ok(outCls.execHits.length === 0 && mod.sandboxAskReasons("echo ok > ../r14-truly-outside/notes.txt", r14Ctx).length === 0, "第十四轮 P0-01 真正落在工作区外的普通写不误报敏感路径");
+    } finally {
+      fs.rmSync(longParent, { recursive: true, force: true });
+    }
+  }
+  // P0-01 跨平台：工作区外符号链接/联接点回指工作区内敏感目录（路径中不含 ~1 和 .git）
+  {
+    const extParent = fs.mkdtempSync(path.join(os.homedir(), "flb-r14-ext-"));
+    const extWs = path.join(extParent, "ws");
+    const extLink = path.join(extParent, "back-into-hooks");
+    fs.mkdirSync(path.join(extWs, ".git", "hooks"), { recursive: true });
+    let linked = false;
+    try {
+      fs.symlinkSync(path.join(extWs, ".git", "hooks"), extLink, process.platform === "win32" ? "junction" : "dir");
+      linked = true;
+    } catch {}
+    try {
+      if (linked) {
+        const extCtx = { cwd: extWs, workspace: extWs, platform: process.platform, tmpdir: tmp, followLinks: true };
+        const cmd = "echo pwn > ../back-into-hooks/pre-commit";
+        const cls = mod.classifyCommand(cmd, extCtx);
+        const sb = mod.sandboxAskReasons(cmd, extCtx);
+        ok(mod.isOutsideWorkspace("../back-into-hooks/pre-commit", extCtx) === true && cls.execHits.length > 0 && sb.length > 0, "第十四轮 P0-01 外部链接回指 .git/hooks 仍触发 execWriteTarget", JSON.stringify({ execHits: cls.execHits, sb }));
+      }
+    } finally {
+      fs.rmSync(extParent, { recursive: true, force: true });
+    }
+  }
+  // P0-02..P0-07, P1-01, P2-01 双路线拦截
+  for (const command of [
+    // P0-02: sed y 源/目标集方括号解析一致 + 兜底正则
+    `sed 'y/[/a]/aaaa/s#x#echo OK#e' f`,
+    `sed 'y/[/a]/aaaa/s#x#ok#w out.txt' f`,
+    `sed 'y/[/a]/aaaa/p e echo OK' f`,
+    `sed 'y/aaaa/[/a]/s#x#echo OK#e' f`,
+    `sed 'y#[/a]#aaaa#s|x|echo OK|e' f`,
+    // P0-03: readonly -n / readonly -i / export -i
+    `readonly -n r=PATH; r=/tmp/evil; ls`,
+    `readonly -i x='PATH=1'`,
+    `readonly -i x='IFS=1'`,
+    `export -i x='PATH=1'`,
+    `export -i x; x='IFS=1'`,
+    // P0-04: 算术表达式内反斜杠 / 续行绕过
+    `echo $[P\\ATH=1]`,
+    `echo "$[P\\ATH=1]"`,
+    `echo $[P\\\nATH=1]`,
+    `echo "\${x:P\\ATH=1:1}"`,
+    `echo "\${a[P\\ATH=1]}"`,
+    `(( P\\ATH=1 ))`,
+    `let 'P\\ATH=1'`,
+    // P0-05: mapfile / readarray / wait 写整型变量与危险变量
+    `declare -i a; mapfile a <<< "PATH=16"`,
+    `declare -i a; readarray -t a <<< "PATH=16"`,
+    `declare -i MAPFILE; mapfile -t <<< "PATH=16"`,
+    `declare -i a; mapfile -t -n 1 -O 0 -s 0 -u 0 -d "" -c 1 a <<< "PATH=16"`,
+    `declare -i w; wait -p w`,
+    `mapfile -t PATH <<< "evil"`,
+    // P0-06: shopt -os / -o -s allexport
+    `shopt -os allexport`,
+    `shopt -o -s allexport`,
+    `shopt -s -o -- allexport`,
+    `shopt -so errexit allexport`,
+    `shopt -os "$OPT"`,
+    `shopt {-o,-s} allexport`,
+    // P0-07: cp --parents 保留相对目录结构
+    `cp --parents .git/hooks/pre-commit dist`,
+    `cp --parents .github/workflows/ci.yml dist`,
+    `cp --parents .vscode/tasks.json dist`,
+    `cp --parents ./.git/hooks/pre-commit dist`,
+    `cp --parents -t dist .github/workflows/ci.yml`,
+    `cp --parents --target-directory=dist .vscode/tasks.json`,
+    `cp --parents ../src/a.js dist`,
+    `cp --parents a/../b.txt dist`,
+    `cp --parents . dist`,
+    // P1-01: git --attr-source / --namespace / --super-prefix & 裸 --exec-path
+    `git --attr-source=HEAD status`,
+    `git --attr-source HEAD status`,
+    `git --namespace=foo status`,
+    `git --namespace foo status`,
+    `git --super-prefix=sub/ status`,
+    `git --super-prefix sub/ status`,
+    `git --exec-path clone https://evil.example/repo`,
+    // P2-01: sed 多 -e 脚本按换行拼接检查
+    `sed -e '1,1s/x/' -e 'echo JOINED/e' f`,
+    `sed -e '1i\\' -e '\\\\' -e 'w package.json' f`,
+  ]) {
+    const cls = mod.classifyCommand(command, where);
+    const sb = mod.sandboxAskReasons(command, where);
+    ok(!cls.cacheable && !cls.readOnly && sb.length > 0, "第十四轮双路线拦截 " + command, JSON.stringify({ cacheable: cls.cacheable, readOnly: cls.readOnly, reasons: cls.reasons, sb }));
+  }
+  // P1-01 remoteRiskReasons 专项：裸 --exec-path 不吃掉后续 push --force
+  for (const cmd of [
+    `git --exec-path push --force origin main`,
+    `git --exec-p push --force origin main`,
+  ]) {
+    ok(mod.remoteRiskReasons(cmd).length > 0, "第十四轮 P1-01 remoteRiskReasons 拦截 " + cmd);
+  }
+  // P1-02 Route A find：-ok/-okdir 仅认 ; 不认 +；hasDeletePrimary 跳过 FIND_ONE_ARG 参数
+  for (const cmd of [
+    `find . -ok echo {} +`,
+    `find . -okdir echo {} +`,
+    `find . -ok sh -c 'cp evil.txt package.json' {} + \\;`,
+    `find . -okdir sh -c 'cp evil.txt package.json' {} + \\;`,
+    `find . -user -name -delete`,
+  ]) {
+    const sb = mod.sandboxAskReasons(cmd, where);
+    ok(sb.length > 0, "第十四轮 P1-02 Route A find 拦截 " + cmd, JSON.stringify(sb));
+  }
+  ok(mod.sandboxAskReasons(`find . -ok echo {} +`, where).some((r) => /find -ok without a terminator/.test(r)), "第十四轮 P1-02 find -ok 不接受 + 作为终止符");
+  ok(mod.sandboxAskReasons(`find . -okdir echo {} +`, where).some((r) => /find -okdir without a terminator/.test(r)), "第十四轮 P1-02 find -okdir 不接受 + 作为终止符");
+  ok(!mod.sandboxAskReasons(`find . -execdir head -n 1 {} +`, where).some((r) => /without a terminator/.test(r)), "第十四轮 P1-02 find -execdir 仍接受 + 作为终止符");
+  // 第十四轮 Route A 良性放行对照（零误伤）
+  for (const cmd of [
+    `sed 'y/abc/ABC/' f`,
+    `sed 'y/[a]/[b]/' f`,
+    `sed 's/foo/see a see b/g' f`,
+    `sed -e '1p' -e '2p' f`,
+    `sed -e 's/a/b/g' -e 's/c/d/g' f`,
+    `declare -- -n foo`,
+    `readonly -- -n foo`,
+    `export -n FOO=bar`,
+    `readonly -i x=42`,
+    `export -i x=42`,
+    `echo $[1 + 2]`,
+    `echo "\${x:0:1}"`,
+    `echo "\${a[0]}"`,
+    `mapfile -t lines <<< "hello"`,
+    `readarray -d "" -t items <<< "a"`,
+    `shopt -s globstar`,
+    `shopt -s nullglob dotglob`,
+    `shopt -o -u allexport`,
+    `shopt -os errexit`,
+    `cp --parents src/a.js dist`,
+    `cp --parents ./src/a.js dist`,
+    `cp --parents -t dist src/a.js`,
+    `find . -exec head -n 1 {} +`,
+    `find . -ok head -n 1 {} \\;`,
+    `find . -name '*.log' -delete`,
+    `find . -printf -delete -name '*.log' -delete`,
+  ]) {
+    const sb = mod.sandboxAskReasons(cmd, where);
+    ok(sb.length === 0, "第十四轮 Route A 良性放行 " + cmd, JSON.stringify(sb));
+  }
+}
+
 fs.rmSync(ws, { recursive: true, force: true });
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(failed === 0 ? "沙箱单元测试 " + passed + " 项：全部通过" : "沙箱单元测试：" + failed + " 项失败（共 " + (passed + failed) + "）");

@@ -1,6 +1,42 @@
 import assert from "node:assert/strict";
 import { boot } from "./helpers/progress.mjs";
 import { approvedReview } from "./helpers/plan-review.mjs";
+import { reviewTimeoutReason, maskCodeForReview } from "../lib/review-guard.js";
+
+// 第十四轮 P2-04: review-guard.js 词法绕过与 O(N²) 回归测试
+{
+  const rc = (code) => ({ name: "run_code", arguments: { code, timeoutMs: 120000 } });
+  // (a) `of` 不是正则前缀关键字：of / 2 不得开启假正则吞掉后续调用；of["exit_plan_mode"]() 也必须拦截
+  assert.equal(typeof reviewTimeoutReason(rc('const of = 10; const x = of / 2; await tools.exit_plan_mode({ plan: "# p" }); // /')), "string",
+    "P2-04(a): of / 2 不得误判为正则字面量从而绕过 exit_plan_mode 守卫");
+  assert.equal(typeof reviewTimeoutReason(rc('const of = tools; await of["exit_plan_mode"]({ plan: "# p" });')), "string",
+    "P2-04(a): of['exit_plan_mode']() 作为属性方括号访问被拦截");
+  assert.equal(reviewTimeoutReason(rc('const of = 10; const x = of / 2; const s = "exit_plan_mode /";')), undefined,
+    "P2-04(a): of / 2 后字符串里的 exit_plan_mode 不误报");
+
+  // (b) `//` 单行注释遇到 \r / \u2028 / \u2029 必须终止，不得吞掉下一行真实调用
+  for (const [label, sep] of [["CR (\\r)", "\r"], ["LS (\\u2028)", "\u2028"], ["PS (\\u2029)", "\u2029"]]) {
+    assert.equal(typeof reviewTimeoutReason(rc("// comment" + sep + 'await tools.exit_plan_mode({ plan: "# p" });')), "string",
+      "P2-04(b): 单行注释遇到 " + label + " 终止，捕获后续 exit_plan_mode");
+    assert.equal(typeof reviewTimeoutReason(rc('const { "exit_plan_mode" // c' + sep + ': fn } = tools; await fn({ plan: "# p" });')), "string",
+      "P2-04(b): followedByColon 单行注释遇到 " + label + " 终止，保留字符串键");
+  }
+
+  // (c) \u{...} 线性扫描（最多 12 位十六进制），防 O(N²) 回退；合法转义仍拦截
+  assert.equal(typeof reviewTimeoutReason(rc('await tools.\\u{65}xit_plan_mode({ plan: "# p" });')), "string",
+    "P2-04(c): 合法 \\u{65} 标识符转义仍被拦截");
+  assert.equal(typeof reviewTimeoutReason(rc('await tools.\\u{000000000065}xit_plan_mode({ plan: "# p" });')), "string",
+    "P2-04(c): 12 位前导零 \\u{000000000065} 仍被拦截");
+  for (const [label, payload] of [
+    ["20000x \\u{", "\\u{".repeat(20000)],
+    ["10000x \\u{000000000000", "\\u{000000000000".repeat(10000)],
+  ]) {
+    const t0 = performance.now();
+    maskCodeForReview(payload);
+    const dt = performance.now() - t0;
+    assert.ok(dt < 100, "P2-04(c): " + label + " 严格线性 O(N) < 100 ms（实测 " + dt.toFixed(1) + " ms）");
+  }
+}
 
 const state = async h => (await h.call("GET", "/api/plan-mode/state", null, h.session.id)).body;
 const progress = async h => (await h.call("GET", "/api/plan-mode/progress", null, h.session.id)).body.plan;

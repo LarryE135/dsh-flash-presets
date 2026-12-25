@@ -37,20 +37,20 @@ const eq = (actual, expected, what) => {
 // 1) 带前缀的 id（DSH 的真实形式）：必须命中
 check("session-<uuid> → 读出 cwd 与 delegationDepth", () => {
   const head = __sessionHeaderForTest({ id: "session-" + uuid });
-  eq(head, { cwd, delegationDepth: 2 }, "header");
+  eq(head, { cwd, delegationDepth: 2, origin: null }, "header");
 });
 
 // 2) 裸 uuid（老布局/别处传进来的形式）：也要命中
 check("裸 uuid → 同样命中", () => {
   const head = __sessionHeaderForTest({ sessionId: uuid });
-  eq(head, { cwd, delegationDepth: 2 }, "header");
+  eq(head, { cwd, delegationDepth: 2, origin: null }, "header");
 });
 
 // 3) 缓存：文件删掉后仍然返回上次结果（证明走的是 cache 而不是每次读盘）
 check("命中后走缓存（删文件仍返回）", () => {
   rmSync(join(sessionDir, "session.v4.jsonl.zstd"));
   const head = __sessionHeaderForTest({ id: "session-" + uuid });
-  eq(head, { cwd, delegationDepth: 2 }, "cached header");
+  eq(head, { cwd, delegationDepth: 2, origin: null }, "cached header");
 });
 
 // 4) 未知 id → null（不抛）

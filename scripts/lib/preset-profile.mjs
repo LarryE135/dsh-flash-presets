@@ -44,11 +44,30 @@ function unquoteYaml(raw) {
   return raw;
 }
 
+const UNSUPPORTED_PATCH_ERR = '请安装 js-yaml@4 以读取非标准补丁格式';
+const WATCHED_IDS = new Set(['ptc-runtime', 'flash-presets', 'flash-presets-alias']);
+const isPresetRow = row => Boolean(
+  row && (row.name === '@deepseek-ai/dsh-agent-preset' || String(row.id || '').startsWith('preset-'))
+);
+const isWatchedRow = row => Boolean(row && (WATCHED_IDS.has(row.id) || isPresetRow(row)));
+const parseYamlBool = raw => (
+  raw === 'true' || raw === 'True' || raw === 'TRUE' ? true
+    : raw === 'false' || raw === 'False' || raw === 'FALSE' ? false
+    : undefined
+);
+const parseYamlScalar = raw => {
+  const b = parseYamlBool(raw);
+  return b !== undefined ? b : unquoteYaml(raw);
+};
+const hasYamlAnchorOrTag = raw => /^[&*!]/.test(raw);
+const isYamlNull = raw => /^(?:null|Null|NULL|~)$/.test(raw);
+const isYamlEmptyMap = raw => /^\{\s*\}$/.test(raw);
+
 // 无 js-yaml 时只识别发行补丁与 dump 使用的块状行（含标准 Cordis before/after/delete），跳过标量正文及嵌套工具。
 function blockItems(text) {
   text = String(text).replace(/^\uFEFF+/, '');
   const rows = [];
-  let row, indent, wrapper, scalar = -1, section, sub;
+  let row, indent, wrapper, scalar = -1, section, sub, configBlock = false, opaqueConfig = false;
   for (const line of text.split(/\r?\n/)) {
     const n = line.length - line.trimStart().length;
     const value = stripInlineComment(line.trim());
@@ -60,6 +79,8 @@ function blockItems(text) {
       indent = undefined;
       wrapper = undefined;
       section = sub = undefined;
+      configBlock = false;
+      opaqueConfig = false;
       if (/^\[\s*\]$/.test(value)) continue;
       if (/^-\s+(?:insert:|(?:before|after):\s*.+)$/.test(value)) {
         wrapper = { insert: [] };
@@ -68,9 +89,8 @@ function blockItems(text) {
       }
       if (/^-\s+delete:(?:\s+.*)?$/.test(value)) {
         const delRaw = value.replace(/^-\s+delete:\s*/, '');
-        if (!delRaw || /^[\[{]/.test(delRaw)) throw new Error('请安装 js-yaml@4 以读取非标准补丁格式');
-        const delVal = delRaw === 'true' ? true : delRaw === 'false' ? false : unquoteYaml(delRaw);
-        row = { delete: delVal };
+        if (!delRaw || /^[\[{&*!]/.test(delRaw)) throw new Error(UNSUPPORTED_PATCH_ERR);
+        row = { delete: parseYamlScalar(delRaw) };
         rows.push(row);
         indent = 0;
         continue;
@@ -85,59 +105,109 @@ function blockItems(text) {
       row = undefined;
       indent = undefined;
       section = sub = undefined;
+      configBlock = false;
+      opaqueConfig = false;
       continue;
     }
     if ((!n || (wrapper && !row) || n === indent) && /^-\s+id:\s+/.test(value)) {
-      row = { id: unquoteYaml(value.replace(/^-\s+id:\s*/, '')) };
+      const idRaw = value.replace(/^-\s+id:\s*/, '');
+      if (hasYamlAnchorOrTag(idRaw)) throw new Error(UNSUPPORTED_PATCH_ERR);
+      row = { id: unquoteYaml(idRaw) };
       (wrapper?.insert ?? rows).push(row);
       indent = n;
       section = sub = undefined;
+      configBlock = false;
+      opaqueConfig = false;
       continue;
     }
-    if (!row || n <= indent) throw new Error('请安装 js-yaml@4 以读取非标准补丁格式');
+    if (!row || n <= indent) throw new Error(UNSUPPORTED_PATCH_ERR);
+    const watched = isWatchedRow(row);
+    const inPresetPlugins = isPresetRow(row) && !WATCHED_IDS.has(row.id) && section === 'config' && sub === 'plugins' && n > indent + 4;
     const m = /^([\w-]+):\s*(.*)$/.exec(value);
     if (!m) {
-      if (section === 'config' && sub === undefined && (row.id === 'ptc-runtime' || row.id === 'flash-presets' || row.id === 'flash-presets-alias')) {
-        throw new Error('请安装 js-yaml@4 以读取非标准补丁格式');
+      if (inPresetPlugins) continue;
+      if (watched) {
+        if (section === 'config' || n === indent + 2) throw new Error(UNSUPPORTED_PATCH_ERR);
+        continue;
+      }
+      if (section === 'config' && n >= indent + 4) {
+        sub = '__opaque__';
+        opaqueConfig = true;
       }
       continue;
     }
     const [, key, raw] = m;
-    const val = raw === 'true' ? true : raw === 'false' ? false : unquoteYaml(raw);
+    const val = parseYamlScalar(raw);
     if (n === indent + 2) {
       section = key;
       sub = undefined;
-      if (key === 'config' && !raw) row.config = {};
-      else if (key === 'delete') {
-        if (!raw || /^[\[{]/.test(raw)) throw new Error('请安装 js-yaml@4 以读取非标准补丁格式');
+      configBlock = false;
+      if (watched && hasYamlAnchorOrTag(raw)) throw new Error(UNSUPPORTED_PATCH_ERR);
+      if (key === 'config') {
+        if (!raw) {
+          row.config = {};
+          configBlock = true;
+        } else if (isYamlEmptyMap(raw)) {
+          row.config = {};
+        } else if (isYamlNull(raw)) {
+          row.config = null;
+        } else {
+          if (watched) throw new Error(UNSUPPORTED_PATCH_ERR);
+          opaqueConfig = true;
+          sub = '__opaque__';
+        }
+      } else if (key === 'delete') {
+        if (!raw || /^[\[{&*!]/.test(raw)) throw new Error(UNSUPPORTED_PATCH_ERR);
         row.delete = val;
-      } else if (key === 'id' || key === 'name' || key === 'disabled' || key === 'group') row[key] = val;
-      else if (key === 'config' && row.id === 'ptc-runtime') {
-        if (!/^(?:\{\s*\}|null|~)$/.test(raw)) throw new Error('需要 js-yaml 解析 ptc-runtime 行内配置');
-        row.config = {};
-      } else if (key === 'config' && raw.includes('alias')) throw new Error('需要 js-yaml 解析行内配置');
+      } else if (key === 'id' || key === 'name' || key === 'disabled' || key === 'group') {
+        if (watched && /^[\[{]/.test(raw)) throw new Error(UNSUPPORTED_PATCH_ERR);
+        row[key] = (key === 'id' || key === 'name') ? unquoteYaml(raw) : val;
+        if (key === 'name' && isWatchedRow(row) && opaqueConfig) throw new Error(UNSUPPORTED_PATCH_ERR);
+      }
     } else if (section === undefined) {
-      throw new Error('请安装 js-yaml@4 以读取非标准补丁格式');
-    } else if (section === 'config' && row.config) {
+      throw new Error(UNSUPPORTED_PATCH_ERR);
+    } else if (section === 'config') {
+      if (n < indent + 4) throw new Error(UNSUPPORTED_PATCH_ERR);
+      if (!watched) {
+        if (n === indent + 4) {
+          sub = key;
+          if (configBlock && row.config && (key === 'id' || key === 'enabled' || key === 'executionMode')) {
+            if (hasYamlAnchorOrTag(raw) || /^[\[{]/.test(raw)) opaqueConfig = true;
+            else row.config[key] = key === 'id' ? unquoteYaml(raw) : val;
+          }
+        } else if (sub === undefined) {
+          sub = '__opaque__';
+          opaqueConfig = true;
+        }
+        continue;
+      }
+      if (!configBlock || !row.config) throw new Error(UNSUPPORTED_PATCH_ERR);
+      if (inPresetPlugins) continue;
+      if (hasYamlAnchorOrTag(raw)) throw new Error(UNSUPPORTED_PATCH_ERR);
       if (n === indent + 4) {
         sub = key;
-        if (key === 'id' || key === 'enabled' || key === 'executionMode') row.config[key] = val;
-        if (key === 'alias') {
-          if (raw && typeof val !== 'boolean') throw new Error('需要 js-yaml 解析行内别名');
+        if (key === 'id' || key === 'enabled' || key === 'executionMode') {
+          if (/^[\[{]/.test(raw)) throw new Error(UNSUPPORTED_PATCH_ERR);
+          row.config[key] = key === 'id' ? unquoteYaml(raw) : val;
+        } else if (key === 'alias') {
+          if (raw && typeof val !== 'boolean') throw new Error(UNSUPPORTED_PATCH_ERR);
           row.config.alias = raw ? val : {};
+        } else if (raw && !isYamlEmptyMap(raw) && !isYamlNull(raw) && WATCHED_IDS.has(row.id) && /^[\[{]/.test(raw)) {
+          throw new Error(UNSUPPORTED_PATCH_ERR);
         }
       } else if (sub === undefined) {
-        throw new Error('请安装 js-yaml@4 以读取非标准补丁格式');
+        throw new Error(UNSUPPORTED_PATCH_ERR);
       } else if (sub === 'alias') {
         if (n !== indent + 6 || typeof row.config.alias !== 'object' || row.config.alias === null) {
-          throw new Error('请安装 js-yaml@4 以读取非标准补丁格式');
+          throw new Error(UNSUPPORTED_PATCH_ERR);
         }
-        if (key === 'enabled') row.config.alias.enabled = val;
-      } else if (n < indent + 4) {
-        throw new Error('请安装 js-yaml@4 以读取非标准补丁格式');
+        if (key === 'enabled') {
+          if (/^[\[{]/.test(raw)) throw new Error(UNSUPPORTED_PATCH_ERR);
+          row.config.alias.enabled = val;
+        }
       }
     } else if (n < indent + 2) {
-      throw new Error('请安装 js-yaml@4 以读取非标准补丁格式');
+      throw new Error(UNSUPPORTED_PATCH_ERR);
     }
   }
   return rows;

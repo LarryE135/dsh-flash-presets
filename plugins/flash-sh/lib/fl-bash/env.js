@@ -87,9 +87,22 @@ export function childEnv(env = process.env, shellFacts) {
   return withGitSafeConfig(out, env);
 }
 
+function validWindowsRoot(raw) {
+  if (typeof raw !== "string") return undefined;
+  let s = raw.trim();
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) s = s.slice(1, -1).trim();
+  if (!/^[A-Za-z]:[\\/]/.test(s) || /[\0\r\n]/.test(s) || /(?:^|[\\/])\.\.(?:$|[\\/])/.test(s)) return undefined;
+  return s;
+}
+
 // 使用 System32 绝对路径调 taskkill 防止 PATH 劫持
 export function taskkillCommand(pid, env = process.env) {
-  const root = env.SystemRoot || env.SYSTEMROOT || env.windir || env.WINDIR || "C:\\Windows";
+  const src = env && typeof env === "object" ? env : {};
+  const root = validWindowsRoot(src.SystemRoot)
+    ?? validWindowsRoot(src.SYSTEMROOT)
+    ?? validWindowsRoot(src.windir)
+    ?? validWindowsRoot(src.WINDIR)
+    ?? "C:\\Windows";
   return { file: path.win32.join(root, "System32", "taskkill.exe"), args: ["/PID", String(pid), "/T", "/F"] };
 }
 

@@ -8,7 +8,7 @@ const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 const pkgPath = join(REPO, "package.json");
 const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
 const prev = pkg.publishedVersion;
-const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const allowPrerelease = process.argv.includes("--allow-prerelease");
 const escRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 

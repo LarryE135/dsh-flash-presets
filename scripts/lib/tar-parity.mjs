@@ -164,27 +164,57 @@ export function compareTgz(pathA, pathB, labelA = 'remote', labelB = 'local', op
   return { ok: diffs.length === 0, count: a.files.size, diffs };
 }
 
+export async function downloadNpmTarball(rawUrl, destPath) {
+  let u;
+  try {
+    u = new URL(rawUrl);
+  } catch {
+    throw new Error('invalid tarball URL');
+  }
+  if (u.protocol !== 'https:' || u.hostname !== 'registry.npmjs.org' || u.port !== '') {
+    throw new Error('disallowed tarball URL origin: ' + u.origin);
+  }
+  if (!destPath || typeof destPath !== 'string') {
+    throw new Error('missing download destination');
+  }
+  const res = await fetch(u.href, { signal: AbortSignal.timeout(60000) });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  const ab = await res.arrayBuffer();
+  fs.writeFileSync(destPath, Buffer.from(ab));
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const args = process.argv.slice(2);
-  let checkExec = true;
-  const pos = [];
-  for (const arg of args) {
-    if (arg === '--no-exec-check') checkExec = false;
-    else pos.push(arg);
-  }
-  if (pos.length < 2) {
-    console.error('usage: node scripts/lib/tar-parity.mjs [--no-exec-check] <remote.tgz> <local.tgz>');
-    process.exit(2);
-  }
-  try {
-    const res = compareTgz(pos[0], pos[1], 'remote', 'local', { checkExec });
-    if (!res.ok) {
-      console.error(res.diffs.slice(0, 10).join(', '));
+  if (args[0] === '--download') {
+    if (args.length !== 3 || !args[1] || !args[2]) {
+      console.error('usage: node scripts/lib/tar-parity.mjs --download <https://registry.npmjs.org/...> <dest.tgz>');
+      process.exit(2);
+    }
+    downloadNpmTarball(args[1], args[2]).catch((error) => {
+      console.error(String(error && error.message || error));
+      process.exit(1);
+    });
+  } else {
+    let checkExec = true;
+    const pos = [];
+    for (const arg of args) {
+      if (arg === '--no-exec-check') checkExec = false;
+      else pos.push(arg);
+    }
+    if (pos.length < 2) {
+      console.error('usage: node scripts/lib/tar-parity.mjs [--no-exec-check] <remote.tgz> <local.tgz>');
+      process.exit(2);
+    }
+    try {
+      const res = compareTgz(pos[0], pos[1], 'remote', 'local', { checkExec });
+      if (!res.ok) {
+        console.error(res.diffs.slice(0, 10).join(', '));
+        process.exit(1);
+      }
+      console.log(res.count);
+    } catch (error) {
+      console.error(String(error && error.message || error));
       process.exit(1);
     }
-    console.log(res.count);
-  } catch (error) {
-    console.error(String(error && error.message || error));
-    process.exit(1);
   }
 }

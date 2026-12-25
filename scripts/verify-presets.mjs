@@ -31,8 +31,8 @@ const BEGIN = '# >>> dsh-flash-presets: managed block (0.1.7+ plugin-row presets
 const END = '# <<< dsh-flash-presets: managed block <<<';
 
 let failed = 0;
-const check = (cond, msg) => {
-  console.log((cond ? '  ✓ ' : '  ✖ ') + msg);
+const check = (cond, msg, detail) => {
+  console.log((cond ? '  ✓ ' : '  ✖ ') + msg + (!cond && detail ? '（' + detail + '）' : ''));
   if (!cond) failed++;
 };
 const read = p => (fs.existsSync(p) && fs.statSync(p).isFile() ? fs.readFileSync(p, 'utf8') : null);

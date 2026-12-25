@@ -102,7 +102,7 @@ for (const doc of DOCS) {
   if (!fs.existsSync(full)) continue;
   const text = fs.readFileSync(full, 'utf8');
   const fences = fenceRanges(text);
-  for (const m of text.matchAll(/dsh-flash-presets(?:@|\^|-)(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?=[^\w.-]|$)/g)) {
+  for (const m of text.matchAll(/dsh-flash-presets(?:@|\^|-)(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)(?![0-9A-Za-z-]|\.[0-9A-Za-z-])/g)) {
     if (!inFence(fences, m.index)) continue;
     const ver = m[1].replace(/\.(?:tgz|zip)$/i, '');
     if (ver === '0.0.0-stage') continue;

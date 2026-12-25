@@ -30,7 +30,9 @@ export function sessionKey(session) {
   const id = session.id !== undefined ? session.id
     : session.sessionId !== undefined ? session.sessionId
     : session.key !== undefined ? session.key : undefined;
-  return id === undefined || id === null ? session : "id:" + String(id);
+  if (typeof id === "string" && id.length > 0) return "id:" + id;
+  if (typeof id === "number" && Number.isFinite(id)) return "id:" + String(id);
+  return session;
 }
 
 export function createPlanStore() {
@@ -155,6 +157,7 @@ export function createPlanStore() {
         ? raw[field] : {};
       const now = Date.now();
       for (const [key, ts] of Object.entries(rows)) {
+        if (UNSAFE_KEYS.has(key)) continue;
         if (typeof ts === "number" && now - ts < PLANNED_TTL_MS) map.set(key, ts);
       }
     } catch (error) {
@@ -191,12 +194,12 @@ export function createPlanStore() {
     const now = Date.now();
     bridgeOwned.set(key, now);
     while (bridgeOwned.size > PLANNED_MAX) bridgeOwned.delete(bridgeOwned.keys().next().value);
-    savePlanned({ ownedSet: [key, now] });
+    if (typeof key === "string") savePlanned({ ownedSet: [key, now] });
   }
 
   function unmarkOwned(key) {
     if (key === undefined || key === null) return;
-    if (bridgeOwned.delete(key)) savePlanned({ ownedDel: key });
+    if (bridgeOwned.delete(key) && typeof key === "string") savePlanned({ ownedDel: key });
   }
 
   function rememberPlanned(key) {
@@ -207,12 +210,12 @@ export function createPlanStore() {
       if (now - ts > PLANNED_TTL_MS) plannedSessions.delete(k); // 过期清理
     }
     while (plannedSessions.size > PLANNED_MAX) plannedSessions.delete(plannedSessions.keys().next().value); // 有界
-    savePlanned({ plannedSet: [key, now] });
+    if (typeof key === "string") savePlanned({ plannedSet: [key, now] });
   }
 
   function forgetPlanned(key) {
     if (key === undefined || key === null) return;
-    if (plannedSessions.delete(key)) savePlanned({ plannedDel: key });
+    if (plannedSessions.delete(key) && typeof key === "string") savePlanned({ plannedDel: key });
   }
 
   return {
