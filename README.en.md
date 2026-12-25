@@ -19,7 +19,7 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/LarryE135/dsh-flash-presets?style=flat-square&color=5d6762"></a>
 </p>
 
-<p><sub>Current version: 0.4.5-alpha1 (preview) · Plan Mode 1.0.0 · fl-bash 1.1.4 · Requires DSH &gt;=0.2.1-rc.5</sub></p>
+<p><sub>Current version: 0.4.5-alpha1 (preview) · Plan Mode 1.0.0 · Source tree includes fl-bash 1.1.7 · Requires DSH &gt;=0.2.1-rc.5</sub></p>
 
 <p>
   <a href="#whats-included">What's Included</a> ·
@@ -57,7 +57,7 @@ One plugin card adds 4 ready-to-use modules to DSH, keeping the preset picker cl
 | **`lean-v3.5`** (Default preset) | Enabled | Default efficiency preset (13 rules, `25%` compaction): lowest tokens and fastest turnaround for everyday coding and batch work; switches automatically to hybrid tools with Computer Use on, pure PTC otherwise |
 | **`lean-v3.5 balance`** | Enabled | Looser-constraint preset (4 baseline rules, `35%` / ~350K compaction): drops early-stop and turn-cap limits for complex debugging, refactors, and long-context work |
 | **Flash Lean Presets** (`flash-presets`) | Enabled | "Settings → Flash Presets" workbench with per-preset context sliders, assess plan mode, zero-token efficiency/acceptance panels, prefix-cache protection, `glob`/`grep` concurrency, Windows `pwsh` isolation & opt-in delivery gate |
-| **`fl-bash`** (Windows Bash) | Win x64 on | Bundled 2.21 MiB single-binary native Bash (`1.1.4`, no Git Bash/WSL required), running inside the DSH sandbox with a standby pool; skipped gracefully on other platforms |
+| **`fl-bash`** (Windows Bash) | Win x64 on | Bundled 2.43 MiB single-binary native Bash (`1.1.7`, no Git Bash/WSL required), running inside the DSH sandbox with a standby pool; skipped gracefully on other platforms |
 
 > **Profile-wide scope**: read-only `glob`/`grep` concurrency (`DSH_FLASH_PRESETS_CONCURRENCY=0` disables) and the in-memory legacy preset-ID alias layer (`DSH_FLASH_PRESETS_ALIAS=0` disables) apply across the target profile, alongside lightweight input trimming (`tool-skill.catalogDescriptionMaxLength: 60`).
 
@@ -205,9 +205,9 @@ Click the plan icon next to the composer to open a 4-way adaptive popover (compa
 - **Conditional auto-approve & timeout guard**: `autoApprove` affects only plan review cards, never inquiry prompts; in `assess` mode, activates only after the user answers an inquiry or confirms direction in a follow-up. Also includes a PTC 10-minute review timeout guard (`DSH_FLASH_PRESETS_REVIEW_GUARD=0` disables).
 - **Host-identity auth**: all `/api/plan-mode/*` and `/api/flash-presets/*` routes enforce fail-closed DSH `owner` authentication (`401` / `403` / `503`) plus same-origin and header checks; set `DSH_PLAN_MODE_UI_HEADLESS=off` to disable silently in headless environments.
 
-### 4. `fl-bash 1.1.4` (Built-In Windows x64 Native Bash, On by Default)
+### 4. `fl-bash 1.1.7` (Built-In Windows x64 Native Bash, On by Default)
 
-- **Bundled shell**. [fl-bash 1.1.4](https://github.com/LarryE135/fl-bash/releases/tag/v1.1.4) ships as a single `flash-sh.exe` (2.21 MiB) with line-by-line parsing, aliases, `grep -P` lookbehind and `awk` support for `PROCINFO["sorted_in"]`. It runs from a read-only copy under `LOCALAPPDATA` to avoid locking the installed file during upgrades.
+- **Bundled shell**. This source tree includes [fl-bash 1.1.7](https://github.com/LarryE135/fl-bash/releases/tag/v1.1.7) (2.43 MiB). Command substitution preserves non-UTF-8 bytes. The built-in `grep` accepts byte patterns on the command line and in pattern files. On CP936 systems, `test -f` and `cat` can use Chinese filenames from `cmd.exe /d /c dir /b` directly. The shell runs from a read-only copy under `LOCALAPPDATA` to avoid locking the installed file during upgrades.
 - **Python and Node paths**. The tool description shows how to pass `"/tmp/a b.txt"` as a separate argument and read it with Python’s `sys.argv[1]`. `flash-sh` converts path arguments and leaves `/tmp/` and `/c/` paths embedded in source code unchanged.
 - **Default `pwsh` isolation**: once `fl_bash` registers on Windows x64, Flash presets hide inherited `pwsh` bindings and reject direct calls; set `DSH_FLASH_PRESETS_PREFER_FL_BASH=0` and restart to restore both shells.
 - **Security & approval boundaries** (guarded by 408 adversarial + 806 sandbox + 49 standby tests; full spec in [`plugins/flash-sh/README.md`](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md) & [SECURITY.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/SECURITY.md)):

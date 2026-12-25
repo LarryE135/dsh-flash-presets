@@ -85,6 +85,7 @@ try {
   for (const [args, expected] of [
     [{ command: "printf '\\272\\317'" }, /us8=/],
     [{ command: "printf 'abc'", encoding: "raw" }, /YWJj/],
+    [{ command: "v=$(printf '\\364\\217\\276\\200\\200'); printf '%s' \"$v\"", encoding: "raw" }, /9I\+\+gIA=/],
     [{ command: "sleep 2", timeoutMs: 120 }, /timed out/],
   ]) {
     const { jobId } = await call("fl_bash", { ...bg, ...args });

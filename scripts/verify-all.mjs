@@ -52,6 +52,9 @@ run("fl-bash 安全对抗回归（adversarial.mjs）", "node", ["plugins/flash-s
 run("fl-bash 沙箱策略回归（sandbox.mjs）", "node", ["plugins/flash-sh/test/sandbox.mjs"]);
 run("fl-bash 待命沙箱池（sandbox-standby.mjs）", "node", ["plugins/flash-sh/test/sandbox-standby.mjs"]);
 run("fl-bash 输出编码与退出排空（output-exit.mjs）", "node", ["plugins/flash-sh/test/output-exit.mjs"]);
+if (IS_WIN && process.arch === "x64") {
+  run("fl-bash 随包引擎字节与路径回归", "node", ["plugins/flash-sh/test/engine-regress.mjs", "vendor/win32-x64/flash-sh.exe"]);
+}
 
 // 2) 别名表 × 合成配置
 run("别名表 × 合成配置", "node", ["tools/probe/alias-vs-config.mjs", "--composed"]);

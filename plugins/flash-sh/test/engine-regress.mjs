@@ -1,9 +1,7 @@
 #!/usr/bin/env node
-// #165 / #166 引擎回归探针（独立脚本，不加入 test/run.mjs 的默认全绿检查）。
+// #165 / #166 引擎回归。直接验证发行二进制，不经过工具输出层。
 // 用法：node test/engine-regress.mjs [flash-sh 可执行文件] [--json]
 // 默认取 FLASH_SH_TEST_BIN，再默认随包 vendor/win32-x64/flash-sh.exe。
-// 说明：随包 1.1.4 已知在 #165 命令替换（BA CF）与 #166 grep / GBK 相关用例上失败；
-// 本探针如实报告失败并以非 0 退出，不掩盖已知问题，也不引入未发布二进制。
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -46,7 +44,7 @@ const text = (b) => b.toString('utf8');
 const expOut = (title, cmd, expectedOut, expectedStatus, cwd) => ({
   title, cmd, cwd,
   check(r) {
-    const got = text(r.stdout);
+    const got = Buffer.isBuffer(expectedOut) ? r.stdout.toString('hex') : text(r.stdout);
     const ok = !r.error && r.status === expectedStatus && r.stdout.equals(Buffer.from(expectedOut)) && r.stderr.length === 0;
     return { ok, detail: 'rc=' + r.status + ' stdout=' + JSON.stringify(got) + ' stderr=' + JSON.stringify(text(r.stderr)) };
   },
@@ -57,12 +55,17 @@ const cases = [
   expOut('#165 命令替换保留 BA CF', "x=$(printf '\\272\\317'); printf '%s' \"$x\" | base64 -w0", 'us8=', 0),
   expOut('#165 从文件读入变量保留 BA CF', 'x=$(<pattern.bin); printf \'%s\' "$x" | base64 -w0', 'us8=', 0),
   expOut('#165 命令替换合法 UTF-8 对照', "x=$(printf '\\345\\220\\210'); printf '%s' \"$x\" | base64 -w0", '5ZCI', 0),
+  // U+10FF7F、U+10FF80 是引擎内部转义区的边界。按原始字节比较，避免 UTF-8 解码掩盖差异。
+  expOut('#165 合法 U+10FF80', "v=$(printf '\\364\\217\\276\\200'); printf '%s' \"$v\"", Buffer.from('f48fbe80', 'hex'), 0),
+  expOut('#165 单独的原始 80', "v=$(printf '\\200'); printf '%s' \"$v\"", Buffer.from([0x80]), 0),
+  expOut('#165 U+10FF7F、U+10FF80 与原始 80 经两次替换', "v=$(printf '\\364\\217\\275\\277\\364\\217\\276\\200\\200'); w=$(printf '%s' \"$v\"); printf '%s' \"$w\"", Buffer.from('f48fbdbff48fbe8080', 'hex'), 0),
   // #166：内建 grep 的普通模式、-F、-f 文件、-f - 一致性，以及真实未命中与合法 UTF-8 对照。
   expOut('#166 grep 命令行普通模式', 'p=$(cat pattern.bin); grep -c "$p" target.bin', '1\n', 0),
   expOut('#166 grep -F 固定字符串', 'p=$(cat pattern.bin); grep -F -c "$p" target.bin', '1\n', 0),
   expOut('#166 grep 直接传入原始模式，不依赖命令替换', "grep -c $'\\272\\317' target.bin", '1\n', 0),
   expOut('#166 grep -f 文件', 'grep -f pattern.bin -c target.bin', '1\n', 0),
   expOut('#166 grep -f - 标准输入', 'grep -f - -c target.bin < pattern.bin', '1\n', 0),
+  expOut('#166 grep -F -o 输出匹配到的原始字节', "grep -oF $'\\272\\317' target.bin", Buffer.from([0xba, 0xcf, 0x0a]), 0),
   expOut('#166 grep 合法 UTF-8 命令行对照', 'p=$(cat valid-pattern.txt); grep -c "$p" valid-target.txt', '1\n', 0),
   expOut('#166 grep -F -f 合法 UTF-8 对照', 'grep -F -f valid-pattern.txt -c valid-target.txt', '1\n', 0),
   expOut('#166 grep -f - 合法 UTF-8 对照', 'grep -f - -c valid-target.txt < valid-pattern.txt', '1\n', 0),
@@ -72,16 +75,27 @@ const cases = [
   // #165 的最终目标是能找到文件。不能用 TESTF=1 作为通过条件，或假定所有 Windows 都使用 CP936。
   expOut('#165 内建 ls 输出 UTF-8 文件名并可用于 test -f', 'f=$(ls -1); printf \'%s\' "$f" | base64 -w0; printf \'\\n\'; test -f "$f"; printf \'TESTF=%s\\n\' "$?"', '5ZCI5bm2LnR4dA==\nTESTF=0\n', 0, gbkDir),
   expOut('#165 CP936 文件名字节在命令替换中保持原样', "f=$(printf '\\272\\317\\262\\242.txt'); printf '%s' \"$f\" | base64 -w0", 'us+yoi50eHQ=', 0, gbkDir),
-  expOut('#165 CP936 文件名可直接用于 test -f', "f=$(printf '\\272\\317\\262\\242.txt'); test -f \"$f\"", '', 0, gbkDir),
+  expOut('#165 内建 ls 返回的中文路径可直接读取', 'f=$(ls -1); test -f "$f" && cat "$f"', 'x\n', 0, gbkDir),
   expOut('#165 已知 CP936 时显式转码后可用于 test -f', "f=$(printf '\\272\\317\\262\\242.txt' | node -e \"process.stdout.write(new TextDecoder('gbk').decode(require('node:fs').readFileSync(0)))\"); test -f \"$f\"", '', 0, gbkDir),
 ];
+const skipped = [];
 if (process.platform === 'win32') {
   const native = spawnSync('cmd.exe', ['/d', '/c', 'dir /b'], { cwd: gbkDir, windowsHide: true, timeout: 10000 });
   if (native.status !== 0 || !native.stdout?.length) throw new Error('cmd.exe dir /b 读取对照文件失败');
-  const raw = native.stdout.toString('latin1').replace(/[\r\n]+$/, '');
-  const expected = Buffer.from(raw, 'latin1').toString('base64');
-  cases.push(expOut('#165 cmd 原生输出字节保真', 'f=$(cmd.exe /d /c dir /b); printf \'%s\' "$f" | base64 -w0', expected, 0, gbkDir));
-  cases.push(expOut('#165 cmd 原生文件名可直接用于 test -f', 'f=$(cmd.exe /d /c dir /b); test -f "$f"', '', 0, gbkDir));
+  const raw = Buffer.from(native.stdout.toString('latin1').replace(/[\r\n]+$/, ''), 'latin1');
+  cases.push(expOut('#165 cmd 原生输出字节保真', 'f=$(cmd.exe /d /c dir /b); printf \'%s\' "$f"', raw, 0, gbkDir));
+  // 由独立的 cmd.exe 判定系统码页。英文 Windows 的 dir 可能已经把中文替换为问号。
+  if (raw.equals(Buffer.from('bacfb2a22e747874', 'hex'))) {
+    cases.push(expOut('#165 CP936 路径可直接用于 test -f 和 cat', "f=$(printf '\\272\\317\\262\\242.txt'); test -f \"$f\" && cat \"$f\"", 'x\n', 0, gbkDir));
+    cases.push(expOut('#165 CP936 路径缺失时返回 1', "f=$(printf '\\272\\317\\262\\242.txt'); test -f \"$f.missing\"", '', 1, gbkDir));
+  } else skipped.push('本机 dir 未输出 CP936，跳过固定 CP936 路径查找');
+  if (!raw.includes(0x3f)) {
+    cases.push(expOut('#165 cmd 中文文件名可直接用于 test -f 和 cat', 'f=$(cmd.exe /d /c dir /b); test -f "$f" && cat "$f"', 'x\n', 0, gbkDir));
+  } else skipped.push('本机 dir 已将中文替换为问号，跳过该文件名的查找');
+  const spacedDir = path.join(root, 'spaces');
+  fs.mkdirSync(spacedDir);
+  fs.writeFileSync(path.join(spacedDir, 'two words.txt'), 'ok\n');
+  cases.push(expOut('#165 cmd 含空格文件名可直接读取', 'f=$(cmd.exe /d /c dir /b); test -f "$f" && cat "$f"', 'ok\n', 0, spacedDir));
 }
 
 const results = [];
@@ -96,11 +110,12 @@ for (const c of cases) {
 try { fs.rmSync(root, { recursive: true, force: true }); } catch {}
 const passed = results.filter((r) => r.ok).length;
 if (json) {
-  console.log(JSON.stringify({ bin, sha256, passed, total: results.length, results }, null, 2));
+  console.log(JSON.stringify({ bin, sha256, passed, total: results.length, skipped, results }, null, 2));
 } else {
   console.log('engine-regress：' + bin);
   console.log('sha256=' + sha256);
   for (const r of results) console.log((r.ok ? '  PASS ' : '  FAIL ') + r.title + (r.ok ? '' : '  ' + r.detail));
-  console.log('engine-regress：' + passed + '/' + results.length + ' 通过' + (passed === results.length ? '' : '（失败项如实报告，不掩盖随包已知问题）'));
+  for (const reason of skipped) console.log('  SKIP ' + reason);
+  console.log('engine-regress：' + passed + '/' + results.length + ' 通过');
 }
 process.exit(passed === results.length ? 0 : 1);

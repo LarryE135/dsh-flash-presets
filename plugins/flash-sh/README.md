@@ -28,14 +28,14 @@ coreutils / grep / sed / awk / diff / find / xargs 都编在 exe 里，与 GNU �
 
 ### 桌面端（推荐：插件页）
 
-1. 把 `fl-bash-1.1.4.tgz` 放到一个**不会被删的固定位置**，例如 `C:\Users\<你>\dsh-plugins\fl-bash-1.1.4.tgz`。
+1. 把 `fl-bash-1.1.7.tgz` 放到一个**不会被删的固定位置**，例如 `C:\Users\<你>\dsh-plugins\fl-bash-1.1.7.tgz`。
 2. 打开 DSH 桌面端 → 侧边栏 **插件** → **添加插件**，填 tgz 的**绝对路径**（插件管理器只接受绝对路径；
-   `C:\...\fl-bash-1.1.4.tgz` 或 `file:C:\...\fl-bash-1.1.4.tgz` 都行）。
+   `C:\...\fl-bash-1.1.7.tgz` 或 `file:C:\...\fl-bash-1.1.7.tgz` 都行）。
 3. 装好后**完全退出并重启**桌面端（桌面 profile 只在启动时应用补丁层）。
 
 > 命令行 `dsh plugin --profile desktop …` 在 npm 装的 `dsh` 上会被拒绝（"profile "desktop" is managed exclusively by the
 > Electron application"），桌面 profile 只能由桌面端自带的管理器改。web / 自定义 profile 可以用
-> `dsh plugin --profile web add C:\...\fl-bash-1.1.4.tgz`。
+> `dsh plugin --profile web add C:\...\fl-bash-1.1.7.tgz`。
 
 ### 手动安装（插件页不可用时）
 
@@ -253,11 +253,12 @@ UTF-8 日志随进程写入逐段可读。程序自身缓冲区里的内容需�
 - 在 Bash 中调用 PowerShell 时，用外层单引号保护 PowerShell 变量，例如 `powershell -NoProfile -Command '$p=Get-Location; $p.Path'`。双引号会让 Bash 先展开 `$p`、`$_` 等变量。
 - 把 `/tmp/x` 或 `/c/x` 作为带引号的独立参数传给原生程序，例如 `python -c 'import sys; print(open(sys.argv[1], encoding="utf-8").readline())' "/tmp/a b.txt"`。路径含字面量 `$` 时可用外层单引号避免变量展开。写进 Python 或 Node 源码的路径不会自动转换，源码中也可直接使用 `C:/...`。
 - `fl_bash` 按 UTF-8 解码输出。Windows 下，若宿主未设置 `PYTHONIOENCODING`，工具会为本次调用设置 `PYTHONIOENCODING=utf-8`，影响 Python 标准流。可显式指定其他编码。工具不设置 `PYTHONUTF8`，普通文件仍遵循 Python 自身的编码设置。
-  工具不猜测系统码页。处理 Windows 中文文件名时，优先使用内建的 `ls -1`，或在已知外部程序输出编码的情况下先转为 UTF-8。输出层保留原始字节无法修复引擎内部命令替换或 grep 已经发生的信息损失。
+  需要保留外部命令的原始输出时可指定 `encoding: "raw"`。命令替换 `$(...)` 保留非 UTF-8 字节，内建 `grep` 支持在命令行、`-f 文件` 和 `-f -` 中传入字节模式。
+- 在 CP936 环境下，`f=$(cmd.exe /d /c dir /b)` 捕获的单个中文文件名可直接用于 `test -f "$f"` 和 `cat "$f"`。引擎在访问文件时按 Windows 当前码页解码原始路径，变量中的字节保持原样。若外部工具的编码与本机码页不同，请显式转码或使用内建 `ls -1`。
 
 ## 内置命令的已知差异
 
-随包版本为 [`flash-sh` 1.1.4](https://github.com/LarryE135/fl-bash/releases/tag/v1.1.4)（Windows x64，2,321,408 字节）。新增按行解析、`shopt -s expand_aliases`、`-s` 流式标准输入、`grep -P` 后顾断言和 `sed` 的 `l [WIDTH]`。动态文件描述符（`exec {fd}>file`）仍不支持，会在创建或截断目标文件之前报错。
+随包版本为 [`flash-sh` 1.1.7](https://github.com/LarryE135/fl-bash/releases/tag/v1.1.7)（Windows x64，2,546,176 字节）。支持按行解析、`shopt -s expand_aliases`、`-s` 流式标准输入、`grep -P` 后顾断言和 `sed` 的 `l [WIDTH]`。动态文件描述符（`exec {fd}>file`）仍不支持，会在创建或截断目标文件之前报错。
 Windows 程序（`git`、`node`、`python`…）按 PATH 调用，不在此列。
 
 **awk**（POSIX 语言 + 常用 gawk 扩展：`length(arr)`、`tolower`、`-v`、正则 FS / RS、空 `FS=""` 逐字符切分、`printf %c`、`ENVIRON`、`getline` 各种形式、
@@ -343,9 +344,9 @@ Windows x64 的 `test/read-regress.mjs` 用脚本文件和 `-c` 两种方式各�
 
 ### 与 bash / Git Bash 的其他已知差异
 
-以下是从 0.1.2 的实机对照（Windows 11 + DSH 0.2.2-rc.5，对照 Git Bash 5.2.37，108 个用例）延续跟踪的常见差异。1.0.4 另修正了 UTF-8 的 `read -n/-N`、`mapfile` 回调和 `sed` 的零地址范围。其他边界测试和已知限制见[上游发布说明](https://github.com/LarryE135/fl-bash/releases/tag/v1.1.4)。
+以下是从 0.1.2 的实机对照（Windows 11 + DSH 0.2.2-rc.5，对照 Git Bash 5.2.37，108 个用例）延续跟踪的常见差异。1.0.4 另修正了 UTF-8 的 `read -n/-N`、`mapfile` 回调和 `sed` 的零地址范围。其他边界测试和已知限制见[上游发布说明](https://github.com/LarryE135/fl-bash/releases/tag/v1.1.7)。
 
-| 项 | flash-sh 1.1.4 | bash / Git Bash | 说明 |
+| 项 | flash-sh 1.1.7 | bash / Git Bash | 说明 |
 | --- | --- | --- | --- |
 | `sh`、`bash` | **0.1.4 起可用**：`sh -c …`、`sh 脚本`、`bash -c …`、`bash 脚本` 都用 flash-sh 自己执行（Windows 上一律如此，不会调到 PATH 里的 Git Bash 或 System32 的 WSL `bash.exe`） | `/usr/bin/sh` | 行为等同 `bash`（不是 dash / POSIX 模式）。审批上 `sh -c` 与 `bash -c` 同等对待：每次都问 |
 | `cmp`、`nproc` | **0.1.4 起内置**（`cmp -s / -l / -b`；`nproc --all / --ignore`，认 `OMP_NUM_THREADS`） | 有 | |
@@ -390,7 +391,7 @@ Windows x64 的 `test/read-regress.mjs` 用脚本文件和 `-c` 两种方式各�
    跑长命令时要让模型给 `run_code` 传足够大的 `timeoutMs`（`run_code` 的截止时间包含其中的嵌套调用）。
 5. 在插件目录单独执行 `node test/engine-regress.mjs <flash-sh.exe>` 检查 #165 和 #166。省略路径时优先读取 `FLASH_SH_TEST_BIN`，再使用随包引擎。加 `--json` 可查看引擎摘要和逐项结果。
    脚本检查命令替换保真、grep 普通模式及 `-F`、`-f`、`-f -`，并分别验证 CP936 文件名字节能否保留、能否直接用于 `test -f` 和显式转码后的结果。Windows 还会对照本机 `cmd.exe /d /c dir /b` 的实际输出。
-   随包 1.1.4 存在已知失败，因此此探针独立于 `test/run.mjs`。任何用例失败都会返回非零退出码。更新引擎时应重新核对。
+   Windows x64 的 `npm test` 和 CI 会执行此项，另覆盖合法 Unicode 私用区字符与原始字节混合输入。固定 CP936 路径用例要求本机 `cmd.exe` 实际输出 CP936，其他环境仍校验字节保真、显式转码和本机可表示的文件名。
 
 ## 与 dsh-flash-presets 同时安装
 

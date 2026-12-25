@@ -61,6 +61,11 @@ jobs:
           node plugins/flash-sh/test/sandbox.mjs
           node plugins/flash-sh/test/output-exit.mjs
 
+      - name: flash-sh.exe 命令替换、路径与 grep 字节回归（Windows）
+        if: runner.os == 'Windows' && !cancelled()
+        timeout-minutes: 5
+        run: node plugins/flash-sh/test/engine-regress.mjs vendor/win32-x64/flash-sh.exe
+
       # dsh-flash-sh 0.1.0 的 P1 回归只在真 Windows 上出现（管道 / here-string / heredoc 里 read 只读到第一行）：
       # 直接跑 vendor 里随包发出的 flash-sh.exe，断言每条用例的输出完整（脚本文件与 -c 两种方式各跑一遍）。
       - name: flash-sh.exe 直接跑 read 回归用例（Windows）
@@ -900,7 +905,7 @@ jobs:
           node -e 'console.log("dsh-sandbox-local", require(process.argv[1] + "/@deepseek-ai/dsh-sandbox-local/package.json").version)' "$T/dsh-host/node_modules"
           git --version; npm --version; node --version
 
-      - name: Linux：装 bubblewrap、放开非特权 user namespace，按 fl-bash 06c026d (v1.1.2) 编 flash-sh
+      - name: Linux：安装 bubblewrap，使用 fl-bash v1.1.7 源码构建 flash-sh
         if: runner.os == 'Linux'
         timeout-minutes: 10
         run: |
@@ -908,7 +913,7 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --ro-bind / / --dev /dev true && echo "bwrap ok"
           git clone -q https://github.com/LarryE135/fl-bash.git "$T/fl-bash"
-          git -C "$T/fl-bash" checkout -q 06c026dc571703600917a3272772a3dec5283e98
+          git -C "$T/fl-bash" checkout -q 3d8effc8f03f75a71376922c384a61b53bd95897
           (cd "$T/fl-bash" && cargo build --release --locked -q)
           echo "FLB_BIN=$T/fl-bash/target/release/flash-sh" >> "$GITHUB_ENV"
 
