@@ -96,7 +96,8 @@ export function taskkillCommand(pid, env = process.env) {
 export function killTree(child, how) {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
   const direct = () => { try { child.kill(how); } catch (error) {} };
-  if (process.platform === "win32" && typeof child.pid === "number") {
+  const hasPid = Number.isInteger(child.pid) && child.pid > 0;
+  if (process.platform === "win32" && hasPid) {
     const { file, args } = taskkillCommand(child.pid);
     try {
       // taskkill 自身也可能挂起。给直接终止和 Job 回收留出时间，避免先触发 3 秒的管道收尾。
@@ -112,7 +113,7 @@ export function killTree(child, how) {
     }
   }
   // POSIX（仅开发验证模式）：子进程是自己进程组的组长（spawn detached），杀整个组，孙进程一起走
-  if (typeof child.pid === "number") {
+  if (hasPid) {
     try { process.kill(-child.pid, how); return; } catch (error) {}
   }
   direct();

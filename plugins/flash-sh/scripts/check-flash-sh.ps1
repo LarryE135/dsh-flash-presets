@@ -295,6 +295,8 @@ if (Test-Path -LiteralPath $BinPath -PathType Leaf) {
         } elseif (-not $AllowCustomBin) {
           $verified = $false
           Write-Warn2 '自定义二进制与随包发布哈希不同，默认跳过执行（确认可信后传 -AllowCustomBin 才运行）'
+        } elseif ($null -eq $shaFile) {
+          $verified = $true
         }
       }
     }

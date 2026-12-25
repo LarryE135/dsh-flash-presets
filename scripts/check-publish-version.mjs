@@ -41,8 +41,8 @@ export function checkVersion(version, tag, metadata) {
   if (Object.hasOwn(tags, tag) && compareVersions(version, current) <= 0) return tag + ' 已指向 ' + current;
   for (const v of versions) {
     const other = parse(v);
-    // 保持正式版全局单调，并阻止同一候选系列在 next 标签缺失时倒退。
-    if (other.length === 3 || (tag === 'next' && parts.length > 3 && parts.slice(0, 4).join('.') === other.slice(0, 4).join('.'))) {
+    // 保持正式版全局单调，并阻止同一候选系列（含无点号预发布如 0.4.5-alpha1/alpha2）在 next 标签缺失时倒退。
+    if (other.length === 3 || (tag === 'next' && parts.length > 3 && other.length > 3 && parts.slice(0, 3).join('.') === other.slice(0, 3).join('.'))) {
       if (compareVersions(version, v) <= 0) return '版本必须高于 ' + v;
     }
   }

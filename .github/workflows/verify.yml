@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # 与 npm 缓存 key 绑定：升级 pnpm 时自动失效旧缓存，避免 --prefer-offline 读到旧 packument 报 ETARGET
+  PNPM_VERSION: '12.30.1'
+
 # group 含 event_name，避免 schedule run 取消 main push run
 concurrency:
   group: verify-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
@@ -42,7 +46,7 @@ jobs:
       - name: Install js-yaml
         shell: bash
         timeout-minutes: 6
-        run: npm install --no-save --silent js-yaml@4
+        run: bash .github/scripts/npm-retry.sh install --no-save --silent --ignore-scripts js-yaml@4.1.0
 
       # 同步、运行时、会话迁移、发行物等检查以 package.json 的 verify 脚本为准。
       - name: 权威闸门（npm run verify）
@@ -60,6 +64,11 @@ jobs:
           node plugins/flash-sh/test/sandbox-standby.mjs
           node plugins/flash-sh/test/sandbox.mjs
           node plugins/flash-sh/test/output-exit.mjs
+
+      - name: first-call 基准脚本与协议单测
+        shell: bash
+        timeout-minutes: 5
+        run: node --test benchmarks/first-call/test.mjs benchmarks/first-call/*.test.mjs
 
       - name: flash-sh.exe 命令替换、路径与 grep 字节回归（Windows）
         if: runner.os == 'Windows' && !cancelled()
@@ -381,7 +390,7 @@ jobs:
         with:
           node-version: '24'
 
-      # npm 缓存：key 含 job、OS、DSH 版本与年月（按月自然过期，避免无版本号的 pnpm 等永远停在旧元数据）。
+      # npm 缓存：key 含 job、OS、DSH/pnpm 版本与年月（变更版本或跨月自然过期，避免 --prefer-offline 命中旧 packument）。
       # 只缓存 npm 的下载缓存目录，不缓存安装结果；装出来的内容仍由下面的安装步骤与版本确认决定。
       - name: npm 缓存目录
         id: npm-cache
@@ -393,7 +402,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.npm-cache.outputs.dir }}
-          key: npm-${{ github.job }}-${{ runner.os }}-dsh-0.2.2-rc.1-${{ steps.npm-cache.outputs.month }}-v1
+          key: npm-${{ github.job }}-${{ runner.os }}-dsh-0.2.2-rc.1-pnpm-${{ env.PNPM_VERSION }}-${{ steps.npm-cache.outputs.month }}-v2
 
       - name: 安装 DSH（npm 全局装出来的是 dsh.cmd）
         shell: bash
@@ -402,7 +411,7 @@ jobs:
           NPM_RETRY_ATTEMPTS: '2'     # Windows 全局安装平时 11–12 分钟，单次上限 16 分钟，最多 2 次
           NPM_RETRY_TIMEOUT: '960'
         run: |
-          bash .github/scripts/npm-retry.sh i -g --prefer-offline --no-audit --no-fund pnpm @deepseek-ai/dsh@0.2.2-rc.1
+          bash .github/scripts/npm-retry.sh i -g --prefer-offline --no-audit --no-fund "pnpm@${PNPM_VERSION}" @deepseek-ai/dsh@0.2.2-rc.1
           dsh --version
 
       - name: runDsh 包装能调起 dsh
@@ -448,7 +457,7 @@ jobs:
         with:
           node-version: '24'   # dsh CLI 在 Node 20 下会静默退出（0 输出 / 退出码 0）
 
-      # npm 缓存：key 含 job、OS、DSH 版本与年月（按月自然过期，避免无版本号的 pnpm 等永远停在旧元数据）。
+      # npm 缓存：key 含 job、OS、DSH/pnpm 版本与年月（变更版本或跨月自然过期，避免 --prefer-offline 命中旧 packument）。
       # 只缓存 npm 的下载缓存目录，不缓存安装结果；装出来的内容仍由下面的安装步骤与版本确认决定。
       - name: npm 缓存目录
         id: npm-cache
@@ -459,11 +468,11 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.npm-cache.outputs.dir }}
-          key: npm-${{ github.job }}-${{ runner.os }}-dsh-${{ matrix.dsh }}-${{ steps.npm-cache.outputs.month }}-v1
+          key: npm-${{ github.job }}-${{ runner.os }}-dsh-${{ matrix.dsh }}-pnpm-${{ env.PNPM_VERSION }}-${{ steps.npm-cache.outputs.month }}-v2
 
       - name: 安装 DSH 与 pnpm
         timeout-minutes: 12
-        run: bash .github/scripts/npm-retry.sh i -g --prefer-offline --no-audit --no-fund pnpm @deepseek-ai/dsh@${{ matrix.dsh }}   # 矩阵覆盖 engines 下限与历史 rc（latest 见 dsh-real）；canary 走脚本路径，不加载插件，不能替代这里
+        run: bash .github/scripts/npm-retry.sh i -g --prefer-offline --no-audit --no-fund "pnpm@${PNPM_VERSION}" @deepseek-ai/dsh@${{ matrix.dsh }}   # 矩阵覆盖 engines 下限与历史 rc（latest 见 dsh-real）；canary 走脚本路径，不加载插件，不能替代这里
 
       - name: 环境诊断
         run: |
@@ -484,7 +493,11 @@ jobs:
       - name: 断言两个现役预设进组合配置（退役与旧 id 不进）
         run: |
           # 注意：dump-config 是旗标（--dump-config），当子命令跑会挂起且 stdout 为空
-          dsh --profile ci --dump-config > "$RUNNER_TEMP/dump.txt" 2> "$RUNNER_TEMP/dump.err" || echo "dump 退出码非 0"
+          if ! dsh --profile ci --dump-config > "$RUNNER_TEMP/dump.txt" 2> "$RUNNER_TEMP/dump.err"; then
+            echo "::error::dsh --profile ci --dump-config 退出码非 0"
+            tail -20 "$RUNNER_TEMP/dump.err" || true
+            exit 1
+          fi
           echo "dump 大小: $(wc -c < "$RUNNER_TEMP/dump.txt") B；stderr 尾部："
           tail -5 "$RUNNER_TEMP/dump.err" || true
           echo "dump 前 5 行："; head -5 "$RUNNER_TEMP/dump.txt" || true
@@ -576,7 +589,7 @@ jobs:
           node-version: '24'
       - name: 安装 latest DSH
         timeout-minutes: 12
-        run: bash .github/scripts/npm-retry.sh i -g --no-audit --no-fund pnpm @deepseek-ai/dsh   # latest 不缓存、不 --prefer-offline：要拿真正的最新版
+        run: bash .github/scripts/npm-retry.sh i -g --no-audit --no-fund "pnpm@${PNPM_VERSION}" @deepseek-ai/dsh   # latest 不缓存、不 --prefer-offline：要拿真正的最新版
       - name: 运行时合成断言（latest）
         run: |
           export DSH_HOME="$RUNNER_TEMP/dsh"
@@ -597,7 +610,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
-      # npm 缓存：key 含 job、OS、DSH 版本与年月（按月自然过期，避免无版本号的 pnpm 等永远停在旧元数据）。
+      # npm 缓存：key 含 job、OS、DSH/pnpm 版本与年月（变更版本或跨月自然过期，避免 --prefer-offline 命中旧 packument）。
       # 只缓存 npm 的下载缓存目录，不缓存安装结果；装出来的内容仍由下面的安装步骤与版本确认决定。
       - name: npm 缓存目录
         id: npm-cache
@@ -608,10 +621,10 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.npm-cache.outputs.dir }}
-          key: npm-${{ github.job }}-${{ runner.os }}-dsh-0.2.1-rc.5-${{ steps.npm-cache.outputs.month }}-v1
+          key: npm-${{ github.job }}-${{ runner.os }}-dsh-0.2.1-rc.5-pnpm-${{ env.PNPM_VERSION }}-${{ steps.npm-cache.outputs.month }}-v2
       - name: 安装 DSH 与 pnpm
         timeout-minutes: 12
-        run: bash .github/scripts/npm-retry.sh i -g --prefer-offline --no-audit --no-fund pnpm @deepseek-ai/dsh@0.2.1-rc.5
+        run: bash .github/scripts/npm-retry.sh i -g --prefer-offline --no-audit --no-fund "pnpm@${PNPM_VERSION}" @deepseek-ai/dsh@0.2.1-rc.5
       - name: 整体组合自测（有 dsh 分支）
         run: bash scripts/selftest-integration.sh
 
@@ -661,12 +674,17 @@ jobs:
           mkdir -p /tmp/pkg && npm pack --ignore-scripts --pack-destination /tmp/pkg
           mkdir -p /tmp/pkg/x && tar xzf /tmp/pkg/*.tgz -C /tmp/pkg/x
           ls /tmp/pkg/x/package
-      - name: 从解包目录跑用户侧脚本（doctor / tune-runtime / verify-presets）
+      - name: 从解包目录跑用户侧脚本（install / doctor / tune-runtime / audit-compat / diag / verify-presets）
         run: |
           export DSH_HOME=/tmp/pkg-home
           mkdir -p "$DSH_HOME/profiles/web"
           printf -- '- id: placeholder\n' > "$DSH_HOME/profiles/web/cordis.patch.yml"
           P=/tmp/pkg/x/package/scripts
+          # 解包直跑 install.sh 安装/卸载冒烟（确保随包脚本与 lib/ 完整无缺）
+          bash "$P/install.sh" --profile web
+          grep -q 'preset-flash-lean-ptc-v3-5' "$DSH_HOME/profiles/web/cordis.patch.yml"
+          bash "$P/install.sh" --profile web --uninstall
+          ! grep -q 'preset-flash-lean-ptc-v3-5' "$DSH_HOME/profiles/web/cordis.patch.yml"
           # 这个环境里 doctor 必然有 problems（没装 dsh，dump-config 跑不起来），退出码应为非 0（R3-8）
           if node "$P/doctor.mjs" --profile web --all > /tmp/doctor.out 2>&1; then
             echo "::error::doctor 有 problems 却退出 0"; cat /tmp/doctor.out; exit 1
@@ -675,6 +693,14 @@ jobs:
             echo "::error::doctor --warn-only 不应退出非 0"; cat /tmp/doctor2.out; exit 1
           fi
           grep -q '已检查 0 个会话' /tmp/doctor.out
+          # 解包直跑 audit-compat / diag-preset-load 冒烟
+          node "$P/audit-compat.mjs" --dsh-home "$DSH_HOME" --profile web --json > /tmp/audit-clean.json
+          node "$P/diag-preset-load.mjs" --help > /dev/null
+          mkdir -p "$DSH_HOME/profiles/desktop/node_modules"
+          cp -R /tmp/pkg/x/package "$DSH_HOME/profiles/desktop/node_modules/dsh-flash-presets"
+          node "$P/diag-preset-load.mjs" --dsh-home "$DSH_HOME" --profile desktop > /tmp/diag.out
+          grep -q '客户端注册 id = 包名' /tmp/diag.out
+          rm -rf "$DSH_HOME/profiles/desktop"
           # 解包直跑也有只读扫描器，旧会话没有对应定义和别名时必须明确报告。
           mkdir -p "$DSH_HOME/sessions/project/s1"
           printf '{"type":"session","id":"s1","agentPreset":"flash-lean-ptc-v3-lite"}\n' > "$DSH_HOME/sessions/project/s1/session.v4.jsonl"
@@ -699,6 +725,58 @@ jobs:
             [ ! -e "/tmp/pkg/x/package/scripts/$f" ] || { echo "::error::$f 不应随包发布"; exit 1; }
           done
           test -f /tmp/pkg/x/package/NOTICE || { echo "::error::NOTICE 未随包发布"; exit 1; }
+
+  # Windows 解包侧冒烟（保持上方 pack-doctor check 名称不变，补充覆盖 Windows 解包后的 install.ps1 / doctor / tune-runtime / audit / diag）
+  pack-doctor-windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: 打包并解包（Windows）
+        shell: bash
+        run: |
+          T="${RUNNER_TEMP//\\//}"
+          mkdir -p "$T/pkg/x"
+          npm pack --ignore-scripts --pack-destination "$T/pkg"
+          (cd "$T/pkg" && tar -xzf dsh-flash-presets-*.tgz -C x)
+          ls "$T/pkg/x/package"
+      - name: 从解包目录跑用户侧脚本（Windows：install.ps1 / doctor / tune-runtime / audit-compat / diag / verify-presets）
+        shell: pwsh
+        run: |
+          $pkg = Join-Path $env:RUNNER_TEMP 'pkg\x\package'
+          $p = Join-Path $pkg 'scripts'
+          $homeDir = Join-Path $env:RUNNER_TEMP 'pkg-home'
+          $env:DSH_HOME = $homeDir
+          New-Item -ItemType Directory -Force -Path "$homeDir\profiles\web" | Out-Null
+          [IO.File]::WriteAllText("$homeDir\profiles\web\cordis.patch.yml", "- id: placeholder`n")
+          pwsh -NoProfile -ExecutionPolicy Bypass -File "$p\install.ps1" -DshHome $homeDir -Profile web
+          if ($LASTEXITCODE -ne 0) { Write-Error "解包 install.ps1 安装失败 ($LASTEXITCODE)"; exit 1 }
+          if (-not (Select-String -LiteralPath "$homeDir\profiles\web\cordis.patch.yml" -Pattern 'preset-flash-lean-ptc-v3-5' -Quiet)) { throw "解包 install.ps1 未写入预设" }
+          pwsh -NoProfile -ExecutionPolicy Bypass -File "$p\install.ps1" -DshHome $homeDir -Profile web -Uninstall
+          if ($LASTEXITCODE -ne 0) { Write-Error "解包 install.ps1 卸载失败 ($LASTEXITCODE)"; exit 1 }
+          if (Select-String -LiteralPath "$homeDir\profiles\web\cordis.patch.yml" -Pattern 'preset-flash-lean-ptc-v3-5' -Quiet) { throw "解包 install.ps1 卸载未清干净" }
+          & node "$p\doctor.mjs" --profile web --all *> "$env:RUNNER_TEMP\doctor-win.out"
+          if ($LASTEXITCODE -eq 0) { Get-Content "$env:RUNNER_TEMP\doctor-win.out"; throw "doctor 有 problems 却退出 0" }
+          & node "$p\doctor.mjs" --profile web --all --warn-only *> "$env:RUNNER_TEMP\doctor-win2.out"
+          if ($LASTEXITCODE -ne 0) { Get-Content "$env:RUNNER_TEMP\doctor-win2.out"; throw "doctor --warn-only 不应退出非 0" }
+          & node "$p\audit-compat.mjs" --dsh-home $homeDir --profile web --json | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "解包 audit-compat.mjs 失败 ($LASTEXITCODE)" }
+          & node "$p\diag-preset-load.mjs" --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "解包 diag-preset-load.mjs --help 失败 ($LASTEXITCODE)" }
+          & node "$p\tune-runtime.mjs" --apply --profile web
+          if ($LASTEXITCODE -ne 0) { throw "解包 tune-runtime --apply 失败 ($LASTEXITCODE)" }
+          & node "$p\tune-runtime.mjs" --revert --profile web
+          if ($LASTEXITCODE -ne 0) { throw "解包 tune-runtime --revert 失败 ($LASTEXITCODE)" }
+          & node "$p\verify-presets.mjs" --repo-only
+          if ($LASTEXITCODE -ne 0) { throw "解包 verify-presets --repo-only 失败 ($LASTEXITCODE)" }
+          foreach ($f in @('migrate-legacy-preset-ids.mjs', 'retarget-session-presets.mjs')) {
+            if (Test-Path -LiteralPath (Join-Path $p $f)) { throw "$f 不应随包发布" }
+          }
+          if (-not (Test-Path -LiteralPath (Join-Path $pkg 'NOTICE'))) { throw "NOTICE 未随包发布" }
+          Write-Host "Windows 解包侧全部冒烟通过"
 
   # 真实 DSH 宿主矩阵（独立前缀安装，覆盖插件卡 + host-boot 探针、脚本安装与全量插件单测；固定版本均阻断，Linux latest 为 canary）
   dsh-real:
@@ -731,7 +809,7 @@ jobs:
         with:
           node-version: '24'   # DSH 0.2.2 要求 Node >= 24.9
 
-      # npm 缓存：key 含 job、OS、DSH 版本与年月（按月自然过期，避免无版本号的 pnpm 等永远停在旧元数据）。
+      # npm 缓存：key 含 job、OS、DSH/pnpm 版本与年月（变更版本或跨月自然过期，避免 --prefer-offline 命中旧 packument）。
       # 只缓存 npm 的下载缓存目录，不缓存安装结果；装出来的内容仍由下面的安装步骤与版本确认决定。
       - name: npm 缓存目录
         id: npm-cache
@@ -744,7 +822,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.npm-cache.outputs.dir }}
-          key: npm-${{ github.job }}-${{ runner.os }}-dsh-${{ matrix.dsh }}-${{ steps.npm-cache.outputs.month }}-v1
+          key: npm-${{ github.job }}-${{ runner.os }}-dsh-${{ matrix.dsh }}-pnpm-${{ env.PNPM_VERSION }}-${{ steps.npm-cache.outputs.month }}-v2
 
       # T = RUNNER_TEMP 的正斜杠写法：Windows 上 D:\a\_temp 里的反斜杠进了 bash / pnpm 的 file: 路径会出事。
       - name: 安装 DSH（独立前缀）、pnpm 与 js-yaml
@@ -754,11 +832,11 @@ jobs:
           echo "T=$T" >> "$GITHUB_ENV"
           # 锁版本时优先用缓存；latest（canary）不加 --prefer-offline，要拿真正的最新版
           OFF=--prefer-offline; [ "$DSH_VERSION" = "latest" ] && OFF=
-          bash .github/scripts/npm-retry.sh i -g $OFF pnpm
+          bash .github/scripts/npm-retry.sh i -g $OFF "pnpm@${PNPM_VERSION}"
           bash .github/scripts/npm-retry.sh i --prefix "$T/dsh-host" $OFF --no-audit --no-fund "@deepseek-ai/dsh@$DSH_VERSION"
           echo "$T/dsh-host/node_modules/.bin" >> "$GITHUB_PATH"
           echo "DSH_NM=$T/dsh-host/node_modules" >> "$GITHUB_ENV"
-          bash .github/scripts/npm-retry.sh install --no-save --silent $OFF js-yaml@4
+          bash .github/scripts/npm-retry.sh install --no-save --silent --ignore-scripts $OFF js-yaml@4.1.0
 
       - name: 版本确认
         run: |
@@ -791,6 +869,7 @@ jobs:
           rc=0
           DSH_HOST_PROBE_OUT="$T/probe-card.json" timeout 150 dsh --profile web --port 0 --no-open < /dev/null > "$T/boot-card.log" 2>&1 || rc=$?
           echo "宿主退出码 $rc"; grep -E '^\[(flash-presets|fl-bash|plan-mode-ui|preset-alias|composition-check|tool-concurrency)\]' "$T/boot-card.log" | head -20 || true
+          [ "$rc" -eq 0 ] || { echo "::error::宿主探针非 0 退出（$rc）"; tail -30 "$T/boot-card.log" || true; exit 1; }
           node tools/probe/host-boot-check.mjs "$T/probe-card.json"
 
       # 打开 fl-bash 行：Windows x64 上必须注册一次并经真实 tools 管线跑通随包的 flash-sh.exe；
@@ -803,6 +882,7 @@ jobs:
           rc=0
           DSH_HOST_PROBE_OUT="$T/probe-flbash.json" timeout 150 dsh --profile web --port 0 --no-open < /dev/null > "$T/boot-flbash.log" 2>&1 || rc=$?
           echo "宿主退出码 $rc"; grep -F '[fl-bash]' "$T/boot-flbash.log" || true
+          [ "$rc" -eq 0 ] || { echo "::error::fl-bash 打开探针非 0 退出（$rc）"; tail -30 "$T/boot-flbash.log" || true; exit 1; }
           if [ "$RUNNER_OS" = "Windows" ]; then mode=registered; else mode=skipped; fi
           node tools/probe/host-boot-check.mjs "$T/probe-flbash.json" --fl-bash "$mode"
 
@@ -815,11 +895,13 @@ jobs:
           rc=0
           DSH_HOST_PROBE_OUT="$T/probe-flbash-off.json" timeout 150 dsh --profile web --port 0 --no-open < /dev/null > "$T/boot-flbash-off.log" 2>&1 || rc=$?
           echo "config.enabled=false 宿主退出码 $rc"; grep -F '[fl-bash]' "$T/boot-flbash-off.log" || true
+          [ "$rc" -eq 0 ] || { echo "::error::fl-bash config.enabled=false 探针非 0 退出（$rc）"; tail -30 "$T/boot-flbash-off.log" || true; exit 1; }
           node tools/probe/host-boot-check.mjs "$T/probe-flbash-off.json" --fl-bash off
           printf -- "[]\n" > "$DSH_HOME/profiles/web/cordis.patch.yml"
           rc=0
           DSH_FL_BASH=0 DSH_HOST_PROBE_OUT="$T/probe-flbash-envoff.json" timeout 150 dsh --profile web --port 0 --no-open < /dev/null > "$T/boot-flbash-envoff.log" 2>&1 || rc=$?
           echo "DSH_FL_BASH=0 宿主退出码 $rc"; grep -F '[fl-bash]' "$T/boot-flbash-envoff.log" || true
+          [ "$rc" -eq 0 ] || { echo "::error::DSH_FL_BASH=0 探针非 0 退出（$rc）"; tail -30 "$T/boot-flbash-envoff.log" || true; exit 1; }
           node tools/probe/host-boot-check.mjs "$T/probe-flbash-envoff.json" --fl-bash env-off
 
       # 第六轮审计 P1-C1：在真实 DSH 宿主依赖（cordis + dsh-tools）下跑 fl-bash/test/host.mjs（Windows）

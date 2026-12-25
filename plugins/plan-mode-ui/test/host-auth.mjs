@@ -6,6 +6,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "nod
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { EventEmitter } from "node:events";
+import http from "node:http";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -79,13 +80,14 @@ async function bootPlanMode(opts = {}) {
     }
     req.resume = () => {};
     let status = 200;
+    let resHeaders = {};
     const res = {
-      writeHead(code) { status = code; },
-      setHeader() {},
+      writeHead(code, hdrs) { status = code; resHeaders = hdrs || {}; },
+      setHeader(k, v) { resHeaders[String(k).toLowerCase()] = v; },
       end(text) {
         let parsed = text;
         try { parsed = JSON.parse(text); } catch {}
-        resolve({ status, body: parsed });
+        resolve({ status, headers: resHeaders, body: parsed });
       },
     };
     const pathname = path.split("?")[0];
@@ -398,6 +400,70 @@ async function bootCore(opts = {}) {
     const noCsrfProg = await h.call("POST", "/api/plan-mode/progress", { session: h.session.id, action: "reset" }, { "x-plan-mode-client": undefined });
     ok("认证通过后 POST /state 缺 x-plan-mode-client 仍拒 403", noCsrfState.status === 403, JSON.stringify(noCsrfState));
     ok("认证通过后 POST /progress 缺 x-plan-mode-client 仍拒 403", noCsrfProg.status === 403, JSON.stringify(noCsrfProg));
+
+    // P3-13: 严格 Content-Type media-type 校验（不接受子串绕过）
+    const ctUpperState = await h.call("POST", "/api/plan-mode/state?session=" + h.session.id, { tier: "light" }, {
+      "content-type": "Application/JSON; charset=utf-8",
+    });
+    const ctSmuggleState = await h.call("POST", "/api/plan-mode/state?session=" + h.session.id, { tier: "off" }, {
+      "content-type": "text/plain; application/json",
+    });
+    const ctPatchState = await h.call("POST", "/api/plan-mode/state?session=" + h.session.id, { tier: "off" }, {
+      "content-type": "application/json-patch+json",
+    });
+    const ctSmuggleProg = await h.call("POST", "/api/plan-mode/progress", { session: h.session.id, action: "nudge" }, {
+      "content-type": "text/plain; application/json",
+    });
+    ok("P3-13: POST /state 接受大小写混合 Application/JSON; charset=utf-8", ctUpperState.status === 200, JSON.stringify(ctUpperState));
+    ok("P3-13: POST /state 拒绝 text/plain; application/json → 415", ctSmuggleState.status === 415, JSON.stringify(ctSmuggleState));
+    ok("P3-13: POST /state 拒绝 application/json-patch+json → 415", ctPatchState.status === 415, JSON.stringify(ctPatchState));
+    ok("P3-13: POST /progress 拒绝 text/plain; application/json → 415", ctSmuggleProg.status === 415, JSON.stringify(ctSmuggleProg));
+
+    // P2-10: 413 响应返回 connection: close 且在真实 HTTP/1.1 keep-alive 连接上不阻塞
+    const big = "x".repeat(9000);
+    const bigState = await h.call("POST", "/api/plan-mode/state?session=" + h.session.id, big);
+    const bigProg = await h.call("POST", "/api/plan-mode/progress", big);
+    const bigMon = await h.call("POST", "/api/flash-presets/monitor/abort?session=" + h.session.id, big);
+    ok("P2-10: /state 413 返回 connection: close", bigState.status === 413 && bigState.headers?.connection === "close", JSON.stringify(bigState));
+    ok("P2-10: /progress 413 返回 connection: close", bigProg.status === 413 && bigProg.headers?.connection === "close", JSON.stringify(bigProg));
+    ok("P2-10: /monitor/abort 413 返回 connection: close", bigMon.status === 413 && bigMon.headers?.connection === "close", JSON.stringify(bigMon));
+
+    const srv = http.createServer((req, res) => {
+      const p = String(req.url || "").split("?")[0];
+      const spec = h.routeSpecs.get(p);
+      if (spec) spec.handler(req, res, OWNER_PEER);
+      else { res.writeHead(404); res.end(); }
+    });
+    await new Promise(resolve => srv.listen(0, "127.0.0.1", resolve));
+    try {
+      const { port } = srv.address();
+      for (const ep of ["/api/plan-mode/state?session=" + h.session.id, "/api/plan-mode/progress?session=" + h.session.id]) {
+        const res413 = await new Promise((resolve, reject) => {
+          const r = http.request({
+            hostname: "127.0.0.1",
+            port,
+            path: ep,
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-plan-mode-client": "1",
+              connection: "keep-alive",
+            },
+          }, (resp) => {
+            let txt = "";
+            resp.on("data", c => { txt += c; });
+            resp.on("end", () => resolve({ status: resp.statusCode, connection: resp.headers.connection, body: JSON.parse(txt) }));
+          });
+          r.setTimeout(3000, () => r.destroy(new Error("keep-alive 413 stalled")));
+          r.on("error", reject);
+          r.end(JSON.stringify({ pad: "z".repeat(32768) }));
+        });
+        ok("P2-10: 真实 keep-alive 413 " + ep.split("?")[0] + " 及时返回并关闭连接",
+          res413.status === 413 && res413.connection === "close" && res413.body.ok === false, JSON.stringify(res413));
+      }
+    } finally {
+      await new Promise(resolve => srv.close(resolve));
+    }
   } finally { h.cleanup(); }
 }
 

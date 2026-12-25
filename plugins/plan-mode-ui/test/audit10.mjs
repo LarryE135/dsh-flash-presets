@@ -401,8 +401,30 @@ const ok = (cond, msg, detail = "") => {
   ok(/e\.stopPropagation\(\)/.test(src.slice(src.indexOf('e.key === "Escape"'), src.indexOf('e.key === "Escape"') + 120)),
     "B-P3-3: Escape 关面板时调用 stopPropagation");
 
+  // Module 4 审计契约（P1-7 / P2-15 / P3-14 / P3-15）
+  ok(/document\.addEventListener\("keydown", onKey, true\)/.test(src)
+    && /document\.removeEventListener\("keydown", onKey, true\)/.test(src),
+    "P3-15: Panel keydown 监听绑定与移除均在捕获阶段");
+  ok(!/background:\s*isDark\(\)/.test(src) && src.includes(".pmo-tasks select option{background:#ffffff;color:#111827}")
+    && src.includes("color-scheme:light dark"),
+    "P3-14: .pmo-panel 主题色已迁移至 CSS 变量且显式声明 select option 亮暗对比色");
+  ok(/function mountedSessionIds\(\)\s*\{\s*var out = \[\];\s*var seen = Object\.create\(null\);/.test(src),
+    "P3-15: mountedSessionIds 使用 Object.create(null) 避免原型键冲突");
+  ok(client.__sanitizeMonitorText("\x1b[31mhi\x1b[0m\x1b]0;t\x07\x00\u202E!\u202C") === "hi!",
+    "P3-14: sanitizeMonitorText 清洗 ANSI CSI/OSC、C0 与 Bidi 控制字符");
+  ok(JSON.stringify(client.__resolveSettingsTabs({ planMode: false, context: true, runtime: true }).map((t) => t.id)) === '["context","runtime"]',
+    "P2-15: capabilities.planMode===false 时过滤掉 plan 分区");
+
+  // P1-7: 无 AbortController 沙箱下 apply(ctx.effect) 绑定 dispose 且正常清理
+  let effectCleanup = null;
+  client.apply({
+    slots: { inject: (_n, fn) => fn(), register: () => () => {} },
+    effect: (fn) => { effectCleanup = fn(); },
+  });
+  ok(typeof effectCleanup === "function", "P1-7: apply(ctx) 注册 ctx.effect 清理函数");
+  effectCleanup();
+
   // B-P3-2: dispose() 后重置为无原型对象且清理 visibilitychange 监听
-  client.dispose();
   ok(Object.getPrototypeOf(S.pendingBy) === null, "B-P3-2: dispose() 将 S.pendingBy 重置为 Object.create(null)");
   ok((docListeners.get("visibilitychange") ?? []).length === 0, "B-P3-1: dispose() 清理 visibilitychange 监听");
 }

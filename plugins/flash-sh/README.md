@@ -197,7 +197,7 @@ DSH 的工具管线默认不为任何工具弹审批（审批只用于沙箱升�
   把代码从管道喂给解释器（`… | python3`）、`awk` 里的 `system()` / 管道 / 写文件、`sed` 的 `e` / `w`；`git push` / `clean` / `reset --hard` / `checkout .` / `restore` / `config`（写）/ `-c …` /
   `-C <工作区外>` 等；`find -delete` / `-exec` / `-fprint`；`chmod` / `chown` / `ln`；函数定义；`curl` / `wget` / `ssh` / `dd` / `kill` / `reg` / `setx` / `patch` / 包管理器等；参数里有 UNC 路径。
   这是一套保守的启发式规则，原则是**看不懂的写法一律每次都问**；规则键用原样的命令名，`/usr/bin/rm`、`RM.exe` 与 `rm` 互不借用批准。
-  对抗用例见 `test/adversarial.mjs`（403 条对抗 + 33 条良性写法 + 74 条只读/记忆绕过 + 165 条跨命令借用/敏感写/解包/git 子命令/点号执行 + 50 条「记忆仍生效」+ 8 条病态通配，另见 `test/sandbox.mjs` 的双路线沙箱/分类器回归）。仍然要知道：同一类里的命令参数不同也算同一类（批准过 `rm a.o` 后，工作区内的 `rm b.c` 不再问；
+  对抗用例见 `test/adversarial.mjs`（466 条对抗 + 33 条良性写法 + 85 条只读/记忆绕过 + 165 条跨命令借用/敏感写/解包/git 子命令/点号执行 + 50 条「记忆仍生效」+ 8 条病态通配，另见 `test/sandbox.mjs` 的 937 项双路线沙箱/分类器回归）。仍然要知道：同一类里的命令参数不同也算同一类（批准过 `rm a.o` 后，工作区内的 `rm b.c` 不再问；
   批准过 `python3 x.py` 后，`python3 y.py` 不再问——脚本内容本身不受审查）。
 - **子进程环境脱敏**：名字里含 `KEY` / `PASSWORD` / `PASSWD` / `SECRET` / `TOKEN` / `CREDENTIAL` / `COOKIE` / `JWT`（不分大小写，`db_password` 也算）、
   以 `_PASS` / `_PWD` / `_PAT` / `_AUTH` / `_OAUTH` 为词（`DB_PASS`、`GITHUB_PAT`、`NPM_CONFIG__AUTH`、`SSH_AUTH_SOCK`；不误伤 `NODE_PATH` 这类 `*_PATH` 与 `GIT_AUTHOR_*`）、
@@ -234,11 +234,12 @@ DSH 的工具管线默认不为任何工具弹审批（审批只用于沙箱升�
 
 ```js
 const task = await tools.fl_bash({ command: "npm test", run_in_background: true, timeoutMs: 300000 })
-// 可继续做其他工作。需要结果时读取新增输出。
+// 可继续做其他工作；注意若在同一次 run_code 内用 wait: true 等待，会共享该次 run_code 的超时上限（默认 120 秒）。
+// 长任务建议先用 wait: false 轮询、在后续回合再等待，或提高外层 run_code 的 timeoutMs。
 const result = await tools.job_output({ job_id: task.jobId, wait: true })
 ```
 
-后台返回 `{ kind: "background", jobId, cwd }`。用 `job_list` 查看状态，`job_output` 读取增量日志和最终退出码，`job_kill({ job_id })` 请求停止。审批、隔离和超时与前台一致。任务额度用尽或控制器拒绝时会报错，命令不会重跑。注销会话或卸载插件会取消仍在执行的进程。
+后台返回 `{ kind: "background", jobId, cwd }`。用 `job_list` 查看状态，`job_output` 读取增量日志和最终退出码，`job_kill({ job_id })` 请求停止。在 `run_code` 内调用 `await tools.job_output({ job_id: task.jobId, wait: true })` 会受当前 `run_code` 超时（默认 120 秒）约束；耗时超过 2 分钟的任务应先以 `wait: false` 轮询、在后续回合等待，或为 `run_code` 显式传入更大的 `timeoutMs`。审批、隔离和超时与前台一致。任务额度用尽或控制器拒绝时会报错，命令不会重跑。注销会话或卸载插件会取消仍在执行的进程。
 
 UTF-8 日志随进程写入逐段可读。程序自身缓冲区里的内容需等它刷新。选择 `encoding: "raw"` 时在结束后获取 Base64 或文件路径。无效 UTF-8 也会在结束后给出字节恢复信息。
 
@@ -387,7 +388,7 @@ Windows x64 的 `test/read-regress.mjs` 用脚本文件和 `-c` 两种方式各�
    未注册时写 `[fl-bash] fl_bash not registered: <原因>`。桌面端把这些日志写到哪里，DSH 的 npm 包里查不到（桌面壳不在其中），
    所以最可靠的确认方式是第 3 步。
 3. 在对话里让模型调用，例如："用 fl_bash 执行 `echo $((6*7)); uname -s`，把原始输出贴给我"。
-4. 精简·PTC 预设（lean-v3，`run_code` 是唯一可直接调用的工具）下，模型会在 `run_code` 程序里调用 `fl_bash`，这是正常的；
+4. 精简·混合预设（`lean-v3.5` / `v3.5 balance`，未启用桌面控制时纯 PTC 仅直接暴露 `run_code`，启用桌面控制时自适应混合暴露 `run_code` / `cua_run_code` / `skill`）下，模型会在 `run_code` 程序里调用 `fl_bash`，这是正常的；
    跑长命令时要让模型给 `run_code` 传足够大的 `timeoutMs`（`run_code` 的截止时间包含其中的嵌套调用）。
 5. 在插件目录单独执行 `node test/engine-regress.mjs <flash-sh.exe>` 检查 #165 和 #166。省略路径时优先读取 `FLASH_SH_TEST_BIN`，再使用随包引擎。加 `--json` 可查看引擎摘要和逐项结果。
    脚本检查命令替换保真、grep 普通模式及 `-F`、`-f`、`-f -`，并分别验证 CP936 文件名字节能否保留、能否直接用于 `test -f` 和显式转码后的结果。Windows 还会对照本机 `cmd.exe /d /c dir /b` 的实际输出。

@@ -1778,6 +1778,265 @@ console.log(m.spillUsage().dir);`;
     try { await mod.gate({}, mod.resolveConfig({ enabled: true }, {}), { agent: agent11b, callId: "g11b" }, "echo hi > notes.txt", { cwd: os.tmpdir(), workspace: os.tmpdir() }, mem11); } catch (e) { err11b = e.message; }
     ok(/workspace root changed while approval was pending/.test(err11b), "第十一轮：gate() 审批期间 workspaceRoot 变更时 fail-closed", err11b);
   }
+
+  // ── 第十二轮审计回归：P1-2 refreshJobs 重入、P2-1 jobs.kill/fallback、P2-2 runtime-bin exit、P3-1~P3-5、monitor.js ──
+  {
+    const jobsMod = await import(pathToFileURL(path.join(pluginDir, "lib", "fl-bash", "jobs.js")).href);
+    const runtimeMod = await import(pathToFileURL(path.join(pluginDir, "lib", "fl-bash", "runtime-bin.js")).href);
+    const monitorMod = await import(pathToFileURL(path.join(pluginDir, "lib", "fl-bash", "monitor.js")).href);
+    const envMod = await import(pathToFileURL(path.join(pluginDir, "lib", "fl-bash", "env.js")).href);
+    const coordMod = await import(pathToFileURL(path.join(pluginDir, "lib", "fl-bash", "coordinator.js")).href + "?api=2");
+
+    // P3-4: index.js 使用 coordinator.js?api=2
+    ok(/from\s+["']\.\/fl-bash\/coordinator\.js\?api=2["']/.test(src), "P3-4：lib/index.js 引入 ./fl-bash/coordinator.js?api=2");
+
+    // P3-5: killTree 过滤非正整数 PID（0 / -1 / NaN / 1.5 / undefined），直接退回 child.kill
+    for (const badPid of [0, -1, Number.NaN, 1.5, undefined]) {
+      let directSig = null;
+      envMod.killTree({ pid: badPid, exitCode: null, signalCode: null, kill(sig) { directSig = sig; } }, "SIGKILL");
+      ok(directSig === "SIGKILL", "P3-5：killTree 对无效 pid=" + String(badPid) + " 直接退回 child.kill", String(directSig));
+    }
+
+    // P1-2: refreshJobs() 在 dispose() 同步触发 tools/change 重入时不覆盖新 dispose；yieldTo() 清除 waiting
+    {
+      const savedIntent = mod.presetsIntent().state;
+      mod.setPresetsIntent("none");
+      const listeners = new Map();
+      const emit = (ev) => { for (const fn of [...(listeners.get(ev) ?? [])]) fn(); };
+      const reg = {
+        layers: {},
+        tools: new Map(),
+        get(n) { return this.tools.get(n); },
+        register(def) {
+          this.tools.set(def.name, def);
+          let disposed = false;
+          return () => {
+            if (disposed) return;
+            disposed = true;
+            this.tools.delete(def.name);
+            emit("tools/change");
+          };
+        },
+      };
+      const effects = [];
+      let injectCb;
+      let jobEffectDispose;
+      const mkCtx = () => ({
+        get: (n) => (n === "tools" ? reg : undefined),
+        on(ev, fn) { if (!listeners.has(ev)) listeners.set(ev, new Set()); listeners.get(ev).add(fn); },
+        effect(fn) { const d = fn(); effects.push(d); return d; },
+        inject(deps, cb) {
+          if (Array.isArray(deps) && deps.includes("jobs")) injectCb = cb;
+        },
+      });
+      try {
+        // 先放一个第三方 fl_bash，让 standalone 进入 waiting=true
+        const thirdDispose = reg.register({ name: "fl_bash", owner: "third" });
+        const standalonePlugin = mod.createPlugin({ owner: "fl-bash" });
+        standalonePlugin.apply(mkCtx(), { enabled: true, allowNonWindows: true, binPath: process.execPath });
+        ok(mod.claimsSnapshot(reg).some((x) => x.owner === "fl-bash" && x.waiting === true), "P1-2 前置：存在第三方工具时 standalone waiting=true");
+        // presets 入场并把第三方移除，standalone yieldTo(presets) 应清除 waiting
+        thirdDispose();
+        const presetsPlugin = mod.createPlugin({ owner: "dsh-flash-presets" });
+        presetsPlugin.apply(mkCtx(), { enabled: true, allowNonWindows: true, binPath: process.execPath });
+        const snap1 = mod.claimsSnapshot(reg);
+        ok(snap1.some((x) => x.owner === "dsh-flash-presets" && x.active === true) && snap1.some((x) => x.owner === "fl-bash" && x.waiting === false),
+          "P1-2：yieldTo() 清除 waiting，避免后续 tools/change 误触发接管", JSON.stringify(snap1));
+        // 模拟 jobs 服务后加载：先给一个不完整的 jobs（无 kill），再给完整 jobs（含 start+kill）
+        // 触发 refreshJobs(true) 时，prev?.() 同步发出 tools/change；再触发 unload，确认新注册的 fl_bash 被彻底清理
+        injectCb({ jobs: { start() {} }, effect(fn) { fn(); } });
+        ok(!reg.get("fl_bash")?.parameters?.properties?.run_in_background, "P2-1：ctx.inject(['jobs']) 缺少 jobs.kill 时不开启 run_in_background");
+        // 制造同步重入：在 tools/change 监听里调用 elect(reg.layers)（模拟其他候选或监听者重入）
+        const reentrantHandler = () => { coordMod.elect(reg.layers); };
+        listeners.get("tools/change").add(reentrantHandler);
+        injectCb({ jobs: { start() {}, kill() {} }, effect(fn) { jobEffectDispose = fn(); } });
+        listeners.get("tools/change").delete(reentrantHandler);
+        ok(Boolean(reg.get("fl_bash")?.parameters?.properties?.run_in_background), "P1-2：refreshJobs(true) 同步重入 tools/change 后新定义已生效");
+        // 触发插件卸载（effects 里的 release）：若新 dispose 被清成 undefined，则 fl_bash 会残留在 reg 中
+        const presetsRelease = effects.pop();
+        presetsRelease();
+        // standalone 接管后再卸载 standalone，确保 reg 清空
+        const standaloneRelease = effects.pop();
+        standaloneRelease();
+        ok(reg.get("fl_bash") === undefined, "P1-2：refreshJobs 重入未丢失 dispose，卸载后工具注册表干净释放");
+        if (typeof jobEffectDispose === "function") jobEffectDispose();
+      } finally {
+        for (const d of effects) { try { d(); } catch {} }
+        mod.presetsIntent().state = savedIntent;
+      }
+    }
+
+    // P2-1 & P3-2: jobs.js 校验 jobs.kill、stopJob 同步抛错与异步拒绝回退 cancel.abort、非 UTF-8 换行分隔
+    {
+      const exec = { agent: { id: "agent-j" }, callId: "c-j" };
+      const opts = { command: "echo hi", cwd: os.tmpdir(), maxOutputBytes: 4096 };
+      const helpers = { resultMarks: () => [], renderRawStream: (ch, b, d) => "raw:" + ch + ":" + b + ":" + d };
+      let missingKillErr = "";
+      try { jobsMod.startBackground({ start() {} }, exec, opts, "", null, async () => ({ exitCode: 0, stdout: "", stderr: "" }), helpers); }
+      catch (e) { missingKillErr = e.message; }
+      ok(/job_kill/.test(missingKillErr), "P2-1：startBackground 拒绝缺少 kill() 的 jobs 对象", missingKillErr);
+
+      // stopJob 同步抛错 → 回退 cancel.abort
+      {
+        let jobHooks, capturedStop, abortedReason;
+        const fakeJobs = {
+          start(spec) { jobHooks = spec.run({ id: "j-sync", append() {} }); return "j-sync"; },
+          kill() { throw new Error("kill boom"); },
+        };
+        jobsMod.startBackground(fakeJobs, exec, opts, "", null, ({ signal, stopJob }) => new Promise((resolve) => {
+          capturedStop = stopJob;
+          signal.addEventListener("abort", () => { abortedReason = signal.reason; resolve({ exitCode: 130, stdout: "", stderr: "" }); }, { once: true });
+        }), helpers);
+        capturedStop();
+        const res = await jobHooks.done;
+        ok(abortedReason === "Stopped from fl_bash monitor" && res.status === "killed", "P2-1：stopJob 在 jobs.kill 同步抛错时回退 cancel.abort", JSON.stringify({ abortedReason, res }));
+      }
+      // stopJob 异步拒绝 → 回退 cancel.abort
+      {
+        let jobHooks, capturedStop, abortedReason;
+        const fakeJobs = {
+          start(spec) { jobHooks = spec.run({ id: "j-async", append() {} }); return "j-async"; },
+          kill() { return Promise.reject(new Error("async kill fail")); },
+        };
+        jobsMod.startBackground(fakeJobs, exec, opts, "", null, ({ signal, stopJob }) => new Promise((resolve) => {
+          capturedStop = stopJob;
+          signal.addEventListener("abort", () => { abortedReason = signal.reason; resolve({ exitCode: 130, stdout: "", stderr: "" }); }, { once: true });
+        }), helpers);
+        capturedStop();
+        const res = await jobHooks.done;
+        ok(abortedReason === "Stopped from fl_bash monitor" && res.status === "killed", "P2-1：stopJob 在 jobs.kill 异步拒绝时回退 cancel.abort", JSON.stringify({ abortedReason, res }));
+      }
+      // P3-2: 流式输出未以 \n 结尾后遇非法 UTF-8 → 补前置 \n；以 \n 结尾或未流式输出则不额外补 \n
+      for (const [label, chunks, want] of [
+        ["无尾换行后转非法 UTF-8 补换行", [Buffer.from("hello")], "hello\n[invalid]"],
+        ["有尾换行后转非法 UTF-8 不重复换行", [Buffer.from("hello\n")], "hello\n[invalid]"],
+        ["未输出有效文本即非法 UTF-8 不补前导换行", [], "[invalid]"],
+      ]) {
+        const appended = [];
+        let jobHooks;
+        const fakeJobs = {
+          start(spec) { jobHooks = spec.run({ id: "j-p32", append(t, o) { if (o.channel === "stdout") appended.push(t); } }); return "j-p32"; },
+          kill() {},
+        };
+        jobsMod.startBackground(fakeJobs, exec, opts, "", null, async ({ onData }) => {
+          const fakeStream = { label: "stdout", raw: false, invalidUtf8: false };
+          for (const buf of chunks) onData(fakeStream, buf);
+          fakeStream.invalidUtf8 = true;
+          onData(fakeStream, Buffer.from([0xba, 0xcf]));
+          return { exitCode: 0, stdout: "[invalid]", stderr: "", stdoutInvalidUtf8: true, stdoutBytes: 2 };
+        }, helpers);
+        await jobHooks.done;
+        ok(appended.join("") === want, "P3-2：" + label, JSON.stringify({ got: appended.join(""), want }));
+      }
+    }
+
+    // P2-2: runtime-bin.js 在 cleanup(dir) 失败时保留 exit 监听，成功后才 process.off("exit", onExit)
+    {
+      const rtRoot = fs.mkdtempSync(path.join(os.tmpdir(), "flb-rt-p22-"));
+      const srcBin = path.join(rtRoot, "src.exe");
+      fs.writeFileSync(srcBin, "MZ-dummy-runtime-binary");
+      const srcDigest = mod.sha256File(srcBin);
+      const stageBase = path.join(rtRoot, "stage");
+      try {
+        const beforeCount = process.listenerCount("exit");
+        const staged1 = runtimeMod.stageRuntimeBinary(srcBin, srcDigest, stageBase);
+        const stageDir1 = path.dirname(staged1.bin);
+        ok(process.listenerCount("exit") === beforeCount + 1 && fs.existsSync(staged1.bin), "P2-2：stageRuntimeBinary 注册 exit 监听并落盘");
+        // 放一个额外文件阻止 rmdirSync 成功，模拟 Windows 文件句柄占用导致 cleanup 失败
+        const blocker = path.join(stageDir1, "lock-blocker");
+        fs.writeFileSync(blocker, "busy");
+        staged1.release();
+        ok(fs.existsSync(stageDir1) && process.listenerCount("exit") === beforeCount + 1, "P2-2：cleanup 失败（目录仍在）时保留 exit 监听");
+        // 解除阻塞后再次 release，应彻底删除目录并撤销 exit 监听
+        fs.unlinkSync(blocker);
+        staged1.release();
+        ok(!fs.existsSync(stageDir1) && process.listenerCount("exit") === beforeCount, "P2-2：cleanup 成功后删除目录并移除 exit 监听");
+      } finally {
+        fs.rmSync(rtRoot, { recursive: true, force: true });
+      }
+    }
+
+    // P3-1 & monitor.js: trackProcess 完整单元测试 + 前导换行命令摘要
+    {
+      const activeKey = Symbol.for("dsh-flash-sh/active-tasks@1");
+      const monSession = { id: "mon-sess-1" };
+      const fakeChild = { pid: 43210, exitCode: null, signalCode: null };
+      const outCap = new mod.Capture(1024, "stdout");
+      const errCap = new mod.Capture(1024, "stderr");
+      outCap.push(Buffer.from("hello 世界"));
+      errCap.push(Buffer.from([0xba, 0xcf]));
+      let stopped = false;
+      const mon = monitorMod.trackProcess({
+        session: monSession, jobId: "job-m1", summary: "echo hi", timeoutMs: 5000,
+        child: fakeChild, out: outCap, err: errCap, stop: () => { stopped = true; },
+      });
+      const tasksMap = globalThis[activeKey]?.get(monSession);
+      ok(tasksMap instanceof Map && tasksMap.size === 1, "monitor.js：trackProcess 按 live session 对象登记任务");
+      const task = [...tasksMap.values()][0];
+      const snap = task.snapshot();
+      ok(
+        task.pid === 43210 &&
+        task.visible() === false &&
+        snap.jobId === "job-m1" &&
+        snap.summary === "echo hi" &&
+        snap.timeoutMs === 5000 &&
+        snap.stdout === "hello 世界" &&
+        snap.stderr === "[2 bytes, non-UTF-8]" &&
+        snap.stdoutBytes === Buffer.byteLength("hello 世界") &&
+        snap.stderrBytes === 2,
+        "monitor.js：snapshot 含摘要/UTF-8 尾部/非 UTF-8 标记与字节数",
+        JSON.stringify(snap),
+      );
+      mon.touch();
+      ok(mon.stats().idleMs >= 0 && mon.stats().idleMs <= mon.stats().elapsedMs, "monitor.js：touch() 更新 idleMs");
+      task.stop();
+      ok(stopped === true, "monitor.js：stop() 调用停止回调");
+      fakeChild.exitCode = 0;
+      ok(task.pid === null, "monitor.js：子进程退出后 pid 返回 null");
+      mon.close();
+      ok(tasksMap.size === 0, "monitor.js：close() 注销活跃任务");
+      // raw 流尾部与无效 session 防护
+      const rawOut = new mod.Capture(1024, "stdout", undefined, "raw");
+      rawOut.push(Buffer.from("abc"));
+      const rawErr = new mod.Capture(1024, "stderr");
+      const mon2 = monitorMod.trackProcess({ session: monSession, summary: "raw", timeoutMs: 1000, child: fakeChild, out: rawOut, err: rawErr, stop() {} });
+      const snap2 = [...tasksMap.values()][0].snapshot();
+      ok(snap2.stdout === "[3 bytes, raw]" && snap2.stderr === "", "monitor.js：raw 尾部标记与空流处理", JSON.stringify(snap2));
+      mon2.close();
+      const monNoSess = monitorMod.trackProcess({ session: null, summary: "x", timeoutMs: 1000, child: fakeChild, out: outCap, err: errCap, stop() {} });
+      ok(typeof monNoSess.stats().elapsedMs === "number", "monitor.js：无 session 时不抛错且 stats 可用");
+      monNoSess.close();
+      outCap.finish(); errCap.finish(); rawOut.finish(); rawErr.finish();
+
+      // P3-1: 前导空行命令在 standby.js 的 monitor 摘要里跳过空行取第一条非空行
+      const { EventEmitter } = await import("node:events");
+      const { PassThrough } = await import("node:stream");
+      const p31Session = { id: "mon-p31-sess" };
+      const fakeStandby = Object.assign(new EventEmitter(), {
+        pid: 12345, exitCode: null, signalCode: null,
+        stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+      });
+      const p31Promise = mod.runFlashSh("x", {
+        command: "\n\n  echo hello-p31\necho second",
+        cwd: os.tmpdir(), timeoutMs: 5000, maxOutputBytes: 4096,
+        spillSession: p31Session, standbyChild: fakeStandby,
+      });
+      const p31Map = globalThis[activeKey]?.get(p31Session);
+      const p31Summary = p31Map ? [...p31Map.values()][0]?.snapshot().summary : undefined;
+      fakeStandby.exitCode = 0;
+      fakeStandby.emit("close", 0, null);
+      await p31Promise;
+      ok(p31Summary === "echo hello-p31", "P3-1：多行命令前导空行被 trimStart() 跳过，摘要取首个非空行", JSON.stringify(p31Summary));
+    }
+
+    // P3-3: check-flash-sh.ps1 在无 sidecar .sha256 且传 -AllowCustomBin（.exe）时设置 $verified = $true（且保留 UTF-8 BOM + LF）
+    {
+      const ps1Buf = fs.readFileSync(path.join(pluginDir, "scripts", "check-flash-sh.ps1"));
+      const ps1Str = ps1Buf.toString("utf8");
+      ok(ps1Buf[0] === 0xef && ps1Buf[1] === 0xbb && ps1Buf[2] === 0xbf && !ps1Buf.includes(Buffer.from("\r\n")), "P3-3：check-flash-sh.ps1 保留 UTF-8 BOM 与 LF");
+      ok(/elseif\s*\(\$null\s*-eq\s*\$shaFile\)\s*\{\s*\$verified\s*=\s*\$true\s*\}/.test(ps1Str), "P3-3：自定义 .exe 无 sidecar .sha256 且 -AllowCustomBin 时放行 $verified = $true");
+    }
+  }
 }
 
 if (failed > 0) {

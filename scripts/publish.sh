@@ -7,6 +7,16 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$HERE"
 
+RUNS_JSON=""
+NPM_VERIFY_DIR=""
+cleanup() {
+  [ -n "$RUNS_JSON" ] && rm -f "$RUNS_JSON" 2>/dev/null || true
+  [ -n "$NPM_VERIFY_DIR" ] && rm -rf "$NPM_VERIFY_DIR" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+
 GH_USER="${GH_USER:-LarryE135}"
 REPO="${REPO:-dsh-flash-presets}"
 VISIBILITY="${VISIBILITY:-public}"          # public | private
@@ -68,7 +78,7 @@ if command -v gh >/dev/null 2>&1; then
   if gh_ run list -R "$GH_USER/$REPO" --workflow verify.yml --commit "$(git rev-parse "$TAG^{commit}")" --limit 100 --json conclusion,status,event,createdAt,databaseId >"$RUNS_JSON" 2>/dev/null; then
     CI_RC=0
     CI_MSG="$(node scripts/check-release-ci.mjs --limit 100 < "$RUNS_JSON" 2>&1)" || CI_RC=$?
-    rm -f "$RUNS_JSON"
+    rm -f "$RUNS_JSON"; RUNS_JSON=""
     case "$CI_RC" in
       0) echo "标签提交的 CI（verify.yml）：${CI_MSG} 个 run 已通过全平台检查，无失败/进行中" ;;
       5) fail "标签提交的 verify.yml CI 有失败/超时的 run（${CI_MSG}）" "等 main 的 CI 绿了再打标签；偶发的红 run 在 Actions 里 Re-run 变绿（后来别的 run 绿了也不算数）。红灯下发版正是 0.2.9 犯过的错" ;;
@@ -90,10 +100,10 @@ if command -v gh >/dev/null 2>&1; then
     esac
   else
     if [ -s "$RUNS_JSON" ]; then
-      rm -f "$RUNS_JSON"
+      rm -f "$RUNS_JSON"; RUNS_JSON=""
       fail "gh 查询失败且返回了部分 CI 数据" "请重试并核对完整 run 列表"
     fi
-    rm -f "$RUNS_JSON"
+    rm -f "$RUNS_JSON"; RUNS_JSON=""
     if [ "${ALLOW_UNKNOWN_CI:-0}" = "1" ]; then
       echo "⚠ 查询标签提交的 verify.yml CI 失败，已按 ALLOW_UNKNOWN_CI=1 跳过"
     else
@@ -184,18 +194,27 @@ if command -v gh >/dev/null 2>&1 && gh_ auth status >/dev/null 2>&1; then
     NPM_VERIFY_DIR="$(mktemp -d "${TMPDIR:-/tmp}/dsh-gh-parity.XXXXXX")"
     if node -e '
       const fs = require("node:fs");
-      fetch(process.argv[1]).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer(); })
+      let u;
+      try { u = new URL(process.argv[1]); } catch { console.error("invalid tarball URL"); process.exit(1); }
+      if (u.protocol !== "https:" || u.hostname !== "registry.npmjs.org") {
+        console.error("disallowed tarball URL origin: " + u.origin);
+        process.exit(1);
+      }
+      fetch(u.href, { signal: AbortSignal.timeout(60000) })
+        .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer(); })
         .then(ab => fs.writeFileSync(process.argv[2], Buffer.from(ab)))
         .catch(e => { console.error(e.message || e); process.exit(1); });
     ' "$NPM_TARBALL_URL" "$NPM_VERIFY_DIR/npm.tgz"; then
-      PARITY_OUT="$(node scripts/lib/tar-parity.mjs "$NPM_VERIFY_DIR/npm.tgz" "$TGZ" 2>&1)" || {
-        rm -rf "$NPM_VERIFY_DIR"
+      PARITY_ARGS=()
+      case "${OSTYPE:-}:$(uname -s 2>/dev/null || true):${OS:-}" in
+        *msys*|*cygwin*|*MSYS*|*MINGW*|*CYGWIN*|*Windows_NT*) PARITY_ARGS=(--no-exec-check) ;;
+      esac
+      PARITY_OUT="$(node scripts/lib/tar-parity.mjs ${PARITY_ARGS[@]+"${PARITY_ARGS[@]}"} "$NPM_VERIFY_DIR/npm.tgz" "$TGZ" 2>&1)" || {
         fail "本地打包 $TGZ 与 npm 已上架 tarball 不一致：${PARITY_OUT}" "确保 GitHub Release 与 npm 产物一致，或设 ALLOW_RELEASE_DIFF=1 跳过"
       }
-      rm -rf "$NPM_VERIFY_DIR"
+      rm -rf "$NPM_VERIFY_DIR"; NPM_VERIFY_DIR=""
       echo "✓ 待上传 $TGZ 与 npm 已上架 tarball 逐文件一致（${PARITY_OUT} 个文件）"
     else
-      rm -rf "$NPM_VERIFY_DIR"
       fail "下载 npm tarball 失败（${NPM_TARBALL_URL}）" "检查网络后重试，或设 ALLOW_RELEASE_DIFF=1 跳过"
     fi
   fi

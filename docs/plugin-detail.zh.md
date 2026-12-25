@@ -14,7 +14,7 @@
 每项功能在所需的宿主服务可用时独立启动。
 
 - **run_code 优化**：`glob` / `grep` 只读并发（关闭：`DSH_FLASH_PRESETS_CONCURRENCY=0`）；PTC 执行模式沿用宿主与用户配置，组合包不强制常驻。
-- **计划模式与设置工作台**：输入框左侧的计划/效率/验收按钮与浮层，统一设置在「设置 → Flash 预设」（含「计划模式」「上下文管理」按预设滑块与「组件与扩展」三分区）。桌面端没有 web 服务时不启动。
+- **计划模式与设置工作台**：输入框左侧的计划/效率/验收按钮与浮层（当前会话存在运行满 10 秒的 `fl_bash` 任务时按需显示第 4 个「监控」页与角标，需同时启用 `planMode` 与 Web UI），统一设置在「设置 → Flash 预设」（含「计划模式」「上下文管理」按预设滑块与「组件与扩展」三分区）。桌面端没有 web 服务时不启动。
 - **前缀缓存稳定**：自动将原生 `plan:policy` 与 todo 滞后提醒移出 `system` 改为追加式消息、统一恒定 `TODO SYNC`/研判文本，并把 `exit_plan_mode` 排到 SDK 末尾，避免长会话进出计划模式打断前缀缓存（关闭：`DSH_FLASH_PRESETS_PROMPT_CACHE=0`）。
 - **Windows Shell 隔离**默认在 Windows x64 的两个现役 Flash 预设生效。`fl_bash` 注册后，模型只能使用它作为内置 Shell。设置 `DSH_FLASH_PRESETS_PREFER_FL_BASH=0` 并重启可恢复双 Shell。组件卸载后沿用宿主的原生工具。此选项不限制其他程序启动 PowerShell 子进程。
 - **桌面与 Shell 纠错**适用于两张现役预设及其承接的旧会话。Windows 上，DeepSeek V4 / V4.1 Flash 读完可信的 `computer-use` 技能后会收到桌面调用示例。即使未启用桌面，插件也能提示 Shell 工具名误用、PowerShell 引号冲突和内嵌脚本路径错误。插件不会自动重试。设 `DSH_FLASH_PRESETS_HYBRID_GUIDANCE=0` 可关闭这些提示。

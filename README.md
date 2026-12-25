@@ -166,9 +166,9 @@ bash scripts/install.sh --uninstall --profile web
 
 ## 核心能力
 
-### 1.「Flash 预设」设置工作台与按预设上下文滑块（`main` 最新）
+### 1.「Flash 预设」设置工作台与按预设上下文滑块
 
-原「设置 → 计划模式」已升级为可扩展的 **「设置 → Flash 预设」** 三标签工作台（已合入 `main` [PR #140](https://github.com/LarryE135/dsh-flash-presets/pull/140)；独立安装 `dsh-plan-mode-ui` 时自动降级为单页「计划模式」）：
+自 `v0.4.4` 起，原「设置 → 计划模式」升级为可扩展的 **「设置 → Flash 预设」** 三标签工作台（独立安装 `dsh-plan-mode-ui` 时自动降级为单页「计划模式」）：
 
 | 分区 | 能力 |
 |---|---|
@@ -194,7 +194,7 @@ bash scripts/install.sh --uninstall --profile web
 
 ### 3. 研判计划模式与零 Token「效率 & 验收」面板
 
-点击输入框左侧计划图标打开四向自适应浮层（适配 `dsh-claude-style` 等第三方皮肤，分屏多会话独立隔离），顶部提供 **`计划`** · **`效率`** · **`验收`** 三页：
+点击输入框左侧计划图标打开四向自适应浮层（适配 `dsh-claude-style` 等第三方皮肤，分屏多会话独立隔离），顶部提供 **`计划`** · **`效率`** · **`验收`** 三页（当前会话存在运行满 10 秒的 `fl_bash` 任务时按需显示第 4 个 **`监控`** 页与任务数角标）：
 
 - **三档计划模式**（默认 `off + auto`，不干扰日常短问答）：
   - **`off`（关闭）**：不介入，切回关闭时即时退出插件开启的原生计划模式（保留手动 `/plan`）。
@@ -210,10 +210,10 @@ bash scripts/install.sh --uninstall --profile web
 ### 4. `fl-bash 1.1.7`（Windows x64 原生 Bash，默认开启）
 
 - **随包引擎**。组合包内置 [fl-bash 1.1.7](https://github.com/LarryE135/fl-bash/releases/tag/v1.1.7)（2.43 MiB）。命令替换 `$(...)` 保留非 UTF-8 字节，内建 `grep` 可从参数或模式文件读取这些字节。在 CP936 环境中，`cmd.exe /d /c dir /b` 返回的中文文件名可直接用于 `test -f` 和 `cat`。运行时从 `LOCALAPPDATA` 下的只读副本启动，避免升级时占用包内文件。
-- **后台任务与监控**。宿主提供任务服务时，传入 `run_in_background: true` 会返回 DSH 的 `jobId`。用 `job_list` 查看状态、`job_output` 读取日志及退出码、`job_kill` 停止任务。默认仍在前台执行。前后台均受审批、沙箱和超时设置约束，默认超时 120 秒。运行满 10 秒即可在当前会话中打开监控面板。[调用示例](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md#dsh-后台任务)
+- **后台任务与监控**。宿主提供任务服务时，传入 `run_in_background: true` 会返回 DSH 的 `jobId`。用 `job_list` 查看状态、`job_output` 读取日志及退出码、`job_kill` 停止任务。默认仍在前台执行。前后台均受审批、沙箱和超时设置约束，默认超时 120 秒。当前会话中运行满 10 秒的 `fl_bash` 前后台任务可在浮层第 4 个「监控」页查看日志、进程树与中止（需同时启用 `planMode` 与 Web UI）。[调用示例](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md#dsh-后台任务)
 - **Python 和 Node 路径**。工具说明演示如何将 `"/tmp/a b.txt"` 作为独立参数传入 Python，再用 `sys.argv[1]` 打开。`flash-sh` 会转换命令行路径参数，写进程序源码的 `/tmp/`、`/c/` 路径则保持原样。
 - **默认隔离 `pwsh`**：Windows x64 的 Flash 预设在 `fl_bash` 注册后自动隐藏 `pwsh` 并拦截同名调用；需要双 Shell 时设 `DSH_FLASH_PRESETS_PREFER_FL_BASH=0` 并重启。
-- **安全与审批边界**（由 408 对抗 + 856 沙箱策略 + 50 待命池用例持续守卫，详见 [`plugins/flash-sh/README.md`](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md) 与 [SECURITY.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/SECURITY.md)）：
+- **安全与审批边界**（由 466 对抗 + 937 沙箱策略 + 50 待命池用例持续守卫，详见 [`plugins/flash-sh/README.md`](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md) 与 [SECURITY.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/SECURITY.md)）：
 
 | 运行路线 | 默认行为 | 始终单独确认 |
 |---|---|---|

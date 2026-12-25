@@ -48,7 +48,7 @@ export function readOptions(strings, flags, args = process.argv.slice(2)) {
         throw new Error('重复参数或缺少值 ' + (name ? '--' + name : '--'));
       seen.add(name);
     }
-    if (values.profile && (/[/\\]/.test(values.profile) || /^\.{1,2}$/.test(values.profile)))
+    if (values.profile && (/[/\\:]/.test(values.profile) || values.profile.startsWith('.')))
       throw new Error('profile 只能是目录名');
     return values;
   } catch (error) {

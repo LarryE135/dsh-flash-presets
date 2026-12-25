@@ -1,13 +1,25 @@
 // 在独立 Node 进程中，用 DSH 的工具注册和 SDK 渲染函数生成合成题。
 // 不启动 DSH，不挂载 profile，不加载用户技能或历史。只写 stdout，不调用模型。
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { DEFAULTS, toolDefinition } from '../../lib/fl-bash.js';
+import { DEFAULTS, DESCRIPTION as currentDescription, toolDefinition } from '../../lib/fl-bash.js';
 import { plan } from './cases.mjs';
 import { descriptions } from './paths.mjs';
 import { releaseDescription } from './layout.mjs';
+
+function baselineDescription() {
+  try {
+    const source = execFileSync('git', ['show', '96af0ea:lib/fl-bash.js'], {
+      cwd: import.meta.dirname, encoding: 'utf8', maxBuffer: 2 ** 20,
+    });
+    const block = source.match(/export const DESCRIPTION = (\[[\s\S]*?\n\])\.join\(" "\);/);
+    if (block) return JSON.parse(block[1].replace(/,\s*\]$/, ']')).join(' ');
+  } catch {}
+  return currentDescription.replace(descriptions.example, () => descriptions.current);
+}
 
 if (process.argv.length !== 3) throw Error('用法: node benchmarks/first-call/generate.mjs <DSH 的 node_modules>');
 const root = resolve(process.argv[2], '@deepseek-ai');
@@ -16,6 +28,7 @@ const entry = name => pathToFileURL(file(name, 'lib/index.js')).href;
 const load = name => import(entry(name));
 const read = (name, path) => readFileSync(file(name, path), 'utf8');
 const original = releaseDescription();
+const baseline = baselineDescription();
 
 // 这些内置说明没有单独的公开导出。限定宿主版本和模块 URL，只在本进程中公开文案生成器。
 const extra = new Map(Object.entries({
@@ -128,11 +141,12 @@ const post = [
   { name: 'app:web-surface', text: WEB_SURFACE_PROMPT },
 ];
 for (const row of plan({ pre, cuText, sdk, post, skill, catalog, tools }, original)) {
-  // 后四轮按首轮请求的指纹复查。预览版已采用 example，这里还原 96af0ea 的对照文案。
+  // 后四轮按首轮请求的指纹复查。这里还原 96af0ea 的 fl_bash 完整描述文案；
+  // 如需逐字节复现历史 36 行哈希（含当时 toolDefinition 的参数与输出 schema），请检出实验归档提交 41d17e4。
   if (row.arm !== 'release') {
     const system = row.body.messages[0];
-    if (system.content.split(descriptions.example).length !== 2) throw Error('无法还原首轮路径说明');
-    system.content = system.content.replace(descriptions.example, () => descriptions.current);
+    if (system.content.split(currentDescription).length !== 2) throw Error('无法还原 96af0ea 的 fl_bash 描述');
+    system.content = system.content.replace(currentDescription, () => baseline);
   }
   console.log(JSON.stringify(row));
 }

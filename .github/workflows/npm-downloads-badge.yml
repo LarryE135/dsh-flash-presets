@@ -41,6 +41,7 @@ jobs:
         run: node scripts/npm-downloads-badge.mjs
 
       - name: Commit when the number moved
+        if: github.ref == 'refs/heads/main'
         run: |
           set -euo pipefail
           # 比较基准是 badges 分支上的文件，不是 main（第二轮审计 P2-1）：main 已受分支保护、

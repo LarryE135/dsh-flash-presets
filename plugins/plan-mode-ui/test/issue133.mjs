@@ -233,6 +233,153 @@ for (const global of [false, true]) {
   console.log("PASS #133-8 P1-9 /plan off 回退排队后切回 light 撤销退出");
 }
 
+// ── P2-12：service 路径 svc.set(agent, false) 已提交（active=false）时清理 cancelIntent ──
+{
+  let active = true;
+  const planMode = {
+    get: () => ({ active }),
+    set: (_a, v) => { active = v; return "committed"; },
+  };
+  const h = await boot("light", {
+    scope: "always",
+    services: { planMode },
+    projections: { snapshot: (_s, keys) => ({ values: keys.includes("plan") ? { plan: { active } } : {} }) },
+  });
+  emit(h, "turn/start", { turn: 1 });
+  emit(h, "plan/mode", { turn: 1, active: true });
+  // 主动退出且 svc.set 同步提交（无额外 plan/mode{active:false} 事件），必须清掉 cancelIntent
+  const leaveRes = await h.call("POST", "/api/plan-mode/state", { action: "plan-off" }, h.session.id);
+  assert.equal(leaveRes.status, 200);
+  assert.equal(active, false);
+  // 随后用户再次进入计划模式并批准退出：若 cancelIntent 残留会吞掉批准
+  active = true;
+  emit(h, "plan/mode", { turn: 2, active: true });
+  approvedReview(h);
+  active = false;
+  emit(h, "plan/mode", { turn: 2, active: false });
+  assert.equal((await state(h)).indicator, "executing", "P2-12: service 路径提交退出后 cancelIntent 已清，下次批准进入 executing");
+  console.log("PASS #133-9 P2-12 service 路径提交退出清理 cancelIntent");
+}
+
+// ── P2-14：热重载时从宿主 agents.list() 回填并经 agents.get() 权威查找（同时过滤子代理）──
+{
+  const preSess = { id: "pre-existing-1", delegationDepth: 0 };
+  const subSess = { id: "pre-sub-1", origin: "subagent" };
+  let active = true;
+  const setCalls = [];
+  const preAgent = { session: preSess, steer() {}, inject() {} };
+  const subAgent = { session: subSess, steer() {}, inject() {} };
+  const planMode = {
+    get: () => ({ active }),
+    set: (ag, v) => { setCalls.push([ag.session.id, v]); active = v; return "committed"; },
+  };
+  // Case A: 仅有 agents.list()（热重载未再触发 agent/created）
+  const hList = await boot("light", {
+    services: {
+      planMode,
+      agents: { list: () => [preAgent, subAgent] },
+    },
+    projections: { snapshot: (_s, keys) => ({ values: keys.includes("plan") ? { plan: { active } } : {} }) },
+  });
+  const stPre = await hList.call("GET", "/api/plan-mode/state", null, preSess.id);
+  assert.equal(stPre.body.native, true, "P2-14: list() 回填预存主会话并识别 native");
+  assert.equal(stPre.body.debug.plan.available, true);
+  const offPre = await hList.call("POST", "/api/plan-mode/state", { action: "plan-off" }, preSess.id);
+  assert.equal(offPre.status, 200, "P2-14: list() 回填会话可直接执行 plan-off");
+  assert.deepEqual(setCalls, [["pre-existing-1", false]]);
+  const offSub = await hList.call("POST", "/api/plan-mode/state", { action: "plan-off" }, subSess.id);
+  assert.equal(offSub.status, 409, "P2-14: list() 回填时过滤 origin=subagent");
+
+  // Case B: 仅有 agents.get()（且销毁后返回 undefined 不再复活）
+  const liveMap = new Map([[preSess.id, preAgent], [subSess.id, subAgent]]);
+  active = true;
+  const hGet = await boot("light", {
+    services: {
+      planMode,
+      agents: { get: (id) => liveMap.get(id) },
+    },
+    projections: { snapshot: (_s, keys) => ({ values: keys.includes("plan") ? { plan: { active } } : {} }) },
+  });
+  assert.equal((await hGet.call("GET", "/api/plan-mode/state", null, preSess.id)).body.native, true, "P2-14: agents.get() 解析预存会话");
+  assert.equal((await hGet.call("POST", "/api/plan-mode/state", { action: "plan-off" }, subSess.id)).status, 409, "P2-14: agents.get() 过滤 subagent");
+  liveMap.delete(preSess.id);
+  assert.equal((await hGet.call("POST", "/api/plan-mode/state", { action: "plan-off" }, preSess.id)).status, 409, "P2-14: 宿主 agents.get() 移除后不再命中");
+  console.log("PASS #133-10 P2-14 热重载 agents.list() 回填与 agents.get() 解析正常");
+}
+
+// ── P3-12 & P3-13：tool/result replace 忽略 + dispose 清理 autoFires/sectionProbe/planChecks ──
+{
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { EventEmitter } = await import("node:events");
+  const home = mkdtempSync(join(tmpdir(), "pmui-p312-"));
+  const oldHome = process.env.DSH_HOME;
+  process.env.DSH_HOME = home;
+  mkdirSync(join(home, "plan-mode-ui"), { recursive: true });
+  writeFileSync(join(home, "plan-mode-ui", "state.json"),
+    JSON.stringify({ version: 1, default: { tier: "light", scope: "always", max: false, autoApprove: true }, sessions: {} }));
+  try {
+    const mod = await import("../lib/index.js?p312-" + Date.now());
+    const handlers = new Map();
+    const routes = new Map();
+    const cleanups = [];
+    let sectionSpec = null;
+    const conn = { admit: () => ({ peer: { principal: { kind: "owner" } } }) };
+    const ctx = {
+      get: (n) => (n === "connection" ? conn : undefined),
+      on: (n, fn) => { handlers.set(n, fn); return () => {}; },
+      effect: (fn) => { const d = fn(); if (typeof d === "function") cleanups.push(d); },
+      webServer: { register: (s) => { routes.set(s.path, s.handler); return () => {}; } },
+      systemPrompt: { section: (s) => { sectionSpec = s; return () => {}; }, getSectionOrder: () => 500 },
+      logger: { warn() {}, info() {} },
+    };
+    mod.default.apply(ctx, {});
+    const sess = { id: "p312-s", cwd: home, delegationDepth: 0 };
+    const ag = { session: sess, steer() {} };
+    handlers.get("agent/created")?.({ agent: ag });
+    handlers.get("session/event")?.(sess, { type: "turn/start", data: { turn: 1 } });
+    handlers.get("session/event")?.(sess, { type: "user/message", data: { turn: 1, source: { kind: "user" }, content: [{ type: "text", text: "do task" }] } });
+    handlers.get("session/event")?.(sess, { type: "tool/call", data: { turn: 1, callId: "c1", name: "read", arguments: {} } });
+    assert.equal(mod.__pendingToolsForTest.get("id:p312-s"), 1);
+    // P3-12: surfaceOp.op === "replace" 不得扣减 pendingTools
+    handlers.get("session/event")?.(sess, { type: "tool/result", surfaceOp: { op: "replace" }, data: { turn: 1, message: { toolCallId: "c1" } } });
+    assert.equal(mod.__pendingToolsForTest.get("id:p312-s"), 1, "P3-12: surfaceOp.replace 不扣减 pendingTools");
+    handlers.get("session/event")?.(sess, { type: "tool/result", data: { turn: 1, message: { toolCallId: "c1" } } });
+    assert.equal(mod.__pendingToolsForTest.get("id:p312-s"), undefined);
+
+    // 填充 sectionProbe, planChecks, autoFires，再触发 dispose
+    sectionSpec.text({ agent: ag });
+    await handlers.get("agent/turn-stopping")?.({ agent: ag, turn: 1 });
+    handlers.get("user-questions/request")?.({
+      agent: ag,
+      questions: [{ id: "plan-review", options: [{ id: "a" }, { id: "r" }], intent: { kind: "plan-review", approve: "a", reject: "r" } }],
+    }, () => "manual");
+
+    const getState = () => new Promise((resolve) => {
+      const req = new EventEmitter();
+      req.method = "GET";
+      req.url = "/api/plan-mode/state?session=" + sess.id;
+      req.headers = { host: "127.0.0.1:3081", "x-plan-mode-client": "1" };
+      routes.get("/api/plan-mode/state")(req, { writeHead() {}, end(t) { resolve(JSON.parse(t)); } });
+      req.emit("end");
+    });
+    const before = await getState();
+    assert.equal(before.autoFires, 1);
+    assert.ok(before.debug.section !== null);
+    assert.ok(before.debug.planCheck !== null);
+    for (const d of cleanups) d();
+    const after = await getState();
+    assert.equal(after.autoFires, 0, "P3-13: dispose 清空 autoFires");
+    assert.equal(after.debug.section, null, "P3-13: dispose 清空 sectionProbe");
+    assert.equal(after.debug.planCheck, null, "P3-13: dispose 清空 planChecks");
+    console.log("PASS #133-11 P3-12 replace 忽略与 P3-13 dispose 清理全通过");
+  } finally {
+    if (oldHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = oldHome;
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
 // ── 用例 5：DSH 0.3 真实管线（PlanModeController + pre-step prepend）：第 2 回合重规划在 step 1 即同步提交 ──
 if (process.env.DSH_TEST_PTC_REGISTRY === "1") {
   const { Context } = await import("@deepseek-ai/cordis");

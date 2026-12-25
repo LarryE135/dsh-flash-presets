@@ -244,9 +244,11 @@ try {
       New-Item -ItemType Directory -Force -Path $parityTmp | Out-Null
       try {
         $npmTgz = Join-Path $parityTmp 'npm.tgz'
-        & node -e 'const fs=require("node:fs");fetch(process.argv[1]).then(r=>{if(!r.ok)throw new Error("HTTP "+r.status);return r.arrayBuffer()}).then(ab=>fs.writeFileSync(process.argv[2],Buffer.from(ab))).catch(e=>{console.error(e.message||e);process.exit(1)})' $npmTarballUrl $npmTgz
+        & node -e 'const fs=require("node:fs");let u;try{u=new URL(process.argv[1])}catch{console.error("invalid tarball URL");process.exit(1)}if(u.protocol!=="https:"||u.hostname!=="registry.npmjs.org"){console.error("disallowed tarball URL origin: "+u.origin);process.exit(1)}fetch(u.href,{signal:AbortSignal.timeout(60000)}).then(r=>{if(!r.ok)throw new Error("HTTP "+r.status);return r.arrayBuffer()}).then(ab=>fs.writeFileSync(process.argv[2],Buffer.from(ab))).catch(e=>{console.error(e.message||e);process.exit(1)})' $npmTarballUrl $npmTgz
         if ($LASTEXITCODE -ne 0) { throw "下载 npm tarball 失败：$npmTarballUrl" }
-        $parityOut = (& node scripts/lib/tar-parity.mjs $npmTgz $tgz 2>&1) -join "`n"
+        $isWin = ($env:OS -eq 'Windows_NT') -or ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT)
+        $parityArgs = if ($isWin) { @('--no-exec-check') } else { @() }
+        $parityOut = (& node scripts/lib/tar-parity.mjs @parityArgs $npmTgz $tgz 2>&1) -join "`n"
         if ($LASTEXITCODE -ne 0) { throw "本地打包 $tgz 与 npm 已上架 tarball 不一致：$parityOut" }
         Write-Host "✓ 待上传 $tgz 与 npm 已上架 tarball 逐文件一致（$($parityOut.Trim()) 个文件）"
       } finally {

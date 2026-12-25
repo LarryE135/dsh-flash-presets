@@ -23,7 +23,12 @@ plainly:
 
 - `lib/fl-bash-row.js` / `lib/fl-bash.js` (**on by default on Windows x64 since 0.3.4**; skipped on
   macOS, Linux, and Windows ARM64) registers the `fl_bash` shell tool backed by the bundled
-  `vendor/win32-x64/flash-sh.exe` binary. When DSH provides a sandbox (`ctx.sandbox`), every run is
+  `vendor/win32-x64/flash-sh.exe` binary. To avoid Windows file-lock collisions during plugin
+  upgrades, `lib/fl-bash/runtime-bin.js` stages `flash-sh.exe` into a per-process subdirectory
+  under `%LOCALAPPDATA%\dsh-flash-presets\runtime` (verifying every path component is a real,
+  non-symlink directory, copying exclusively with `COPYFILE_EXCL`, marking it read-only `0o500`,
+  re-verifying the SHA-256 digest against the bundled binary before execution, and cleaning up on
+  process exit or stale-PID startup). When DSH provides a sandbox (`ctx.sandbox`), every run is
   wrapped with `ctx.sandbox.confine` into the same file sandbox as DSH's own pwsh / bash tools
   (including confined one-shot `flash-sh --standby` workers in `SandboxedStandbyPool`, strictly keyed
   by the fresh `confinement.argv` + `enforcement`, never reused across modes/sessions or on one-shot
@@ -35,25 +40,45 @@ plainly:
   every non-full-access session and fails closed if approval cannot be obtained), per-session
   category memory that refuses to cache dangerous, out-of-workspace (realpath-checked), UNC/device,
   inline-eval, env-mutating, or unparseable commands, and environment sanitization that strips
-  credential-like variables and credentialed URLs before spawning the child process. To disable
-  `fl-bash`, switch off the `fl-bash` component in the DSH Plugins page, set
-  `- id: fl-bash` with `config: { enabled: false }` in `cordis.patch.yml`, or set `DSH_FL_BASH=0`.
+  credential-like variables and credentialed URLs before spawning the child process. When DSH's
+  `jobs` service is present, `fl_bash` also supports DSH-owned background jobs
+  (`run_in_background: true` via `lib/fl-bash/jobs.js`): DSH owns admission, job IDs, output
+  retention, and per-agent access control (`job_list` / `job_output` / `job_kill`), while every
+  background run remains bound by the same approval, sandbox, and timeout controls and is cancelled
+  on agent disposal or plugin unload. To disable `fl-bash`, switch off the `fl-bash` component in
+  the DSH Plugins page, set `- id: fl-bash` with `config: { enabled: false }` in
+  `cordis.patch.yml`, or set `DSH_FL_BASH=0`.
 - `lib/delivery-gate.js` (**off by default**) spawns a workspace-contained acceptance script when a
   turn stops (`verify.sh` on Linux/macOS; `verify.ps1` via `pwsh` / `powershell.exe` on Windows;
   the interpreter follows the file extension, symlinks escaping the workspace are refused, and a
   missing interpreter skips the gate instead of failing it). The script runs with your user
   privileges, outside DSH's sandbox and approval flow.
-- `lib/client.js` (the plan-mode panel) and the local HTTP routes (`/api/plan-mode/state`,
-  `/api/plan-mode/progress`, `/api/plan-mode/insights`, `/api/flash-presets/core`) talk only to the DSH web server and
-  make no third-party network requests. Every GET and POST route authenticates the caller against
-  the DSH host identity first (fail-closed): on DSH `0.2.1-rc.5`–`0.2.2-rc.5` via
-  `ctx.connection.admit(req)` (falling back to `requestRejection(req)`), verifying the DSH
-  Host/Origin fence, signed browser/API session credential (`401` if unauthenticated, `403` if
-  untrusted), and owner principal (`peer.principal.kind === "owner"`, `403` otherwise); on DSH
-  `0.2.3+` via route-level `auth: "required"` and owner `peer` verification. Missing, malformed, or
-  failing host authentication fails closed (`503` / `401`) and never falls back to header-only
-  checks. Supplemental browser origin (`Sec-Fetch-Site`, `Origin === Host`) and write CSRF header
-  (`x-plan-mode-client: 1`) checks remain enforced after host authentication.
+- `lib/client.js` (the plan-mode / settings / monitor UI) and the 7 local HTTP routes
+  (`/api/plan-mode/state`, `/api/plan-mode/progress`, `/api/plan-mode/insights`,
+  `/api/flash-presets/core`, `/api/flash-presets/settings`, `/api/flash-presets/monitor`, and
+  `/api/flash-presets/monitor/abort`) talk only to the DSH web server and make no third-party
+  network requests. Every GET and POST route authenticates the caller against the DSH host identity
+  first (fail-closed): on DSH `0.2.1-rc.5`–`0.2.2-rc.5` via `ctx.connection.admit(req)` (falling
+  back to `requestRejection(req)`), verifying the DSH Host/Origin fence, signed browser/API session
+  credential (`401` if unauthenticated, `403` if untrusted), and owner principal
+  (`peer.principal.kind === "owner"`, `403` otherwise); on DSH `0.2.3+` via route-level
+  `auth: "required"` and owner `peer` verification. Missing, malformed, or failing host
+  authentication fails closed (`503` / `401`) and never falls back to header-only checks.
+  Supplemental browser same-origin checks (`sameOrigin`: `Sec-Fetch-Site`, `Origin === Host`) are
+  enforced on every route after host authentication, and the custom header `x-plan-mode-client: 1`
+  is enforced on all write (`POST`) routes as well as `GET /api/plan-mode/insights`,
+  `GET /api/flash-presets/settings`, and `GET /api/flash-presets/monitor`.
+- Opt-in Windows process-tree sampling (`lib/monitor-route.js`, `GET /api/flash-presets/monitor`
+  with `&processes=<taskId>`): invoked **only on explicit user click** ("View process tree" in the
+  Monitor tab) for an active `fl_bash` task running longer than 10 seconds in the live session. It
+  spawns `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`
+  (`-NoProfile -NonInteractive -EncodedCommand`) running `Get-CimInstance Win32_Process` **outside
+  DSH's file sandbox** with your user privileges. It never accepts caller-supplied PIDs (resolving
+  the root PID strictly from the in-memory live-session task UUID), strips command lines,
+  arguments, and file paths (returning only PID, depth, process name capped at 96 characters,
+  working-set MiB, and CPU seconds), validates `CreationDate` timestamps (`child.Born >= parent.Born`)
+  against PID reuse, and bounds execution with a 3 s per-task cache, a 5 s timeout (aborted on
+  client disconnect), and a 64-node cap.
 
 Uninstalling restores the profile's previous dependency, bundle and patch layers.
 

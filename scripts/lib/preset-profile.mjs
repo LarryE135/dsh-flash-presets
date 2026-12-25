@@ -8,7 +8,7 @@ import { runDsh, resolveDsh } from './run-dsh.mjs';
 
 const require = createRequire(import.meta.url);
 const pkg = 'dsh-flash-presets';
-const read = file => fs.existsSync(file) ? fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '') : '';
+const read = file => fs.existsSync(file) ? fs.readFileSync(file, 'utf8').replace(/^\uFEFF+/, '') : '';
 const parseJson = file => { try { return JSON.parse(read(file)); } catch { return null; } };
 const yaml = (() => {
   const { file } = resolveDsh();
@@ -99,7 +99,7 @@ function blockItems(text) {
       section = key;
       sub = undefined;
       if (key === 'config' && !raw) row.config = {};
-      else if (key === 'name' || key === 'disabled' || key === 'group') row[key] = val;
+      else if (key === 'name' || key === 'disabled' || key === 'group' || key === 'delete') row[key] = val;
       else if (key === 'config' && row.id === 'ptc-runtime') {
         if (!/^(?:\{\s*\}|null|~)$/.test(raw)) throw new Error('需要 js-yaml 解析 ptc-runtime 行内配置');
         row.config = {};
@@ -119,7 +119,7 @@ function blockItems(text) {
 }
 
 function readItems(text) {
-  text = text.replace(/^\uFEFF/, '');
+  text = text.replace(/^\uFEFF+/, '');
   if (!text.trim()) return [];
   if (!yaml) return blockItems(text);
   const schema = yaml.DEFAULT_SCHEMA.extend([new yaml.Type('tag:yaml.org,2002:js', {
@@ -151,10 +151,37 @@ function indexRows(entries, skipDisabledGroups = false) {
   return rows;
 }
 
-// 对齐 Cordis 的覆盖顺序。未命中的覆盖不创建行，定向 insert 只允许挂到已有组。
+function removeRowById(list, targetId, seen = new Set()) {
+  if (!Array.isArray(list) || seen.has(list)) return false;
+  seen.add(list);
+  let removed = false;
+  for (let i = list.length - 1; i >= 0; i--) {
+    const row = list[i];
+    if (!row || typeof row !== 'object') continue;
+    if (row.id === targetId) {
+      list.splice(i, 1);
+      removed = true;
+      continue;
+    }
+    if (row.group === true && Array.isArray(row.config)) {
+      if (removeRowById(row.config, targetId, seen)) removed = true;
+    }
+  }
+  return removed;
+}
+
+// 对齐 Cordis 的覆盖顺序。未命中的覆盖不创建行，定向 insert 只允许挂到已有组，delete 按 id 递归摘除。
 function applyProfilePatches(entries, patches) {
   let rows = indexRows(entries);
   for (const patch of patches) {
+    if (!patch || typeof patch !== 'object') continue;
+    const deleteId = typeof patch.delete === 'string' && patch.delete
+      ? patch.delete
+      : (patch.delete === true && typeof patch.id === 'string' && patch.id ? patch.id : null);
+    if (deleteId !== null) {
+      if (removeRowById(entries, deleteId)) rows = indexRows(entries);
+      continue;
+    }
     const base = rows.get(patch.id);
     if (Array.isArray(patch.insert)) {
       if (!patch.id) entries.push(...patch.insert);

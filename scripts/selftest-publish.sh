@@ -67,7 +67,7 @@ npm() {
       [ "$2 $3" = '--ignore-scripts --pack-destination' ] || return 87
       tar -czf - package > "$4/$asset" ;;
     publish)
-      [ "$2" = --dry-run ] && [[ "$3" == *"$asset" ]] && echo dry-run >> "$work/steps" ;;
+      [ "$2" = . ] && [ "$3" = --dry-run ] && [ "$4" = --ignore-scripts ] && [ "$5 $6" = '--access public' ] && [ "$7" = --tag ] && echo dry-run >> "$work/steps" ;;
     *) return 88 ;;
   esac
 }

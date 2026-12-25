@@ -127,6 +127,7 @@
                 name: '@deepseek-ai/dsh-compaction-basic'
                 # FLASH TUNING：默认保持 eager（thresholdRatio 0.25 / retainTokens 20000 / auto true），不覆写用户手动配置。
                 # 优先级：环境变量（DSH_FLASH_PRESETS_COMPACTION=off|late|eager、_RATIO、_RETAIN）
+                #   > 面板持久化设置（$DSH_HOME/flash-presets/settings.json）
                 #   > profile 补丁 `- id: flash-presets` 的 `config.compaction`
                 #   > profile 补丁顶层 `- id: compaction-basic` 的 `config`（用户手动配置）
                 #   > 预设默认 0.25 / 20000 / true，升级 dsh-flash-presets 永不丢失。
@@ -289,6 +290,7 @@
                 name: '@deepseek-ai/dsh-compaction-basic'
                 # FLASH TUNING：默认 thresholdRatio 0.35 / retainTokens 20000 / auto true（1M 窗口 ≈ 350K），不覆写用户手动配置。
                 # 优先级：环境变量（DSH_FLASH_PRESETS_COMPACTION=off|late|eager、_RATIO、_RETAIN）
+                #   > 面板持久化设置（$DSH_HOME/flash-presets/settings.json）
                 #   > profile 补丁 `- id: flash-presets` 的 `config.compaction`
                 #   > profile 补丁顶层 `- id: compaction-basic` 的 `config`（用户手动配置）
                 #   > v3.5 balance 预设默认 0.35 / 20000 / true，升级 dsh-flash-presets 永不丢失。

@@ -39,7 +39,7 @@ jobs:
       - name: Install js-yaml
         shell: bash
         timeout-minutes: 6
-        run: npm install --no-save --silent js-yaml@4
+        run: bash .github/scripts/npm-retry.sh install --no-save --silent --ignore-scripts js-yaml@4.1.0
 
       - name: 权威闸门（npm run verify）
         shell: bash
@@ -55,6 +55,11 @@ jobs:
           node plugins/flash-sh/test/sandbox-standby.mjs
           node plugins/flash-sh/test/sandbox.mjs
           node plugins/flash-sh/test/output-exit.mjs
+
+      - name: first-call 基准脚本与协议单测
+        shell: bash
+        timeout-minutes: 5
+        run: node --test benchmarks/first-call/test.mjs benchmarks/first-call/*.test.mjs
 
       - name: 别名表 × 合成配置
         shell: bash

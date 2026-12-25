@@ -12,7 +12,7 @@ ${MARK_END}
 export function withoutRuntimeBlock(original) {
   const eol = /\r\n/.test(original) ? '\r\n' : '\n';
   // 只匹配顶层标记和安装器写入的字段。旧格式没有结束标记，遇到其它条目不能向后吞。
-  const lines = original.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').split('\n');
+  const lines = original.replace(/^\uFEFF+/, '').replace(/\r\n/g, '\n').split('\n');
   const keep = [];
   let removed = 0;
   for (let i = 0; i < lines.length; i++) {

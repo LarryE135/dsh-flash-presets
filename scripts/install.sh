@@ -55,9 +55,9 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# profile 只能是单层目录名：挡掉 "a/b"、".." 之类，避免把补丁写到预期目录之外
+# profile 只能是单层目录名：挡掉 "a/b"、".."、前导 "."、":" 之类，避免把补丁写到预期目录之外
 case "$PROFILE" in
-  ""|.|..|.*|*/*|*\\*)
+  ""|.|..|.*|*/*|*\\*|*:*)
     echo "✖ 非法 profile 名称：${PROFILE}（只接受单层目录名，如 web / desktop / headless）" >&2
     exit 2 ;;
 esac
@@ -145,13 +145,22 @@ install_runtime() {
     return 0
   fi
   # --no-backup：install_modern 开头已经整份备份过，不必再留一份 .bak-tune-*
-  # 必须看退出码：tune-runtime 做完 dump-config 校验才返回 0；只看文本会在「写了块但没生效」时报成功。
-  if node "$HERE/scripts/tune-runtime.mjs" --apply --profile "$PROFILE" --no-backup >/dev/null 2>&1 \
-     && grep -q 'executionMode: persistent-in-memory' "$PATCH" 2>/dev/null; then
-    echo "  已写入 ptc-runtime: persistent-in-memory（profile 级覆盖，对该 profile 的所有预设生效）"
-    echo "  改过配置需重启 dsh 才生效；卸载时会被一并撤掉。"
+  # 以 tune-runtime 退出码为准（含 already 状态）：它已完成写入与 dump-config 校验。
+  local tune_out=""
+  local tune_rc=0
+  tune_out="$(node "$HERE/scripts/tune-runtime.mjs" --apply --profile "$PROFILE" --no-backup 2>&1)" || tune_rc=$?
+  if [ "$tune_rc" -eq 0 ]; then
+    if printf '%s\n' "$tune_out" | grep -q 'already'; then
+      echo "  ptc-runtime 已处于常驻模式（persistent-in-memory），无需重复写入。"
+    else
+      echo "  已写入 ptc-runtime: persistent-in-memory（profile 级覆盖，对该 profile 的所有预设生效）"
+      echo "  改过配置需重启 dsh 才生效；卸载时会被一并撤掉。"
+    fi
   else
-    echo "  ⚠ 未能写入常驻运行时；预设不受影响，可手动跑 node scripts/tune-runtime.mjs --apply --profile $PROFILE"
+    echo "  ⚠ 未能写入常驻运行时（退出码 ${tune_rc}）；预设不受影响，可手动跑 node scripts/tune-runtime.mjs --apply --profile $PROFILE"
+    if [ -n "$tune_out" ]; then
+      printf '%s\n' "$tune_out" | head -n 6 | sed 's/^/    /'
+    fi
   fi
 }
 

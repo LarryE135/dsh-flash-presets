@@ -33,13 +33,16 @@ export const PAIRS = [
 ];
 export function syncFlBash({ checkOnly = false } = {}) {
   let bad = 0;
-  // 校验 plugins/flash-sh/lib/fl-bash/ 下没有漏登记到 PAIRS 的 .js 源文件
-  const srcSub = path.join(src, 'lib', 'fl-bash');
-  if (fs.existsSync(srcSub)) {
-    const listed = new Set(PAIRS.map(([from]) => from));
-    for (const f of fs.readdirSync(srcSub)) {
-      if (!f.endsWith('.js')) continue;
-      const rel = 'lib/fl-bash/' + f;
+  // 校验 plugins/flash-sh/lib/（顶层）与 lib/fl-bash/ 下没有漏登记到 PAIRS 的 .js 源文件
+  const listed = new Set(PAIRS.map(([from]) => from));
+  for (const [subRel, dirPath] of [
+    ['lib/', path.join(src, 'lib')],
+    ['lib/fl-bash/', path.join(src, 'lib', 'fl-bash')],
+  ]) {
+    if (!fs.existsSync(dirPath)) continue;
+    for (const ent of fs.readdirSync(dirPath, { withFileTypes: true })) {
+      if (!ent.isFile() || !ent.name.endsWith('.js')) continue;
+      const rel = subRel + ent.name;
       if (!listed.has(rel)) {
         console.error('✖ plugins/flash-sh/' + rel + ' 未登记到 scripts/sync-fl-bash.mjs 的 PAIRS');
         bad++;

@@ -30,7 +30,7 @@
 
 **兼容性已验证。** DSH `0.4.0-alpha.1` 拒绝正式包 `0.4.4` 的旧压缩字段。Windows Desktop 应用[兼容补丁](../../docs/版本与兼容性.md)并重启后，已确认两张卡可选，旧会话可打开。隔离的 DSH Web 宿主也核对了两张现役卡和 9 个历史 ID，覆盖创建、释放后重开、原始会话头及实际压缩配置。通过的宿主为 `0.2.1-rc.5`、`0.2.2-rc.5`、`0.3.0-rc.2`、`0.3.0-rc.4` 和 `0.4.0-alpha.1`。首调实验使用 RC4 的工具上下文，未在 Alpha 上重新测量模型表现。
 
-预览版 `0.4.5-alpha1` 使用 npm `next` 渠道。版本顺序已按 npm 版本清单[核对](../../scripts/check-publish-version.mjs)。发布步骤见[发布流程](../../docs/PUBLISHING.md)。
+预览版 `0.4.5-alpha1` 原先通过 npm `next` 渠道分发（原预览渠道 `next` 已于 `0.4.5-alpha2` 升为 `latest` 后移除；请按精确版本号或 Release 安装包获取）。版本顺序已按 npm 版本清单[核对](../../scripts/check-publish-version.mjs)。发布步骤见[发布流程](../../docs/PUBLISHING.md)。
 
 - [专项测试](./paths.test.mjs)逐字核对组合包的路径段与实验组 `descriptions.example`。生成首轮请求时还原当时的路径段，供后四轮按请求指纹复查。
 - [Windows 探针](./paths-windows.test.mjs)使用自建文件运行手写示例，覆盖空格、中文和多文件顺序。[特殊文件名探针](./path-quoting-windows.test.mjs)检查引号和读取边界。文件名中的 `$` 仍可能在双引号内展开，导致命令成功却读到另一个文件。
@@ -83,13 +83,13 @@ node --test benchmarks/first-call/test.mjs "benchmarks/first-call/*.test.mjs"
 node benchmarks/first-call/report.mjs
 ```
 
-生成请求或回放会话需本地有 `v0.4.4` 标签。生成器使用已展开、受信任的 DSH `0.3.0-rc.4` 依赖目录，要求其中包含 `@deepseek-ai/dsh-cua`、`dsh-cua-windows` 和配套工具包。生成器只在独立 Node 进程中读取内置说明和收集工具定义。每行输出包含分组信息和合成的请求体 `body`。
+生成请求或回放会话需本地有 `v0.4.4` 标签（在当前 `HEAD` 运行 `generate.mjs` 时还会从 `96af0ea` 还原当时的 `fl_bash` 描述文案）。生成器使用已展开、受信任的 DSH `0.3.0-rc.4` 依赖目录，要求其中包含 `@deepseek-ai/dsh-cua`、`dsh-cua-windows` 和配套工具包。生成器只在独立 Node 进程中读取内置说明和收集工具定义。每行输出包含分组信息和合成的请求体 `body`。
 
 ```console
 node benchmarks/first-call/generate.mjs <DSH-node_modules> > requests.local.jsonl
 node benchmarks/first-call/replay.mjs <DSH-sessions>
 ```
 
-本次 36 行按顺序解析为数组，`JSON.stringify` 后的 UTF-8 SHA-256 为 `e11665cf09a9d5b6497bd05036d0687918b7d2c1ad72a09610cb6ae5f91bbbd0`。复查历史结果时请用本次实验的代码版本，后续规则和文案更新会改变请求。
+本次 36 行按顺序解析为数组，`JSON.stringify` 后的 UTF-8 SHA-256 为 `e11665cf09a9d5b6497bd05036d0687918b7d2c1ad72a09610cb6ae5f91bbbd0`。复查历史 36 行精确哈希（含实验当时 `fl_bash` 的参数与输出 schema）请检出实验归档提交 `41d17e4`；后续规则、schema 和文案更新会改变生成结果。
 
 回放器与请求生成器相互独立。回放只筛选首轮规则、工具说明及模型匹配的 Web 混合工具主会话，输出长度、工具类别和诊断标签。它用 DSH 的完整上下文快照格式估算激活短提示的额外字符数，假设技能可信且其他上下文不变。历史日志无法证明技能来源，也不能预测另一种布局下模型会如何回答。

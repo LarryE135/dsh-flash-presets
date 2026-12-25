@@ -22,7 +22,7 @@ dsh plugin --profile web add /absolute/path/to/dsh-plan-mode-ui
 
 ## 怎么确认真的生效（30 秒）
 
-1. **图标**　点击输入框左下角工具栏的「阶段」图标。面板默认打开「计划」页，展示当前档位、滑杆、Max 和生效范围。把档位拖到「关闭」会取消本插件发起的计划。已加载的对话还可以切换到「效率」和「验收」页。
+1. **图标**　点击输入框左下角工具栏的「阶段」图标。面板默认打开「计划」页，展示当前档位、滑杆、Max 和生效范围。把档位拖到「关闭」会取消本插件发起的计划。已加载的对话还可以切换到「效率」和「验收」页；当当前会话存在运行满 10 秒的 `fl_bash` 任务时，图标按钮会显示长任务数角标（来自 `/api/plan-mode/state` 的 `longTasks`），浮层顶部按需出现第 4 个「监控」页。
 
    > **图标不动怎么查？** 图标有五个状态，其中 `armed`（原生开着、没有回合在跑）、`planned`（计划已批准、回合已收尾）、`idle` 本来就是静止的——和"动画坏了"肉眼无法区分。浏览器控制台里用自检接口：
    >
@@ -52,7 +52,7 @@ dsh plugin --profile web add /absolute/path/to/dsh-plan-mode-ui
 4. **计划评审卡**：原生桥接成功时，两档均通过 DSH 的 `exit_plan_mode` 评审。批准后由宿主交接执行，插件不再发第二条 `PHASE 2` 消息。
 5. **接管官方胶囊**：原生计划模式激活期间（本插件桥接中，或你手动 `/plan`），官方那颗浅蓝「计划」
    胶囊会被隐藏（CSS 打到插槽容器 `[data-slot="conversation.input.plan"]`），改用本插件自己的动画
-   图标表达状态。状态来自 `/api/plan-mode/state` 的 **`indicator`** 字段（唯一权威，四态）：
+   图标表达状态。状态来自 `/api/plan-mode/state` 的 **`indicator`** 字段（唯一权威，五态）：
 
    | indicator | 何时 | 视觉 |
    |---|---|---|
@@ -156,9 +156,11 @@ checks:
 ## HTTP 契约
 
 - `GET /api/plan-mode/insights?session=<id>` 需提供 `x-plan-mode-client: 1`，返回 `{ok, session, runtime, stats, usage, acceptance, events, partial}`。仅供当前宿主已加载的主会话使用。缺失或重复会话参数返回 400，会话不可用返回 404，无法读取事件返回 503。
-- `GET  /api/plan-mode/state?session=<id>` → `{ok, tier, scope, max, autoApprove, settings{source,overrides,default}, updatedAt, phase, session, phases[], planning, indicator, native, headless, debug{plan, auto{approved,skipped,failed}, …}}`
+- `GET  /api/plan-mode/state?session=<id>` → `{ok, tier, scope, max, autoApprove, settings{source,overrides,default}, updatedAt, phase, session, phases[], longTasks, planning, indicator, native, headless, debug{plan, auto{approved,skipped,failed}, …}}`（`longTasks` 为当前会话运行满 10 秒的 `fl_bash` 任务数，驱动按钮角标与条件显示的第 4 个「监控」页）
 - `POST /api/plan-mode/state?session=<id>` body `{tier?, scope?, max?, autoApprove?}` → 同上（带 `?session` 写会话覆盖，不带写全局默认；`{reset:true}` 删掉该会话行回到跟随全局）
 - `POST /api/plan-mode/state?session=<id>` body `{action:"plan-off"}` 请求退出。已退出返回 200，等待原生提交返回 202 和 `pending: true`，缺少可用通道返回 409。以 `native` 判断当前生效的状态。
+- `GET  /api/flash-presets/monitor?session=<id>[&processes=<taskId>]` 需提供 `x-plan-mode-client: 1`，仅限当前宿主已加载的主会话。返回 `{ok, session, tasks[]}`（最多 32 个当前会话内运行满 10 秒的 `fl_bash` 任务快照，含耗时、静默时长、超时上限与流末尾 4 KiB）；传入 `processes=<taskId>` 时在 Windows 上按需触发一次性进程树采样（3 秒缓存、5 秒超时、64 节点上限，不接受外部 PID、剥离命令行与路径），为选中任务附加 `processes` 与 `degraded`。参数非法返回 400，会话不可用返回 404，监控不可用返回 503。
+- `POST /api/flash-presets/monitor/abort?session=<id>` 需提供 `x-plan-mode-client: 1` 与 `application/json` body `{taskId}`，停止所选长任务并返回 `202 {ok: true, session}`。参数非法返回 400，非 JSON 返回 415，超大返回 413，会话或任务不可用返回 404。
 - `/state.native` 和 `/progress.plan.native` 都优先读取宿主投影，再读原生服务，两者均不可用时才根据会话事件判断。`planned` 记录是否已规划过，`approved` 表示本轮收到成功的 `exit_plan_mode` 批准回执且宿主已提交退出。超时、空输出、口头同意和手动关闭均不能替代这份回执。
 
 所有 GET/POST 路由均先验证 DSH 宿主 `owner` 身份（DSH `0.2.1-rc.5`–`0.2.2-rc.5` 走 `ctx.connection.admit` / `requestRejection`，DSH `0.2.3+` 走路由 `auth: "required"` + `owner` peer；未登录 401、非 owner 或不可信来源 403、缺少认证服务 503 fail-closed，绝不退回仅靠 Host/Origin/固定头放行）。
@@ -174,7 +176,7 @@ checks:
 Error: no user-questions answerer accepted the request
 ```
 
-于是 light/full 会**卡在规划阶段**拿不到执行结果（实测：off 档能把文件写出来，light/full 写不出来）。
+于是 light/assess（历史配置中的 `full` 会自动迁移为 `assess`）会**卡在规划阶段**拿不到执行结果（实测：off 档能把文件写出来，light/assess 写不出来）。
 
 设一个环境变量即可让插件在这些进程里表现得像 off（不桥接、不注入、不碰原生计划模式），Web 端不受影响（该变量只在设了的进程里生效）：
 
@@ -188,7 +190,7 @@ DSH_PLAN_MODE_UI_HEADLESS=off dsh headless "把 1+1 写进 /tmp/x.txt"
 |---|---|---|
 | off | 写出文件 ✅ | 写出文件 ✅ |
 | light | 卡在审批 ❌ | 写出文件 ✅ |
-| full | 卡在审批 ❌ | 写出文件 ✅ |
+| assess | 卡在审批 ❌ | 写出文件 ✅ |
 
 `GET /api/plan-mode/state` 的响应里带 `headless: true` 与 `debug.headless`，便于确认降级是否生效。
 

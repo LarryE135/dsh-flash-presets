@@ -12,14 +12,16 @@ function cleanup(dir) {
   // Never traverse links or remove files we didn't create. An active child can
   // still hold the image briefly on Windows; the next startup retries cleanup.
   try {
-    if (!fs.lstatSync(dir).isDirectory()) return;
-    const bin = path.join(dir, "flash-sh.exe");
-    if (fs.existsSync(bin) && fs.lstatSync(bin).isFile()) {
-      try { fs.chmodSync(bin, 0o600); } catch {}
-      fs.unlinkSync(bin);
+    if (fs.existsSync(dir) && fs.lstatSync(dir).isDirectory()) {
+      const bin = path.join(dir, "flash-sh.exe");
+      if (fs.existsSync(bin) && fs.lstatSync(bin).isFile()) {
+        try { fs.chmodSync(bin, 0o600); } catch {}
+        fs.unlinkSync(bin);
+      }
+      fs.rmdirSync(dir);
     }
-    fs.rmdirSync(dir);
   } catch {}
+  return !fs.existsSync(dir);
 }
 
 export function stageRuntimeBinary(source, digest, root = path.join(
@@ -55,10 +57,12 @@ export function stageRuntimeBinary(source, digest, root = path.join(
     cleanup(dir);
     throw error;
   }
-  const release = () => {
-    process.off("exit", release);
+  const onExit = () => {
     cleanup(dir);
   };
-  process.once("exit", release);
+  const release = () => {
+    if (cleanup(dir)) process.off("exit", onExit);
+  };
+  process.once("exit", onExit);
   return { bin, release };
 }

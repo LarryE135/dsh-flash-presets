@@ -117,7 +117,7 @@ const bundle = path.join(repo, 'cordis.patch.yml');
   const main = pkg && pkg.exports && pkg.exports['.'] && pkg.exports['.'].default;
   if (main !== './lib/bundle.js') failures.push('package.json exports["."] 应指向 ./lib/bundle.js（实际 ' + main + '）');
   const entry = path.join(repo, 'lib', 'bundle.js');
-  if (!fs.existsSync(entry) || !/load\('\.\/alias-plugin\.js'\)/.test(fs.readFileSync(entry, 'utf8'))) failures.push('lib/bundle.js 没有加载别名插件');
+  if (!fs.existsSync(entry) || !/load\('\.\/alias-plugin\.js(?:\?[^']*)?'\)/.test(fs.readFileSync(entry, 'utf8'))) failures.push('lib/bundle.js 没有加载别名插件');
 }
 const exportsMap = (pkg && pkg.exports) || {};
 if (!(exportsMap['./alias'] && exportsMap['./alias'].default)) failures.push('package.json 缺少 exports["./alias"]');
