@@ -13,6 +13,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const REPO = join(ROOT, "..", "..");
 const sha = (buf) => createHash("sha256").update(buf).digest("hex");
 const shaFile = (p) => sha(readFileSync(p));
+const parseCsvHeaderCols = (line) => line.split(",").map((s) => s.trim().replace(/^"(.*)"$/, "$1").trim());
 const quiet = process.argv.includes("--quiet");
 
 const problems = [];
@@ -84,11 +85,15 @@ function checkTask(where, dir) {
     }
   }
 
-  // 2) 题面与 input_manifest 的哈希
-  if (manifest.prompt_sha256 && shaFile(promptPath) !== manifest.prompt_sha256) {
+  // 2) 题面与 input_manifest 的哈希（缺失或为空即失败，避免删除字段绕过校验）
+  if (typeof manifest.prompt_sha256 !== "string" || manifest.prompt_sha256.trim().length === 0) {
+    fail(where, "task_manifest.json 缺少 prompt_sha256");
+  } else if (shaFile(promptPath) !== manifest.prompt_sha256) {
     fail(where, "prompt_sha256 与 任务说明.md 不一致（改题面后要回写）");
   }
-  if (manifest.input_manifest_sha256 && shaFile(join(dir, "input_manifest.json")) !== manifest.input_manifest_sha256) {
+  if (typeof manifest.input_manifest_sha256 !== "string" || manifest.input_manifest_sha256.trim().length === 0) {
+    fail(where, "task_manifest.json 缺少 input_manifest_sha256");
+  } else if (shaFile(join(dir, "input_manifest.json")) !== manifest.input_manifest_sha256) {
     fail(where, "input_manifest_sha256 与 input_manifest.json 不一致");
   }
 
@@ -113,7 +118,7 @@ function checkTask(where, dir) {
     const p = join(dir, "inputs", f.path);
     if (!existsSync(p)) continue;
     const line = readFileSync(p, "utf8").replace(/^\uFEFF/, "").split(/\r?\n/)[0] || "";
-    const h = line.split(",").map((s) => s.trim()).join(",");
+    const h = parseCsvHeaderCols(line).join(",");
     if (outHeaderSet.has(h)) {
       fail(where, "输入件与交付件同构：" + f.path + " 的表头等于本题交付表头（真值不能当输入）");
     }
@@ -127,34 +132,67 @@ const baseRoot = join(ROOT, "base-v1");
 if (!existsSync(baseRoot)) fail("base-v1", "目录不存在");
 else {
   const catalog = JSON.parse(readFileSync(join(baseRoot, "任务目录.json"), "utf8"));
-  for (const t of catalog) {
-    const where = "base-v1/" + t.task_id;
-    const dir = join(baseRoot, t.task_id);
-    const r = checkTask(where, dir);
-    if (r.skipped) continue;
-    if (t.manifest_sha256 && shaFile(join(dir, "task_manifest.json")) !== t.manifest_sha256) {
-      fail(where, "任务目录.json 的 manifest_sha256 与 task_manifest.json 不一致");
-    }
-    if (typeof t.input_files === "number" && t.input_files !== r.inputs) {
-      fail(where, "任务目录 input_files=" + t.input_files + " 实际 " + r.inputs);
-    }
-    if (typeof t.input_bytes === "number" && t.input_bytes !== r.inputBytes) {
-      fail(where, "任务目录 input_bytes=" + t.input_bytes + " 实际 " + r.inputBytes);
-    }
-    if (!quiet) console.log("  · " + t.task_id + " 输入 " + r.inputs + " 个 / " + r.inputBytes + " B，交付 " + r.outputs.join(","));
-  }
-  const catCsv = join(baseRoot, "任务目录.csv");
-  if (!existsSync(catCsv)) {
-    fail("base-v1", "缺少 任务目录.csv");
+  if (!Array.isArray(catalog) || catalog.length === 0) {
+    fail("base-v1", "任务目录.json 为空或格式错误");
   } else {
-    const lines = readFileSync(catCsv, "utf8").replace(/^\uFEFF/, "").split(/\r?\n/).filter((l) => l.trim().length > 0);
-    const hdr = (lines[0] || "").split(",").map((s) => s.trim());
-    if (!hdr.includes("task_id")) fail("base-v1", "任务目录.csv 表头缺 task_id（被覆盖过？）");
-    if (lines.length - 1 !== catalog.length) {
-      fail("base-v1", "任务目录.csv 行数 " + (lines.length - 1) + " ≠ 任务目录.json 题目数 " + catalog.length);
+    const actualDirs = readdirSync(baseRoot, { withFileTypes: true })
+      .filter((e) => {
+        if (e.isDirectory()) return true;
+        if (e.isSymbolicLink()) {
+          try { return statSync(join(baseRoot, e.name)).isDirectory(); } catch { return true; }
+        }
+        return false;
+      })
+      .map((e) => e.name)
+      .sort();
+    const catalogIds = catalog.map((t) => (typeof t?.task_id === "string" ? t.task_id : ""));
+    const catalogIdSet = new Set(catalogIds.filter(Boolean));
+    if (catalogIdSet.size !== catalog.length) {
+      fail("base-v1", "任务目录.json 存在缺失或重复的 task_id");
     }
+    const actualDirSet = new Set(actualDirs);
+    for (const d of actualDirs) {
+      if (!catalogIdSet.has(d)) {
+        fail("base-v1", "发现未在 任务目录.json 中登记的目录：" + d);
+      }
+    }
+    for (const id of catalogIdSet) {
+      if (!actualDirSet.has(id)) {
+        fail("base-v1", "任务目录.json 登记了不存在的题目目录：" + id);
+      }
+    }
+    for (const t of catalog) {
+      if (typeof t?.task_id !== "string" || t.task_id.length === 0) continue;
+      const where = "base-v1/" + t.task_id;
+      const dir = join(baseRoot, t.task_id);
+      const r = checkTask(where, dir);
+      if (r.skipped) continue;
+      if (typeof t.manifest_sha256 !== "string" || t.manifest_sha256.trim().length === 0) {
+        fail(where, "任务目录.json 缺少 manifest_sha256");
+      } else if (shaFile(join(dir, "task_manifest.json")) !== t.manifest_sha256) {
+        fail(where, "任务目录.json 的 manifest_sha256 与 task_manifest.json 不一致");
+      }
+      if (typeof t.input_files === "number" && t.input_files !== r.inputs) {
+        fail(where, "任务目录 input_files=" + t.input_files + " 实际 " + r.inputs);
+      }
+      if (typeof t.input_bytes === "number" && t.input_bytes !== r.inputBytes) {
+        fail(where, "任务目录 input_bytes=" + t.input_bytes + " 实际 " + r.inputBytes);
+      }
+      if (!quiet) console.log("  · " + t.task_id + " 输入 " + r.inputs + " 个 / " + r.inputBytes + " B，交付 " + r.outputs.join(","));
+    }
+    const catCsv = join(baseRoot, "任务目录.csv");
+    if (!existsSync(catCsv)) {
+      fail("base-v1", "缺少 任务目录.csv");
+    } else {
+      const lines = readFileSync(catCsv, "utf8").replace(/^\uFEFF/, "").split(/\r?\n/).filter((l) => l.trim().length > 0);
+      const hdr = parseCsvHeaderCols(lines[0] || "");
+      if (!hdr.includes("task_id")) fail("base-v1", "任务目录.csv 表头缺 task_id（被覆盖过？）");
+      if (lines.length - 1 !== catalog.length) {
+        fail("base-v1", "任务目录.csv 行数 " + (lines.length - 1) + " ≠ 任务目录.json 题目数 " + catalog.length);
+      }
+    }
+    notes.push("base-v1 题目数 " + catalog.length);
   }
-  notes.push("base-v1 题目数 " + catalog.length);
 }
 
 // ---- 追加套 ----

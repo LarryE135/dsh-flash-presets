@@ -213,7 +213,7 @@ bash scripts/install.sh --uninstall --profile web
 - **后台任务与监控**。宿主提供任务服务时，传入 `run_in_background: true` 会返回 DSH 的 `jobId`。用 `job_list` 查看状态、`job_output` 读取日志及退出码、`job_kill` 停止任务。默认仍在前台执行。前后台均受审批、沙箱和超时设置约束，默认超时 120 秒。当前会话中运行满 10 秒的 `fl_bash` 前后台任务可在浮层第 4 个「监控」页查看日志、进程树与中止（需同时启用 `planMode` 与 Web UI）。[调用示例](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md#dsh-后台任务)
 - **Python 和 Node 路径**。工具说明演示如何将 `"/tmp/a b.txt"` 作为独立参数传入 Python，再用 `sys.argv[1]` 打开。`flash-sh` 会转换命令行路径参数，写进程序源码的 `/tmp/`、`/c/` 路径则保持原样。
 - **默认隔离 `pwsh`**：Windows x64 的 Flash 预设在 `fl_bash` 注册后自动隐藏 `pwsh` 并拦截同名调用；需要双 Shell 时设 `DSH_FLASH_PRESETS_PREFER_FL_BASH=0` 并重启。
-- **安全与审批边界**（由 466 对抗 + 937 沙箱策略 + 50 待命池用例持续守卫，详见 [`plugins/flash-sh/README.md`](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md) 与 [SECURITY.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/SECURITY.md)）：
+- **安全与审批边界**（由 515 对抗 + 1037 沙箱策略 + 50 待命池用例持续守卫，详见 [`plugins/flash-sh/README.md`](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md) 与 [SECURITY.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/SECURITY.md)）：
 
 | 运行路线 | 默认行为 | 始终单独确认 |
 |---|---|---|

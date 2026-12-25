@@ -18,7 +18,7 @@ through a Cordis bundle patch (cordis.patch.yml) plus preset YAML. It does not p
 at runtime and does not read credentials; normally it reads a session header only to resolve the
 workspace directory, and when the user explicitly opens the Web UI **Efficiency / Acceptance**
 panel (`GET /api/plan-mode/insights`), `lib/insights.js` reads up to 20,000 events on the active
-session branch locally (in-memory summary only, never uploaded or persisted). Three runtime capabilities are worth stating
+session branch locally (in-memory summary only, never uploaded or persisted). Four runtime capabilities are worth stating
 plainly:
 
 - `lib/fl-bash-row.js` / `lib/fl-bash.js` (**on by default on Windows x64 since 0.3.4**; skipped on
@@ -49,10 +49,17 @@ plainly:
   the DSH Plugins page, set `- id: fl-bash` with `config: { enabled: false }` in
   `cordis.patch.yml`, or set `DSH_FL_BASH=0`.
 - `lib/delivery-gate.js` (**off by default**) spawns a workspace-contained acceptance script when a
-  turn stops (`verify.sh` on Linux/macOS; `verify.ps1` via `pwsh` / `powershell.exe` on Windows;
-  the interpreter follows the file extension, symlinks escaping the workspace are refused, and a
-  missing interpreter skips the gate instead of failing it). The script runs with your user
-  privileges, outside DSH's sandbox and approval flow.
+  turn stops (`verify.sh` on Linux/macOS; `verify.ps1` / `verify.sh` on Windows; the interpreter
+  follows the file extension, symlinks escaping the workspace are refused, and a missing interpreter
+  skips the gate instead of failing it). It refuses execution in `read-only` sessions and plan mode
+  (as well as subagent or conversational/read-only turns), sanitizes the child environment via
+  `childEnv()`, and on Windows resolves trusted absolute local `pwsh.exe` / `bash.exe` binaries
+  (rejecting workspace/CWD, UNC, drive-relative, and `WindowsApps` stub paths, falling back to
+  `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe` for `.ps1`). Under
+  `workspace-write`, it mandatorily wraps execution inside `ctx.sandbox.confine()` and fails closed
+  (skips the gate) if `sandbox.confine` is unavailable, throws, or returns an invalid confinement
+  result; it runs unconfined (outside DSH's sandbox, with your user privileges and without an
+  approval prompt) only when `sandboxPolicy` is absent or set to `danger-full-access`.
 - `lib/client.js` (the plan-mode / settings / monitor UI) and the 7 local HTTP routes
   (`/api/plan-mode/state`, `/api/plan-mode/progress`, `/api/plan-mode/insights`,
   `/api/flash-presets/core`, `/api/flash-presets/settings`, `/api/flash-presets/monitor`, and
@@ -77,8 +84,10 @@ plainly:
   the root PID strictly from the in-memory live-session task UUID), strips command lines,
   arguments, and file paths (returning only PID, depth, process name capped at 96 characters,
   working-set MiB, and CPU seconds), validates `CreationDate` timestamps (`child.Born >= parent.Born`)
-  against PID reuse, and bounds execution with a 3 s per-task cache, a 5 s timeout (aborted on
-  client disconnect), and a 64-node cap.
+  against PID reuse, and bounds execution with a global 3 s coalesced `Win32_Process` snapshot
+  cache (sharing in-flight and recent snapshots across concurrent requests, with waiter-refcount
+  cancellation that aborts the subprocess once all coalesced waiters disconnect), a 5 s timeout,
+  and a 64-node cap.
 
 Uninstalling restores the profile's previous dependency, bundle and patch layers.
 

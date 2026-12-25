@@ -229,15 +229,17 @@ RELEASE_NOTES=/tmp/notes.md bash scripts/publish.sh
 
 - **不打 `plan-mode-ui-*` tag**，也不单独建 Release。一旦打了，Releases 页会多出一条，
   而且按提交时间排序时它常常变成 `Latest`，把主版本顶下去（2026-10-31 实测踩过，已撤销）。
-- 需要发插件时，**把 zip 作为主版本 Release 的附件**挂上去：
+- 需要发插件时，**把打包产物（`.tgz` 或 `.zip`，文件名均不带 `v` 前缀：`dsh-plan-mode-ui-A.B.C.tgz` / `dsh-plan-mode-ui-A.B.C.zip`）作为主版本 Release 的附件**挂上去：
 
 ```bash
-gh release upload vX.Y.Z ~/.dsh/artifacts/dsh-plan-mode-ui-vA.B.C.zip
+gh release upload vX.Y.Z dist/dsh-plan-mode-ui-A.B.C.tgz
+# 若另附 zip 归档，文件名同样不带 v 前缀（与 scripts/verify-versions.mjs 对齐）：
+# gh release upload vX.Y.Z dist/dsh-plan-mode-ui-A.B.C.zip
 ```
 
-  并在正文里写一句「插件 `dsh-plan-mode-ui` vA.B.C 见附件」。
+  并在正文里写一句「插件 `dsh-plan-mode-ui` A.B.C 见附件」。
 - 插件源码在 `plugins/plan-mode-ui/`（`.gitattributes` 里 `export-ignore`，不进 npm 包），
-  重新打包命令见 `plugins/plan-mode-ui/README.md`。
+  重新打包命令见下文 [§7.5](#75-026-起插件与本包一起发)（`node scripts/pack-plugin.mjs`，输出 `dist/dsh-plan-mode-ui-A.B.C.tgz`）。
 - 有 `scripts/verify-release-hygiene.mjs` 守着这条约定，会在 `npm run verify:release`、`npm run verify:full`、`prepublishOnly` 以及 CI 的独立 Release 卫生检查步骤里运行。
 
 ## 7. 收尾：删 token
@@ -259,7 +261,7 @@ npm token revoke <id>                   # 实测 403：CLI 删不掉
 ```bash
 # 0) 打包插件 + 自检（lib/ 下全部同步模块 + cordis.patch.yml、README.md、LICENSE、NOTICE.md、package.json）
 node scripts/pack-plugin.mjs            # → dist/dsh-plan-mode-ui-A.B.C.tgz
-npm test --prefix plugins/plan-mode-ui  # 49 个测试文件全跑（test/run.sh 遍历 test/*.mjs）
+npm test --prefix plugins/plan-mode-ui  # 51 个测试文件全跑（test/run.sh 遍历 test/*.mjs）
 
 # 1) 插件先上 npm（需要 OTP；两个包用同一个 OTP 窗口内连发）
 npm publish plugins/plan-mode-ui --otp <code> --access public
@@ -267,11 +269,12 @@ npm publish plugins/plan-mode-ui --otp <code> --access public
 # 2) 主包
 npm publish --otp <code>
 
-# 3) 主版本 Release（正文写「插件 dsh-plan-mode-ui vA.B.C 见附件」）
+# 3) 主版本 Release（正文写「插件 dsh-plan-mode-ui A.B.C 见附件」）
 RELEASE_NOTES=/tmp/notes.md bash scripts/publish.sh
 
-# 4) 插件 zip 作为同一 Release 的附件（不单独建 Release、不打 plan-mode-ui-* tag）
-gh release upload vX.Y.Z ~/.dsh/artifacts/dsh-plan-mode-ui-vA.B.C.zip
+# 4) 插件产物作为同一 Release 的附件（不单独建 Release、不打 plan-mode-ui-* tag；文件名不带 v 前缀）
+gh release upload vX.Y.Z dist/dsh-plan-mode-ui-A.B.C.tgz
+# 若另附 zip：gh release upload vX.Y.Z dist/dsh-plan-mode-ui-A.B.C.zip
 
 # 5) 核对：Releases / tags 里都不该出现 plan-mode-ui-*；两个包版本与文档一致
 npm run verify:release && npm run verify:versions
