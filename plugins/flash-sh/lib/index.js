@@ -30,7 +30,7 @@ import {
   TOOL_NAME, OWNERS, PRESETS_INTENT_KEY, presetsIntent, setPresetsIntent,
   DEFER, _setDeferTimings, coordinator, SHARED_REGISTRY_KEY, registryKey,
   claimTool, lookup, elect, claimsSnapshot, presetsRowHint, configDiff,
-} from "./fl-bash/coordinator.js";
+} from "./fl-bash/coordinator.js?api=2";
 
 export {
   envOf, sha256File, isSecretEnv, isShellControlEnv, childEnv, GIT_SAFE_CONFIG,
@@ -372,6 +372,156 @@ function lex(command) {
     }
   };
   const ensure = () => { if (word === null) word = { text: "", bare: "", quoted: false, escaped: false, dollar: false, ansiEscape: false, start: i }; return word; };
+  const scanBacktick = (out) => {
+    flags.substitution = true;
+    out.text += "`";
+    i += 1;
+    while (i < s.length) {
+      const ch = s[i];
+      if (ch === "\\" && i + 1 < s.length) { out.text += s.slice(i, i + 2); i += 2; continue; }
+      out.text += ch;
+      i += 1;
+      if (ch === "`") return true;
+    }
+    flags.unbalanced = true;
+    return false;
+  };
+  const scanLegacyArith = (out) => {
+    out.dollar = true;
+    out.text += "$[";
+    i += 2;
+    let depth = 1;
+    while (i < s.length) {
+      const ch = s[i];
+      if (ch === "\\" && i + 1 < s.length) { out.text += s.slice(i, i + 2); i += 2; continue; }
+      if (ch === "`") { if (!scanBacktick(out)) return false; continue; }
+      if (ch === "$" && s[i + 1] === "(") { if (!scanParen(out)) return false; continue; }
+      if (ch === "$" && s[i + 1] === "{") { if (!scanBrace(out, false)) return false; continue; }
+      if (ch === "[") depth += 1;
+      else if (ch === "]") {
+        out.text += "]";
+        i += 1;
+        depth -= 1;
+        if (depth === 0) return true;
+        continue;
+      }
+      out.text += ch;
+      i += 1;
+    }
+    flags.unbalanced = true;
+    return false;
+  };
+  const scanSingleIn = (out, ansi) => {
+    out.text += ansi ? "$'" : "'";
+    i += ansi ? 2 : 1;
+    while (i < s.length) {
+      const ch = s[i];
+      if (ansi && ch === "\\" && i + 1 < s.length) { out.text += s.slice(i, i + 2); i += 2; continue; }
+      out.text += ch;
+      i += 1;
+      if (ch === "'") return true;
+    }
+    flags.unbalanced = true;
+    return false;
+  };
+  const scanParen = (out) => {
+    flags.substitution = true;
+    out.dollar = true;
+    out.text += "$(";
+    i += 2;
+    let depth = 1;
+    while (i < s.length) {
+      const ch = s[i];
+      if (ch === "\\" && i + 1 < s.length) { out.text += s.slice(i, i + 2); i += 2; continue; }
+      if (ch === "#" && (i === 0 || /[\s;|&(]/.test(s[i - 1]))) {
+        const nl = s.indexOf("\n", i);
+        const end = nl < 0 ? s.length : nl;
+        out.text += s.slice(i, end);
+        i = end;
+        continue;
+      }
+      if (ch === "$" && s[i + 1] === "'") { if (!scanSingleIn(out, true)) return false; continue; }
+      if (ch === "'") { if (!scanSingleIn(out, false)) return false; continue; }
+      if (ch === '"') { if (!scanDouble(out, true)) return false; continue; }
+      if (ch === "`") { if (!scanBacktick(out)) return false; continue; }
+      if (ch === "$" && s[i + 1] === "{") { if (!scanBrace(out, false)) return false; continue; }
+      if (ch === "$" && s[i + 1] === "[") { if (!scanLegacyArith(out)) return false; continue; }
+      if (ch === "$" && s[i + 1] === "(") { if (!scanParen(out)) return false; continue; }
+      if (ch === "(") depth += 1;
+      else if (ch === ")") {
+        out.text += ")";
+        i += 1;
+        depth -= 1;
+        if (depth === 0) return true;
+        continue;
+      }
+      out.text += ch;
+      i += 1;
+    }
+    flags.unbalanced = true;
+    return false;
+  };
+  const scanBrace = (out, inDbl) => {
+    out.dollar = true;
+    out.text += "${";
+    i += 2;
+    while (i < s.length) {
+      const ch = s[i];
+      if (ch === "\\" && i + 1 < s.length) {
+        const nx = s[i + 1];
+        if (nx === "\n") { i += 2; continue; }
+        if (nx === "\r" && s[i + 2] === "\n") { i += 3; continue; }
+        out.text += s.slice(i, i + 2);
+        i += 2;
+        continue;
+      }
+      if (!inDbl && ch === "$" && s[i + 1] === "'") { if (!scanSingleIn(out, true)) return false; continue; }
+      if (!inDbl && ch === "'") { if (!scanSingleIn(out, false)) return false; continue; }
+      if (ch === '"') { if (!scanDouble(out, true)) return false; continue; }
+      if (ch === "`") { if (!scanBacktick(out)) return false; continue; }
+      if (ch === "$" && s[i + 1] === "{") { if (!scanBrace(out, inDbl)) return false; continue; }
+      if (ch === "$" && s[i + 1] === "(") { if (!scanParen(out)) return false; continue; }
+      if (ch === "$" && s[i + 1] === "[") { if (!scanLegacyArith(out)) return false; continue; }
+      out.text += ch;
+      i += 1;
+      if (ch === "}") return true;
+    }
+    flags.unbalanced = true;
+    return false;
+  };
+  const scanDouble = (out, keepQuotes) => {
+    if (keepQuotes) out.text += '"';
+    i += 1;
+    let closed = false;
+    while (i < s.length) {
+      const d = s[i];
+      if (d === "\\" && i + 1 < s.length) {
+        // POSIX / bash / flash-sh：双引号内反斜杠只转义 " \ $ ` 与续行 \n / \r\n，其余原样保留反斜杠（防止 "C:\Windows\win.ini" 剥离 \）
+        const next = s[i + 1];
+        if (next === "\n") { i += 2; continue; }
+        if (next === "\r" && s[i + 2] === "\n") { i += 3; continue; }
+        if (next === '"' || next === "\\" || next === "$" || next === "`") { out.text += keepQuotes ? "\\" + next : next; i += 2; continue; }
+        out.text += "\\" + next;
+        i += 2;
+        continue;
+      }
+      if (d === '"') {
+        if (keepQuotes) out.text += '"';
+        closed = true;
+        i += 1;
+        break;
+      }
+      if (d === "`") { if (!scanBacktick(out)) return false; continue; }
+      if (d === "$" && s[i + 1] === "(") { if (!scanParen(out)) return false; continue; }
+      if (d === "$" && s[i + 1] === "{") { if (!scanBrace(out, true)) return false; continue; }
+      if (d === "$" && s[i + 1] === "[") { if (!scanLegacyArith(out)) return false; continue; }
+      if (d === "$") out.dollar = true;
+      out.text += d;
+      i += 1;
+    }
+    if (!closed) flags.unbalanced = true;
+    return closed;
+  };
   while (i < s.length) {
     const c = s[i];
     if (c === "\\") {
@@ -452,161 +602,18 @@ function lex(command) {
     }
     if (c === '"') {
       const w = ensure(); w.quoted = true; w.bare += "\u0000";
-      const scanBacktick = (out) => {
-        flags.substitution = true;
-        out.text += "`";
-        i += 1;
-        while (i < s.length) {
-          const ch = s[i];
-          if (ch === "\\" && i + 1 < s.length) { out.text += s.slice(i, i + 2); i += 2; continue; }
-          out.text += ch;
-          i += 1;
-          if (ch === "`") return true;
-        }
-        flags.unbalanced = true;
-        return false;
-      };
-      const scanLegacyArith = (out) => {
-        out.dollar = true;
-        out.text += "$[";
-        i += 2;
-        let depth = 1;
-        while (i < s.length) {
-          const ch = s[i];
-          if (ch === "\\" && i + 1 < s.length) { out.text += s.slice(i, i + 2); i += 2; continue; }
-          if (ch === "`") { if (!scanBacktick(out)) return false; continue; }
-          if (ch === "$" && s[i + 1] === "(") { if (!scanParen(out)) return false; continue; }
-          if (ch === "$" && s[i + 1] === "{") { if (!scanBrace(out, false)) return false; continue; }
-          if (ch === "[") depth += 1;
-          else if (ch === "]") {
-            out.text += "]";
-            i += 1;
-            depth -= 1;
-            if (depth === 0) return true;
-            continue;
-          }
-          out.text += ch;
-          i += 1;
-        }
-        flags.unbalanced = true;
-        return false;
-      };
-      const scanSingleIn = (out, ansi) => {
-        out.text += ansi ? "$'" : "'";
-        i += ansi ? 2 : 1;
-        while (i < s.length) {
-          const ch = s[i];
-          if (ansi && ch === "\\" && i + 1 < s.length) { out.text += s.slice(i, i + 2); i += 2; continue; }
-          out.text += ch;
-          i += 1;
-          if (ch === "'") return true;
-        }
-        flags.unbalanced = true;
-        return false;
-      };
-      const scanParen = (out) => {
-        flags.substitution = true;
-        out.dollar = true;
-        out.text += "$(";
-        i += 2;
-        let depth = 1;
-        while (i < s.length) {
-          const ch = s[i];
-          if (ch === "\\" && i + 1 < s.length) { out.text += s.slice(i, i + 2); i += 2; continue; }
-          if (ch === "#" && (i === 0 || /[\s;|&(]/.test(s[i - 1]))) {
-            const nl = s.indexOf("\n", i);
-            const end = nl < 0 ? s.length : nl;
-            out.text += s.slice(i, end);
-            i = end;
-            continue;
-          }
-          if (ch === "$" && s[i + 1] === "'") { if (!scanSingleIn(out, true)) return false; continue; }
-          if (ch === "'") { if (!scanSingleIn(out, false)) return false; continue; }
-          if (ch === '"') { if (!scanDouble(out, true)) return false; continue; }
-          if (ch === "`") { if (!scanBacktick(out)) return false; continue; }
-          if (ch === "$" && s[i + 1] === "{") { if (!scanBrace(out, false)) return false; continue; }
-          if (ch === "$" && s[i + 1] === "[") { if (!scanLegacyArith(out)) return false; continue; }
-          if (ch === "$" && s[i + 1] === "(") { if (!scanParen(out)) return false; continue; }
-          if (ch === "(") depth += 1;
-          else if (ch === ")") {
-            out.text += ")";
-            i += 1;
-            depth -= 1;
-            if (depth === 0) return true;
-            continue;
-          }
-          out.text += ch;
-          i += 1;
-        }
-        flags.unbalanced = true;
-        return false;
-      };
-      const scanBrace = (out, inDbl) => {
-        out.dollar = true;
-        out.text += "${";
-        i += 2;
-        while (i < s.length) {
-          const ch = s[i];
-          if (ch === "\\" && i + 1 < s.length) {
-            const nx = s[i + 1];
-            if (nx === "\n") { i += 2; continue; }
-            if (nx === "\r" && s[i + 2] === "\n") { i += 3; continue; }
-            out.text += s.slice(i, i + 2);
-            i += 2;
-            continue;
-          }
-          if (!inDbl && ch === "$" && s[i + 1] === "'") { if (!scanSingleIn(out, true)) return false; continue; }
-          if (!inDbl && ch === "'") { if (!scanSingleIn(out, false)) return false; continue; }
-          if (ch === '"') { if (!scanDouble(out, true)) return false; continue; }
-          if (ch === "`") { if (!scanBacktick(out)) return false; continue; }
-          if (ch === "$" && s[i + 1] === "{") { if (!scanBrace(out, inDbl)) return false; continue; }
-          if (ch === "$" && s[i + 1] === "(") { if (!scanParen(out)) return false; continue; }
-          if (ch === "$" && s[i + 1] === "[") { if (!scanLegacyArith(out)) return false; continue; }
-          out.text += ch;
-          i += 1;
-          if (ch === "}") return true;
-        }
-        flags.unbalanced = true;
-        return false;
-      };
-      const scanDouble = (out, keepQuotes) => {
-        if (keepQuotes) out.text += '"';
-        i += 1;
-        let closed = false;
-        while (i < s.length) {
-          const d = s[i];
-          if (d === "\\" && i + 1 < s.length) {
-            // POSIX / bash / flash-sh：双引号内反斜杠只转义 " \ $ ` 与续行 \n / \r\n，其余原样保留反斜杠（防止 "C:\Windows\win.ini" 剥离 \）
-            const next = s[i + 1];
-            if (next === "\n") { i += 2; continue; }
-            if (next === "\r" && s[i + 2] === "\n") { i += 3; continue; }
-            if (next === '"' || next === "\\" || next === "$" || next === "`") { out.text += keepQuotes ? "\\" + next : next; i += 2; continue; }
-            out.text += "\\" + next;
-            i += 2;
-            continue;
-          }
-          if (d === '"') {
-            if (keepQuotes) out.text += '"';
-            closed = true;
-            i += 1;
-            break;
-          }
-          if (d === "`") { if (!scanBacktick(out)) return false; continue; }
-          if (d === "$" && s[i + 1] === "(") { if (!scanParen(out)) return false; continue; }
-          if (d === "$" && s[i + 1] === "{") { if (!scanBrace(out, true)) return false; continue; }
-          if (d === "$" && s[i + 1] === "[") { if (!scanLegacyArith(out)) return false; continue; }
-          if (d === "$") out.dollar = true;
-          out.text += d;
-          i += 1;
-        }
-        if (!closed) flags.unbalanced = true;
-        return closed;
-      };
       scanDouble(w, false);
       continue;
     }
     if (c === "`") { flags.substitution = true; const w = ensure(); w.text += c; w.bare += c; i += 1; continue; }
     if (c === "$") {
+      if (s[i + 1] === "{") {
+        // 未引号 ${...} 按平衡花括号扫描整词（保留内部空格与嵌套引号，防 ${PWD: 0:PATH=1} 被空白截断）
+        const w = ensure();
+        w.bare += "$";
+        scanBrace(w, false);
+        continue;
+      }
       if (s[i + 1] === "(") flags.substitution = true;
       const w = ensure(); w.dollar = true;
       if (s[i + 1] === "[") {
@@ -673,7 +680,7 @@ function lex(command) {
         tokens.push({ type: "arith", text: s.slice(i + 2, closed ? j - 2 : j) });
         if (forArith) {
           // for ((...)) do <cmd> / for ((...)) { <cmd> } 不要求分号，补分段符防吞掉循环体
-          tokens.push({ type: "op", text: ";" });
+          tokens.push({ type: "op", text: ";", start: j });
           cmdPos = true;
         } else {
           cmdPos = false;
@@ -684,7 +691,7 @@ function lex(command) {
       // nested：落到下面的运算符分支
     }
     // 进程替换 <(…) >(…)
-    if ((c === "<" || c === ">") && s[i + 1] === "(") { flags.substitution = true; flush(); tokens.push({ type: "op", text: c + "(" }); i += 2; continue; }
+    if ((c === "<" || c === ">") && s[i + 1] === "(") { flags.substitution = true; flush(); tokens.push({ type: "op", text: c + "(", start: i }); i += 2; continue; }
     // 重定向：[n]> [n]>> &> &>> >| < << <<< <& >&，以及命名 FD 重定向 {var}>...（紧贴在词后面的 > 也算：echo hi>out；[[ ... ]] 里 < > 是比较符）
     if (!inCond) {
       const digitsWord = word !== null && /^\d+$/.test(word.text) && !word.quoted;
@@ -718,7 +725,7 @@ function lex(command) {
         // 条件块没遇到 ]] 就被 ; | & 换行截断：bash / flash-sh 都是语法错误，按看不懂处理
         if (inCond) flags.unbalanced = true;
         inCond = false;
-        tokens.push({ type: "op", text: op });
+        tokens.push({ type: "op", text: op, start: i });
         if (op === "&") flags.background = true;
         // ) 之后只能跟运算符 / 重定向；其余运算符之后是新命令的开头
         cmdPos = op !== ")";
@@ -737,13 +744,64 @@ function lex(command) {
   return { tokens, flags, heredocSpans };
 }
 
+/** 把紧贴在 name= / name+= 后的 ( ... ) 复合数组字面量收拢到该赋值词上，避免把数组元素误当成子 shell 命令。 */
+function coalesceCompoundArrays(tokens, command) {
+  const out = [];
+  for (let k = 0; k < tokens.length; k++) {
+    const t = tokens[k];
+    const nx = tokens[k + 1];
+    if (
+      t.type === "word" &&
+      !/^["']/.test(t.raw ?? "") &&
+      /^[A-Za-z_][A-Za-z0-9_]*\+?=$/.test(t.text) &&
+      /^[A-Za-z_][A-Za-z0-9_]*\+?=$/.test(t.bare ?? "") &&
+      nx && nx.type === "op" && nx.text === "(" &&
+      nx.start === t.start + (t.raw?.length ?? 0)
+    ) {
+      const elems = [];
+      let depth = 1;
+      let complex = false;
+      let j = k + 2;
+      let closeTok;
+      for (; j < tokens.length; j++) {
+        const cur = tokens[j];
+        if (cur.type === "op") {
+          if (cur.text === "(") { depth += 1; complex = true; continue; }
+          if (cur.text === ")") {
+            depth -= 1;
+            if (depth === 0) { closeTok = cur; break; }
+            complex = true;
+            continue;
+          }
+          if (cur.text === "\n") continue;
+          complex = true;
+          continue;
+        }
+        if (cur.type === "word") elems.push(cur);
+        else complex = true;
+      }
+      const unclosed = depth > 0;
+      const raw = closeTok ? command.slice(t.start, closeTok.start + closeTok.text.length) : command.slice(t.start);
+      out.push({ ...t, raw, arrayElems: elems, arrayComplex: complex || unclosed });
+      k = closeTok ? j : tokens.length;
+      continue;
+    }
+    out.push(t);
+  }
+  return out;
+}
+
+const BRACE_EXP_RE = /\{[^}]*(?:,|\.\.)[^}]*\}/;
+const FD_SCRIPT_RE = /^(?:-|\/dev\/(?:stdin|fd\/\d+)|\/proc\/(?:self|thread-self|\d+)\/fd\/\d+)$/;
+const isFdScript = (p) => typeof p === "string" && FD_SCRIPT_RE.test(p.replace(/\/{2,}/g, "/"));
+
 /** 词里有没有会展开的东西（未加引号的 glob / 花括号 / 开头的 ~ / $）。 */
 function expansionOf(word) {
   const b = word.bare ?? "";
   const kinds = [];
   if (word.dollar) kinds.push("$");
   if (/[*?[]/.test(b) || /[@!+*?]\(/.test(b)) kinds.push("glob");
-  if (/\{[^}]*(,|\.\.)[^}]*\}/.test(b)) kinds.push("brace");
+  if (BRACE_EXP_RE.test(b)) kinds.push("brace");
   if (b.startsWith("~")) kinds.push("~");
   return kinds;
 }
@@ -768,6 +826,9 @@ const isUncLike = (p) => /^[\\/]{2}/.test(p);
 const hasUncRef = (text) => /(^|=|^-[a-zA-Z]+)[\\/]{2}[^\\/\s]/.test(text);
 const WIN_DEVICE = /^(con|prn|aux|com\d|lpt\d|conin\$|conout\$)([.:][^\\/]*)?$/i;
 const hasArgExpansion = (w) => Boolean(w && (w.dollar || w.ansiEscape || expansionOf(w).includes("brace")));
+const isUnquotedDollar = (w) => Boolean(w && w.dollar && /\$/.test(w.bare ?? ""));
+const hasMultiWordExpansion = (w) => Boolean(w && (w.ansiEscape || isUnquotedDollar(w) || expansionOf(w).some((k) => k === "brace" || k === "glob")));
+const sbExpands = (w) => Boolean(w && (w.dollar || w.ansiEscape || expansionOf(w).length > 0));
 
 /** 最深的已存在祖先做 realpath，再接上剩下的部分；任何异常返回 undefined（调用方按外部算）。 */
 function realpathLoose(abs, P) {
@@ -1016,6 +1077,13 @@ function execWriteTarget(word, dirs, ctx, plat) {
 
 // 解引号 / 去转义后以 - 开头（含 \-e、''-c、'-rf' 等：bash / flash-sh 都按选项传给命令）即算选项
 const isFlag = (w) => w.text.startsWith("-") && w.text !== "-";
+const hasExpandedOptBeforeDD = (words) => {
+  for (const a of words) {
+    if (!a.quoted && a.text === "--") break;
+    if ((isFlag(a) && hasArgExpansion(a)) || expansionOf(a).includes("brace") || isUnquotedDollar(a) || a.ansiEscape) return true;
+  }
+  return false;
+};
 
 // [audit5 C10] git 子命令分类（白名单制）。GIT_KNOWN_SUBS：git 2.47 `git --list-cmds=builtins,main,others` 的全部子命令（另加几个旧名 / 新名）。
 const GIT_KNOWN_SUBS = new Set(("add am annotate apply archive bisect blame branch bugreport bundle cat-file check-attr check-ignore check-mailmap check-ref-format checkout checkout--worker checkout-index cherry cherry-pick citool clean clone column commit commit-graph commit-tree config count-objects credential credential-cache credential-cache--daemon credential-store daemon describe diagnose diff diff-files diff-index diff-tree difftool difftool--helper fast-export fast-import fetch fetch-pack filter-branch fmt-merge-msg for-each-ref for-each-repo format-patch fsck fsck-objects fsmonitor--daemon gc get-tar-commit-id grep gui gitk hash-object help hook http-backend http-fetch http-push imap-send index-pack init init-db instaweb interpret-trailers log ls-files ls-remote ls-tree mailinfo mailsplit maintenance merge merge-base merge-file merge-index merge-octopus merge-one-file merge-ours merge-recursive merge-recursive-ours merge-recursive-theirs merge-resolve merge-subtree merge-tree mergetool mktag mktree multi-pack-index mv name-rev notes p4 pack-objects pack-redundant pack-refs patch-id pickaxe prune prune-packed pull push quiltimport range-diff read-tree rebase receive-pack reflog refs remote remote-ext remote-fd remote-ftp remote-ftps remote-http remote-https repack replace replay request-pull rerere reset restore rev-list rev-parse revert rm scalar send-email send-pack sh-i18n--envsubst shell shortlog show show-branch show-index show-ref sparse-checkout stage stash status stripspace submodule submodule--helper subtree svn switch symbolic-ref tag unpack-file unpack-objects update-index update-ref update-server-info upload-archive upload-archive--writer upload-pack var verify-commit verify-pack verify-tag version web--browse whatchanged worktree write-tree filter-repo").split(" "));
@@ -1354,12 +1422,13 @@ export function classifyCommand(command, ctx = {}) {
   const subHeads = new Set();
   const plat = ctx.platform ?? process.platform;
   const PP = plat === "win32" ? path.win32 : path.posix;
-  // 切段
+  // 切段（先把复合数组字面量 name=( ... ) 收拢到赋值词上）
+  const rawTokens = coalesceCompoundArrays(tokens, String(command));
   const segments = [];
   const segOps = []; // 每段前面的运算符（第一段 undefined）：( 开块，) 闭块
   let cur = [];
   let curOp;
-  for (const t of tokens) {
+  for (const t of rawTokens) {
     if (t.type === "op") {
       if (t.text === "|" || t.text === "|&") features.add("|");
       if (t.text === ";;") why("case statement");
@@ -1466,7 +1535,7 @@ export function classifyCommand(command, ctx = {}) {
     return text.slice(from, i);
   };
   const scanParamExpansion = (text, respectEscape = false) => {
-    for (const match of text.matchAll(/\$\{[!#]?([A-Za-z_]\w*)(\[[^\]\[]*\])?(?::?=|:(?![-+?])|(?=\[)|(?<=\]))/g)) {
+    for (const match of text.matchAll(/\$\{[!#]?([A-Za-z_]\w*|[@*]|\d+)(\[[^\]\[]*\])?(?::?=|:(?![-+?])|(?=\[)|(?<=\]))/g)) {
       if (respectEscape) {
         let bs = 0;
         for (let bi = match.index - 1; bi >= 0 && text[bi] === "\\"; bi--) bs += 1;
@@ -1517,9 +1586,40 @@ export function classifyCommand(command, ctx = {}) {
     if (segOps[si] === "(") openBlock();
     else if (segOps[si] === ")") closeBlock();
     // Windows 上任意位置的 UNC 路径（命令头、输入重定向 <、[[ ]]、for 列表、--opt=//... 等）都会触发 SMB 外连，整段统一拦
-    if (plat === "win32" && seg.some((t) => t.type === "word" && hasUncRef(t.text))) {
+    if (plat === "win32" && seg.some((t) => t.type === "word" && (hasUncRef(t.text) || (t.arrayElems && t.arrayElems.some((el) => hasUncRef(el.text)))))) {
       why("touches a network share or device path (UNC)");
     }
+    const scanCompoundArrayElems = (nm, elems, isInt, isComplex, label) => {
+      readOnly = false;
+      if (isComplex) why(label + " compound array has unbalanced or complex syntax");
+      for (const el of elems) {
+        if (el.text.startsWith("[") && (el.bare ?? "").startsWith("[")) {
+          let depth = 1;
+          let idx = 1;
+          while (idx < el.text.length && depth > 0) {
+            if (el.text[idx] === "[") depth += 1;
+            else if (el.text[idx] === "]") depth -= 1;
+            idx += 1;
+          }
+          if (depth > 0) {
+            why(label + " array subscript has unbalanced brackets");
+            continue;
+          }
+          if (/^\+?=/.test(el.text.slice(idx))) {
+            const subExpr = el.text.slice(1, idx - 1);
+            scanIntArith(subExpr, label + " array subscript");
+            if (isInt) {
+              const rhs = el.text.slice(idx).replace(/^\+?=/, "");
+              scanIntArith(rhs, label + " integer array " + nm, Boolean(el.dollar || el.ansiEscape));
+            }
+            continue;
+          }
+        }
+        if (isInt) {
+          scanIntArith(el.text, label + " integer array " + nm, Boolean(el.dollar || el.ansiEscape));
+        }
+      }
+    };
     const scanSubscriptDanger = (text, label) => {
       const m = /^([A-Za-z_][A-Za-z0-9_]*)\[/.exec(text);
       if (!m) return;
@@ -1585,10 +1685,14 @@ export function classifyCommand(command, ctx = {}) {
       }
       words.push(t);
     }
-    // 只检查词法分析器标过活动 $ 的词（含重定向目标），单引号内的字面量不执行。
+    // 只检查词法分析器标过活动 $ 的词（含重定向目标与复合数组元素），单引号内的字面量不执行。
     for (const token of seg) {
-      if (!token.dollar) continue;
-      scanParamExpansion(token.text);
+      if (token.dollar) scanParamExpansion(token.text);
+      if (token.arrayElems) {
+        for (const el of token.arrayElems) {
+          if (el.dollar) scanParamExpansion(el.text);
+        }
+      }
     }
     let w = 0;
     // 统一剥离前置赋值、命令位保留字与 function <name> [()] 头，继续分析同行内后续命令（防 function f { <cmd>; } 或 { PATH=... <cmd>; } 漏检）
@@ -1600,7 +1704,9 @@ export function classifyCommand(command, ctx = {}) {
         const nm = curW.text.replace(/(\[.*)?\+?=.*$/s, "");
         if (DANGER_VAR.test(nm)) why("sets " + nm + " (changes how commands are found or run)");
         scanSubscriptDanger(curW.text, "assignment");
-        if (intVars.has(nm) && eqIdx >= 0) {
+        if (curW.arrayElems) {
+          scanCompoundArrayElems(nm, curW.arrayElems, intVars.has(nm), curW.arrayComplex, "assignment");
+        } else if (intVars.has(nm) && eqIdx >= 0) {
           scanIntArith(curW.text.slice(eqIdx + 1), "integer assignment " + nm, Boolean(curW.dollar || curW.ansiEscape));
         }
         w += 1;
@@ -1726,8 +1832,25 @@ export function classifyCommand(command, ctx = {}) {
       return { vTargets, fmtW, ops, hasN: fmtW !== undefined && printfHasPercentN(fmtW.text) };
     };
     const printfInfo = hasName("printf") ? parsePrintf() : null;
-    if (hasName("set") && args.some((a, i) => /^-[a-zA-Z]*a/.test(a) || (/^-[a-zA-Z]*o$/.test(a) && args[i + 1] === "allexport"))) {
-      why("set allexport changes the environment of subsequent commands");
+    if (hasName("set")) {
+      for (let k = 0; k < argsW.length; k++) {
+        const aw = argsW[k];
+        const a = aw.text;
+        if (!aw.quoted && a === "--") break;
+        if ((isFlag(aw) && hasArgExpansion(aw)) || expansionOf(aw).includes("brace") || isUnquotedDollar(aw) || aw.ansiEscape) {
+          why("set options use shell expansion");
+          break;
+        }
+        if (/^-[a-zA-Z]*a/.test(a)) {
+          why("set allexport changes the environment of subsequent commands");
+        } else if (/^-[a-zA-Z]*o$/.test(a)) {
+          const opt = argsW[k + 1];
+          if (opt && (opt.text === "allexport" || hasArgExpansion(opt))) {
+            why("set allexport changes the environment of subsequent commands");
+          }
+          k += 1;
+        }
+      }
     }
     if (hasName("[", "test")) {
       for (let ti = 0; ti < argsW.length; ti++) {
@@ -1764,7 +1887,7 @@ export function classifyCommand(command, ctx = {}) {
         }
         if (uCnt >= 2) readOnly = false;
       }
-      if (OUTPUT_FLAG_HEADS.has(head0) && (hasOutputFlag(args) || argsW.some((a) => isFlag(a) && hasArgExpansion(a)))) readOnly = false; // [#72] base64 / tr / fold / nl 带 -o / --output 或展开选项
+      if (OUTPUT_FLAG_HEADS.has(head0) && (hasOutputFlag(args) || hasExpandedOptBeforeDD(argsW))) readOnly = false; // [#72] base64 / tr / fold / nl 带 -o / --output 或展开选项
       if (head0 === "jq" && args.some((a) => /^-[a-zA-Z]*f/.test(a) || /^--(from-file|rawfile|slurpfile|library-path)/.test(a) || /^-L/.test(a))) readOnly = false;
       if (!READONLY_TEXT_ONLY.has(head0)) {
         // 程序 / 模式参数（awk / sed / grep / jq 的第一个位置参数，以及 -e/--regexp/--expression 的值、cut 的 -d/-f/-b/-c 的值）不当路径检查，但不许带 $ 展开。
@@ -1848,7 +1971,7 @@ export function classifyCommand(command, ctx = {}) {
     for (const r of publishRiskFor(names, argsW)) why(r);
     // [P3] csplit -f PREFIX / --prefix=PREFIX 与 -b SUFFIX_FMT：按 PREFIX + SUFFIX 写文件
     if (hasName("csplit", "gcsplit")) {
-      if (argsW.some((a) => isFlag(a) && hasArgExpansion(a))) { why("csplit options use shell expansion"); addWrite(); }
+      if (hasExpandedOptBeforeDD(argsW)) { why("csplit options use shell expansion"); addWrite(); }
       let csplitPre;
       let csplitSuf;
       let csplitSufW;
@@ -1920,7 +2043,10 @@ export function classifyCommand(command, ctx = {}) {
           for (let k = 0; k < argsW.length; k++) {
             const a = argsW[k];
             if (!a.quoted && a.text === "--") break;
-            if (isFlag(a) && hasArgExpansion(a)) { why("printf options use shell expansion"); break; }
+            if ((isFlag(a) && hasArgExpansion(a)) || expansionOf(a).includes("brace") || isUnquotedDollar(a) || a.ansiEscape) {
+              why("printf options use shell expansion");
+              break;
+            }
             if (a.text === "-v") { if (hasArgExpansion(argsW[k + 1])) why("printf -v target uses shell expansion"); k += 1; continue; }
             if (!isFlag(a)) break;
           }
@@ -1931,8 +2057,11 @@ export function classifyCommand(command, ctx = {}) {
           for (let k = 0; k < argsW.length; k++) {
             const a = argsW[k];
             if (!a.quoted && a.text === "--") break;
+            if ((isFlag(a) && hasArgExpansion(a)) || expansionOf(a).includes("brace") || isUnquotedDollar(a) || a.ansiEscape) {
+              why("wait options use shell expansion");
+              break;
+            }
             if (!isFlag(a)) continue;
-            if (hasArgExpansion(a)) { why("wait options use shell expansion"); break; }
             if (a.text === "-p" || /^-[a-zA-Z]*p$/.test(a.text)) {
               if (hasArgExpansion(argsW[k + 1])) why("wait -p target uses shell expansion");
               k += 1;
@@ -1957,12 +2086,14 @@ export function classifyCommand(command, ctx = {}) {
               const rawEq = (a.raw ?? a.text).indexOf("=");
               const lhsRaw = rawEq >= 0 ? (a.raw ?? a.text).slice(0, rawEq) : a.text.slice(0, eq);
               const lhsBare = (a.bare ?? "").slice(0, eq);
-              if (a.ansiEscape || /[$`]/.test(lhsRaw) || /\{[^}]*(,|\.\.)[^}]*\}/.test(lhsBare)) {
+              if (a.ansiEscape || /[$`]/.test(lhsRaw) || BRACE_EXP_RE.test(lhsBare)) {
                 why(lc + " variable name uses shell expansion");
               }
               const vName = a.text.slice(0, eq).replace(/(\[.*)?\+?$/, "");
               if (isIntDecl && /^[A-Za-z_][A-Za-z0-9_]*$/.test(vName)) intVars.add(vName);
-              if (isIntDecl || intVars.has(vName)) {
+              if (a.arrayElems) {
+                scanCompoundArrayElems(vName, a.arrayElems, isIntDecl || intVars.has(vName), a.arrayComplex, lc);
+              } else if (isIntDecl || intVars.has(vName)) {
                 const rhsRaw = rawEq >= 0 ? (a.raw ?? a.text).slice(rawEq + 1) : a.text.slice(eq + 1);
                 scanIntArith(a.text.slice(eq + 1), lc + " integer assignment " + vName, Boolean(a.ansiEscape || /[$`]/.test(rhsRaw)));
               }
@@ -2049,7 +2180,7 @@ export function classifyCommand(command, ctx = {}) {
       const isRuby = names.some((n) => /^(ruby[\d.]*|jruby)$/.test(n));
       const isDeno = hasName("deno");
       const isBun = hasName("bun");
-      const isStdinScript = (aw) => aw !== undefined && (aw.text === "-" || /^\/dev\/(stdin|fd\/0)$/.test(aw.text));
+      const isStdinScript = (aw) => aw !== undefined && isFdScript(aw.text);
       let script;
       let inline = false;
       let sawUnknownValOpt = false;
@@ -2615,8 +2746,8 @@ export function classifyCommand(command, ctx = {}) {
     }
     // poetry / pdm / hatch / pipenv run 与 bundle / bundler / mise exec：在环境内运行任意子命令
     if (
-      (hasName("poetry", "pdm", "hatch", "pipenv") && positional.some((p) => p.text === "run")) ||
-      (hasName("bundle", "bundler", "mise") && positional.some((p) => p.text === "exec"))
+      (hasName("poetry", "pdm", "hatch", "pipenv") && (positional.some((p) => p.text === "run") || hasExpandedOptBeforeDD(argsW))) ||
+      (hasName("bundle", "bundler", "mise") && (positional.some((p) => p.text === "exec") || hasExpandedOptBeforeDD(argsW)))
     ) {
       why(lc + " runs an arbitrary command inside an environment");
     }
@@ -2797,9 +2928,9 @@ export function classifyCommand(command, ctx = {}) {
           addWrite();
         }
       }
-    } else if (is(OUTPUT_FLAG_HEADS) && (hasOutputFlag(args) || argsW.some((a) => isFlag(a) && hasArgExpansion(a)))) {
+    } else if (is(OUTPUT_FLAG_HEADS) && (hasOutputFlag(args) || hasExpandedOptBeforeDD(argsW))) {
       // [#72] 与 sort -o 相同：输出文件当写入目标（查敏感路径 / 工作区外），并带上写文件特征
-      if (argsW.some((a) => isFlag(a) && hasArgExpansion(a))) { why(lc + " options use shell expansion"); addWrite(); }
+      if (hasExpandedOptBeforeDD(argsW)) { why(lc + " options use shell expansion"); addWrite(); }
       for (let k = 0; k < argsW.length; k++) {
         if (args[k] === "--") break;
         const of = outputFlagOf(args[k]);
@@ -3263,16 +3394,21 @@ export function publishRiskFor(names, words) {
   const has = (n) => names.includes(n);
   const ws = (words ?? []).filter((x) => x && typeof x.text === "string");
   const nonOpt = ws.filter((x) => !x.text.startsWith("-"));
-  const expanded = (x) => x !== undefined && (x.dollar || /[$`]/.test(x.text));
+  const hasBrace = (x) => x !== undefined && BRACE_EXP_RE.test(x.bare !== undefined ? x.bare : x.text);
+  const expanded = (x) => x !== undefined && (x.dollar || x.ansiEscape || /[$`]/.test(x.text) || hasBrace(x));
+  const optValExp = (x) => x !== undefined && (expanded(x) || (x.bare !== undefined && (/[*?[]/.test(x.bare) || /[@!+*?]\(/.test(x.bare))));
   const exact = (set) => nonOpt.find((x) => set.includes(x.text.toLowerCase()));
   if (has("npm")) {
     // 跳过带值全局选项，直到找到真实子命令；未知无 = 长选项后的词也纳入候选，不设 2 个上限防被多选项顶出
     const cands = [];
+    let optRisk = false;
     for (let k = 0; k < ws.length; k++) {
       const x = ws[k];
       if (x.text === "--") { if (ws[k + 1]) cands.push(ws[k + 1]); break; }
       if (x.text.startsWith("-")) {
+        if (expanded(x)) { optRisk = true; break; }
         if (!x.text.includes("=") && (NPM_VAL_OPTS.test(x.text) || /^--[a-z]/.test(x.text)) && ws[k + 1] && !ws[k + 1].text.startsWith("-")) {
+          if (optValExp(ws[k + 1])) { optRisk = true; break; }
           if (!NPM_VAL_OPTS.test(x.text)) cands.push(ws[k + 1]);
           k += 1;
         }
@@ -3281,6 +3417,7 @@ export function publishRiskFor(names, words) {
       cands.push(x);
       break;
     }
+    if (optRisk) out.push("package-manager option uses shell expansion (could be publish)");
     for (const c of cands) {
       if (expanded(c)) { out.push("package-manager subcommand comes from shell expansion (could be publish)"); continue; }
       const sub = npmRiskySub(c.text);
@@ -3289,13 +3426,22 @@ export function publishRiskFor(names, words) {
       else if (NPM_ALIASES[c.text.toLowerCase()] === undefined && "pkg".startsWith(c.text.toLowerCase()) && c.text.length >= 2) {
         // npm pkg set|delete scripts.* / bin.*（跳过 -w foo 等带值选项，兼容 [scripts].postinstall 括号路径）
         const rest = [];
+        let pkgOptRisk = false;
         for (let m = ws.indexOf(c) + 1; m < ws.length; m++) {
           const w = ws[m];
           if (w.text === "--") { rest.push(...ws.slice(m + 1)); break; }
-          if (w.text.startsWith("-")) { if (!w.text.includes("=") && (NPM_VAL_OPTS.test(w.text) || /^--(cwd|dir|filter)$/.test(w.text))) m += 1; continue; }
+          if (w.text.startsWith("-")) {
+            if (expanded(w)) { pkgOptRisk = true; break; }
+            if (!w.text.includes("=") && (NPM_VAL_OPTS.test(w.text) || /^--(cwd|dir|filter)$/.test(w.text))) {
+              if (optValExp(ws[m + 1])) { pkgOptRisk = true; break; }
+              m += 1;
+            }
+            continue;
+          }
           rest.push(w);
         }
-        if (rest[0] && /^(set|delete)$/i.test(rest[0].text) && rest.slice(1).some((x) => expanded(x) || /^["'\[]*(scripts|bin)(?:["'\]]*[.\[\]=]|["'\]]*$)/i.test(x.text))) out.push("npm pkg " + rest[0].text.toLowerCase() + " changes package.json scripts / bin");
+        if (pkgOptRisk || expanded(rest[0])) out.push("npm pkg option or subcommand uses shell expansion (could change package.json scripts / bin)");
+        else if (rest[0] && /^(set|delete)$/i.test(rest[0].text) && rest.slice(1).some((x) => expanded(x) || /^["'\[]*(scripts|bin)(?:["'\]]*[.\[\]=]|["'\]]*$)/i.test(x.text))) out.push("npm pkg " + rest[0].text.toLowerCase() + " changes package.json scripts / bin");
       }
     }
     if (nonOpt.some((x) => /^(un)?publish$/i.test(x.text))) out.push("publishes (or unpublishes) a package to a registry");
@@ -3307,21 +3453,33 @@ export function publishRiskFor(names, words) {
     // pnpm pkg / bun pm pkg set|delete scripts.* / bin.*（跳过 -C / -w / --cwd / --dir / --filter 等带值选项）
     {
       const pkgArgs = [];
+      let optRisk = false;
       for (let m = 0; m < ws.length; m++) {
         const w = ws[m];
         if (w.text === "--") { pkgArgs.push(...ws.slice(m + 1)); break; }
-        if (w.text.startsWith("-")) { if (!w.text.includes("=") && (NPM_VAL_OPTS.test(w.text) || /^--(cwd|dir|filter|project-folder|config)$/.test(w.text))) m += 1; continue; }
+        if (w.text.startsWith("-")) {
+          if (pkgArgs.length === 0 && expanded(w)) { optRisk = true; break; }
+          if (!w.text.includes("=") && (NPM_VAL_OPTS.test(w.text) || /^--(cwd|dir|filter|project-folder|config)$/.test(w.text))) {
+            if (pkgArgs.length === 0 && optValExp(ws[m + 1])) { optRisk = true; break; }
+            m += 1;
+          }
+          continue;
+        }
         pkgArgs.push(w);
       }
+      if (optRisk) out.push("package-manager option uses shell expansion (could be publish)");
       const pi = pkgArgs.findIndex((x) => /^pkg$/i.test(x.text));
       const op = pi >= 0 ? pkgArgs[pi + 1] : undefined;
       if (op && /^(set|delete)$/i.test(op.text) && pkgArgs.slice(pi + 2).some((x) => expanded(x) || /^["'\[]*(scripts|bin)(?:["'\]]*[.\[\]=]|["'\]]*$)/i.test(x.text))) out.push(tool + " pkg " + op.text.toLowerCase() + " changes package.json scripts / bin");
+      else if (pi >= 0 && expanded(op)) out.push(tool + " pkg subcommand uses shell expansion (could change package.json scripts / bin)");
+      if (expanded(nonOpt[0]) || expanded(pkgArgs[0]) || (tool === "yarn" && /^npm$/i.test(pkgArgs[0]?.text ?? "") && expanded(pkgArgs[1])) || (tool === "bun" && /^pm$/i.test(pkgArgs[0]?.text ?? "") && expanded(pkgArgs[1]))) {
+        out.push("package-manager subcommand comes from shell expansion (could be publish)");
+      }
     }
-    if (expanded(nonOpt[0])) out.push("package-manager subcommand comes from shell expansion (could be publish)");
   } else if (has("cargo")) {
     const hit = exact(["publish", "yank", "owner"]);
     if (hit) out.push("cargo " + hit.text.toLowerCase() + " changes a crate on the registry (irreversible)");
-    else if (expanded(nonOpt[0])) out.push("cargo subcommand comes from shell expansion (could be publish)");
+    else if (expanded(nonOpt[0]) || ws.some((w, idx) => idx < ws.indexOf(nonOpt[0] ?? {}) && expanded(w))) out.push("cargo subcommand comes from shell expansion (could be publish)");
   } else if (has("twine")) {
     if (exact(["upload", "register"])) out.push("twine upload publishes a package to a registry");
     else if (nonOpt.some(expanded)) out.push("twine subcommand comes from shell expansion (could be upload)");
@@ -3339,16 +3497,25 @@ export function publishRiskFor(names, words) {
   } else if (has("nuget")) {
     if (exact(["push", "delete"]) || nonOpt.some(expanded)) out.push("publishes (or deletes) a NuGet package to a registry");
   } else if (has("gh")) {
-    // 跳过 -R owner/repo 等带值选项定位真实 gh 一级子命令
+    // 跳过 -R owner/repo 等带值选项定位真实 gh 一级子命令；跳过的值同样校验展开（防 -R {o/r,release} 移位）
     const ghNonOpt = [];
+    let ghOptRisk = false;
     for (let k = 0; k < ws.length; k++) {
       const x = ws[k];
       if (x.text === "--") { ghNonOpt.push(...ws.slice(k + 1)); break; }
-      if (x.text.startsWith("-")) { if (!x.text.includes("=") && /^(-R|--repo|--hostname)$/.test(x.text)) k += 1; continue; }
+      if (x.text.startsWith("-")) {
+        if (expanded(x)) { ghOptRisk = true; break; }
+        if (!x.text.includes("=") && /^(-R|--repo|--hostname)$/.test(x.text)) {
+          if (optValExp(ws[k + 1])) { ghOptRisk = true; break; }
+          k += 1;
+        }
+        continue;
+      }
       ghNonOpt.push(x);
     }
     const ri = ghNonOpt.findIndex((x) => /^release$/i.test(x.text));
-    if (ri >= 0) {
+    if (ghOptRisk) out.push("gh subcommand comes from shell expansion (could create a release)");
+    else if (ri >= 0) {
       const sub = ghNonOpt[ri + 1];
       if (sub === undefined || expanded(sub)) out.push("gh release subcommand cannot be determined (could create / delete a release)");
       else if (/^(create|new|upload|delete|delete-asset|edit)$/i.test(sub.text)) out.push("gh release " + sub.text.toLowerCase() + " publishes or changes a GitHub release");
@@ -3385,51 +3552,77 @@ function pushRiskOption(tok) {
   return false;
 }
 function shellSegments(text) {
-  return String(text).replace(/\\\r?\n/g, "").split(/&&|\|\||[;|&\n()`{}]|\$\(|<\(|>\(/).map((seg) => seg.trim()).filter(Boolean);
+  return String(text).replace(/\\\r?\n/g, "").split(/&&|\|\||[;|&\n()`]|\$\(|<\(|>\(|(?:^|[\s;|&(])\{(?=\s|$)|(?:^|[\s;|&)])\}(?=[\s;|&)]|$)/).map((seg) => seg.trim()).filter(Boolean);
 }
 function segWords(seg) {
   return seg.split(/\s+/).map((w) => w.replace(/\\(.)/g, "$1").replace(/["']/g, "")).filter(Boolean);
 }
-function inspectRemoteWords(w, out) {
-  const gi = w.findIndex((x) => /(^|[\\/])git(\.exe)?$/i.test(x));
+function inspectRemoteWords(toks, out) {
+  const hasBrace = (t) => Boolean(t && BRACE_EXP_RE.test(t.bare !== undefined ? t.bare : t.text));
+  const hasExp = (t) => Boolean(t && (t.dollar || t.ansiEscape || /[$`]/.test(t.text) || hasBrace(t)));
+  const optValRisk = (t) => Boolean(t && (hasExp(t) || (t.bare !== undefined && (/[*?[]/.test(t.bare) || /[@!+*?]\(/.test(t.bare)))));
+  const gi = toks.findIndex((x) => /(^|[\\/])git(\.exe)?$/i.test(x.text));
   if (gi >= 0) {
-    // 跳过 git 全局带值选项（-C / -c / --git-dir / --work-tree 等）再找真实子命令
+    // 跳过 git 全局带值选项（-C / -c / --git-dir / --work-tree 等）再找真实子命令；跳过的值同样检查展开
     let subIdx = gi + 1;
-    for (; subIdx < w.length; subIdx++) {
-      const tok = w[subIdx];
-      if (!tok.startsWith("-")) break;
-      if (!tok.includes("=") && /^(?:-[cC]$|--git-d|--work-t|--namesp|--exec-p|--super-p|--config-e|--attr-s)/.test(tok)) subIdx += 1;
+    let globalExpRisk = false;
+    for (; subIdx < toks.length; subIdx++) {
+      const tok = toks[subIdx];
+      const txt = tok.text;
+      if (!txt.startsWith("-")) break;
+      if (hasExp(tok)) { globalExpRisk = true; break; }
+      if (!txt.includes("=") && /^(?:-[cC]$|--git-d|--work-t|--namesp|--exec-p|--super-p|--config-e|--attr-s)/.test(txt)) {
+        if (optValRisk(toks[subIdx + 1])) { globalExpRisk = true; break; }
+        subIdx += 1;
+      }
     }
-    const sub = w[subIdx];
-    if (sub === "push" || sub === "send-pack" || sub === "http-push") {
-      const args = w.slice(subIdx + 1);
-      const pos = args.filter((x) => !x.startsWith("-"));
-      if (args.some(pushRiskOption)) out.push("git push with a force / mirror / delete / prune option rewrites or deletes remote branches");
-      else if (pos.some((x) => /^[+:]/.test(x))) out.push("git push with a +refspec / :branch forces or deletes a remote branch");
-      else if (args.some((x) => /[$`]/.test(x))) out.push("git push arguments use shell expansion (could be a force push)");
-    } else if (sub !== undefined && /[$`]/.test(sub)) {
+    const subTok = toks[subIdx];
+    const sub = subTok?.text;
+    if (globalExpRisk) {
+      out.push("git options use shell expansion (could be a force push)");
+    } else if (sub === "push" || sub === "send-pack" || sub === "http-push") {
+      const args = toks.slice(subIdx + 1);
+      let risk = "";
+      let dd = false;
+      for (let k = 0; k < args.length; k++) {
+        const t = args[k];
+        const x = t.text;
+        if (!dd && !t.quoted && x === "--") { dd = true; continue; }
+        if (hasExp(t)) { risk = "git push arguments use shell expansion (could be a force push)"; break; }
+        if (!dd && x.startsWith("-")) {
+          if (pushRiskOption(x)) { risk = "git push with a force / mirror / delete / prune option rewrites or deletes remote branches"; break; }
+          if (!x.includes("=") && (/^-[A-Za-z0-9]*o$/.test(x) || gitLongOption(x, ["--push-option", "--repo", "--receive-pack", "--exec", "--signed"]))) {
+            if (optValRisk(args[k + 1])) { risk = "git push arguments use shell expansion (could be a force push)"; break; }
+            k += 1;
+          }
+          continue;
+        }
+        if (/^[+:]/.test(x)) { risk = "git push with a +refspec / :branch forces or deletes a remote branch"; break; }
+      }
+      if (risk) out.push(risk);
+    } else if (subTok !== undefined && hasExp(subTok)) {
       out.push("git subcommand comes from shell expansion (could be a force push)");
     }
   }
   // [P1-2] 发布类：与分类器同一判定（publishRiskFor），这里按词再跑一遍，bash -c 'npm publish'、$(npm pub) 也能切出来
-  for (let k = 0; k < w.length; k++) {
-    const names = commandNames(w[k]);
+  for (let k = 0; k < toks.length; k++) {
+    const names = commandNames(toks[k].text);
     if (!names.some((n) => PUBLISH_TOOLS.has(n))) continue;
-    out.push(...publishRiskFor(names, w.slice(k + 1).map((x) => ({ text: x, dollar: /[$`]/.test(x) }))));
+    out.push(...publishRiskFor(names, toks.slice(k + 1)));
   }
 }
 /** (b) 不可撤回的推送 / 发布：返回原因列表（空 = 不问）。 */
 export function remoteRiskReasons(command) {
   const out = [];
-  // 先按引号感知的 lex() 分段扫描（含带空格的 git -C "my dir" / --git-dir="my dir/.git" 等）
+  // 先按引号感知的 lex() 分段扫描（含带空格的 git -C "my dir" / --git-dir="my dir/.git" 等，保留 bare/quoted/ansiEscape）
   for (const seg of sbSegments(command)) {
-    const w = seg.words.slice(seg.head).map((t) => (t.dollar && !/[$`]/.test(t.text) ? "$" + t.text : t.text)).filter(Boolean);
-    if (w.length) inspectRemoteWords(w, out);
+    const toks = seg.words.slice(seg.head).filter((t) => t && t.text);
+    if (toks.length) inspectRemoteWords(toks, out);
   }
   // 再按粗切扫描，覆盖引号内嵌套命令（如 bash -c 'npm publish' / $(npm pub)）
   for (const seg of shellSegments(command)) {
-    const w = segWords(seg);
-    if (w.length) inspectRemoteWords(w, out);
+    const toks = segWords(seg).map((x) => ({ text: x, dollar: /[$`]/.test(x), quoted: false, ansiEscape: false }));
+    if (toks.length) inspectRemoteWords(toks, out);
   }
   return [...new Set(out)];
 }
@@ -3480,7 +3673,8 @@ function sandboxEnvRisk(reason) {
 
 /** 把一条命令按运算符切成简单命令：words（不含重定向目标）、redirTargets、各词在原文里的位置。 */
 function sbSegments(command) {
-  const { tokens } = lex(String(command));
+  const raw = String(command);
+  const tokens = coalesceCompoundArrays(lex(raw).tokens, raw);
   const segs = [];
   let cur = { words: [], redirs: [] };
   for (let k = 0; k < tokens.length; k++) {
@@ -3526,7 +3720,7 @@ function sbSkipOptions(words, i, spec) {
   while (i < words.length) {
     const t = words[i];
     const x = t.text;
-    if (t.dollar) return -1;
+    if (sbExpands(t)) return -1;
     if (!afterDD && x === "--" && !t.quoted) { afterDD = true; i += 1; continue; }
     if (spec.assign && /^[A-Za-z_][A-Za-z0-9_]*=/.test(x)) {
       if (spec.envWrap && DANGER_VAR.test(x.slice(0, x.indexOf("=")))) return -1;
@@ -3537,10 +3731,9 @@ function sbSkipOptions(words, i, spec) {
       if (spec.lookup && spec.lookup.test(x)) return words.length; // command -v：只查找，不执行
       if (spec.flags && spec.flags.test(x)) { i += 1; continue; }
       if (spec.val && spec.val.test(x)) {
-        if (spec.envWrap) {
-          const target = words[i + 1];
-          if (!target || target.dollar || DANGER_VAR.test(target.text)) return -1;
-        }
+        const target = words[i + 1];
+        if (!target || sbExpands(target)) return -1;
+        if (spec.envWrap && DANGER_VAR.test(target.text)) return -1;
         i += 2;
         continue;
       }
@@ -3806,12 +3999,14 @@ const SB_WGET_OK = /^(-q|--quiet|-nv|--no-verbose|-S|--server-response|--no-chec
  * 只对常见、写目标能从命令行读出来的几个放行；其余每次问。
  */
 function sbAlwaysConfirmed(lc, seg) {
+  if (/^(kill|killall|pkill|taskkill|tskill)$/.test(lc)) return {}; // 不写文件
   const args = seg.words.slice(seg.head + 1);
-  if (args.some((t) => hasArgExpansion(t) && t.text.startsWith("-"))) return { ask: lc + " options use shell expansion" };
+  if (args.some((t) => (hasArgExpansion(t) && t.text.startsWith("-")) || expansionOf(t).includes("brace") || isUnquotedDollar(t) || t.ansiEscape)) {
+    return { ask: lc + " options use shell expansion" };
+  }
   const opts = (a) => a.filter((t) => t.text.startsWith("-") && t.text !== "-");
   const pos = (a) => a.filter((t) => !t.text.startsWith("-") || t.text === "-");
   const touch = (targets) => ({ text: "{ " + targets.map((t) => ": > " + t).join("; ") + "; }" });
-  if (/^(kill|killall|pkill|taskkill|tskill)$/.test(lc)) return {}; // 不写文件
   if (lc === "curl") {
     // -o FILE / --output FILE：写目标看得见，按普通写判定；其余会写文件的选项（-O、-D、-c、--trace、-K、-w %output{...} …）每次问
     const outs = [];
@@ -3826,7 +4021,7 @@ function sbAlwaysConfirmed(lc, seg) {
           outs.push(sbQuote(val));
         } else if (args[k + 1]) {
           const next = args[++k];
-          if (/#[1-9]/.test(next.text)) return { ask: "curl --output uses URL globbing (#N)" };
+          if (hasMultiWordExpansion(next) || /#[1-9]/.test(next.text)) return { ask: "curl --output uses shell expansion or URL globbing (#N)" };
           outs.push(next.raw);
         } else return { ask: "curl --output without a target" };
         continue;
@@ -3834,13 +4029,17 @@ function sbAlwaysConfirmed(lc, seg) {
       if (x === "--write-out") {
         const valTok = t.text.includes("=") ? t : args[++k];
         const wv = t.text.includes("=") ? t.text.slice(t.text.indexOf("=") + 1) : (valTok?.text ?? "");
-        if (!valTok || hasArgExpansion(valTok) || wv.startsWith("@") || /%output\b/i.test(wv)) return { ask: "curl --write-out %output or @file writes a file" };
+        if (!valTok || hasArgExpansion(valTok) || hasMultiWordExpansion(valTok) || wv.startsWith("@") || /%output\b/i.test(wv)) return { ask: "curl --write-out %output or @file writes a file" };
         continue;
       }
       if (x.startsWith("--")) {
         if (CURL_SWITCH.has(t.text)) continue;
         if (!CURL_VALUE.has(x)) return { ask: "curl " + x + " may write a file or change option parsing" };
-        if (!t.text.includes("=") && !args[++k]) return { ask: "curl " + x + " without a value" };
+        if (!t.text.includes("=")) {
+          const val = args[++k];
+          if (!val) return { ask: "curl " + x + " without a value" };
+          if (hasMultiWordExpansion(val)) return { ask: "curl " + x + " value uses shell expansion" };
+        }
         continue;
       }
       // 短选项簇：-sSLo file、-ofile、-XPOST（X 之后是它的值，不再是选项）
@@ -3855,7 +4054,7 @@ function sbAlwaysConfirmed(lc, seg) {
             outs.push(sbQuote(val));
           } else if (args[k + 1]) {
             const next = args[++k];
-            if (/#[1-9]/.test(next.text)) return { ask: "curl -o uses URL globbing (#N)" };
+            if (hasMultiWordExpansion(next) || /#[1-9]/.test(next.text)) return { ask: "curl -o uses shell expansion or URL globbing (#N)" };
             outs.push(next.raw);
           } else return { ask: "curl -o without a target" };
           break;
@@ -3863,11 +4062,15 @@ function sbAlwaysConfirmed(lc, seg) {
         if (ch === "w") {
           const valTok = j < cl.length - 1 ? t : args[++k];
           const wv = j < cl.length - 1 ? cl.slice(j + 1) : (valTok?.text ?? "");
-          if (!valTok || hasArgExpansion(valTok) || wv.startsWith("@") || /%output\b/i.test(wv)) return { ask: "curl -w %output or @file writes a file" };
+          if (!valTok || hasArgExpansion(valTok) || hasMultiWordExpansion(valTok) || wv.startsWith("@") || /%output\b/i.test(wv)) return { ask: "curl -w %output or @file writes a file" };
           break;
         }
         if ("HdXuUAeEFrTxyzbCmYtQP".includes(ch)) {
-          if (j === cl.length - 1 && !args[++k]) return { ask: "curl -" + ch + " without a value" };
+          if (j === cl.length - 1) {
+            const val = args[++k];
+            if (!val) return { ask: "curl -" + ch + " without a value" };
+            if (hasMultiWordExpansion(val)) return { ask: "curl -" + ch + " value uses shell expansion" };
+          }
           break;
         }
         if (!"sSfLIivkGg46NqV#B".includes(ch)) return { ask: "unknown curl option -" + ch };
@@ -3876,23 +4079,25 @@ function sbAlwaysConfirmed(lc, seg) {
     return outs.length ? touch(outs) : {};
   }
   if (lc === "wget") {
-    // 只放行输出到标准输出的写法（-O - / -qO-）；带值选项必须显式消费下一词，防止 --header -O- 错位
-    const a = args.map((t) => t.text);
+    // 只放行输出到标准输出的写法（-O - / -qO-）；带值选项必须显式消费下一词并校验展开，防止 --header -O- 或 -U {a,-O} 错位
     let toStdout = false;
-    for (let k = 0; k < a.length; k++) {
-      const x = a[k];
+    for (let k = 0; k < args.length; k++) {
+      const t = args[k];
+      const x = t.text;
       if (x === "--") break;
       if (!x.startsWith("-")) continue;
       if (!SB_WGET_OK.test(x)) return { ask: "wget " + x + " may write a file" };
       if (/^(-O-|-qO-|--output-document=-)$/.test(x)) { toStdout = true; continue; }
       if (/^(-O|-qO)$/.test(x)) {
-        const val = a[++k];
-        if (val !== "-") return { ask: "wget -O writes a file" };
+        const val = args[++k];
+        if (!val || hasMultiWordExpansion(val) || val.text !== "-") return { ask: "wget -O writes a file" };
         toStdout = true;
         continue;
       }
       if (/^(-T|-t|-U|--header)$/.test(x)) {
-        if (a[++k] === undefined) return { ask: "wget " + x + " without a value" };
+        const val = args[++k];
+        if (!val) return { ask: "wget " + x + " without a value" };
+        if (hasMultiWordExpansion(val)) return { ask: "wget " + x + " value uses shell expansion" };
         continue;
       }
     }
@@ -3910,6 +4115,7 @@ function sbAlwaysConfirmed(lc, seg) {
     const rest = args.filter((t) => !/^--?[a-zA-Z]/.test(t.text) || (lc === "chmod" && /^-[rwxXstugo,]+$/.test(t.text)));
     const okOpts = opts(args).every((t) => /^(-[vcfh]+|--(verbose|changes|silent|quiet|no-preserve-root|preserve-root|dereference|no-dereference|reference=.*|from=.*))$/.test(t.text) || (lc === "chmod" && /^-[rwxXstugo,]+$/.test(t.text)));
     if (!okOpts) return { ask: lc + " option not understood" };
+    if (!ref && rest[0] && hasMultiWordExpansion(rest[0])) return { ask: lc + " mode uses shell expansion" };
     const targets = ref ? rest : rest.slice(1);
     return targets.length ? touch(targets.map((t) => t.raw)) : {};
   }
@@ -3942,7 +4148,13 @@ function sbAlwaysConfirmed(lc, seg) {
       if (!t.text.startsWith("-") || t.text === "-") { subTok = t; break; }
       const flag = t.text.replace(/=.*$/s, "");
       if (PIP_GLOBAL_NOARG.test(t.text)) continue;
-      if (PIP_GLOBAL_VAL.test(flag)) { if (!t.text.includes("=")) k += 1; continue; }
+      if (PIP_GLOBAL_VAL.test(flag)) {
+        if (!t.text.includes("=")) {
+          const val = args[++k];
+          if (!val || hasMultiWordExpansion(val)) return { ask: "pip global option " + flag + " value uses shell expansion or is missing" };
+        }
+        continue;
+      }
       return { ask: "pip global option " + t.text + " not understood" };
     }
     if (subTok && hasArgExpansion(subTok)) return { ask: "pip subcommand uses shell expansion" };
@@ -4077,6 +4289,10 @@ function sandboxIndirectWriteReasons(command, where = {}) {
       for (; k < txt.length; k++) {
         const x = txt[k];
         if (!x.startsWith("-")) break;
+        if (hasArgExpansion(ws[k]) || hasMultiWordExpansion(ws[k])) {
+          out.push(unknown("git global options use shell expansion"));
+          break;
+        }
         if (x === "-C" && ws[k + 1]) {
           const cw = ws[k + 1];
           gitDirHit(cw, "-C");
@@ -4088,11 +4304,55 @@ function sandboxIndirectWriteReasons(command, where = {}) {
           if (!cw.dollar && gdir !== undefined) gdir = P.resolve(gdir, ctext);
         } else if (/^--work(?:-t(?:r(?:e(?:e)?)?)?)?$/.test(x) && ws[k + 1]) gitDirHit(ws[k + 1], "--work-tree");
         else if (/^--work(?:-t(?:r(?:e(?:e)?)?)?)?=/.test(x)) gitDirHit({ ...ws[k], text: x.slice(x.indexOf("=") + 1), bare: (ws[k].bare ?? x).replace(/^--work[^=]*=/, "") }, "--work-tree");
-        if (!x.includes("=") && (SB_GIT_GLOBAL_VAL.test(x) || /^--(git-d|work-t|namesp|exec-p|super-p|config-e|attr-s)/.test(x))) k += 1;
+        if (!x.includes("=") && (SB_GIT_GLOBAL_VAL.test(x) || /^--(git-d|work-t|namesp|exec-p|super-p|config-e|attr-s)/.test(x))) {
+          const val = ws[k + 1];
+          if (!val || val.dollar || hasMultiWordExpansion(val)) out.push(unknown("git global option " + x + " value uses shell expansion"));
+          k += 1;
+        }
+      }
+      const subW = ws[k];
+      if (subW === undefined) continue;
+      if (hasArgExpansion(subW) || hasMultiWordExpansion(subW)) {
+        out.push(unknown("git subcommand uses shell expansion"));
+        continue;
       }
       const sub = txt[k];
-      if (sub === undefined) continue;
+      const subWs = ws.slice(k + 1);
       const rest = txt.slice(k + 1);
+      // 沙箱路线补查 git 参数展开（SB_IGNORE 吞掉了分类器的 "git arguments use shell expansion"）：
+      // 花括号 / ANSI-C 转义 / 未引号 $ 一律要求审批；引号内 $ 仅放行安全选项值、-- 后路径及非高危引用参数。
+      {
+        const SB_GIT_SAFE_VAL = /^(-[mnABCUSGe]|--message|--max-count|--skip|--since|--after|--until|--before|--author|--committer|--grep|--format|--pretty|--unified|--abbrev|--diff-filter|--max-depth|--onto|--contains|--no-contains|--merged|--no-merged|--sort)$/;
+        const SB_GIT_SAFE_EQ = /^--(message|max-count|skip|since|after|until|before|author|committer|grep|format|pretty|unified|abbrev|diff-filter|max-depth|onto|contains|no-contains|merged|no-merged|sort)=/;
+        const SB_GIT_STRICT_EXP = new Set(["apply", "am", "config", "remote", "submodule", "worktree", "archive", "bundle", "merge-file", "mailinfo", "fast-export", "diagnose", "bugreport", "index-pack", "pack-objects", "format-patch", "checkout-index", "update-index", "mv"]);
+        let dd = false;
+        let expRisk = false;
+        for (let m = 0; m < subWs.length; m++) {
+          const w = subWs[m];
+          const x = String(w.text ?? "");
+          if (expansionOf(w).includes("brace") || w.ansiEscape || isUnquotedDollar(w)) {
+            expRisk = true;
+            break;
+          }
+          if (!dd && !w.quoted && x === "--") { dd = true; continue; }
+          if (dd) continue;
+          if (SB_GIT_SAFE_VAL.test(x) || ((sub === "checkout" || sub === "switch" || sub === "branch") && /^-[bBcC]$/.test(x))) {
+            const val = subWs[m + 1];
+            if (val && hasMultiWordExpansion(val)) { expRisk = true; break; }
+            m += 1;
+            continue;
+          }
+          if (x.startsWith("-")) {
+            if (w.dollar && !SB_GIT_SAFE_EQ.test(x)) { expRisk = true; break; }
+            continue;
+          }
+          if (w.dollar) {
+            if (SB_GIT_STRICT_EXP.has(sub) || sub === "grep") { expRisk = true; break; }
+            if (sub === "rebase" && m < subWs.length - 1) { expRisk = true; break; }
+          }
+        }
+        if (expRisk) out.push(unknown("git " + sub + " arguments use shell expansion"));
+      }
       const has = (re) => rest.some((a) => re.test(a));
       // 新工作树 / 克隆 / 子模块的目标目录（最后一个非选项参数；clone / submodule add 只有一个参数时目标由地址决定，不在命令行上 → 问）
       const subPos = (from, valOpts = /^$/) => {
@@ -4100,7 +4360,13 @@ function sandboxIndirectWriteReasons(command, where = {}) {
         for (let m = from; m < ws.length; m++) {
           const x = String(ws[m].text ?? "");
           if (x === "--") { pos.push(...ws.slice(m + 1)); break; }
-          if (x.startsWith("-")) { if (!x.includes("=") && valOpts.test(x)) m += 1; continue; }
+          if (x.startsWith("-")) {
+            if (!x.includes("=") && valOpts.test(x)) {
+              if (hasMultiWordExpansion(ws[m + 1])) out.push(unknown("git " + sub + " option value uses shell expansion"));
+              m += 1;
+            }
+            continue;
+          }
           pos.push(ws[m]);
         }
         return pos;
@@ -4136,7 +4402,13 @@ function sandboxIndirectWriteReasons(command, where = {}) {
         for (let m = 0; m < rest.length; m++) {
           const x = rest[m];
           if (x === "--") { repo = ws[k + 2 + m]; break; }
-          if (x.startsWith("-")) { if (!x.includes("=") && FETCH_VAL.test(x)) m += 1; continue; }
+          if (x.startsWith("-")) {
+            if (!x.includes("=") && FETCH_VAL.test(x)) {
+              if (hasMultiWordExpansion(ws[k + 2 + m])) out.push(unknown("git " + sub + " option value uses shell expansion"));
+              m += 1;
+            }
+            continue;
+          }
           repo = ws[k + 1 + m];
           break;
         }
@@ -4243,13 +4515,15 @@ function sandboxOpaqueReasons(command, cls, where, depth) {
     const rewrite = (text, from = hw.start, to = sbEnd(last)) => sandboxAskReasons(command.slice(0, from) + text + command.slice(to), where, depth + 1);
     if (names.includes("source") || names.includes(".") || /^\.[.\s]*$/.test(hw.text)) {
       const segTail = command.slice(hw.start, sbEnd(last) + 2);
-      const nextTokIdx = rawTokens.findIndex((t) => t.type === "word" && t.start === hw.start);
-      const nextOp = nextTokIdx >= 0 ? rawTokens[nextTokIdx + 1] : undefined;
+      const ti = args[0] && !args[0].quoted && args[0].text === "--" ? 1 : 0;
+      const anchor = ti === 1 ? args[0] : hw;
+      const anchorIdx = rawTokens.findIndex((t) => t.type === "word" && t.start === anchor.start);
+      const nextOp = anchorIdx >= 0 ? rawTokens[anchorIdx + 1] : undefined;
       if (nextOp && nextOp.type === "op" && (nextOp.text === "<(" || nextOp.text === ">(")) {
         return [unknown(lc + " executes commands from process substitution")];
       }
-      const target = args[0];
-      if (target === undefined || target.dollar || target.ansiEscape || expansionOf(target).length > 0 || target.text === "-" || /^\/dev\/(stdin|fd\/\d+)$/.test(target.text) || /[<>]\(/.test(segTail)) {
+      const target = args[ti];
+      if (target === undefined || sbExpands(target) || isFdScript(target.text) || /[<>]\(/.test(segTail)) {
         return [unknown(lc + " executes dynamic or stdin commands")];
       }
       return rewrite(":");
@@ -4272,16 +4546,25 @@ function sandboxOpaqueReasons(command, cls, where, depth) {
       let k = 0;
       for (; k < args.length; k++) {
         const x = args[k].text;
-        if (args[k].dollar) return [unknown("xargs options use shell expansion")];
+        if (sbExpands(args[k])) return [unknown("xargs options use shell expansion")];
         if (x === "--") { k += 1; break; }
         if (!x.startsWith("-")) break;
-        if (x === "-I") { repl = args[k + 1]?.text; k += 1; continue; }
+        if (x === "-I") {
+          if (!args[k + 1] || sbExpands(args[k + 1])) return [unknown("xargs -I argument uses shell expansion or is missing")];
+          repl = args[k + 1].text;
+          k += 1;
+          continue;
+        }
         if (/^-I./.test(x)) { repl = x.slice(2); continue; }
         if (x === "-i" || x === "--replace") { repl = "{}"; continue; }
         if (/^-i./.test(x)) { repl = x.slice(2); continue; }
         if (/^--replace=/.test(x)) { repl = x.slice(10) || "{}"; continue; }
         if (SB_XARGS.flags.test(x) || SB_XARGS.eq.test(x)) continue;
-        if (SB_XARGS.val.test(x)) { k += 1; continue; }
+        if (SB_XARGS.val.test(x)) {
+          if (!args[k + 1] || sbExpands(args[k + 1])) return [unknown("xargs option " + x + " argument uses shell expansion or is missing")];
+          k += 1;
+          continue;
+        }
         return [unknown("xargs option " + x + " not understood")];
       }
       if (k >= args.length) return rewrite(":");
@@ -4361,10 +4644,14 @@ function sandboxOpaqueReasons(command, cls, where, depth) {
       for (; k < args.length; k++) {
         const t = args[k];
         const x = t.text;
-        if (t.dollar || t.ansiEscape || expansionOf(t).length > 0) return [unknown(lc + " options use shell expansion")];
+        if (sbExpands(t)) return [unknown(lc + " options use shell expansion")];
         if (x === "--" || x === "-") { k += 1; break; }
         if (/^--(norc|noprofile|posix|login|noediting|restricted|verbose|debugger|dump-strings|pretty-print)$/.test(x)) continue;
-        if (/^--(rcfile|init-file)$/.test(x)) { k += 1; continue; }
+        if (/^--(rcfile|init-file)$/.test(x)) {
+          if (!args[k + 1] || sbExpands(args[k + 1])) return [unknown(lc + " option " + x + " argument uses shell expansion or is missing")];
+          k += 1;
+          continue;
+        }
         if (/^[-+][a-zA-Z]+$/.test(x)) {
           if (/[^ceuxvfnhabkmptBCEHPTlrsoO]/.test(x.slice(1))) return [unknown(lc + " option " + x + " not understood")];
           if (x[0] === "-" && x.includes("c")) cmode = true;
@@ -4372,6 +4659,9 @@ function sandboxOpaqueReasons(command, cls, where, depth) {
           const oCount = (x.slice(1).match(/[oO]/g) || []).length;
           if (oCount > 0) {
             if (k + oCount >= args.length) return [unknown(lc + " option " + x + " missing argument")];
+            for (let j = 1; j <= oCount; j++) {
+              if (sbExpands(args[k + j])) return [unknown(lc + " option " + x + " argument uses shell expansion")];
+            }
             k += oCount;
           }
           continue;
@@ -4382,10 +4672,10 @@ function sandboxOpaqueReasons(command, cls, where, depth) {
       if (cmode) {
         const script = args[k];
         if (script === undefined) return [unknown(lc + " -c without a command string")];
-        if (script.dollar || script.ansiEscape || expansionOf(script).length > 0) return [unknown(lc + " -c script uses shell expansion")];
+        if (sbExpands(script)) return [unknown(lc + " -c script uses shell expansion")];
         return rewrite("( " + script.text + "\n)");
       }
-      if (stdin || k >= args.length || args[k].text === "-" || /^\/dev\/(stdin|fd\/\d+)$/.test(args[k].text)) return [unknown(lc + " reads its commands from stdin")];
+      if (stdin || k >= args.length || isFdScript(args[k].text) || sbExpands(args[k])) return [unknown(lc + " reads its commands from stdin")];
       return rewrite(":"); // bash script.sh：跑工作区里的脚本文件，与 node script.js 一样交给沙箱
     }
     if (names.includes("eval")) {
@@ -4829,8 +5119,10 @@ export function isUsableWorkdir(p) {
   }
 }
 
+const hasJobsApi = (j) => typeof j?.start === "function" && typeof j?.kill === "function";
+
 export function toolDefinition(ctx, cfg, bin, opts = {}) {
-  const supportsJobs = opts.supportsJobs ?? (typeof serviceOf(ctx, null, "jobs")?.start === "function");
+  const supportsJobs = opts.supportsJobs ?? hasJobsApi(serviceOf(ctx, null, "jobs"));
   const known = ["command", "workdir", "timeoutMs", "encoding", "description", "sandbox_permissions", "justification", "run_in_background"];
   const memory = opts.memory ?? new SessionApprovals();
   const log = opts.log;
@@ -5208,6 +5500,7 @@ export function createPlugin({ owner = "fl-bash" } = {}) {
         log("info", "fl_bash handed over to " + winner.label + "; this row stays idle");
       },
       yieldTo(winner) {
+        claim.waiting = false;
         if (yieldedTo === winner) return;
         yieldedTo = winner;
         const diff = configDiff(cfg, winner.cfg);
@@ -5277,14 +5570,15 @@ export function createPlugin({ owner = "fl-bash" } = {}) {
       if (released || !!definition.parameters.properties.run_in_background === supportsJobs) return;
       definition = toolDefinition(ctx, cfg, bin, { ...shared, supportsJobs });
       if (!claim.active) return;
-      claim.active = false;
-      dispose?.();
+      const prev = dispose;
       dispose = undefined;
-      claim.activate();
+      claim.active = false;
+      prev?.();
+      if (!released) claim.activate();
     }
     if (typeof ctx.inject === "function") {
       ctx.inject(["jobs"], jobCtx => {
-        refreshJobs(typeof jobCtx.jobs?.start === "function");
+        refreshJobs(hasJobsApi(jobCtx.jobs));
         jobCtx.effect(() => () => refreshJobs(false));
       });
     }

@@ -10,7 +10,7 @@ export const BACKGROUND_SCHEMA = {
 
 export function startBackground(jobs, exec, options, description, signalFor, run, { resultMarks, renderRawStream }) {
   const owner = exec.agent?.id;
-  if (typeof owner !== "string" || !owner || !jobs || typeof jobs.start !== "function") {
+  if (typeof owner !== "string" || !owner || !jobs || typeof jobs.start !== "function" || typeof jobs.kill !== "function") {
     throw new Error("fl_bash: background execution requires a live agent and DSH jobs with job_output and job_kill");
   }
   exec.signal?.throwIfAborted();
@@ -25,6 +25,14 @@ export function startBackground(jobs, exec, options, description, signalFor, run
       // plugin unload still cancel the process, as does the host's job_kill.
       const signal = signalFor ? signalFor(exec.agent, cancel.signal) : cancel.signal;
       const streams = new Map();
+      const channelState = (channel) => {
+        let st = streams.get(channel);
+        if (!st) {
+          st = { decoder: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }), streamed: false, endedWithNewline: true };
+          streams.set(channel, st);
+        }
+        return st;
+      };
       let outputError;
       const append = (text, channel) => {
         if (text && !outputError) {
@@ -34,29 +42,42 @@ export function startBackground(jobs, exec, options, description, signalFor, run
       };
       const onData = (stream, buffer) => {
         if (stream.raw || stream.invalidUtf8) return;
-        let decoder = streams.get(stream.label);
-        if (!decoder) {
-          decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-          streams.set(stream.label, decoder);
+        const st = channelState(stream.label);
+        const text = st.decoder.decode(buffer, { stream: true });
+        if (text) {
+          st.streamed = true;
+          st.endedWithNewline = text.endsWith("\n");
+          append(text, stream.label);
         }
-        append(decoder.decode(buffer, { stream: true }), stream.label);
+      };
+      const stopJob = () => {
+        try {
+          const r = jobs.kill(job.id, owner, "Stopped from fl_bash monitor");
+          if (r && typeof r.catch === "function") r.catch(() => cancel.abort("Stopped from fl_bash monitor"));
+        } catch {
+          cancel.abort("Stopped from fl_bash monitor");
+        }
       };
       const done = (async () => {
         try {
           signal.throwIfAborted();
-          const r = await run({ ...options, signal, onData, jobId: job.id,
-            stopJob: () => jobs.kill(job.id, owner, "Stopped from fl_bash monitor") });
+          const r = await run({ ...options, signal, onData, jobId: job.id, stopJob });
           // Raw data and invalid sequences use Capture's byte-preserving final
           // representation. Never re-emit the preview of a streamed channel.
           const raw = r.encoding === "raw";
           for (const channel of ["stdout", "stderr"]) {
+            const st = streams.get(channel);
             if (raw || r[channel + "InvalidUtf8"]) {
               const file = channel === "stdout" ? r.spillPath : r.stderrSpillPath;
               const bytes = r[channel + "Bytes"];
-              if (!raw) append(r[channel], channel);
-              else append(renderRawStream(channel, bytes, r[channel], file), channel);
+              if (!raw) {
+                const prefix = st?.streamed && !st.endedWithNewline ? "\n" : "";
+                append(prefix + r[channel], channel);
+              } else {
+                append(renderRawStream(channel, bytes, r[channel], file), channel);
+              }
             } else {
-              append(streams.get(channel)?.decode(), channel);
+              append(st?.decoder.decode(), channel);
             }
           }
           const notes = resultMarks(r, true).join("\n");

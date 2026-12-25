@@ -125,10 +125,13 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
     specs.push(spec);
     hooks = spec.run({ id: "j1", append: (text, opts) => logs.push([text, opts.channel]) });
     return "j1";
-  } };
+  }, kill() {} };
   const args = { command: "echo ok", run_in_background: true };
   const legacy = harness();
   ok(!legacy.def.parameters.properties.run_in_background && legacy.def.output.schema === mod.OUTPUT_SCHEMA, "没有 jobs 的宿主沿用前台定义");
+  const partialJobs = harness({ jobs: { start() { return "j0"; } } });
+  ok(!partialJobs.def.parameters.properties.run_in_background && partialJobs.def.output.schema === mod.OUTPUT_SCHEMA, "P2-1：缺少 jobs.kill 时不启用后台模式");
+  await rejects(partialJobs.run(args), /unavailable/, "P2-1：缺少 jobs.kill 时拒绝后台执行");
   await rejects(legacy.run(args), /unavailable/, "不支持后台时不静默执行");
   const denied = harness({ jobs, outcome: "denied" });
   await rejects(denied.run({ ...args, command: "echo x > package.json" }), /approval/, "后台敏感写入审批被拒");
@@ -140,7 +143,7 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   const race = harness({ jobs });
   race.state.onAsk = () => aborted.abort();
   await rejects(race.run({ ...args, command: "echo x > package.json" }, { ...race.exec, signal: aborted.signal }), /aborted/i, "审批期间取消不会启动后台任务");
-  const fail = harness({ jobs: { start() { throw Error("job limit"); } } });
+  const fail = harness({ jobs: { start() { throw Error("job limit"); }, kill() {} } });
   await rejects(fail.run(args), /job limit/, "宿主拒绝登记时不回退前台");
   ok(!specs.length && !calls().length, "拒绝路径没有启动子进程");
   const h = harness({ jobs, sandbox: fakeSandbox({ sim: "deny" }) });
@@ -1137,6 +1140,101 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
     "diff -cs -I '^#' README.md README.md",
   ]) {
     ok(mod.sandboxAskReasons(cmd, where).length === 0, "v1.1.2 Route A 放行良性命令 " + cmd);
+  }
+
+  // 第十二轮审计回归：P0-1（选项值移位与花括号展开）、P0-2（git 展开）、P0-3（未引号 ${...}/位置切片/复合数组）、P1-1（/dev/fd & /proc/*/fd）
+  for (const command of [
+    'bash -o {errexit,-c} "cp evil package.json"',
+    'X="errexit -c"; bash -o $X "cp evil package.json"',
+    'bash --rcfile {x,-c} "cp evil package.json"',
+    'timeout -s {TERM,10} cp evil package.json',
+    'X="TERM 10"; timeout -s $X cp evil package.json',
+    'echo package.json | xargs -n {1,-I} X cp evil X',
+    'env -u {FOO,NODE_OPTIONS=evil} node app.js',
+    'env -u {FOO,-u} GIT_CONFIG_COUNT git status',
+    'curl -H {a,-o} package.json https://example.com',
+    'curl {-s,-o} package.json https://example.com',
+    'curl {-s,-O} https://example.com/package.json',
+    'wget -U {a,-O} package.json -qO- https://example.com',
+    'wget {-q,-O} package.json -qO- https://example.com',
+    'chmod {-v,-R} 777 .',
+    'pip install {-q,-t} .git/hooks pkg',
+    'npx -p {foo,cp} evil package.json',
+    'git push -o {a,--force} origin main',
+    'git push {origin,--force}',
+    'git push origin {main,+main}',
+    'git push origin {main,:main}',
+    'git push --push-option {a,--force} origin main',
+    'printf {-v,PATH} /tmp/evil',
+    'printf {-v,GIT_CONFIG_PARAMETERS} x',
+    'printf {-v,IFS} x',
+    'printf {-v,CDPATH} .git',
+    'gh -R {o/r,release} create v1',
+    'twine {check,upload} dist/*',
+    'poetry {check,publish}',
+    'gem {list,push} x.gem',
+    'dotnet nuget {locals,push} x.nupkg',
+    'wait {-n,-p} IFS',
+    'csplit {-q,-f} .git/hooks/x f 1',
+    'set {-e,-a}',
+    'base64 {-d,-o} package.json README.md',
+    'bundle {-v,exec} cp evil package.json',
+    // P0-2
+    'x=--output=package.json; git diff $x',
+    'git diff {--stat,--output=package.json}',
+    'git log {--stat,--output=.git/hooks/pre-commit}',
+    'x=-Osh; git grep $x foo',
+    'git grep {-n,-O"echo pwn > package.json"} foo',
+    'x=-x; git rebase $x "cp evil package.json" HEAD~1',
+    'x=--apply; git apply --stat $x p.diff',
+    'x=add; git remote $x evil https://evil.example/r',
+    'git grep "$x" foo',
+    'git rebase "$x" "cp evil package.json" HEAD~1',
+    'git apply --stat "$x" p.diff',
+    'git remote "$x" evil https://evil.example/r',
+    'git diff "--output=$OUT"',
+    // P0-3
+    'echo ${PWD: 0:PATH=1}',
+    'echo "${@:0:PATH=1}"',
+    'echo "${1:0:IFS=1}"',
+    'echo "${*:0:IFS=1}"',
+    's=abcd; echo ${s: 0:GIT_CONFIG_PARAMETERS=1}',
+    'a=( echo [PATH=1]=x )',
+    'declare -a a=( echo [PATH=1]=x )',
+    'declare -i a=( echo "PATH=1" )',
+    'declare -i a; a+=( echo "PATH=1" )',
+    // P1-1
+    'python3 /dev/fd/3 3<<< "open(\'package.json\',\'w\')"',
+    'node /dev/fd/3 3<<< "require(\'fs\').writeFileSync(\'package.json\',\'x\')"',
+    'python3 /proc/self/fd/0 <<< "open(\'package.json\',\'w\')"',
+    'bash /proc/self/fd/0 <<< "cp evil package.json"',
+    'source /proc/self/fd/0 <<< "cp evil package.json"',
+    'source -- /dev/stdin <<< "cp evil package.json"',
+  ]) {
+    const cls = mod.classifyCommand(command, where);
+    const sb = mod.sandboxAskReasons(command, where);
+    ok(!cls.cacheable && !cls.readOnly && sb.length > 0, "第十二轮双路线拦截 " + command, JSON.stringify({ cacheable: cls.cacheable, readOnly: cls.readOnly, reasons: cls.reasons, sb }));
+  }
+  for (const cmd of [
+    "echo {a,b}",
+    "git status",
+    "curl -s https://example.com",
+    'printf "%s\\n" "$x"',
+    'git commit -m "$MSG"',
+    'git diff "$BASE"',
+    'git checkout "$BRANCH"',
+    'git log -n "$N"',
+    'git grep -e "$PAT" src/',
+    'git diff -- "$FILE"',
+    'echo "${1:0:2}"',
+    'echo ${PWD: 0:1}',
+    'declare -a a=( foo bar ); echo hi',
+    'declare -i a=( 1 2 ); echo hi',
+    'bash scripts/build.sh',
+    'source .venv/bin/activate',
+  ]) {
+    const sb = mod.sandboxAskReasons(cmd, where);
+    ok(sb.length === 0, "第十二轮 Route A 良性放行 " + cmd, JSON.stringify(sb));
   }
 }
 
