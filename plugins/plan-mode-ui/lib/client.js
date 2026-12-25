@@ -12,7 +12,7 @@ window.__ModuleLoader__.load({
     var BUNDLE_CLIENT = false;
     var BLUE = "#4074e4";
     var BLUE_DARK = "#4074e4";
-    var BUILD = "v56";
+    var BUILD = "v57";
     var STYLE_ID = "pmo-style-" + BUILD;
 
     // 动画状态：原生计划模式进行中 → 书写态；否则用本插件自己的阶段。
@@ -111,6 +111,7 @@ window.__ModuleLoader__.load({
         phase: patch.phase !== undefined ? patch.phase : cur.phase,
         native: patch.native !== undefined ? patch.native === true : cur.native,
         indicator: patch.indicator !== undefined ? patch.indicator : cur.indicator,
+        longTasks: patch.longTasks !== undefined ? patch.longTasks : cur.longTasks,
         fire: patch.fire !== undefined ? patch.fire : cur.fire,
         fires: patch.fires !== undefined ? patch.fires : cur.fires,
         firesReady: patch.firesReady !== undefined ? patch.firesReady === true : cur.firesReady
@@ -140,6 +141,7 @@ window.__ModuleLoader__.load({
         S.phase = cached.phase || "idle";
         S.native = cached.native === true;
         S.indicator = cached.indicator || null;
+        S.longTasks = cached.longTasks || 0;
         S.fire = cached.fire || "";
         S.fires = cached.fires || 0;
         S.firesReady = cached.firesReady === true;
@@ -155,13 +157,14 @@ window.__ModuleLoader__.load({
         S.phase = "idle";
         S.native = false;
         S.indicator = null;
+        S.longTasks = 0;
       }
     }
     function stow() {
       if (!S.sid) return;
       putSessionView(S.sid, {
         tier: S.tier, scope: S.scope, max: S.max, autoApprove: S.autoApprove, source: S.source,
-        phase: S.phase, native: S.native, indicator: S.indicator,
+        phase: S.phase, native: S.native, indicator: S.indicator, longTasks: S.longTasks,
         fire: S.fire, fires: S.fires, firesReady: S.firesReady
       });
     }
@@ -249,6 +252,11 @@ window.__ModuleLoader__.load({
       ".pmo-report-head,.pmo-metric{display:flex;align-items:baseline;justify-content:space-between;gap:8px}",
       ".pmo-refresh{border:0;background:none;font:inherit;color:var(--accent);cursor:pointer;padding:2px 0 2px 6px}",
       ".pmo-refresh:disabled{opacity:.55;cursor:wait}",
+      ".pmo-count{display:inline-block;border-radius:10px;background:#285ac7;color:#fff;padding:1px 5px;font:600 10px/14px system-ui}",
+      ".pmo-tasks select{width:100%;padding:6px;border-radius:7px;background:transparent;color:inherit;border:1px solid color-mix(in srgb,currentColor 22%,transparent);font:inherit}",
+      ".pmo-tasks .pmo-stop{color:var(--bad);font-weight:600;white-space:nowrap}",
+      ".pmo-tail{padding:9px 10px;min-height:72px;max-height:185px;overflow:auto;overscroll-behavior:contain;white-space:pre-wrap;overflow-wrap:anywhere;background:color-mix(in srgb,currentColor 6%,transparent);border-radius:9px;font:11px/1.55 Consolas,monospace;margin:6px 0 0}",
+      ".pmo-processes{max-height:150px;overflow:auto;margin:8px 0}.pmo-processes b{white-space:nowrap}",
       ".pmo-tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:10px 0 8px}",
       ".pmo-tile{background:color-mix(in srgb,var(--accent) 7%,transparent);border-radius:11px;padding:9px 10px 10px;font-size:11px}",
       ".pmo-tile>span{color:var(--hint)}.pmo-tile strong{display:block;margin-top:3px;font-size:19px;line-height:1.25;letter-spacing:-.02em}",
@@ -493,6 +501,7 @@ window.__ModuleLoader__.load({
       var nextPhase = typeof d.phase === "string" ? d.phase : (d.planning ? "planning" : "idle");
       var nativeOpen = d.native === true;
       var nextIndicator = typeof d.indicator === "string" && d.indicator.length > 0 ? d.indicator : null;
+      var longTasks = Number.isSafeInteger(d.longTasks) && d.longTasks > 0 ? d.longTasks : 0;
       var firesNow = typeof d.autoFires === "number" && d.autoFires > 0 ? d.autoFires : 0;
       var changed = false;
       if (isPrimary) {
@@ -508,12 +517,13 @@ window.__ModuleLoader__.load({
         else if (firesNow < S.fires) { S.fires = firesNow; S.fire = ""; }
         if (!autoOn) S.fire = "";
         changed = changedFire || tier !== S.tier || scope !== S.scope || max !== S.max || nextPhase !== S.phase
-          || autoOn !== S.autoApprove || nativeOpen !== S.native || nextIndicator !== S.indicator
+          || autoOn !== S.autoApprove || nativeOpen !== S.native || nextIndicator !== S.indicator || longTasks !== S.longTasks
           || gTier !== S.gTier || gScope !== S.gScope || gMax !== S.gMax || gAuto !== S.gAutoApprove
           || src !== S.source;
         S.tier = tier; S.scope = scope; S.max = max; S.autoApprove = autoOn; S.phase = nextPhase; S.native = nativeOpen;
         S.gTier = gTier; S.gScope = gScope; S.gMax = gMax; S.gAutoApprove = gAuto;
         S.indicator = nextIndicator;
+        S.longTasks = longTasks;
         S.source = src;
         if (sid) S.sid = sid;
         stow();
@@ -529,10 +539,10 @@ window.__ModuleLoader__.load({
         if (!autoOn) bFire = "";
         changed = !existing || bChangedFire || tier !== existing.tier || scope !== existing.scope || max !== existing.max
           || autoOn !== existing.autoApprove || nextPhase !== existing.phase || nativeOpen !== existing.native
-          || nextIndicator !== existing.indicator || src !== existing.source;
+          || nextIndicator !== existing.indicator || src !== existing.source || longTasks !== existing.longTasks;
         putSessionView(sid, {
           tier: tier, scope: scope, max: max, autoApprove: autoOn, source: src,
-          phase: nextPhase, native: nativeOpen, indicator: nextIndicator,
+          phase: nextPhase, native: nativeOpen, indicator: nextIndicator, longTasks: longTasks,
           fire: bFire, fires: bFires, firesReady: bFiresReady
         });
       }
@@ -1390,6 +1400,7 @@ window.__ModuleLoader__.load({
           }
         },
           React.createElement(PlanGlyph, { size: 15, phase: gp }),
+          s.longTasks ? React.createElement("span", { className: "pmo-count", title: "运行超过 10 秒的命令" }, s.longTasks) : null,
           phaseText(gp, s.tier) === "" ? null : React.createElement("span", { className: "pmo-lbl", key: "l" }, phaseText(gp, s.tier))
         )
       );
@@ -1399,9 +1410,12 @@ window.__ModuleLoader__.load({
     function SessionPages(props) {
       var page = React.useState("plan");
       if (!props.sid) return props.children;
+      var count = viewForSession(props.sid).longTasks || 0;
+      var tabs = [["plan", "计划"], ["efficiency", "效率"], ["acceptance", "验收"]];
+      if (count || page[0] === "monitor") tabs.push(["monitor", "监控" + (count ? " " + count : "")]);
       return React.createElement(React.Fragment, null,
         React.createElement("div", { className: "pmo-pages", role: "group", "aria-label": "本对话" },
-          [["plan", "计划"], ["efficiency", "效率"], ["acceptance", "验收"]].map(function (tab) {
+          tabs.map(function (tab) {
             var selected = page[0] === tab[0];
             return React.createElement("button", {
               type: "button", key: tab[0], className: "pmo-segbtn", "aria-pressed": selected,
@@ -1409,7 +1423,100 @@ window.__ModuleLoader__.load({
             }, tab[1]);
           })
         ),
-        page[0] === "plan" ? props.children : React.createElement(SessionReport, { sid: props.sid, page: page[0] })
+        page[0] === "plan" ? props.children : page[0] === "monitor" ? React.createElement(MonitorView, { sid: props.sid })
+          : React.createElement(SessionReport, { sid: props.sid, page: page[0] })
+      );
+    }
+
+    var MONITOR_API = "/api/flash-presets/monitor";
+    function MonitorView(props) {
+      var h = React.createElement, sid = props.sid;
+      var rows = React.useState(null), selected = React.useState(""), resources = React.useState(false);
+      var error = React.useState(""), stopping = React.useState(""), log = React.useRef(null), follow = React.useRef(true);
+      var tasks = rows[0] || [];
+      var task = tasks.find(function (t) { return t.id === selected[0]; }) || tasks[0];
+      var taskId = task && task.id;
+      var inspect = resources[0] === taskId && taskId;
+      var url = "?session=" + encodeURIComponent(sid);
+      React.useEffect(function () {
+        var active = true, timer, request;
+        function poll() {
+          if (!active || disposed) return;
+          request = new AbortController();
+          var limit = window.setTimeout(function () { request.abort(); }, 8000);
+          fetch(MONITOR_API + url + (inspect ? "&processes=" + encodeURIComponent(inspect) : ""), {
+            credentials: "same-origin", headers: { "x-plan-mode-client": "1" }, signal: request.signal
+          }).then(function (r) {
+            if (!r.ok) throw new Error();
+            return r.json();
+          }).then(function (body) {
+            if (!active || disposed) return;
+            if (!body.ok || body.session !== sid || !Array.isArray(body.tasks)) throw new Error();
+            error[1]("");
+            rows[1](body.tasks);
+          }).catch(function () {
+            if (active && !disposed) error[1]("无法刷新任务，正在重试");
+          }).finally(function () {
+            window.clearTimeout(limit);
+            if (active && !disposed) timer = window.setTimeout(poll, inspect ? 3000 : 1200);
+          });
+        }
+        poll();
+        return function () { active = false; window.clearTimeout(timer); if (request) request.abort(); };
+      }, [sid, inspect]);
+      React.useEffect(function () {
+        follow.current = true;
+        stopping[1]("");
+        resources[1](false);
+      }, [taskId]);
+      React.useEffect(function () {
+        if (log.current && follow.current) log.current.scrollTop = log.current.scrollHeight;
+      }, [taskId, task && task.stdout, task && task.stderr]);
+
+      function stop() {
+        if (!taskId || stopping[0] === taskId || !window.confirm("中止此命令及其子进程？\n" + task.summary)) return;
+        stopping[1](taskId);
+        fetch(MONITOR_API + "/abort" + url, {
+          method: "POST", credentials: "same-origin",
+          headers: { "content-type": "application/json", "x-plan-mode-client": "1" },
+          body: JSON.stringify({ taskId: taskId })
+        }).then(function (r) {
+          if (!r.ok) throw new Error();
+        }).catch(function () {
+          if (!disposed) { stopping[1](""); error[1]("中止请求未确认，请检查任务状态"); }
+        });
+      }
+      function seconds(ms) { return Math.floor(ms / 1000) + " 秒"; }
+      return h("section", { className: "pmo-insights pmo-tasks", "aria-label": "长任务监控" },
+        error[0] ? h("p", { className: "pmo-err", role: "alert" }, error[0]) : null,
+        !task ? h("p", { className: "pmo-foot" }, rows[0] === null ? "正在读取任务…" : "当前没有运行超过 10 秒的命令。") :
+          h(React.Fragment, null,
+            tasks.length > 1 ? h("select", { "aria-label": "切换命令", value: taskId,
+              onChange: function (e) { resources[1](false); selected[1](e.target.value); }
+            }, tasks.map(function (t, i) { return h("option", { key: t.id, value: t.id }, (i + 1) + ". " + t.summary); })) : null,
+            h("div", { className: "pmo-report-head" },
+              h("strong", null, task.jobId ? "后台 · " + task.jobId : "前台 · fl_bash"),
+              h("button", { type: "button", className: "pmo-refresh pmo-stop", onClick: stop,
+                disabled: stopping[0] === taskId }, stopping[0] === taskId ? "中止中…" : "中止任务")),
+            h("div", { dir: "auto" }, task.summary),
+            h("div", { className: "pmo-tiles" },
+              h("div", { className: "pmo-tile" }, "已运行 / 时限", h("strong", { "data-long": "1" }, seconds(task.elapsedMs) + " / " + seconds(task.timeoutMs))),
+              h("div", { className: "pmo-tile" }, "无新输出", h("strong", { "data-long": "1" }, seconds(task.idleMs)))),
+            h("div", { className: "pmo-report-head" }, h("strong", null, "日志尾部"),
+              h("button", { className: "pmo-refresh", type: "button", "aria-pressed": !!inspect,
+                onClick: function () { resources[1](inspect ? false : taskId); } }, inspect ? "收起进程树" : "查看进程树")),
+            inspect ? h("div", { className: "pmo-processes" }, task.degraded ? "暂时无法读取进程信息" :
+              !task.processes ? "正在采集…" : task.processes.map(function (p) {
+                return h("div", { className: "pmo-metric", key: p.pid }, h("span", {
+                  style: { paddingLeft: Math.min(p.depth, 5) * 8 + "px" }
+                }, (p.depth ? "↳ " : "") + p.name + " · " + p.pid), h("b", null, p.memoryMiB + " MiB · CPU " + p.cpuSeconds + " s"));
+              })) : null,
+            h("pre", { className: "pmo-tail", ref: log, tabIndex: 0, onScroll: function (e) {
+              var el = e.currentTarget;
+              follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 12;
+            } }, (task.stdout || "") + (task.stderr ? "\n[stderr]\n" + task.stderr : "") || "尚无输出"),
+            h("p", { className: "pmo-foot" }, "stdout " + task.stdoutBytes + " B · stderr " + task.stderrBytes + " B · 每条流显示末尾 4 KiB")
+          )
       );
     }
 
@@ -2926,6 +3033,8 @@ window.__ModuleLoader__.load({
     exports.__formatLiveSyncNote = formatLiveSyncNote;
     exports.__presetSourceBadge = presetSourceBadge;
     exports.__PlanSettings = PlanSettings;
+    exports.__MonitorView = MonitorView;
+    exports.__SessionPages = SessionPages;
     exports.__css = CSS;
     return module.exports;
   }

@@ -158,6 +158,9 @@ console.log('fl-bash 输出解码与退出排空回归');
        'raw：编码后的正文不能超出 maxOutputBytes');
     const partial = await raw('process.stderr.write("flash-sh: timed out after 1s, process tree killed"); process.exitCode=124');
     ok(partial.timedOut && partial.exitCode === 124, 'raw：真实超时标记仍从原始 stderr 识别');
+    ok(partial.timeoutInfo?.stderrBytes > 0 && partial.timeoutInfo.idleMs === partial.timeoutInfo.elapsedMs, '超时诊断不把引擎写入的超时标记算成命令的新输出');
+    const deliberate = await raw('process.exitCode=124');
+    ok(!deliberate.timedOut && !('timeoutInfo' in deliberate), '主动 exit 124 没有超时诊断');
   } finally { mod.cleanupSessionSpill(session); }
   ok(mod.spillUsage().used === 0, 'raw：会话结束释放两条流的落盘配额');
   ok(mod.validateConfig({}).value.encoding === 'utf-8' && mod.validateConfig({ encoding: 'raw' }).value.encoding === 'raw' &&

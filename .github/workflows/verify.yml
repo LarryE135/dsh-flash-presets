@@ -825,6 +825,8 @@ jobs:
           FLASH_SH_REQUIRE_BIN=1 \
           DSH_HOST_NM="$DSH_NM" \
           node plugins/flash-sh/test/host.mjs
+          DSH_HOST_NM="$DSH_NM" FLASH_SH_JOBS_LATE=1 FLASH_SH_MONITOR=1 \
+          node plugins/flash-sh/test/host-jobs.mjs
 
       - name: 路径 B：脚本安装进 dsh 初始化的真实 profile
         timeout-minutes: 3

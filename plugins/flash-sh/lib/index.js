@@ -4549,6 +4549,14 @@ export const OUTPUT_SCHEMA = Object.freeze({
     stdout: { type: "string" },
     stderr: { type: "string" },
     timedOut: { type: "boolean" },
+    timeoutInfo: {
+      type: "object", additionalProperties: false,
+      required: ["elapsedMs", "idleMs", "stdoutBytes", "stderrBytes"],
+      properties: {
+        elapsedMs: { type: "integer" }, idleMs: { type: "integer" },
+        stdoutBytes: { type: "integer" }, stderrBytes: { type: "integer" },
+      },
+    },
     truncated: { type: "boolean" },
     spillPath: { type: "string" },
     stderrSpillPath: { type: "string" },
@@ -4606,6 +4614,10 @@ function resultMarks(v, streamed = false) {
   }
   if (v.error) marks.push("[error: " + v.error + "]");
   if (v.timedOut) marks.push("[timed out; process tree killed]");
+  if (v.timedOut && v.timeoutInfo) {
+    const t = v.timeoutInfo;
+    marks.push("[elapsed " + t.elapsedMs + " ms, last output " + t.idleMs + " ms ago, stdout " + t.stdoutBytes + " bytes, stderr " + t.stderrBytes + " bytes]");
+  }
   if (!streamed && v.exitCode !== 0) marks.push("[exit code: " + v.exitCode + "]");
   if (v.sandbox && v.sandbox.denied) {
     marks.push(sandboxDenialMarker(v.sandbox.mode));
@@ -4885,6 +4897,7 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
       if (syntaxMistake) throw new Error("fl_bash: bash syntax error — not run: " + syntaxMistake);
       const runOptions = {
         command: a.command, cwd, timeoutMs, maxOutputBytes: cfg.maxOutputBytes, encoding,
+        description: typeof a.description === "string" ? a.description.trim().slice(0, 160) : "",
         spillSession: exec.agent?.session, signal: exec.signal,
         exitDrainGraceMs: cfg.exitDrainGraceMs, exitDrainMaxMs: cfg.exitDrainMaxMs,
       };

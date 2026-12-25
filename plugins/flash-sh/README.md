@@ -242,6 +242,12 @@ const result = await tools.job_output({ job_id: task.jobId, wait: true })
 
 UTF-8 日志随进程写入逐段可读。程序自身缓冲区里的内容需等它刷新。选择 `encoding: "raw"` 时在结束后获取 Base64 或文件路径。无效 UTF-8 也会在结束后给出字节恢复信息。
 
+### 查看运行中的命令
+
+同时启用计划模式组件时，命令运行满 10 秒后，输入框旁的计划按钮会显示当前会话的长任务数。打开浮层的「监控」页，可查看前台与后台命令的运行时长、超时上限、静默时长及两条输出流各自末尾 4 KiB。上翻时暂停滚动。点击「中止任务」并确认即可停止所选命令。
+
+仅展开「查看进程树」时，Windows 才会调用系统 PowerShell 采集所选任务的进程名、PID、工作集和累计 CPU 时间。采样不可用时日志与中止仍可用。静默不会自动终止任务或延长时限。真超时的结果包含 `timeoutInfo`，提供耗时、末次输出距今时间和两条流的字节数。
+
 ## 在 Windows 上调用原生程序
 
 - 在 Bash 中调用 PowerShell 时，用外层单引号保护 PowerShell 变量，例如 `powershell -NoProfile -Command '$p=Get-Location; $p.Path'`。双引号会让 Bash 先展开 `$p`、`$_` 等变量。

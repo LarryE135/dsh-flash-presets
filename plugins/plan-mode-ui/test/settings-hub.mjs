@@ -77,6 +77,7 @@ function createMiniReact() {
   }
   return {
     React: { Fragment, createElement, useState, useRef, useEffect, useLayoutEffect: useEffect },
+    effects: () => effects.slice(),
     render: (Comp, stateMap = new Map()) => { effects = []; return { tree: renderComponent(Comp, {}, stateMap, "root"), stateMap, runEffects: () => effects.forEach((f) => { try { f(); } catch {} }) }; },
     findAll,
     textOf,
@@ -314,6 +315,53 @@ settingsMode = "403";
 const errRes = await bundled.__saveBundleSettings({ context: { resetAll: true } });
 ok("POST 遇 403 拒绝时记录错误状态而不静默成功",
   errRes.ok === false && bundled.__debug.bundleSaveState === "error" && bundled.__debug.bundleSettingsError.length > 0);
+
+// #155: rendering other tabs must not trigger monitoring. Opening resources
+// samples only the selected task and cleanup cancels the outstanding read.
+{
+  const original = globalThis.fetch;
+  const requests = [], sid = "long-task";
+  let confirmations = 0;
+  window.confirm = () => ++confirmations > 1;
+  globalThis.fetch = async (url, init) => {
+    requests.push({ url, init });
+    return { ok: true, json: async () => ({ ok: true, session: sid, tasks: [{
+      id: "id1", summary: "make", elapsedMs: 15200, idleMs: 5000, timeoutMs: 120000, stdoutBytes: 8,
+      stderrBytes: 2, stdout: "<b>test</b>", stderr: "!!",
+      processes: [{ pid: 123, name: "make.exe", depth: 0, memoryMiB: 8, cpuSeconds: 1.2 }],
+    }] }) };
+  };
+  const page = () => bundled.__SessionPages({ sid, children: "plan" });
+  const view = () => bundled.__MonitorView({ sid });
+  const state = new Map(), render = () => mini2.render(view, state).tree;
+  ok("没有长任务时隐藏监控页", !mini2.textOf(mini2.render(page).tree).includes("监控"));
+  bundled.__debug.by[sid] = { longTasks: 1 };
+  ok("监控角标不触发查询", mini2.textOf(mini2.render(page).tree).includes("监控 1") && !requests.length);
+  render();
+  const cleanup = mini2.effects()[0]();
+  await new Promise(resolve => setImmediate(resolve));
+  const first = render();
+  ok("仅获取日志，文本保留，运行时间与静默时间分开", /monitor\?session=long-task$/.test(requests[0].url)
+    && mini2.textOf(first).includes("<b>test</b>") && mini2.textOf(first).includes("15 秒 / 120 秒")
+    && mini2.textOf(first).includes("5 秒") && !mini2.textOf(first).includes("make.exe"));
+  const btn = (tree, label) => mini2.findAll(tree, n => n.type === "button" && mini2.textOf(n) === label)[0];
+  btn(first, "查看进程树").props.onClick();
+  cleanup();
+  const tree = render();
+  const dispose = mini2.effects()[0]();
+  ok("切换资源视图取消旧请求，只采样所选进程树", requests[0].init.signal.aborted &&
+    requests[1].url.endsWith("&processes=id1") && mini2.textOf(tree).includes("make.exe"));
+  btn(tree, "中止任务").props.onClick();
+  ok("拒绝中止确认时不发请求", requests.length === 2);
+  btn(tree, "中止任务").props.onClick();
+  const stop = requests[2];
+  ok("确认中止锁定会话及任务，带宿主请求头", stop.init.method === "POST" &&
+    stop.url.endsWith("/abort?session=long-task") && JSON.parse(stop.init.body).taskId === "id1" &&
+    stop.init.headers["x-plan-mode-client"] === "1");
+  dispose();
+  ok("退出监控页时中止请求", requests[1].init.signal.aborted);
+  globalThis.fetch = original;
+}
 
 bundled.dispose();
 ok("dispose 清理组合包设置状态", bundled.__debug.bundleSettings === null && bundled.__debug.bundleSettingsStatus === "idle");
