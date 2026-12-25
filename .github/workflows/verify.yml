@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # 与 npm 缓存 key 绑定：升级 pnpm 时自动失效旧缓存，避免 --prefer-offline 读到旧 packument 报 ETARGET
+  PNPM_VERSION: '12.30.1'
+
 # group 含 event_name，避免 schedule run 取消 main push run
 concurrency:
   group: verify-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
@@ -386,7 +390,7 @@ jobs:
         with:
           node-version: '24'
 
-      # npm 缓存：key 含 job、OS、DSH 版本与年月（按月自然过期，避免无版本号的 pnpm 等永远停在旧元数据）。
+      # npm 缓存：key 含 job、OS、DSH/pnpm 版本与年月（变更版本或跨月自然过期，避免 --prefer-offline 命中旧 packument）。
       # 只缓存 npm 的下载缓存目录，不缓存安装结果；装出来的内容仍由下面的安装步骤与版本确认决定。
       - name: npm 缓存目录
         id: npm-cache
@@ -398,7 +402,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.npm-cache.outputs.dir }}
-          key: npm-${{ github.job }}-${{ runner.os }}-dsh-0.2.2-rc.1-${{ steps.npm-cache.outputs.month }}-v1
+          key: npm-${{ github.job }}-${{ runner.os }}-dsh-0.2.2-rc.1-pnpm-${{ env.PNPM_VERSION }}-${{ steps.npm-cache.outputs.month }}-v2
 
       - name: 安装 DSH（npm 全局装出来的是 dsh.cmd）
         shell: bash
@@ -407,7 +411,7 @@ jobs:
           NPM_RETRY_ATTEMPTS: '2'     # Windows 全局安装平时 11–12 分钟，单次上限 16 分钟，最多 2 次
           NPM_RETRY_TIMEOUT: '960'
         run: |
-          bash .github/scripts/npm-retry.sh i -g --prefer-offline --no-audit --no-fund pnpm@12.30.1 @deepseek-ai/dsh@0.2.2-rc.1
+          bash .github/scripts/npm-retry.sh i -g --prefer-offline --no-audit --no-fund "pnpm@${PNPM_VERSION}" @deepseek-ai/dsh@0.2.2-rc.1
           dsh --version
 
       - name: runDsh 包装能调起 dsh
@@ -453,7 +457,7 @@ jobs:
         with:
           node-version: '24'   # dsh CLI 在 Node 20 下会静默退出（0 输出 / 退出码 0）
 
-      # npm 缓存：key 含 job、OS、DSH 版本与年月（按月自然过期，避免无版本号的 pnpm 等永远停在旧元数据）。
+      # npm 缓存：key 含 job、OS、DSH/pnpm 版本与年月（变更版本或跨月自然过期，避免 --prefer-offline 命中旧 packument）。
       # 只缓存 npm 的下载缓存目录，不缓存安装结果；装出来的内容仍由下面的安装步骤与版本确认决定。
       - name: npm 缓存目录
         id: npm-cache
@@ -464,11 +468,11 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.npm-cache.outputs.dir }}
-          key: npm-${{ github.job }}-${{ runner.os }}-dsh-${{ matrix.dsh }}-${{ steps.npm-cache.outputs.month }}-v1
+          key: npm-${{ github.job }}-${{ runner.os }}-dsh-${{ matrix.dsh }}-pnpm-${{ env.PNPM_VERSION }}-${{ steps.npm-cache.outputs.month }}-v2
 
       - name: 安装 DSH 与 pnpm
         timeout-minutes: 12
-        run: bash .github/scripts/npm-retry.sh i -g --prefer-offline --no-audit --no-fund pnpm@12.30.1 @deepseek-ai/dsh@${{ matrix.dsh }}   # 矩阵覆盖 engines 下限与历史 rc（latest 见 dsh-real）；canary 走脚本路径，不加载插件，不能替代这里
+        run: bash .github/scripts/npm-retry.sh i -g --prefer-offline --no-audit --no-fund "pnpm@${PNPM_VERSION}" @deepseek-ai/dsh@${{ matrix.dsh }}   # 矩阵覆盖 engines 下限与历史 rc（latest 见 dsh-real）；canary 走脚本路径，不加载插件，不能替代这里
 
       - name: 环境诊断
         run: |
@@ -585,7 +589,7 @@ jobs:
           node-version: '24'
       - name: 安装 latest DSH
         timeout-minutes: 12
-        run: bash .github/scripts/npm-retry.sh i -g --no-audit --no-fund pnpm@12.30.1 @deepseek-ai/dsh   # latest 不缓存、不 --prefer-offline：要拿真正的最新版
+        run: bash .github/scripts/npm-retry.sh i -g --no-audit --no-fund "pnpm@${PNPM_VERSION}" @deepseek-ai/dsh   # latest 不缓存、不 --prefer-offline：要拿真正的最新版
       - name: 运行时合成断言（latest）
         run: |
           export DSH_HOME="$RUNNER_TEMP/dsh"
@@ -606,7 +610,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
-      # npm 缓存：key 含 job、OS、DSH 版本与年月（按月自然过期，避免无版本号的 pnpm 等永远停在旧元数据）。
+      # npm 缓存：key 含 job、OS、DSH/pnpm 版本与年月（变更版本或跨月自然过期，避免 --prefer-offline 命中旧 packument）。
       # 只缓存 npm 的下载缓存目录，不缓存安装结果；装出来的内容仍由下面的安装步骤与版本确认决定。
       - name: npm 缓存目录
         id: npm-cache
@@ -617,10 +621,10 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.npm-cache.outputs.dir }}
-          key: npm-${{ github.job }}-${{ runner.os }}-dsh-0.2.1-rc.5-${{ steps.npm-cache.outputs.month }}-v1
+          key: npm-${{ github.job }}-${{ runner.os }}-dsh-0.2.1-rc.5-pnpm-${{ env.PNPM_VERSION }}-${{ steps.npm-cache.outputs.month }}-v2
       - name: 安装 DSH 与 pnpm
         timeout-minutes: 12
-        run: bash .github/scripts/npm-retry.sh i -g --prefer-offline --no-audit --no-fund pnpm@12.30.1 @deepseek-ai/dsh@0.2.1-rc.5
+        run: bash .github/scripts/npm-retry.sh i -g --prefer-offline --no-audit --no-fund "pnpm@${PNPM_VERSION}" @deepseek-ai/dsh@0.2.1-rc.5
       - name: 整体组合自测（有 dsh 分支）
         run: bash scripts/selftest-integration.sh
 
@@ -805,7 +809,7 @@ jobs:
         with:
           node-version: '24'   # DSH 0.2.2 要求 Node >= 24.9
 
-      # npm 缓存：key 含 job、OS、DSH 版本与年月（按月自然过期，避免无版本号的 pnpm 等永远停在旧元数据）。
+      # npm 缓存：key 含 job、OS、DSH/pnpm 版本与年月（变更版本或跨月自然过期，避免 --prefer-offline 命中旧 packument）。
       # 只缓存 npm 的下载缓存目录，不缓存安装结果；装出来的内容仍由下面的安装步骤与版本确认决定。
       - name: npm 缓存目录
         id: npm-cache
@@ -818,7 +822,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.npm-cache.outputs.dir }}
-          key: npm-${{ github.job }}-${{ runner.os }}-dsh-${{ matrix.dsh }}-${{ steps.npm-cache.outputs.month }}-v1
+          key: npm-${{ github.job }}-${{ runner.os }}-dsh-${{ matrix.dsh }}-pnpm-${{ env.PNPM_VERSION }}-${{ steps.npm-cache.outputs.month }}-v2
 
       # T = RUNNER_TEMP 的正斜杠写法：Windows 上 D:\a\_temp 里的反斜杠进了 bash / pnpm 的 file: 路径会出事。
       - name: 安装 DSH（独立前缀）、pnpm 与 js-yaml
@@ -828,7 +832,7 @@ jobs:
           echo "T=$T" >> "$GITHUB_ENV"
           # 锁版本时优先用缓存；latest（canary）不加 --prefer-offline，要拿真正的最新版
           OFF=--prefer-offline; [ "$DSH_VERSION" = "latest" ] && OFF=
-          bash .github/scripts/npm-retry.sh i -g $OFF pnpm@12.30.1
+          bash .github/scripts/npm-retry.sh i -g $OFF "pnpm@${PNPM_VERSION}"
           bash .github/scripts/npm-retry.sh i --prefix "$T/dsh-host" $OFF --no-audit --no-fund "@deepseek-ai/dsh@$DSH_VERSION"
           echo "$T/dsh-host/node_modules/.bin" >> "$GITHUB_PATH"
           echo "DSH_NM=$T/dsh-host/node_modules" >> "$GITHUB_ENV"
