@@ -407,7 +407,7 @@ jobs:
           NPM_RETRY_ATTEMPTS: '2'     # Windows 全局安装平时 11–12 分钟，单次上限 16 分钟，最多 2 次
           NPM_RETRY_TIMEOUT: '960'
         run: |
-          bash .github/scripts/npm-retry.sh i -g --prefer-offline --no-audit --no-fund pnpm@10.34.10 @deepseek-ai/dsh@0.2.2-rc.1
+          bash .github/scripts/npm-retry.sh i -g --prefer-offline --no-audit --no-fund pnpm@12.30.1 @deepseek-ai/dsh@0.2.2-rc.1
           dsh --version
 
       - name: runDsh 包装能调起 dsh
@@ -468,7 +468,7 @@ jobs:
 
       - name: 安装 DSH 与 pnpm
         timeout-minutes: 12
-        run: bash .github/scripts/npm-retry.sh i -g --prefer-offline --no-audit --no-fund pnpm@10.34.10 @deepseek-ai/dsh@${{ matrix.dsh }}   # 矩阵覆盖 engines 下限与历史 rc（latest 见 dsh-real）；canary 走脚本路径，不加载插件，不能替代这里
+        run: bash .github/scripts/npm-retry.sh i -g --prefer-offline --no-audit --no-fund pnpm@12.30.1 @deepseek-ai/dsh@${{ matrix.dsh }}   # 矩阵覆盖 engines 下限与历史 rc（latest 见 dsh-real）；canary 走脚本路径，不加载插件，不能替代这里
 
       - name: 环境诊断
         run: |
@@ -585,7 +585,7 @@ jobs:
           node-version: '24'
       - name: 安装 latest DSH
         timeout-minutes: 12
-        run: bash .github/scripts/npm-retry.sh i -g --no-audit --no-fund pnpm@10.34.10 @deepseek-ai/dsh   # latest 不缓存、不 --prefer-offline：要拿真正的最新版
+        run: bash .github/scripts/npm-retry.sh i -g --no-audit --no-fund pnpm@12.30.1 @deepseek-ai/dsh   # latest 不缓存、不 --prefer-offline：要拿真正的最新版
       - name: 运行时合成断言（latest）
         run: |
           export DSH_HOME="$RUNNER_TEMP/dsh"
@@ -620,7 +620,7 @@ jobs:
           key: npm-${{ github.job }}-${{ runner.os }}-dsh-0.2.1-rc.5-${{ steps.npm-cache.outputs.month }}-v1
       - name: 安装 DSH 与 pnpm
         timeout-minutes: 12
-        run: bash .github/scripts/npm-retry.sh i -g --prefer-offline --no-audit --no-fund pnpm@10.34.10 @deepseek-ai/dsh@0.2.1-rc.5
+        run: bash .github/scripts/npm-retry.sh i -g --prefer-offline --no-audit --no-fund pnpm@12.30.1 @deepseek-ai/dsh@0.2.1-rc.5
       - name: 整体组合自测（有 dsh 分支）
         run: bash scripts/selftest-integration.sh
 
@@ -737,7 +737,7 @@ jobs:
           T="${RUNNER_TEMP//\\//}"
           mkdir -p "$T/pkg/x"
           npm pack --ignore-scripts --pack-destination "$T/pkg"
-          tar xzf "$T/pkg"/*.tgz -C "$T/pkg/x"
+          (cd "$T/pkg" && tar -xzf dsh-flash-presets-*.tgz -C x)
           ls "$T/pkg/x/package"
       - name: 从解包目录跑用户侧脚本（Windows：install.ps1 / doctor / tune-runtime / audit-compat / diag / verify-presets）
         shell: pwsh
@@ -828,7 +828,7 @@ jobs:
           echo "T=$T" >> "$GITHUB_ENV"
           # 锁版本时优先用缓存；latest（canary）不加 --prefer-offline，要拿真正的最新版
           OFF=--prefer-offline; [ "$DSH_VERSION" = "latest" ] && OFF=
-          bash .github/scripts/npm-retry.sh i -g $OFF pnpm@10.34.10
+          bash .github/scripts/npm-retry.sh i -g $OFF pnpm@12.30.1
           bash .github/scripts/npm-retry.sh i --prefix "$T/dsh-host" $OFF --no-audit --no-fund "@deepseek-ai/dsh@$DSH_VERSION"
           echo "$T/dsh-host/node_modules/.bin" >> "$GITHUB_PATH"
           echo "DSH_NM=$T/dsh-host/node_modules" >> "$GITHUB_ENV"
