@@ -54,6 +54,7 @@ jobs:
           node plugins/flash-sh/test/adversarial.mjs
           node plugins/flash-sh/test/sandbox-standby.mjs
           node plugins/flash-sh/test/sandbox.mjs
+          node plugins/flash-sh/test/output-exit.mjs
 
       - name: 别名表 × 合成配置
         shell: bash

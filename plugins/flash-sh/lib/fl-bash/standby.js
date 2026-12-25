@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { childEnv, envOf, errorText, killTree, taskkillCommand, timeoutSeconds, spawnExitCode, validConfinement } from "./env.js?api=2";
-import { Capture, SPILL_TOTAL_CAP } from "./spill.js?api=2";
+import { Capture, SPILL_TOTAL_CAP } from "./spill.js?api=3";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const rawDefaultBin = path.join(here, "..", "..", "vendor", "win32-x64", "flash-sh.exe");
@@ -14,6 +14,10 @@ export const DEFAULT_BIN = rawDefaultBin.replace(/([\\/])app\.asar(?=[\\/])/i, "
 export const GUARD_GRACE_MS = 5000;
 /** 杀掉之后最多再等这么久 close；还不来（孙进程攥着管道不放）就强行收尾，保证调用一定返回。 */
 export const CLOSE_DEADLINE_MS = 3000;
+/** 根进程退出后，等待仍被后代占用的输出管道静默排空的默认宽限（毫秒）。 */
+export const EXIT_DRAIN_GRACE_MS = 400;
+/** 退出后排空的绝对上限（毫秒，含尾部持续输出续期）。 */
+export const EXIT_DRAIN_MAX_MS = 2000;
 
 /** 单预热待命进程空闲回收时限（毫秒）：超时无调用自动退出，不常驻占内存。 */
 export const STANDBY_IDLE_MS = 60000;
@@ -806,15 +810,26 @@ export function isSpawnFailed(result) {
   return result !== null && typeof result === "object" && SPAWN_FAILED.has(result);
 }
 
+// 拒绝/runner 签名要看原始 stderr 的有界预览，不能匹配用户看到的编码提示、路径或 Base64。
+// 诊断文本不进入工具结果、日志或序列化数据。
+const diagnosticStderr = new WeakMap();
+export function stderrForDiagnostics(result) {
+  return diagnosticStderr.get(result) ?? result.stderr;
+}
+
 // 执行一次 flash-sh（非交互 stdin=EOF，可选复用 standbyPool）
-export function runFlashSh(bin, { command, cwd, timeoutMs, maxOutputBytes, signal, env, spillSession, graceMs = GUARD_GRACE_MS, closeDeadlineMs = CLOSE_DEADLINE_MS, standbyPool = null, standbyChild = null, retryRun = null, wrap = null }) {
+export function runFlashSh(bin, { command, cwd, timeoutMs, maxOutputBytes, encoding = "utf-8", signal, env, spillSession, graceMs = GUARD_GRACE_MS, closeDeadlineMs = CLOSE_DEADLINE_MS, exitDrainGraceMs = EXIT_DRAIN_GRACE_MS, exitDrainMaxMs = EXIT_DRAIN_MAX_MS, standbyPool = null, standbyChild = null, retryRun = null, wrap = null }) {
+  const raw = encoding === "raw";
+  const empty = raw ? { encoding, stdoutBytes: 0, stderrBytes: 0 } : {};
   if (signal?.aborted) {
     if (standbyChild) {
       try { standbyChild.stdin?.end(); } catch (error) {}
       try { if (standbyChild.exitCode === null) killTree(standbyChild, "SIGTERM"); } catch (error) {}
     }
-    return Promise.resolve({ exitCode: 130, stdout: "", stderr: "", timedOut: false, truncated: false, error: "cancelled" });
+    return Promise.resolve({ ...empty, exitCode: 130, stdout: "", stderr: "", timedOut: false, truncated: false, error: "cancelled" });
   }
+  const drainGrace = Number.isFinite(Number(exitDrainGraceMs)) ? Math.max(0, Math.round(Number(exitDrainGraceMs))) : EXIT_DRAIN_GRACE_MS;
+  const drainMax = Number.isFinite(Number(exitDrainMaxMs)) ? Math.max(0, Math.round(Number(exitDrainMaxMs))) : EXIT_DRAIN_MAX_MS;
   return new Promise((resolve, reject) => {
     // 按实际毫秒传（1600 ms → "1.6"），不再向上取整成整秒：exe 的提示是 "timed out after 1.6s"（0.1.2 实机报告 P5）
     const secs = timeoutSeconds(timeoutMs);
@@ -837,24 +852,23 @@ export function runFlashSh(bin, { command, cwd, timeoutMs, maxOutputBytes, signa
           detached: process.platform !== "win32", // POSIX：独立进程组，超时 / 取消时能连孙进程一起杀
         });
       } catch (error) {
-        const result = { exitCode: spawnExitCode(null, error, null), stdout: "", stderr: "", timedOut: false, truncated: false, error: errorText(error) };
+        const result = { ...empty, exitCode: spawnExitCode(null, error, null), stdout: "", stderr: "", timedOut: false, truncated: false, error: errorText(error) };
         SPAWN_FAILED.add(result);
         resolve(result);
         return;
       }
     }
-    const out = new Capture(maxOutputBytes, "stdout", spillSession);
-    const err = new Capture(maxOutputBytes, "stderr", spillSession);
-    child.stdout.on("data", (b) => { out.push(b); });
-    child.stderr.on("data", (b) => { err.push(b); });
-    // 待命进程握手后 stdout 被 pause()；显式 pause 过的流再挂 data 监听不会自动恢复流动，
-    // 不 resume 的话输出一超过管道缓冲（约 64–100 KB）exe 就阻塞在 write，直到超时 124。
-    if (viaStandby) { try { child.stdout.resume(); child.stderr.resume(); } catch (error) { /* 已关闭的流 */ } }
+    const out = new Capture(maxOutputBytes, "stdout", spillSession, encoding);
+    const err = new Capture(maxOutputBytes, "stderr", spillSession, encoding);
+    let rootExit = null;
+    let drainTimer;
     let killedBy = null;
     let deadline;
     let settled = false;
     const armDeadline = () => {
-      if (deadline !== undefined) return;
+      if (settled || deadline !== undefined) return;
+      clearTimeout(drainTimer);
+      clearTimeout(guard);
       deadline = setTimeout(() => {
         // 杀过了，close 还没来：多半是孙进程继承了 stdout/stderr 还活着。不再等，断开管道强行收尾。
         try { child.stdout.destroy(); } catch (error) {}
@@ -863,6 +877,37 @@ export function runFlashSh(bin, { command, cwd, timeoutMs, maxOutputBytes, signa
       }, closeDeadlineMs);
       if (typeof deadline.unref === "function") deadline.unref();
     };
+    const drainExpired = (capReached) => {
+      if (settled || !rootExit || deadline !== undefined) return;
+      try { child.stdout.destroy(); } catch (error) {}
+      try { child.stderr.destroy(); } catch (error) {}
+      const detail = rootExit.code != null ? "code " + rootExit.code : "signal " + rootExit.signal;
+      const wait = capReached ? drainMax + "ms drain limit" : drainGrace + "ms grace";
+      finish(rootExit.code, rootExit.signal, "pipe_drain_truncated: process exited (" + detail + "), output pipes still held open after " + wait + "; parent pipes closed (detached descendants may still be running)", true);
+    };
+    const scheduleExitDrain = () => {
+      if (settled || !rootExit || deadline !== undefined || drainGrace === 0 || drainMax === 0) return;
+      clearTimeout(drainTimer);
+      const remaining = rootExit.until - performance.now();
+      if (remaining <= 0) return drainExpired(true);
+      drainTimer = setTimeout(drainExpired, Math.min(drainGrace, Math.ceil(remaining)), remaining <= drainGrace);
+    };
+    const onRootExit = (code, sig) => {
+      if (settled || rootExit || killedBy || deadline !== undefined || drainGrace === 0 || drainMax === 0) return;
+      // exit 已确认根进程结束。此后只计排空时间，不能再被运行时限误判成超时。
+      clearTimeout(guard);
+      rootExit = { code, signal: sig, until: performance.now() + drainMax };
+      scheduleExitDrain();
+    };
+    const capture = (stream) => (b) => {
+      if (settled) return;
+      stream.push(b);
+      if (rootExit) scheduleExitDrain();
+    };
+    child.stdout.on("data", capture(out));
+    child.stderr.on("data", capture(err));
+    // 待命进程握手后 stdout 被 pause()，恢复流动以免输出填满管道后阻塞。
+    if (viaStandby) { try { child.stdout.resume(); child.stderr.resume(); } catch (error) { /* 已关闭的流 */ } }
     // 兜底：exe 自己会在 --timeout 到点时杀树并以 124 退出；这里多给 graceMs 宽限再硬杀（上限 2^31-1 防 32 位定时器溢出）
     const guardMs = Math.min(2147483647, Math.max(1, Math.round(Number(secs) * 1000 + graceMs)));
     const guard = setTimeout(() => {
@@ -872,24 +917,34 @@ export function runFlashSh(bin, { command, cwd, timeoutMs, maxOutputBytes, signa
     }, guardMs);
     const onAbort = () => {
       if (killedBy === null) killedBy = "abort";
+      if (rootExit) {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finish(rootExit.code, rootExit.signal);
+        return;
+      }
       killTree(child, process.platform === "win32" ? "SIGTERM" : "SIGKILL");
       armDeadline();
     };
-    const retryWithoutStandby = () => {
-      if (settled) return;
+    const cleanup = () => {
       settled = true;
       clearTimeout(guard);
-      if (deadline !== undefined) clearTimeout(deadline);
+      clearTimeout(deadline);
+      clearTimeout(drainTimer);
+      child.removeListener("exit", onRootExit);
       if (signal) signal.removeEventListener("abort", onAbort);
+      Capture.finishAll(out, err);
+    };
+    const retryWithoutStandby = () => {
+      if (settled) return;
+      cleanup();
       try { child.stdout.destroy(); } catch (error) {}
       try { child.stderr.destroy(); } catch (error) {}
-      out.finish();
-      err.finish();
       try { if (child.exitCode === null) killTree(child, "SIGKILL"); } catch (error) {}
       // 沙箱待命进程传入 retryRun，确保重试也重新走 ctx.sandbox.confine，绝不降级成无沙箱直启
       const next = typeof retryRun === "function"
         ? Promise.resolve().then(() => retryRun())
-        : runFlashSh(bin, { command, cwd, timeoutMs, maxOutputBytes, signal, env: effEnv, spillSession, graceMs, closeDeadlineMs, standbyPool: null });
+        : runFlashSh(bin, { command, cwd, timeoutMs, maxOutputBytes, encoding, signal, env: effEnv, spillSession, graceMs, closeDeadlineMs, exitDrainGraceMs: drainGrace, exitDrainMaxMs: drainMax, standbyPool: null });
       next.then(resolve, reject);
     };
     if (signal) {
@@ -899,14 +954,9 @@ export function runFlashSh(bin, { command, cwd, timeoutMs, maxOutputBytes, signa
     let spawnError;
     let frameError;
     child.on("error", (e) => { spawnError = e; });
-    const finish = (code, sig, stuck) => {
+    const finish = (code, sig, stuck, pipeDrainTruncated = false) => {
       if (settled) return;
-      settled = true;
-      clearTimeout(guard);
-      if (deadline !== undefined) clearTimeout(deadline);
-      if (signal) signal.removeEventListener("abort", onAbort);
-      out.finish();
-      err.finish();
+      cleanup();
       // 按 spawnError.code 字符串判断（Node 在 spawn 失败的 close 回调里可能给出负 libuv errno 如 -13，必须先查 code）
       const exitCode = frameError && code === 0 ? 1 : spawnExitCode(code, spawnError, killedBy);
       const truncated = out.truncated || err.truncated;
@@ -918,10 +968,13 @@ export function runFlashSh(bin, { command, cwd, timeoutMs, maxOutputBytes, signa
         timedOut: killedBy === "guard" || (exitCode === 124 && killedBy === null && !spawnError && err.endsWithTimeoutMark()),
         truncated,
       };
-      if (truncated) {
-        if (out.truncated && out.file) result.spillPath = out.file;
-        if (err.truncated && err.file) result.stderrSpillPath = err.file;
-      }
+      if (out.file) result.spillPath = out.file;
+      if (err.file) result.stderrSpillPath = err.file;
+      if (raw) Object.assign(result, { encoding, stdoutBytes: out.total, stderrBytes: err.total });
+      if (out.invalidUtf8) result.stdoutInvalidUtf8 = true;
+      if (err.invalidUtf8) result.stderrInvalidUtf8 = true;
+      if ((raw || err.invalidUtf8) && exitCode !== 0 && (wrap || standbyChild)) diagnosticStderr.set(result, err.previewText());
+      if (pipeDrainTruncated) result.pipeDrainTruncated = true;
       const problems = [];
       if (spawnError) problems.push(errorText(spawnError));
       else if (killedBy === "abort") problems.push("cancelled");
@@ -930,9 +983,10 @@ export function runFlashSh(bin, { command, cwd, timeoutMs, maxOutputBytes, signa
       if (frameError) problems.push("standby write failed; command may have run (" + errorText(frameError) + ")");
       if (stuck) problems.push(stuck);
       for (const c of [out, err]) {
-        if (c.truncated && c.spillError) problems.push("could not save the full " + c.label + " (" + c.spillError + ")");
-        else if (c.truncated && !c.file) problems.push("full " + c.label + " not saved (spill cap reached)");
-        else if (c.truncated && c.spillCapped) problems.push("full " + c.label + " saved only up to the " + (SPILL_TOTAL_CAP >> 20) + " MB spill cap");
+        if (!c.needsSpill) continue;
+        if (c.spillError) problems.push("could not save the full " + c.label + " (" + c.spillError + ")");
+        else if (!c.file) problems.push("full " + c.label + " not saved (spill cap reached)");
+        else if (c.spillCapped) problems.push("full " + c.label + " saved only up to the " + (SPILL_TOTAL_CAP >> 20) + " MB spill cap");
       }
       if (problems.length) result.error = problems.join("; ");
       if (spawnError) SPAWN_FAILED.add(result);
@@ -942,7 +996,11 @@ export function runFlashSh(bin, { command, cwd, timeoutMs, maxOutputBytes, signa
         try { standbyPool.scheduleWarm(); } catch (error) {}
       }
     };
-    child.on("close", (code, sig) => finish(code, sig));
+    child.on("exit", onRootExit);
+    child.on("close", (code, sig) => {
+      if (rootExit) finish(rootExit.code, rootExit.signal);
+      else finish(code, sig);
+    });
     if (viaStandby && !killedBy) {
       if (child.exitCode !== null || child.signalCode !== null || child.killed || !child.stdin || child.stdin.destroyed) {
         retryWithoutStandby();

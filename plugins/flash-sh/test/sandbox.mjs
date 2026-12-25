@@ -46,9 +46,15 @@ process.stdout.write("ran:" + process.argv[i + 1] + "\\n");
 fs.chmodSync(bin, 0o755);
 const runner = path.join(tmp, "fake-runner.mjs");
 fs.writeFileSync(runner, `import { spawnSync } from "node:child_process";
+import { writeSync } from "node:fs";
 const a = process.argv.slice(2);
 const sim = a[a.indexOf("--sim") + 1];
 const rest = a.slice(a.indexOf("--") + 1);
+if (sim === "deny-binary" || sim === "fail-binary") {
+  const fatal = sim === "fail-binary";
+  writeSync(2, Buffer.concat([Buffer.from(fatal ? "windows-acl-run: " : "permission denied "), Buffer.from([0xba, 0xcf])]));
+  process.exit(fatal ? 127 : 1);
+}
 if (sim === "deny") { process.stderr.write("flash-sh: /outside/x: Access is denied. (os error 5)\\n"); process.exit(1); }
 if (sim === "fail") { process.stderr.write("windows-acl-run: CreateRestrictedToken failed (Win32 5)\\n"); process.exit(127); }
 const r = rest[0] && rest[0].endsWith(".mjs")
@@ -72,7 +78,7 @@ function fakeSandbox(opts = {}) {
       if (sb.result) return sb.result;
       return {
         argv: [process.execPath, runner, "--sim", sb.sim, "--", ...argv],
-        enforcement: "partial",
+        enforcement: opts.enforcement ?? "partial",
         denialSignatures: ["access is denied", "access to the path", "permission denied", "operation not permitted"],
         runnerFailureRules: [{ allowedExitCodes: [127], fatalSignatures: ["windows-acl-run: "] }],
       };
@@ -94,7 +100,7 @@ function harness(opts = {}) {
   const ctx = { get: (n) => services[n] };
   const logs = [];
   const full = mod.resolveConfig({ enabled: true, ...cfg }, {});
-  const def = mod.toolDefinition(ctx, full, bin, { log: (lvl, m) => logs.push(lvl + ": " + m), standbyPool });
+  const def = mod.toolDefinition(ctx, full, bin, { log: (lvl, m) => logs.push(lvl + ": " + m), standbyPool, sandboxStandbyPool: opts.sandboxStandbyPool });
   const exec = { agent: { session }, callId: "call-1" };
   const run = (args, e = exec) => def.execute(typeof args === "string" ? { command: args } : args, e);
   return { def, run, asked, state, services, sandbox, logs, exec };
@@ -460,6 +466,120 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   h = harness({ cfg: { approval: "read-only" }, mode: "read-only" });
   await h.run("echo x >> package.json");
   ok(h.asked.length === 1, "approval=read-only：只读会话里 (a) 照问");
+}
+
+// ── 9b. #163 只读有效模式：语法纠正、纯本地写与远端/未知风险分流 ──
+{
+  const orig = "pwd; if (Test-Path .codegraph) { 'CODEGRAPH=yes' } else { 'CODEGRAPH=no' }";
+  for (const mode of ["read-only", "workspace-write"]) {
+    const h = harness({ mode });
+    resetCalls();
+    let err = "";
+    try { await h.run(orig); } catch (e) { err = e.message; }
+    ok(/bash syntax error/i.test(err) && /Test-Path/.test(err) && err.includes("if test -e .codegraph; then echo yes; else echo no; fi"), mode + " 原例：审批前返回可修正 Bash 语法错误", err);
+    ok(h.asked.length === 0 && calls().length === 0 && h.sandbox.confineCalls.length === 0, mode + " 原例：无弹窗、未 confine、未执行", JSON.stringify({ asked: h.asked.length, calls: calls().length, confine: h.sandbox.confineCalls.length }));
+  }
+  const hFree = harness();
+  const harmless = [
+    "echo 'if (Test-Path .codegraph) { \"yes\" } else { \"no\" }'",
+    "cat <<'EOF'\nif (Test-Path .codegraph) { 'yes' } else { 'no' }\nEOF",
+    "bash -c 'if (Test-Path .codegraph) { echo yes; } else { echo no; }'",
+    "grep 'if (Test-Path .codegraph) { x } else { y }' README.md",
+    "if (test -e .codegraph); then echo yes; else echo no; fi",
+    "if (true); { echo ok; }; then echo yes; fi",
+  ];
+  for (const c of harmless) {
+    let err = "";
+    let r;
+    try { r = await hFree.run(c); } catch (e) { err = e.message; }
+    ok(!err && r && r.exitCode === 0 && hFree.asked.length === 0, "#163 不误伤合法引用/heredoc/脚本/合法条件：" + c.replace(/\n/g, "⏎"), err);
+  }
+  const fullSb = () => fakeSandbox({ enforcement: "full" });
+  let h = harness({ mode: "read-only", sandbox: fullSb() });
+  resetCalls();
+  let r = await h.run("echo x >> package.json");
+  ok(h.asked.length === 0 && calls().length === 1 && r.sandbox?.enforcement === "full", "full 只读强隔离：已知本地敏感写不再误审批", JSON.stringify({ asked: h.asked.length, calls: calls().length, sandbox: r.sandbox }));
+  let takes = 0;
+  const ready = { canUse: () => true, hasReady: () => true, take() { takes++; return null; } };
+  h = harness({ mode: "read-only", sandbox: fullSb(), sandboxStandbyPool: ready });
+  r = await h.run("echo x >> package.json");
+  ok(h.asked.length === 0 && takes === 0 && h.sandbox.confineCalls.length === 1 && r.sandbox.enforcement === "full", "只读免审必须用已核验的隔离，不能切换到待命池");
+  h = harness({ mode: "read-only", sandbox: fullSb() });
+  const start = h.sandbox.confine;
+  h.sandbox.confine = async (...args) => {
+    const grant = await start(...args);
+    h.state.mode = "workspace-write";
+    return grant;
+  };
+  resetCalls();
+  await rejects(h.run("echo x >> package.json"), /sandbox policy changed/, "准备只读隔离期间策略变化，拒绝执行");
+  ok(!calls().length && h.sandbox.confineCalls.length === 1, "策略变化后不重新申请另一种隔离或裸跑");
+  h = harness({ mode: "read-only", sandbox: fullSb() });
+  h.state.onAsk = () => { h.state.mode = "workspace-write"; };
+  await rejects(h.run("echo x >> package.json && npm publish"), /sandbox policy changed/, "混合命令审批期间改变只读策略，拒绝执行");
+  ok(!calls().length, "混合命令不能带着过期审批执行");
+  h = harness({ mode: "read-only", sandbox: fullSb() });
+  await h.run("git push --force origin main");
+  ok(h.asked.length === 1 && /force|rewrites or deletes remote/.test(h.asked[0].reason), "full 只读：强推仍审批", h.asked[0]?.reason);
+  h = harness({ mode: "read-only", sandbox: fullSb() });
+  await h.run("npm publish");
+  ok(h.asked.length === 1 && /publishes/.test(h.asked[0].reason), "full 只读：发布仍审批", h.asked[0]?.reason);
+  h = harness({ mode: "read-only", sandbox: fullSb() });
+  await h.run("echo x >> package.json && git push --force origin main");
+  ok(h.asked.length === 1 && /force|rewrites or deletes remote/.test(h.asked[0].reason) && !/writes to a path other tools run as code/.test(h.asked[0].reason), "full 只读：混合命令只保留远端风险审批", h.asked[0]?.reason);
+  h = harness({ mode: "read-only", sandbox: fullSb() });
+  await h.run("echo x > \"$OUT\"");
+  ok(h.asked.length === 1, "full 只读：未知写目标仍审批", h.asked[0]?.reason);
+  h = harness({ mode: "read-only", sandbox: fullSb() });
+  await h.run("tar xf a.tar");
+  ok(h.asked.length === 1, "full 只读：解包等未知行为仍审批", h.asked[0]?.reason);
+  h = harness({ mode: "read-only", sandbox: fullSb() });
+  await h.run("git apply p.diff");
+  ok(h.asked.length === 1, "full 只读：补丁写目标不确定仍审批", h.asked[0]?.reason);
+  h = harness({ mode: "read-only", sandbox: fakeSandbox({ enforcement: "partial" }) });
+  await h.run("echo x >> package.json");
+  ok(h.asked.length === 1 && /package\.json/.test(h.asked[0].reason), "Windows ACL partial 只读：保守保留本地敏感写审批", h.asked[0]?.reason);
+  h = harness({ mode: "workspace-write", sandbox: fullSb() });
+  await h.run("echo x >> package.json");
+  ok(h.asked.length === 1 && /package\.json/.test(h.asked[0].reason), "可写会话（即使 full）：本地敏感写仍审批", h.asked[0]?.reason);
+  h = harness({ mode: "read-only", cfg: { approval: "read-only" }, sandbox: fullSb() });
+  await h.run("echo x >> package.json");
+  ok(h.asked.length === 1 && /package\.json/.test(h.asked[0].reason), "显式 approval=read-only 保留既有保护", h.asked[0]?.reason);
+  h = harness({ mode: "read-only", sandbox: fullSb() });
+  await h.run({ command: "echo x >> package.json", sandbox_permissions: "workspace-write", justification: "write the build output" });
+  ok(h.asked.length === 2 && /escalate sandbox to workspace-write/.test(h.asked[0].reason) && /package\.json/.test(h.asked[1].reason), "提权保留升级审批 + 有效可写后的本地写审批", JSON.stringify(h.asked.map((x) => x.reason.split("\n")[1])));
+  h = harness({ mode: "read-only", sandbox: fakeSandbox({ enforcement: "full", throwWith: Object.assign(new Error("no backend"), { code: "SANDBOX_UNAVAILABLE" }) }) });
+  resetCalls();
+  await h.run("echo x >> package.json");
+  ok(h.asked.length === 2 && h.sandbox.confineCalls.length === 1 && (!canExecDirect || calls().length === 1), "隔离失败只尝试一次，退回后保留分类器审批", JSON.stringify({ asked: h.asked.length, calls: calls().length }));
+  h = harness({ outcome: "rejected", mode: "read-only", sandbox: fakeSandbox({ enforcement: "full", throwWith: Object.assign(new Error("no backend"), { code: "SANDBOX_UNAVAILABLE" }) }) });
+  resetCalls();
+  await rejects(h.run("echo x >> package.json"), /not run — approval rejected/, "隔离失败退回：拒绝后不执行");
+  ok(h.asked.length === 1 && calls().length === 0, "隔离失败退回：拒绝时 exe 未跑", JSON.stringify({ asked: h.asked.length, calls: calls().length }));
+  h = harness({ sandbox: undefined });
+  let fallbackErr = "";
+  try { await h.run(orig); } catch (e) { fallbackErr = e.message; }
+  ok(h.asked.length === 0 && calls().length === 0 && /bash syntax error/i.test(fallbackErr), "未装沙箱时原例同样只返回语法错误，免审批且不执行", fallbackErr);
+}
+
+// #164：输出标记不能覆盖宿主诊断需要的 stderr，也不能把有损解码后的文本传给调用者。
+{
+  const denied = harness({ sandbox: fakeSandbox({ sim: "deny-binary" }) });
+  const result = await denied.run("pwd");
+  ok(result.stderrInvalidUtf8 && result.sandbox.denied && result.sandbox.escalation && !JSON.stringify(result).includes("permission denied"), "非 UTF-8 stderr 保留沙箱拒绝和升级提示，不额外暴露诊断文本");
+  const failedRunner = harness({ sandbox: fakeSandbox({ sim: "fail-binary" }) });
+  await rejects(failedRunner.run("pwd"), /SANDBOX_UNAVAILABLE — possible sandbox runner failure/, "非 UTF-8 stderr 不掩盖冷启动 runner 故障");
+  ok(failedRunner.sandbox.confineCalls.length === 1, "runner 故障不重试");
+  const rawDenied = harness({ sandbox: fakeSandbox({ sim: "deny" }), cfg: { encoding: "raw" } });
+  const raw = await rawDenied.run("pwd");
+  ok(raw.encoding === "raw" && raw.sandbox.denied && raw.sandbox.escalation && Buffer.from(raw.stderr, "base64").toString().includes("Access is denied"), "raw 默认配置不影响沙箱拒绝识别");
+  const utf8 = await rawDenied.run({ command: "pwd", encoding: "utf-8" });
+  ok(!utf8.encoding && utf8.sandbox.denied && utf8.stderr.includes("Access is denied"), "单次调用可覆盖 raw 配置恢复 UTF-8");
+  const rawFailure = harness({ sandbox: fakeSandbox({ sim: "fail" }) });
+  await rejects(rawFailure.run({ command: "pwd", encoding: "raw" }), /SANDBOX_UNAVAILABLE — possible sandbox runner failure/, "raw 不能掩盖 runner 故障");
+  const badEncoding = harness();
+  await rejects(badEncoding.run({ command: "echo a >> package.json", encoding: "unknown" }), /encoding must be/, "无效编码在调用前报错");
+  ok(!badEncoding.asked.length && !badEncoding.sandbox.confineCalls.length, "无效编码不发起审批也不执行");
 }
 
 // ── 10. 沙箱模式不用待命进程 ──

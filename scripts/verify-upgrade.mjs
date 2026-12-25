@@ -71,11 +71,14 @@ async function verifyHotUpgrade() {
     'fl-bash.js': 'export const name = "fl-bash";',
     'fl-bash/env.js': 'export const childEnv = () => ({});',
     'fl-bash/spill.js': 'export const SPILL_TOTAL_CAP = 0;',
+    'fl-bash/standby.js': 'export const GUARD_GRACE_MS = 0;',
   };
   for (const [file, source] of Object.entries(legacy)) {
     fs.writeFileSync(path.join(lib, file), source);
     await load(file);
-    if (file === 'fl-bash.js') await import(pathToFileURL(path.join(lib, file)).href + '?api=2');
+    const url = pathToFileURL(path.join(lib, file)).href;
+    if (['fl-bash.js', 'fl-bash/spill.js', 'fl-bash/standby.js'].includes(file)) await import(url + '?api=2');
+    if (file === 'fl-bash.js') await import(url + '?api=3');
   }
   fs.cpSync(path.join(repo, 'lib'), lib, { recursive: true });
   fs.mkdirSync(path.join(dir, 'plan-mode-ui'));
@@ -93,6 +96,8 @@ async function verifyHotUpgrade() {
   const shell = await import(new URL(row.FL_BASH_PACKAGE, pathToFileURL(path.join(lib, 'fl-bash-row.js'))));
   assert.equal(typeof shell.cleanupSessionSpill, 'function');
   assert.equal(typeof shell.diagnoseCommand, 'function');
+  assert.equal(shell.DEFAULTS.exitDrainGraceMs, 400);
+  assert.equal(typeof shell.Capture.finishAll, 'function');
   assert.equal(typeof (await load('guidance.js')).apply, 'function');
   assert.equal(shell.childEnv({}, { DSH_SHELL: '1' }).DSH_SHELL, '1');
   console.log('✓ 旧版 ESM 依赖已缓存时可加载新版入口、计划状态、上下文设置和 fl-bash');

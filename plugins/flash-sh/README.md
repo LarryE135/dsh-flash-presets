@@ -83,9 +83,12 @@ profile 补丁会**整体替换**这一行的 `config`（DSH 的 patch 语义）
 | `timeoutMs` | `120000` | 单次调用默认超时；到点整棵进程树被杀，退出码 124 |
 | `maxTimeoutMs` | `600000` | 模型可请求的最大超时 |
 | `maxOutputBytes` | `30000` | stdout / stderr 各自回传上限：保留开头和结尾各一半（按 UTF-8 字符边界），中间写明省略了多少字节；完整输出写到临时文件并回传路径 |
+| `encoding` | `utf-8` | 控制工具如何返回输出。默认校验 UTF-8，`raw` 返回原始字节。调用时的同名参数优先，只对本次生效 |
 | `approval` | `sandboxed` | 何时请求你审批：`sandboxed`＝会话权限不是「完全访问」时（默认）；`read-only`＝只在会话为只读时；`off`＝从不（风险见下文） |
 | `approvalMemory` | `session` | `session`＝按命令名记忆：同一会话里批准过的命令名与特征（`|` 管道；`>` 写文件、`&` 后台按命令名分别记）不再问，纯只读命令免问（危险命令、写到会被当代码执行的路径除外）；`off`＝每次都问（只读命令也问） |
 | `sandbox` | `auto` | `auto`＝有 DSH 沙箱（`ctx.sandbox`）时在沙箱里运行，审批对齐 DSH 原生 shell（见下文）；沙箱不可用时自动退回按命令审批。`off`＝始终按命令审批、不进沙箱。环境变量 `DSH_FL_BASH_SANDBOX=0` / `1` 覆盖 |
+| `exitDrainGraceMs` | `400` | 根进程退出后的静默等待时间，单位为毫秒。收到新数据后重新计时。可用 `DSH_FL_BASH_EXIT_DRAIN_GRACE_MS` 覆盖 |
+| `exitDrainMaxMs` | `2000` | 根进程退出后总共最多等待的毫秒数。可用 `DSH_FL_BASH_EXIT_DRAIN_MAX_MS` 覆盖。两个时间值的范围均为 0 到 600000，任一设为 0 或设置 `DSH_FL_BASH_EXIT_DRAIN=0` 时恢复原有的 `close` 等待机制 |
 | `allowNonWindows` | `false` | 仅供开发验证：非 Windows x64 也注册（需配 `binPath`；或 `DSH_FL_BASH_ANY_PLATFORM=1`） |
 
 `binPath` 写成空字符串等于没写（用内置 exe）。用环境变量 `DSH_FL_BASH_BIN` 换了 exe 时启动日志会写一行说明；
@@ -103,7 +106,7 @@ fl_bash 每次执行都先用 `ctx.sandbox.confine([flash-sh, --timeout, 秒, -c
 
 | 会话权限 | 文件效果 | 什么时候问你 |
 |---|---|---|
-| 只读 | 读随意；写（含工作区内）被拒 | 被拒后模型带 `sandbox_permissions` 重试时问，**每次问、不记忆** |
+| 只读 | 读随意；写（含工作区内）被拒 | 提权、发布、远端高风险操作、未知写目标仍需确认。已知本地敏感写入仅在默认审批策略和完整只读隔离下免审 |
 | 工作区可写（默认） | 工作区和私有临时目录内随便写（含 `rm -rf`）；写工作区外被拒；读不受限；网络不管 | 同上；外加下面两类每次问 |
 | 完全访问 | 不包裹，和原来一样直接跑 | 从不问（没有更宽的模式可升级） |
 
@@ -131,6 +134,8 @@ fl_bash 每次执行都先用 `ctx.sandbox.confine([flash-sh, --timeout, 秒, -c
      （npm 子命令按唯一前缀展开，`npm pub` 也算）、`cargo publish` / `yank`、`twine upload`、`gh release create` / `upload` / `delete` 等；嵌在 `bash -c '…'`、`$(…)` 里，
      或参数来自变量（`git push $FLAGS`、`npm $CMD`）也问。**发布类在退回模式下同样每次问**，不借用 `cmd:npm` 等会话记忆。
 - `approval: off` 时这两类也不问（沙箱照样包裹）；`approval: read-only` 时只在只读会话里问。`approvalMemory` 在沙箱模式下不起作用。
+- 把 PowerShell 的 `if (Test-Path .codegraph) { ... } else { ... }` 直接传给 Bash 时，工具会在审批前指出语法错误并停止执行。等价的 Bash 示例为 `if test -e .codegraph; then echo yes; else echo no; fi`。引号和 heredoc 内的文本不触发这项检查。
+- 默认审批策略下，只有本次命令确实以只读模式运行且后端返回 `full` 强制隔离，才免去已知本地敏感文件写入的确认。免审后使用同一次隔离，策略发生变化时停止执行。Windows ACL 返回 `partial`，保留敏感写入审批。强推、发布、未知写目标、提权、隔离失败后的分类审批和显式 `approval: read-only` 沿用原有保护。
 - 沙箱模式下默认启用受限待命池（`SandboxedStandbyPool`）：每次在 `ctx.sandbox.confine([flash-sh, --standby], 会话策略)` 的**同一 OS 受限令牌 / 命名空间**里预热一次性待命进程（按完整 `confinement.argv` + `enforcement` 精确分桶，单次升级不取槽也不预热，Windows ACL seam-managed 自动保持私有 `TEMP`/`TMP`，agentless 自动回退直启，预热进程写入前失效时 fail-closed 重新 `confine` 直启，空闲 60s / `agent/disposed` / LRU 超限自动回收）。Windows CI 实测（`windows-latest`，`dsh-sandbox-local 0.2.2-rc.5`，15 次中位数）：沙箱整次调用由 **141 ms → 13 ms**（p90 147 → 14 ms，15/15 命中，退回模式待命约 4 ms；本机 Windows 实测 192 → 13 ms）；设 `DSH_FL_BASH_SANDBOX_STANDBY=0` 或 `DSH_FL_BASH_NO_STANDBY=1` 可关闭。
 - Windows ACL 沙箱是 `partial` 强制（硬链接、读取不受限），与原生 pwsh 的边界相同。
 
@@ -207,10 +212,13 @@ DSH 的工具管线默认不为任何工具弹审批（审批只用于沙箱升�
 - **大输出**：内存里只留头尾；完整输出流式写到临时目录下 `fl-bash-spill-*`（`mkdtemp` 新建、0700；文件名是 128 位随机数，`O_EXCL` 0600 新建），
   单个 DSH 进程累计上限 64 MB，超过就停写并在结果里注明。启动时清理 24 小时以前的残留目录：只删名字对、是真目录（不跟符号链接 / 联接点）、
   POSIX 上属主是自己、且里面只有 spill 日志文件的目录，逐个删文件再删空目录，不做递归删除。
+  stdout 和 stderr 分别做流式 UTF-8 校验，覆盖跨块字符和被截去的中段。合法的 U+FFFD 正常显示。无效流带有 `stdoutInvalidUtf8` 或 `stderrInvalidUtf8` 标记，并给出错误位置和字节总数。原文不超过 2048 字节且 Base64 能放进输出预算时直接返回 Base64。其余原文按上述配额落盘，即使 `truncated` 为 false 也会返回路径。只写入一部分或无法保存时会有明确提示。
+- **原始字节**。如果外部程序的输出恰好也是合法 UTF-8，校验无法识别它原本使用的码页。调用时可传 `encoding: "raw"`。此时结果带有 `encoding: "raw"`、`stdoutBytes` 和 `stderrBytes`，字节数按编码前实际收到的数据计算。短输出的 `stdout` 和 `stderr` 分别是可直接解码的 Base64 字符串，超过上述内联上限时对应字符串为空，原始文件路径分别见 `spillPath` 和 `stderrSpillPath`。使用前检查 `error` 和 `pipeDrainTruncated`，部分文件的长度可能小于收到的字节数。该选项不改变子进程的码页或命令替换行为。
 - **超时**：exe 的 `--timeout` 到点会杀掉整棵进程树、以 124 退出并在 stderr 写 `flash-sh: timed out after Ns, process tree killed`；
   插件在此之上再留 5 秒，exe 没退就硬杀（Windows 上 `%SystemRoot%\System32\taskkill.exe /PID <pid> /T /F`，绝对路径、不走 PATH；
   taskkill 失败时退回直接杀进程；开发验证用的 POSIX 模式下杀整个进程组）。杀掉后最多再等 3 秒，孙进程仍攥着输出管道不放就由插件断开管道收尾，
   调用一定会返回。`timedOut` 只在看到这个标记（或插件硬杀）时为 true，脚本自己 `exit 124` 不算超时。
+  根进程触发 `exit` 后，如果后代仍占用输出管道，工具默认等待 400 毫秒无新数据，累计最多等待 2000 毫秒。管道正常关闭时立即返回。达到等待上限时工具保留退出状态、关闭本端管道，设置 `pipeDrainTruncated: true` 并在 `error` 中写入 `pipe_drain_truncated`。此时可能缺少后续输出，后代也可能仍在运行。引擎本身尚未退出的情形仍受命令超时限制。
 - **workdir**：相对路径按会话工作区解析；Windows 上 `/d/x` 按 `D:\x` 理解；`\\host\share`、`//host/share`、`\\.\设备` 这类路径在工作区之外时
   **连 stat 都不做就拒绝**（在 Windows 上访问网络共享本身就会向对方发 SMB 认证）。
 
@@ -225,6 +233,7 @@ DSH 的工具管线默认不为任何工具弹审批（审批只用于沙箱升�
 - 在 Bash 中调用 PowerShell 时，用外层单引号保护 PowerShell 变量，例如 `powershell -NoProfile -Command '$p=Get-Location; $p.Path'`。双引号会让 Bash 先展开 `$p`、`$_` 等变量。
 - 把 `/tmp/x` 或 `/c/x` 作为带引号的独立参数传给原生程序，例如 `python -c 'import sys; print(open(sys.argv[1], encoding="utf-8").readline())' "/tmp/a b.txt"`。路径含字面量 `$` 时可用外层单引号避免变量展开。写进 Python 或 Node 源码的路径不会自动转换，源码中也可直接使用 `C:/...`。
 - `fl_bash` 按 UTF-8 解码输出。Windows 下，若宿主未设置 `PYTHONIOENCODING`，工具会为本次调用设置 `PYTHONIOENCODING=utf-8`，影响 Python 标准流。可显式指定其他编码。工具不设置 `PYTHONUTF8`，普通文件仍遵循 Python 自身的编码设置。
+  工具不猜测系统码页。处理 Windows 中文文件名时，优先使用内建的 `ls -1`，或在已知外部程序输出编码的情况下先转为 UTF-8。输出层保留原始字节无法修复引擎内部命令替换或 grep 已经发生的信息损失。
 
 ## 内置命令的已知差异
 
@@ -359,6 +368,9 @@ Windows x64 的 `test/read-regress.mjs` 用脚本文件和 `-c` 两种方式各�
 3. 在对话里让模型调用，例如："用 fl_bash 执行 `echo $((6*7)); uname -s`，把原始输出贴给我"。
 4. 精简·PTC 预设（lean-v3，`run_code` 是唯一可直接调用的工具）下，模型会在 `run_code` 程序里调用 `fl_bash`，这是正常的；
    跑长命令时要让模型给 `run_code` 传足够大的 `timeoutMs`（`run_code` 的截止时间包含其中的嵌套调用）。
+5. 在插件目录单独执行 `node test/engine-regress.mjs <flash-sh.exe>` 检查 #165 和 #166。省略路径时优先读取 `FLASH_SH_TEST_BIN`，再使用随包引擎。加 `--json` 可查看引擎摘要和逐项结果。
+   脚本检查命令替换保真、grep 普通模式及 `-F`、`-f`、`-f -`，并分别验证 CP936 文件名字节能否保留、能否直接用于 `test -f` 和显式转码后的结果。Windows 还会对照本机 `cmd.exe /d /c dir /b` 的实际输出。
+   随包 1.1.4 存在已知失败，因此此探针独立于 `test/run.mjs`。任何用例失败都会返回非零退出码。更新引擎时应重新核对。
 
 ## 与 dsh-flash-presets 同时安装
 
