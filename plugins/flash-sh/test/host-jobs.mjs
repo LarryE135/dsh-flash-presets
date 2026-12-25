@@ -23,6 +23,8 @@ const owner = "session-A";
 const agent = { id: owner, ctx, session: { id: owner, cwd: dir, header: {}, append: (...args) => events.push(args) },
   inbox: { nextStep: [], insert() {}, push() {} } };
 ctx.provide("agents", { get: id => id === owner ? agent : undefined });
+const stopForeground = new AbortController();
+let foreground;
 let seq = 0;
 async function call(name, args = {}, signal = new AbortController().signal) {
   const calls = [{ name, id: "c-" + ++seq, arguments: JSON.stringify(args) }];
@@ -110,7 +112,7 @@ try {
       return result.tasks;
     };
     const job = await call("fl_bash", { ...bg, command: "echo LIVE; sleep 40" });
-    const fg = call("fl_bash", { command: "echo FORE >&2; sleep 40", workdir: dir });
+    foreground = call("fl_bash", { command: "echo FORE >&2; sleep 40", workdir: dir }, stopForeground.signal);
     assert.equal((await api()).length, 0);
     await delay(10500);
     const tasks = await api();
@@ -120,13 +122,24 @@ try {
     assert.match(liveJob.stdout, /LIVE/);
     assert.match(liveFg.stderr, /FORE/);
     assert(!liveJob.processes);
-    const observed = (await api("&processes=" + liveJob.id)).find(t => t.id === liveJob.id);
-    if (process.platform === "win32") assert(observed.processes.some(p => /flash-sh/i.test(p.name)), JSON.stringify(observed));
+    if (process.platform === "win32") {
+      const inspect = async () => (await api("&processes=" + liveJob.id)).find(t => t.id === liveJob.id);
+      let observed = await inspect();
+      // A cold PowerShell/CIM query can time out. Poll once more after the
+      // monitor's 3 s cache expires, just as the UI does for a degraded sample.
+      if (observed?.degraded) {
+        console.log("monitor: no process data on first sample, retrying after 3 s");
+        await delay(3100);
+        observed = await inspect();
+      }
+      assert(observed?.processes?.some(p => /flash-sh/i.test(p.name)),
+        "monitor: missing flash-sh process: " + JSON.stringify(observed));
+    }
     assert.match((await call("job_output", { job_id: job.jobId })).text, /LIVE/);
     await api("", liveJob.id);
     await api("", liveFg.id);
     assert.equal((await ctx.jobs.wait(job.jobId, 5000, owner)).status, "killed");
-    assert.equal((await fg).error, "cancelled");
+    assert.equal((await foreground).error, "cancelled");
     assert.equal((await api()).length, 0);
     console.log("monitor: PASS fore/background, non-consuming logs, process sampling, cancellation and cleanup");
   }
@@ -151,7 +164,18 @@ try {
   assert.equal(ctx.tools.get("fl_bash").parameters.properties.run_in_background, undefined);
   assert.equal((await call("fl_bash", { command: "echo BACK", workdir: dir })).stdout, "BACK\n");
   console.log("host-jobs: PASS", events.length, "session events");
+} catch (error) {
+  // Record the assertion before cleanup. Live shells hold their cwd open on Windows.
+  console.error(error);
+  process.exitCode = 1;
+  stopForeground.abort();
+  await foreground?.catch(() => {});
+  const jobs = ctx.get("jobs");
+  for (const job of jobs?.list(owner) ?? []) {
+    if (job.status === "running") jobs.kill(job.id, owner);
+    if (job.status === "running" || job.status === "stopping") await jobs.wait(job.id, 5000, owner);
+  }
 } finally {
   await ctx.dispose?.();
-  fs.rmSync(dir, { recursive: true, force: true });
+  await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
