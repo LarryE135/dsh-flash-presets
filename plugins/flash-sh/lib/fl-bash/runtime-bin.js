@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { sha256File } from "./env.js?api=2";
+import { sha256File } from "./env.js?api=3";
 
 const version = JSON.parse(fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version;
 const ownDirectory = /^v[\w.-]+-[a-f0-9]{16}-(\d+)-[a-zA-Z0-9]{6}$/;

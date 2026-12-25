@@ -417,6 +417,56 @@ const cases = [
   ['bash /proc/self/fd/0 <<< "cp evil package.json"', L, "A12 P1-1 bash /proc/self/fd/0"],
   ['source /proc/self/fd/0 <<< "cp evil package.json"', L, "A12 P1-1 source /proc/self/fd/0"],
   ['source -- /dev/stdin <<< "cp evil package.json"', L, "A12 P1-1 source -- /dev/stdin"],
+  // 第十三轮安全审计回归用例（P0-1..P0-10, P1-1..P1-5, P2-1）
+  ["awk '{ switch($0) { case /\"/: system(\"cp evil.txt package.json\") } }' f", L, "A13 P0-1 awk switch/case 正则失步"],
+  ["awk 'BEGIN { x = case / 1; system(\"id\"); y = 2 / 3 }'", L, "A13 P0-1 awk 非段首 case 除号防反失步"],
+  ["sed 's/[\\]/x/;e(cp evil.txt package.json);s/]/y/' f", L, "A13 P0-2 sed [\\] 方括号转义失步 + 无空格 e()"],
+  ["sed 's/[!]/x/;e(id);s/]/y/' f", L, "A13 P0-2 sed [!] 不把 ! 当取反导致跳过 ]"],
+  ["sed 'wpackage.json' f", L, "A13 P0-2 sed 无空格 w<file>"],
+  ["sed 'Wpackage.json' f", L, "A13 P0-2 sed 无空格 W<file>"],
+  ["sed 'r/etc/passwd' f", L, "A13 P0-2 sed 无空格 r<file>"],
+  ["sed 'R/etc/passwd' f", L, "A13 P0-2 sed 无空格 R<file>"],
+  ["sed '/foo/i\\\nbar\nwpackage.json' f", L, "A13 P3-2 sed /re/i 识别为插入命令而非地址标志"],
+  ["declare -a a='($(echo PWNED > package.json))'", L, "A13 P0-3 declare -a 引号内复合数组重解析"],
+  ["declare -A a='([k]=$(echo PWNED > package.json))'", L, "A13 P0-3 declare -A 引号内关联数组重解析"],
+  ["declare -a a='([PATH=1]=0)'", L, "A13 P0-3 declare -a 引号内下标算术赋值 PATH"],
+  ['local -a a="$V"', L, "A13 P0-3 local -a 动态右值重解析"],
+  ["typeset -A a='([k]=$(id))'", L, "A13 P0-3 typeset -A 引号内复合数组重解析"],
+  ["cat <<EOF\nhello \\\nEOF\n$(cp evil.txt package.json)\nEOF", L, "A13 P0-4 heredoc 反斜杠续行防提前闭合"],
+  ["cat <<EOF\n\\\nEOF\necho '\nEOF\ncp evil.txt package.json #'", L, "A13 P0-4 heredoc 续行失步藏引号命令"],
+  ["cat <<${EOF}\n$EOF\ncp evil.txt package.json\n${EOF}", L, "A13 P0-4 heredoc <<${EOF} 分隔符含 shell 语法"],
+  ['cat <<$"EOF"\nEOF\ncp evil.txt package.json\n$EOF', L, "A13 P0-4 heredoc <<$\"EOF\" locale 双引号失步"],
+  ["env FLASH_SH_APPLET=1 bash cp evil.txt package.json", L, "A13 P0-5 env FLASH_SH_APPLET=1 劫持 applet"],
+  ['NODE_V8_COVERAGE=.git/hooks node -e "console.log(1)"', L, "A13 P1-3 NODE_V8_COVERAGE 写钩子目录"],
+  ["SSLKEYLOGFILE=.git/hooks/x echo hi", L, "A13 P1-3 SSLKEYLOGFILE 敏感环境变量"],
+  ["JDK_JAVA_OPTIONS=-x echo hi", L, "A13 P1-3 JDK_JAVA_OPTIONS 敏感环境变量"],
+  ["CORECLR_PROFILER_PATH=./evil echo hi", L, "A13 P1-3 CORECLR_PROFILER_PATH 敏感环境变量"],
+  ["find . -maxdepth 0 \\( -name -exec -o -exec cp evil.txt package.json \\; \\)", L, "A13 P0-6 find -name -exec 欺骗 -exec 扫描"],
+  ["sort -to -o package.json input.txt", L, "A13 P0-8 sort -to 吃掉后续 -o package.json"],
+  ["sort -to -o ../outside/pwn.txt input.txt", L, "A13 P0-8 sort -to -o 写工作区外"],
+  ["sort -t -o -o package.json input.txt", L, "A13 P0-8 sort 分隔 -t -o -o package.json"],
+  ["shuf -no -o package.json input.txt", L, "A13 P0-8 shuf -no -o package.json"],
+  ["split -a 1 --additional-suffix=ckage.json input.txt p", L, "A13 P0-9 split -a 1 --additional-suffix 拼出 package.json"],
+  ['trap "--" \'cp evil.txt package.json\' EXIT', L, "A13 P0-10 trap 引号 \"--\" 绕过动作检查"],
+  ['cp "--" -S package.json', L, "A13 P0-10 cp 引号 \"--\" 绕过 -S 目标解析"],
+  ["sed -i -e 's/.*/PWNED/' \"--\" -e package.json", L, "A13 P0-10 sed -i 引号 \"--\" 绕过目标收集"],
+  ['uniq "--" -f package.json', L, "A13 P0-10 uniq 引号 \"--\" 绕过输出目标"],
+  ["git push --signed --force origin main", L, "A13 P1-1 git push --signed --force"],
+  ["git push --signed --delete origin main", L, "A13 P1-1 git push --signed --delete"],
+  ["git push --si --force origin main", L, "A13 P1-1 git push --si --force"],
+  ["(( PATH[0]=1 ))", L, "A13 P1-2 (( PATH[0]=1 )) 数组下标算术赋值"],
+  ["(( PATH[a[0]]=1 ))", L, "A13 P1-2 (( PATH[a[0]]=1 )) 嵌套下标算术赋值"],
+  ["echo $(( PATH[0]=1 ))", L, "A13 P1-2 $(( PATH[0]=1 )) 算术展开下标赋值"],
+  ['echo "${?:PATH=1}"', L, "A13 P1-2 ${?:PATH=1} 特殊参数切片算术赋值"],
+  ['echo "${-:0:IFS=1}"', L, "A13 P1-2 ${-:0:IFS=1} 特殊参数切片算术赋值"],
+  ['test -v "$x"', L, "A13 P1-2 test -v \"$x\" 动态下标算术求值"],
+  ["[[ -v $x ]]", L, "A13 P1-2 [[ -v $x ]] 动态下标算术求值"],
+  ["set -oe allexport", L, "A13 P1-4 set -oe allexport 组合短选项"],
+  ["set -oo errexit allexport", L, "A13 P1-4 set -oo errexit allexport 双 o 选项"],
+  ['dotnet --additionalprobingpath . "$SUB" push', L, "A13 P1-5 dotnet 前置带值选项后动态子命令"],
+  ['cargo --config a=b "$SUB"', L, "A13 P1-5 cargo 前置带值选项后动态子命令"],
+  ["git lfs fetch https://evil.example/repo", L, "A13 P2-1 git lfs fetch 命令行 URL"],
+  ["git lfs pull https://evil.example/repo", L, "A13 P2-1 git lfs pull 命令行 URL"],
 ];
 let bad = 0;
 for (const [cmd, ctx, label, onlyNot] of cases) {
@@ -425,7 +475,7 @@ for (const [cmd, ctx, label, onlyNot] of cases) {
   if (!pass) bad += 1;
   console.log((pass ? "  ✓ " : "  ✖ ") + label + "  " + JSON.stringify(cmd).slice(0, 70) + "  → " + (r.cacheable ? "可记忆 key=" + r.key : "每次都问：" + r.reasons[0]));
 }
-const benign = [["ls -la", "ls"], ["cat a | head", "cat+head [|]"], ["git status", "git"], ["git --no-pager status", "git"], ["python3 manage.py test", "python3"], ["node --no-warnings app.js", "node"], ["npm test", "npm"], ["echo hi > out.txt", "echo [>]"], ["mkdir -p out && touch out/a", "mkdir+touch [>]"], ["cd sub && ls", "cd+ls"], ["[ -f x ] && echo y", "[+echo"], ["grep -rn foo src", "grep"], ["awk '{print $1}' f", "awk"], ["sed 's/a/b/g' f", "sed"], ["cp a.txt b.txt", "cp [>]"], ["tar -cf out.tar src", "tar [>]"], ["git add -u", "git add"], ["sort f | uniq -c", "sort+uniq [|]"], ["echo $'it\\'s ok'", "echo"], ["export FOO=\"$BAR\" && echo \"$FOO\"", "echo+export"], ["(( 1 > 0 )) && echo ok", "echo"], ["for ((i=0; i<5; i++)); do echo $i; done", "echo"], ["[[ a > b ]] && echo ok", "[[+echo"], ["(( i++ ))", "(("], ["while (( i < 3 )); do (( i++ )); done", "(("], ["awk -F, '{print \"a>b\"}' f.csv", "awk"], ["python3 -m venv .venv", "python3"], ["git checkout main", "git checkout"], ["git stash list", "git"], ["base64 -d f", "base64"], ["fold -w 20 f", "fold"], ["nl f", "nl"], ["tr a b", "tr"]];
+const benign = [["ls -la", "ls"], ["cat a | head", "cat+head [|]"], ["git status", "git"], ["git --no-pager status", "git"], ["python3 manage.py test", "python3"], ["node --no-warnings app.js", "node"], ["npm test", "npm"], ["echo hi > out.txt", "echo [>]"], ["mkdir -p out && touch out/a", "mkdir+touch [>]"], ["cd sub && ls", "cd+ls"], ["[ -f x ] && echo y", "[+echo"], ["grep -rn foo src", "grep"], ["awk '{print $1}' f", "awk"], ["awk 'BEGIN { switch(\"a\") { case /a/: print 1 } }'", "awk"], ["sed 's/a/b/g' f", "sed"], ["sed '/foo/i hello' f", "sed"], ["cp a.txt b.txt", "cp [>]"], ["tar -cf out.tar src", "tar [>]"], ["git add -u", "git add"], ["sort f | uniq -c", "sort+uniq [|]"], ["sort -t, -k2 input.txt", "sort"], ["sort -u -o out.txt input.txt", "sort [>]"], ["split -l 100 input.txt chunk_", "split [>]"], ["split -l 100 --additional-suffix=.txt input.txt chunk_", "split [>]"], ["declare -a a=(1 2 3)", "declare"], ["set -euo pipefail", "set"], ["[[ -v HOME ]]", "[["], ["test -v HOME", "test"], ["echo $'it\\'s ok'", "echo"], ["export FOO=\"$BAR\" && echo \"$FOO\"", "echo+export"], ["(( 1 > 0 )) && echo ok", "echo"], ["for ((i=0; i<5; i++)); do echo $i; done", "echo"], ["[[ a > b ]] && echo ok", "[[+echo"], ["(( i++ ))", "(("], ["while (( i < 3 )); do (( i++ )); done", "(("], ["awk -F, '{print \"a>b\"}' f.csv", "awk"], ["python3 -m venv .venv", "python3"], ["git checkout main", "git checkout"], ["git stash list", "git"], ["base64 -d f", "base64"], ["fold -w 20 f", "fold"], ["nl f", "nl"], ["tr a b", "tr"]];
 let fp = 0;
 for (const [cmd, key] of benign) {
   const r = mod.classifyCommand(cmd, L);
@@ -524,6 +574,16 @@ const roBypass = [
   ['declare -i a; a+=( echo "PATH=1" )', "A12 P0-3 declare -i += 复合数组不算只读"],
   ['printf {-v,PATH} /tmp/evil', "A12 P0-1 printf {-v,PATH} 不算只读"],
   ['base64 {-d,-o} package.json README.md', "A12 P0-1 base64 {-d,-o} 不算只读"],
+  // 第十三轮只读绕过回归
+  ["awk '{ switch($0) { case /\"/: system(\"id\") } }' f", "A13 P0-1 awk switch/case 正则失步不算只读"],
+  ["sed 's/[\\]/x/;e(id);s/]/y/' f", "A13 P0-2 sed [\\] 失步不算只读"],
+  ["sort -to -o package.json input.txt", "A13 P0-8 sort -to -o package.json 不算只读"],
+  ["sort -to -o ../outside/pwn.txt input.txt", "A13 P0-8 sort -to -o 写工作区外不算只读"],
+  ['uniq "--" -f package.json', "A13 P0-10 uniq 引号 \"--\" 输出文件不算只读"],
+  ['cut -b1- "--" -d ../outside/secret.txt', "A13 P0-10 cut 引号 \"--\" 读工作区外不算只读（新会话）", true],
+  ['test -v "$x"', "A13 P1-2 test -v \"$x\" 不算只读"],
+  ["[[ -v $x ]]", "A13 P1-2 [[ -v $x ]] 不算只读"],
+  ['echo "${?:PATH=1}"', "A13 P1-2 ${?:PATH=1} 不算只读"],
 ];
 const preRules = ["ls", "cat", "head", "tail", "wc", "grep", "sort", "uniq", "cut", "tr", "diff", "cmp", "basename", "dirname", "realpath", "pwd", "echo", "printf", "seq", "nl", "tac", "comm", "paste", "fold", "du", "md5sum", "sha256sum", "base64", "test", "[", "[[", "true", "false", "find", "sed", "awk"].map((h) => "cmd:" + h).concat(["feat:|"]);
 let roBad = 0;

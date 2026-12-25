@@ -1902,9 +1902,37 @@ console.log(m.spillUsage().dir);`;
           capturedStop = stopJob;
           signal.addEventListener("abort", () => { abortedReason = signal.reason; resolve({ exitCode: 130, stdout: "", stderr: "" }); }, { once: true });
         }), helpers);
-        capturedStop();
+        const stopRes = await capturedStop();
         const res = await jobHooks.done;
-        ok(abortedReason === "Stopped from fl_bash monitor" && res.status === "killed", "P2-1：stopJob 在 jobs.kill 异步拒绝时回退 cancel.abort", JSON.stringify({ abortedReason, res }));
+        ok(stopRes === false && abortedReason === "Stopped from fl_bash monitor" && res.status === "killed", "P2-1：stopJob 在 jobs.kill 异步拒绝时回退 cancel.abort 并返回 promise", JSON.stringify({ stopRes, abortedReason, res }));
+      }
+      // 第十三轮 P2-2: stopJob 返回 jobs.kill() promise 链，且在 resolve 为 falsy / { ok: false } 时回退 cancel.abort
+      for (const [label, resolvedVal, expectAbort] of [
+        ["resolve false 回退 cancel.abort", false, true],
+        ["resolve { ok: false } 回退 cancel.abort", { ok: false }, true],
+        ["resolve undefined 回退 cancel.abort", undefined, true],
+        ["resolve { ok: true } 不重复 abort", { ok: true }, false],
+      ]) {
+        let jobHooks, capturedStop, abortedReason, finishRun;
+        const fakeJobs = {
+          start(spec) { jobHooks = spec.run({ id: "j-r13", append() {} }); return "j-r13"; },
+          kill() { return Promise.resolve(resolvedVal); },
+        };
+        jobsMod.startBackground(fakeJobs, exec, opts, "", null, ({ signal, stopJob }) => new Promise((resolve) => {
+          capturedStop = stopJob;
+          finishRun = () => resolve({ exitCode: 0, stdout: "", stderr: "" });
+          signal.addEventListener("abort", () => { abortedReason = signal.reason; resolve({ exitCode: 130, stdout: "", stderr: "" }); }, { once: true });
+        }), helpers);
+        const p = capturedStop();
+        ok(p && typeof p.then === "function", "第十三轮 P2-2：stopJob 返回 promise 链（" + label + "）");
+        const got = await p;
+        if (!expectAbort) finishRun();
+        const res = await jobHooks.done;
+        ok(
+          got === resolvedVal && (expectAbort ? (abortedReason === "Stopped from fl_bash monitor" && res.status === "killed") : (abortedReason === undefined && res.status === "completed")),
+          "第十三轮 P2-2：" + label,
+          JSON.stringify({ got, abortedReason, res }),
+        );
       }
       // P3-2: 流式输出未以 \n 结尾后遇非法 UTF-8 → 补前置 \n；以 \n 结尾或未流式输出则不额外补 \n
       for (const [label, chunks, want] of [
@@ -2035,6 +2063,42 @@ console.log(m.spillUsage().dir);`;
       const ps1Str = ps1Buf.toString("utf8");
       ok(ps1Buf[0] === 0xef && ps1Buf[1] === 0xbb && ps1Buf[2] === 0xbf && !ps1Buf.includes(Buffer.from("\r\n")), "P3-3：check-flash-sh.ps1 保留 UTF-8 BOM 与 LF");
       ok(/elseif\s*\(\$null\s*-eq\s*\$shaFile\)\s*\{\s*\$verified\s*=\s*\$true\s*\}/.test(ps1Str), "P3-3：自定义 .exe 无 sidecar .sha256 且 -AllowCustomBin 时放行 $verified = $true");
+    }
+
+    // 第十三轮 P0-5 & P1-3: EXEC_HIJACK_ENV 与 DANGER_VAR 全量同步校验（+ FLASH_SH_*）
+    {
+      const src = mod.EXEC_HIJACK_ENV.source.replace(/^\^\(/, "").replace(/\)\$$/, "");
+      const samples = src.split("|").map((pat) =>
+        pat
+          .replace(/\.\*_\(\?:RUNNER\|LINKER\)/g, "X86_64_LINKER")
+          .replace(/\.\*/g, "foo")
+      );
+      samples.push("FLASH_SH_APPLET", "FLASH_SH_NO_APPLETS", "FLASH_SH_SELF_SH", "FLASH_SH_FAKE_DEV");
+      const wCtx = { cwd: os.tmpdir(), workspace: os.tmpdir(), platform: "win32" };
+      const missedCls = [];
+      const missedSb = [];
+      for (const v of samples) {
+        const cmd = v + "=evil echo hi";
+        if (mod.classifyCommand(cmd, wCtx).cacheable) missedCls.push(v);
+        if (mod.sandboxAskReasons(cmd, wCtx).length === 0) missedSb.push(v);
+      }
+      ok(missedCls.length === 0 && missedSb.length === 0, "第十三轮 P0-5/P1-3：EXEC_HIJACK_ENV 全量变量与 FLASH_SH_* 在分类器与沙箱路线全部拦截（共 " + samples.length + " 项）", JSON.stringify({ missedCls, missedSb }));
+    }
+
+    // 第十三轮 P3-1: approval-ui.js 识别 PR #170 选项展开文案并在 summarize 中排最高优先级
+    {
+      const rPkgOpt = "package-manager option uses shell expansion (could be publish)";
+      const rNpmPkgOpt = "npm pkg option or subcommand uses shell expansion (could change package.json scripts / bin)";
+      const rGitOpt = "git options use shell expansion (could be a force push)";
+      ok(mod.askSummary(rPkgOpt).zh === "发布或改动已发布的包" && mod.askSummary(rPkgOpt).en === "publishes or changes a package", "第十三轮 P3-1：askSummary 识别 package-manager option expansion", JSON.stringify(mod.askSummary(rPkgOpt)));
+      ok(mod.askSummary(rNpmPkgOpt).zh === "改 package.json 的 scripts / bin" && mod.askSummary(rNpmPkgOpt).en === "changes package.json scripts / bin", "第十三轮 P3-1：askSummary 识别 npm pkg option/subcommand expansion", JSON.stringify(mod.askSummary(rNpmPkgOpt)));
+      ok(mod.askSummary(rGitOpt).zh === "git 参数来自变量（可能是强推）" && mod.askSummary(rGitOpt).en === "git args come from variables (may force-push)", "第十三轮 P3-1：askSummary 识别 git options expansion", JSON.stringify(mod.askSummary(rGitOpt)));
+      const tPkg = mod.approvalText({ kind: "fallback", command: "npm --$X pub", detail: "d", reasons: ["writes outside the workspace (/tmp/x)", rPkgOpt], remember: false, mode: "workspace-write" });
+      ok(/发布或改动已发布的包/.test(tPkg.displayReason.zh.split("\n")[1]), "第十三轮 P3-1：package-manager option expansion 排在最高优先级", tPkg.displayReason.zh.split("\n")[1]);
+      const tNpmPkg = mod.approvalText({ kind: "fallback", command: "npm pkg $X", detail: "d", reasons: ["writes outside the workspace (/tmp/x)", rNpmPkgOpt], remember: false, mode: "workspace-write" });
+      ok(/改 package\.json 的 scripts/.test(tNpmPkg.displayReason.zh.split("\n")[1]), "第十三轮 P3-1：npm pkg option expansion 排在最高优先级", tNpmPkg.displayReason.zh.split("\n")[1]);
+      const tGit = mod.approvalText({ kind: "fallback", command: "git $X push", detail: "d", reasons: ["git push (destructive, remote or runs other programs)", rGitOpt], remember: false, mode: "workspace-write" });
+      ok(tGit.displayReason.zh.split("\n")[1] === "每次都问：git 参数来自变量（可能是强推）", "第十三轮 P3-1：git options expansion 排最高优先级并折叠冗余 git push 原因", tGit.displayReason.zh.split("\n")[1]);
     }
   }
 }
