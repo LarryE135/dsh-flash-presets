@@ -145,7 +145,10 @@ ok("运行状态摘要：缺失 core（如独立安装 404）返回 null 静默�
 
 // 6. 静态契约：读取 /api/flash-presets/core 且携带 credentials: 'same-origin'
 const src = readFileSync(join(HERE, "..", "lib", "client.js"), "utf8");
-ok("client.js 通过 CORE_API 只读读取 /api/flash-presets/core", src.includes('"/api/flash-presets/core"') && src.includes("fetch(CORE_API, { credentials: \"same-origin\""));
+ok("client.js 通过 CORE_API 只读读取 /api/flash-presets/core",
+  src.includes('"/api/flash-presets/core"')
+  && src.includes('credentials: "same-origin"')
+  && (src.includes('fetch(CORE_API, { credentials: "same-origin"') || src.includes("fetchWithTimeout(CORE_API, coreOpts,")));
 
 // A 保存中，首次加载其它会话。独立字段/全局写入的成功不得吞掉失败提示。
 const normalFetch = globalThis.fetch;

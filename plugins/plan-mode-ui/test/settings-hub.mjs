@@ -1,6 +1,8 @@
 // 可扩展设置中心（PlanSettings / ContextTab / RuntimeTab）与独立降级回归测试。
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import vm from "node:vm";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 let failed = 0;
@@ -908,6 +910,192 @@ ok("dispose 清理组合包设置状态", bundled.__debug.bundleSettings === nul
     globalThis.document = prevDoc;
     globalThis.fetch = prevFetch;
     globalThis.MutationObserver = prevMO;
+  }
+}
+
+// 5. Round 13 真实启动链路回归（apply() -> Entry / PlanSettings：BUNDLE_CLIENT=true 与 standalone）
+{
+  const srcRaw = readFileSync(join(HERE, "..", "lib", "client.js"), "utf8");
+  const loadClientVariant = (bundledMode, env) => {
+    const code = bundledMode
+      ? srcRaw.replace('id: "dsh-plan-mode-ui"', 'id: "dsh-flash-presets"').replace("var BUNDLE_CLIENT = false;", "var BUNDLE_CLIENT = true;")
+      : srcRaw;
+    let mod = null;
+    const win = {
+      innerWidth: 1280,
+      innerHeight: 800,
+      __ModuleLoader__: { load: (m) => { mod = m; } },
+      setTimeout: env.setTimeout || (() => 0),
+      clearTimeout: env.clearTimeout || (() => {}),
+      setInterval: () => 0,
+      clearInterval: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      confirm: () => true,
+    };
+    const sandbox = {
+      window: win,
+      document: env.document,
+      fetch: env.fetch,
+      AbortController,
+      AbortSignal,
+      console,
+      setTimeout: win.setTimeout,
+      clearTimeout: win.clearTimeout,
+      Date, Object, Array, Set, Map, Promise, Error, Number, String, Boolean, Math, JSON, encodeURIComponent, isFinite,
+    };
+    vm.runInNewContext(code, sandbox);
+    return mod.factory(() => env.react);
+  };
+
+  // 5a. BUNDLE_CLIENT=true + planMode:false：apply() 先查设置且不隐藏原生胶囊，Entry 渲染 null 且零 /api/plan-mode/state 请求
+  {
+    const headEls = [];
+    const calls = [];
+    let resolveSettings;
+    const miniB = createMiniReact();
+    const doc = {
+      hidden: false,
+      activeElement: null,
+      head: {
+        appendChild(el) {
+          el.parentNode = { removeChild(n) { const i = headEls.indexOf(n); if (i >= 0) headEls.splice(i, 1); } };
+          headEls.push(el);
+        },
+      },
+      createElement: (tag) => ({ tag, id: "", textContent: "", parentNode: null }),
+      getElementById: (id) => headEls.find((e) => e.id === id) || null,
+      querySelectorAll: (sel) => (sel.includes("pmo-style") ? headEls.slice() : []),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    const client = loadClientVariant(true, {
+      document: doc,
+      react: miniB.React,
+      fetch: (url) => {
+        calls.push(String(url));
+        if (String(url).includes("/api/flash-presets/settings")) {
+          return new Promise((r) => { resolveSettings = r; });
+        }
+        return Promise.resolve({ ok: false, status: 404, json: async () => ({ ok: false }) });
+      },
+    });
+    const registered = {};
+    client.apply({
+      slots: {
+        inject: (_n, fn) => fn(),
+        register: (meta, comp) => { registered[meta.id] = comp; return () => {}; },
+      },
+    });
+    ok("R13-Boot(planMode=false): apply() 立即查设置但暂不注入 hide-native 样式",
+      calls.length === 1 && calls[0] === "/api/flash-presets/settings"
+      && !headEls.some((e) => e.id === "pmo-style-hide-native"),
+      { calls, headIds: headEls.map((e) => e.id) });
+
+    const smE = new Map();
+    const rLoading = miniB.render(registered["plan-mode-ui"], smE);
+    rLoading.runEffects();
+    const smS = new Map();
+    const rSetLoading = miniB.render(registered["plan-mode"], smS);
+    rSetLoading.runEffects();
+    ok("R13-Boot(planMode=false): loading 期间 Entry 返回 null 且 Entry/PlanSettings 均不请求 /api/plan-mode/state",
+      rLoading.tree === null && !calls.some((u) => u.includes("/api/plan-mode/state")),
+      { tree: rLoading.tree, calls });
+
+    resolveSettings({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true, schemaVersion: 1, version: "0.4.5",
+        capabilities: { planMode: false, context: true, runtime: true },
+        context: { limits: { ratioMin: 0.1, ratioMax: 0.95, ratioStep: 0.01 }, envLocks: { any: false, vars: [] }, presets: [] },
+        runtime: { features: { core: "mounted", promptCache: "mounted", alias: "mounted", planMode: "off" } },
+      }),
+    });
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    const rSettled = miniB.render(registered["plan-mode-ui"], smE);
+    ok("R13-Boot(planMode=false): 落定后仍不隐藏原生胶囊、Entry 保持 null、全程 0 次 /api/plan-mode/state",
+      !headEls.some((e) => e.id === "pmo-style-hide-native")
+      && rSettled.tree === null
+      && !calls.some((u) => u.includes("/api/plan-mode/state")),
+      { headIds: headEls.map((e) => e.id), calls });
+    client.dispose();
+  }
+
+  // 5b. BUNDLE_CLIENT=true + planMode:true：loading 暂隐 -> 落定后隐藏原生胶囊、渲染按钮且仅发起 1 次 state GET
+  {
+    const headEls = [];
+    const calls = [];
+    let resolveSettings;
+    const miniB2 = createMiniReact();
+    const fakeHost = { getAttribute: (k) => (k === "data-conversation-session" ? "boot-s1" : null) };
+    const fakeRoot = { isConnected: true, closest: (sel) => (sel === "[data-conversation-session]" ? fakeHost : null) };
+    const doc = {
+      hidden: false,
+      activeElement: null,
+      head: {
+        appendChild(el) {
+          el.parentNode = { removeChild(n) { const i = headEls.indexOf(n); if (i >= 0) headEls.splice(i, 1); } };
+          headEls.push(el);
+        },
+      },
+      createElement: (tag) => ({ tag, id: "", textContent: "", parentNode: null }),
+      getElementById: (id) => headEls.find((e) => e.id === id) || null,
+      querySelectorAll: (sel) => (sel.includes("pmo-style") ? headEls.slice() : sel.includes("data-conversation-session") ? [fakeHost] : []),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    const client = loadClientVariant(true, {
+      document: doc,
+      react: miniB2.React,
+      fetch: (url) => {
+        calls.push(String(url));
+        if (String(url).includes("/api/flash-presets/settings")) {
+          return new Promise((r) => { resolveSettings = r; });
+        }
+        if (String(url).includes("/api/plan-mode/state")) {
+          return Promise.resolve({
+            ok: true, status: 200,
+            json: async () => ({ ok: true, tier: "light", scope: "auto", max: false, autoApprove: false, phase: "idle", native: false, indicator: "armed", settings: { source: "default", default: { tier: "light", scope: "auto", max: false, autoApprove: false } } }),
+          });
+        }
+        return Promise.resolve({ ok: false, status: 404, json: async () => ({ ok: false }) });
+      },
+    });
+    const registered = {};
+    client.apply({
+      slots: {
+        inject: (_n, fn) => fn(),
+        register: (meta, comp) => { registered[meta.id] = comp; return () => {}; },
+      },
+    });
+    const smE = new Map();
+    const r0 = miniB2.render(registered["plan-mode-ui"], smE);
+    r0.runEffects();
+    ok("R13-Boot(planMode=true): loading 期间不渲染且不拉 state", r0.tree === null && !calls.some((u) => u.includes("/api/plan-mode/state")));
+    resolveSettings({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true, schemaVersion: 1, version: "0.4.5",
+        capabilities: { planMode: true, context: true, runtime: true },
+        context: { limits: { ratioMin: 0.1, ratioMax: 0.95, ratioStep: 0.01 }, envLocks: { any: false, vars: [] }, presets: [] },
+        runtime: { features: { core: "mounted", promptCache: "mounted", alias: "mounted", planMode: "mounted" } },
+      }),
+    });
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    const r1 = miniB2.render(registered["plan-mode-ui"], smE);
+    r1.tree.props.ref(fakeRoot);
+    r1.runEffects();
+    const stateGets = calls.filter((u) => u.includes("/api/plan-mode/state"));
+    ok("R13-Boot(planMode=true): 落定后注入 hide-native、渲染按钮且仅发起 1 次 /api/plan-mode/state",
+      headEls.some((e) => e.id === "pmo-style-hide-native")
+      && r1.tree !== null
+      && stateGets.length === 1 && stateGets[0] === "/api/plan-mode/state?session=boot-s1",
+      { headIds: headEls.map((e) => e.id), stateGets });
+    client.dispose();
   }
 }
 
