@@ -74,7 +74,7 @@ node --test benchmarks/first-call/test.mjs
 node benchmarks/first-call/stability-report.mjs
 ```
 
-如需复核输入，将[首轮生成器](./README.md#离线复查)产生的 36 行合成请求保存为 `requests.local.jsonl`，再运行以下命令。脚本会先核对首轮指纹，仅向标准输出写入扩样请求。
+如需复核输入，先检出实验归档提交 `41d17e4` 再运行[首轮生成器](./README.md#离线复查)（`generate.mjs`），将产生的 36 行合成请求保存为 `requests.local.jsonl`，再运行以下命令（较新提交已更新 `fl_bash` 工具 schema 与预设文案，只有在 `41d17e4` 上才能复现首轮精确哈希 `e11665cf09a9d5b6497bd05036d0687918b7d2c1ad72a09610cb6ae5f91bbbd0`）。脚本会先核对首轮指纹，仅向标准输出写入扩样请求。
 
 ```console
 node benchmarks/first-call/stability.mjs requests.local.jsonl > stability.local.jsonl

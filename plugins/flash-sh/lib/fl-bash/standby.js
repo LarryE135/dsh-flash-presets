@@ -3,7 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { childEnv, envOf, errorText, killTree, taskkillCommand, timeoutSeconds, spawnExitCode, validConfinement } from "./env.js?api=2";
+import { childEnv, envOf, errorText, killTree, taskkillCommand, timeoutSeconds, spawnExitCode, validConfinement } from "./env.js?api=3";
 import { Capture, SPILL_TOTAL_CAP, TIMEOUT_MARK } from "./spill.js?api=3";
 import { trackProcess } from "./monitor.js";
 

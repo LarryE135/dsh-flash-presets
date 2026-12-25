@@ -243,12 +243,14 @@ const ok = (cond, msg, detail = "") => {
     let hitNext = false;
     const reqPlanReview = {
       agent,
-      questions: [{ id: "q1", kind: "plan-review", options: [{ id: "approve", label: "Approve" }, { id: "reject", label: "Reject" }], intent: { approve: "approve", reject: "reject" } }],
+      questions: [{ id: "plan-review", options: [{ id: "approve", label: "Approve" }, { id: "reject", label: "Reject" }], intent: { kind: "plan-review", approve: "approve", reject: "reject" } }],
     };
     const uqHandler = listeners.get("user-questions/request")?.[0];
     const uqRes = uqHandler(reqPlanReview, () => { hitNext = true; return "manual"; });
-    ok(hitNext === true && uqRes === "manual",
-      "B-P0-3: 切 tier=assess 后陈旧 planningProduced 已清空，首轮跳过提问绝不绕过条件自动批准", JSON.stringify({ hitNext, uqRes }));
+    const afterAssessGate = await callRoute("/api/plan-mode/state?session=main-a10", "GET");
+    ok(hitNext === true && uqRes === "manual" && afterAssessGate.body.debug?.auto?.gatedAssess >= 1,
+      "B-P0-3: 切 tier=assess 后陈旧 planningProduced 已清空，首轮跳过提问经 canAutoApprovePlan 拦截且绝不绕过条件自动批准",
+      JSON.stringify({ hitNext, uqRes, auto: afterAssessGate.body.debug?.auto }));
 
     // B-P1-3: 重启后首次观测到投影 todos 时写入基线，经过 lagTurns 回合后正确检测滞后
     todosBySession.set("main-a10", [{ content: "task 1", status: "in_progress" }]);

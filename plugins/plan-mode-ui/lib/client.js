@@ -241,8 +241,6 @@ window.__ModuleLoader__.load({
       ".pmo-panel[data-side='left']{--pmo-dx:8px;--pmo-dy:0px}",
       ".pmo-panel[data-closing='true']{animation:pmo-out 120ms cubic-bezier(.4,0,1,1) both}",
       "@media (prefers-color-scheme:dark){.pmo-panel{background:var(--dsw-alias-bg-elevated,var(--dsw-alias-bg-primary,#202329));border-color:var(--dsw-alias-border-primary,rgba(255,255,255,.10));color:var(--dsw-alias-label-primary,#e9ecf1)}}",
-      "[data-theme='dark'] .pmo-panel,.dark .pmo-panel{background:var(--dsw-alias-bg-elevated,var(--dsw-alias-bg-primary,#202329));border-color:var(--dsw-alias-border-primary,rgba(255,255,255,.10));color:var(--dsw-alias-label-primary,#e9ecf1)}",
-      "[data-theme='light'] .pmo-panel{background:var(--dsw-alias-bg-elevated,var(--dsw-alias-bg-primary,#ffffff));border-color:var(--dsw-alias-border-primary,rgba(17,24,39,.10));color:var(--dsw-alias-label-primary,#111827)}",
       "@media (prefers-color-scheme:dark){.pmo-track.pmo-track{--track-off:#2b2f37}}",
       "@keyframes pmo-in{from{opacity:0;transform:translate(var(--pmo-dx,0px),var(--pmo-dy,8px)) scale(.962)}to{opacity:1;transform:translate(0,0) scale(1)}}",
       "@keyframes pmo-out{from{opacity:1;transform:translate(0,0) scale(1)}to{opacity:0;transform:translate(calc(var(--pmo-dx,0px) * .6),calc(var(--pmo-dy,8px) * .6)) scale(.984)}}",
@@ -258,8 +256,6 @@ window.__ModuleLoader__.load({
       ".pmo-tasks select{width:100%;padding:6px;border-radius:7px;color-scheme:light dark;background:var(--dsw-alias-bg-elevated,var(--dsw-alias-bg-primary,#ffffff));color:var(--dsw-alias-label-primary,#111827);border:1px solid color-mix(in srgb,currentColor 22%,transparent);font:inherit}",
       ".pmo-tasks select option{background:#ffffff;color:#111827}",
       "@media (prefers-color-scheme:dark){.pmo-tasks select{background:var(--dsw-alias-bg-elevated,var(--dsw-alias-bg-primary,#202329));color:var(--dsw-alias-label-primary,#e9ecf1)}.pmo-tasks select option{background:#202329;color:#e9ecf1}}",
-      "[data-theme='dark'] .pmo-tasks select option,.dark .pmo-tasks select option{background:#202329;color:#e9ecf1}",
-      "[data-theme='light'] .pmo-tasks select option{background:#ffffff;color:#111827}",
       ".pmo-tasks .pmo-stop{color:var(--bad);font-weight:600;white-space:nowrap}",
       ".pmo-tail{padding:9px 10px;min-height:72px;max-height:185px;overflow:auto;overscroll-behavior:contain;white-space:pre-wrap;overflow-wrap:anywhere;background:color-mix(in srgb,currentColor 6%,transparent);border-radius:9px;font:11px/1.55 Consolas,monospace;margin:6px 0 0}",
       ".pmo-processes{max-height:150px;overflow:auto;margin:8px 0}.pmo-processes b{white-space:nowrap}",
@@ -338,6 +334,7 @@ window.__ModuleLoader__.load({
       ".pmo-set-phase-dot{width:6px;height:6px;border-radius:50%;background:#16a34a;flex:none}",
       ".pmo-set-desc{font-size:12px;line-height:1.5;color:color-mix(in srgb,currentColor 60%,transparent)}",
       ".pmo-set-tabs{display:flex;align-items:center;gap:4px;padding:4px;border-radius:11px;background:color-mix(in srgb,currentColor 6%,transparent);overflow-x:auto}",
+      ".pmo-set-panel{display:flex;flex-direction:column;gap:14px}",
       ".pmo-set-tab{flex:1 1 0;min-width:88px;display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid transparent;background:transparent;color:color-mix(in srgb,currentColor 65%,transparent);font:inherit;font-size:12.5px;font-weight:550;padding:6px 10px;border-radius:8px;cursor:pointer;white-space:nowrap;transition:background 140ms ease,color 140ms ease,border-color 140ms ease,box-shadow 140ms ease}",
       ".pmo-set-tab:hover{color:inherit}",
       ".pmo-set-tab[aria-selected='true']{background:#ffffff;color:#111827;border-color:rgba(17,24,39,.08);box-shadow:0 1px 3px rgba(15,23,42,.10)}",
@@ -410,11 +407,64 @@ window.__ModuleLoader__.load({
       ".pmo-health-pill[data-ok='true'],.pmo-health-pill[data-tone='active']{background:rgba(64,116,228,.12);color:" + BLUE + "}",
       ".pmo-health-dot{width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}",
       "@media (max-width:520px){.pmo-ctx-slider{grid-template-columns:minmax(0,1fr);gap:8px}.pmo-ctx-readout{flex-direction:row;align-items:baseline;justify-content:space-between}.pmo-set-row{flex-direction:column;gap:8px}}",
-      "@media (prefers-color-scheme:dark){.pmo-set-tab[aria-selected='true']{background:#2d3139;color:#f2f4f8;border-color:rgba(255,255,255,.10)}.pmo-ctx-badge[data-tone='custom']{background:rgba(79,128,234,.22);color:#9dbbff}.pmo-ctx-badge[data-tone='locked']{background:rgba(245,158,11,.20);color:#fbbf24}.pmo-ctx-badge[data-tone='active']{background:rgba(34,197,94,.18);color:#69deb0}.pmo-set-saved{color:#69deb0}.pmo-set-link,.pmo-ctx-quick[data-active='true']{color:#8eb0f7}.pmo-health-pill[data-tone='ready']{background:rgba(79,128,234,.14);color:#8eb0f7}.pmo-health-pill[data-ok='true'],.pmo-health-pill[data-tone='active']{background:rgba(79,128,234,.2);color:#7ea4f8}}"
+      "@media (prefers-color-scheme:dark){.pmo-set-tab[aria-selected='true']{background:#2d3139;color:#f2f4f8;border-color:rgba(255,255,255,.10)}.pmo-ctx-badge[data-tone='custom']{background:rgba(79,128,234,.22);color:#9dbbff}.pmo-ctx-badge[data-tone='locked']{background:rgba(245,158,11,.20);color:#fbbf24}.pmo-ctx-badge[data-tone='active']{background:rgba(34,197,94,.18);color:#69deb0}.pmo-set-saved{color:#69deb0}.pmo-set-link,.pmo-ctx-quick[data-active='true']{color:#8eb0f7}.pmo-health-pill[data-tone='ready']{background:rgba(79,128,234,.14);color:#8eb0f7}.pmo-health-pill[data-ok='true'],.pmo-health-pill[data-tone='active']{background:rgba(79,128,234,.2);color:#7ea4f8}}",
+      // 显式主题覆盖（OS 与宿主应用主题相反时优先遵循 [data-theme] / .dark，保证明暗对比度一致）
+      "[data-theme='dark'] .pmo-panel,.dark .pmo-panel{color-scheme:dark;background:var(--dsw-alias-bg-elevated,var(--dsw-alias-bg-primary,#202329));border-color:var(--dsw-alias-border-primary,rgba(255,255,255,.10));color:var(--dsw-alias-label-primary,#e9ecf1)}",
+      "[data-theme='dark'] .pmo-title,.dark .pmo-title{color:#f2f4f8}",
+      "[data-theme='dark'] .pmo-sub,.dark .pmo-sub{color:#8b94a1}",
+      "[data-theme='dark'] .pmo-label,.dark .pmo-label{color:#7c8391}",
+      "[data-theme='dark'] .pmo-label[data-active='true'],.dark .pmo-label[data-active='true']{color:#f2f4f8}",
+      "[data-theme='dark'] .pmo-div,.dark .pmo-div{background:rgba(255,255,255,.09)}",
+      "[data-theme='dark'] .pmo-seg,.dark .pmo-seg{background:rgba(255,255,255,.07)}",
+      "[data-theme='dark'] .pmo-segbtn[data-active='true'],.dark .pmo-segbtn[data-active='true']{background:#33373f;color:#f2f4f8}",
+      "[data-theme='dark'] .pmo-switch,.dark .pmo-switch{background:#3a3f48}",
+      "[data-theme='dark'] .pmo-switch[data-on='true'],.dark .pmo-switch[data-on='true']{background:#4f80ea}",
+      "[data-theme='dark'] .pmo-track.pmo-track,.dark .pmo-track.pmo-track{--track-off:#2b2f37}",
+      "[data-theme='dark'] .pmo-tasks select,.dark .pmo-tasks select{color-scheme:dark;background:var(--dsw-alias-bg-elevated,var(--dsw-alias-bg-primary,#202329));color:var(--dsw-alias-label-primary,#e9ecf1)}",
+      "[data-theme='dark'] .pmo-tasks select option,.dark .pmo-tasks select option{background:#202329;color:#e9ecf1}",
+      "[data-theme='dark'] .pmo-insights,.dark .pmo-insights{--accent:#9dbbff;--good:#69deb0;--bad:#ffa58d}",
+      "[data-theme='dark'] .pmo-err,.dark .pmo-err{color:#f08a80}",
+      "[data-theme='dark'] .pmo-set-tab[aria-selected='true'],.dark .pmo-set-tab[aria-selected='true']{background:#2d3139;color:#f2f4f8;border-color:rgba(255,255,255,.10)}",
+      "[data-theme='dark'] .pmo-ctx-badge[data-tone='custom'],.dark .pmo-ctx-badge[data-tone='custom']{background:rgba(79,128,234,.22);color:#9dbbff}",
+      "[data-theme='dark'] .pmo-ctx-badge[data-tone='locked'],.dark .pmo-ctx-badge[data-tone='locked']{background:rgba(245,158,11,.20);color:#fbbf24}",
+      "[data-theme='dark'] .pmo-ctx-badge[data-tone='active'],.dark .pmo-ctx-badge[data-tone='active']{background:rgba(34,197,94,.18);color:#69deb0}",
+      "[data-theme='dark'] .pmo-set-saved,.dark .pmo-set-saved{color:#69deb0}",
+      "[data-theme='dark'] .pmo-set-link,[data-theme='dark'] .pmo-ctx-quick[data-active='true'],.dark .pmo-set-link,.dark .pmo-ctx-quick[data-active='true']{color:#8eb0f7}",
+      "[data-theme='dark'] .pmo-health-pill[data-tone='ready'],.dark .pmo-health-pill[data-tone='ready']{background:rgba(79,128,234,.14);color:#8eb0f7}",
+      "[data-theme='dark'] .pmo-health-pill[data-ok='true'],[data-theme='dark'] .pmo-health-pill[data-tone='active'],.dark .pmo-health-pill[data-ok='true'],.dark .pmo-health-pill[data-tone='active']{background:rgba(79,128,234,.2);color:#7ea4f8}",
+      "[data-theme='light'] .pmo-panel{color-scheme:light;background:var(--dsw-alias-bg-elevated,var(--dsw-alias-bg-primary,#ffffff));border-color:var(--dsw-alias-border-primary,rgba(17,24,39,.10));color:var(--dsw-alias-label-primary,#111827)}",
+      "[data-theme='light'] .pmo-title{color:#111827}",
+      "[data-theme='light'] .pmo-sub{color:#8a8f98}",
+      "[data-theme='light'] .pmo-label{color:#98a0ab}",
+      "[data-theme='light'] .pmo-label[data-active='true']{color:#111827}",
+      "[data-theme='light'] .pmo-div{background:rgba(17,24,39,.08)}",
+      "[data-theme='light'] .pmo-seg{background:rgba(17,24,39,.06)}",
+      "[data-theme='light'] .pmo-segbtn[data-active='true']{background:#ffffff;color:#111827}",
+      "[data-theme='light'] .pmo-switch{background:#e2e5ea}",
+      "[data-theme='light'] .pmo-switch[data-on='true']{background:#4074e4}",
+      "[data-theme='light'] .pmo-track.pmo-track{--track-off:#eef0f4}",
+      "[data-theme='light'] .pmo-tasks select{color-scheme:light;background:var(--dsw-alias-bg-elevated,var(--dsw-alias-bg-primary,#ffffff));color:var(--dsw-alias-label-primary,#111827)}",
+      "[data-theme='light'] .pmo-tasks select option{background:#ffffff;color:#111827}",
+      "[data-theme='light'] .pmo-insights{--accent:#285ac7;--good:#08724e;--bad:#b34124}",
+      "[data-theme='light'] .pmo-err{color:#c0362c}",
+      "[data-theme='light'] .pmo-set-tab[aria-selected='true']{background:#ffffff;color:#111827;border-color:rgba(17,24,39,.08)}",
+      "[data-theme='light'] .pmo-ctx-badge[data-tone='custom']{background:rgba(64,116,228,.14);color:" + BLUE + "}",
+      "[data-theme='light'] .pmo-ctx-badge[data-tone='locked']{background:rgba(217,119,6,.15);color:#b45309}",
+      "[data-theme='light'] .pmo-ctx-badge[data-tone='active']{background:rgba(22,163,74,.14);color:#15803d}",
+      "[data-theme='light'] .pmo-set-saved{color:#15803d}",
+      "[data-theme='light'] .pmo-set-link,[data-theme='light'] .pmo-ctx-quick[data-active='true']{color:" + BLUE + "}",
+      "[data-theme='light'] .pmo-health-pill[data-tone='ready']{background:rgba(64,116,228,.08);color:#4f73c7}",
+      "[data-theme='light'] .pmo-health-pill[data-ok='true'],[data-theme='light'] .pmo-health-pill[data-tone='active']{background:rgba(64,116,228,.12);color:" + BLUE + "}"
     ].join("\n");
+
+    var mountedSettingsCount = 0;
 
     function isPlanModeDisabled() {
       return !!(S.bundleSettings && S.bundleSettings.capabilities && S.bundleSettings.capabilities.planMode === false);
+    }
+
+    function isPlanCapabilityPending() {
+      return BUNDLE_CLIENT && (S.bundleSettingsStatus === "idle" || S.bundleSettingsStatus === "loading");
     }
 
     function setNativePlanHidden(hide) {
@@ -436,17 +486,33 @@ window.__ModuleLoader__.load({
 
     function syncPlanCapabilityEffects() {
       var disabled = isPlanModeDisabled();
-      setNativePlanHidden(!disabled);
+      var pending = isPlanCapabilityPending();
+      setNativePlanHidden(!disabled && !pending);
       if (disabled) {
         try { if (window.__pmoPoll) window.clearTimeout(window.__pmoPoll); } catch (e) {}
         window.__pmoPoll = null;
         S.loaded = false;
+        S.error = "";
+        S.commitError = "";
+        S.globalCommitError = "";
+        errorsBy = Object.create(null);
         if (S.open) {
           S.closeToken += 1;
           S.closing = false;
           S.open = false;
           S.panelSid = "";
           S.rect = null;
+        }
+        return;
+      }
+      if (!pending && !disposed && (mountedEntries.size > 0 || mountedSettingsCount > 0)) {
+        if (!S.loaded) {
+          loadState();
+        } else if (mountedEntries.size > 0) {
+          var activeSid = (S.open && S.panelSid) || currentSessionId();
+          if (activeSid && !S.by[activeSid] && !pullingSids.has(activeSid)) {
+            pull(activeSid);
+          }
         }
       }
     }
@@ -465,8 +531,8 @@ window.__ModuleLoader__.load({
           document.head.appendChild(el);
         }
         if (el.textContent !== CSS) el.textContent = CSS;
-        // 接管官方胶囊由独立样式表控制：planMode 能力关闭或插件卸载时立即恢复原生入口
-        setNativePlanHidden(!isPlanModeDisabled());
+        // 接管官方胶囊由独立样式表控制：planMode 能力待判定、关闭或插件卸载时立即恢复原生入口
+        setNativePlanHidden(!isPlanModeDisabled() && !isPlanCapabilityPending());
       } catch (e) {}
     }
 
@@ -511,7 +577,11 @@ window.__ModuleLoader__.load({
         }
 
         if (ctrl) {
-          o.signal = ctrl.signal;
+          var combinedSignal = null;
+          if (extSignal && typeof AbortSignal !== "undefined" && typeof AbortSignal.any === "function") {
+            try { combinedSignal = AbortSignal.any([ctrl.signal, extSignal]); } catch (e) { combinedSignal = null; }
+          }
+          o.signal = combinedSignal || ctrl.signal;
           entry = {
             controller: ctrl,
             abort: function () {
@@ -531,6 +601,9 @@ window.__ModuleLoader__.load({
             if (typeof extSignal.addEventListener === "function") {
               onExtAbort = function () { if (entry) entry.abort(); };
               extSignal.addEventListener("abort", onExtAbort, { once: true });
+              if (!combinedSignal) {
+                extSignal.addEventListener("abort", function () { try { ctrl.abort(); } catch (e) {} }, { once: true });
+              }
             }
           }
         } else if (extSignal && extSignal.aborted) {
@@ -645,7 +718,19 @@ window.__ModuleLoader__.load({
         setDefault("scope", gScope);
         setDefault("max", gMax);
         setDefault("autoApprove", gAuto);
-        return defaultsChanged;
+        var phaseCleared = false;
+        if (isPrimary && !currentSessionId()) {
+          var gPhase = typeof d.phase === "string" ? d.phase : "idle";
+          var gNative = d.native === true;
+          var gInd = typeof d.indicator === "string" && d.indicator.length > 0 ? d.indicator : null;
+          if (S.phase !== gPhase || S.native !== gNative || S.indicator !== gInd) {
+            S.phase = gPhase;
+            S.native = gNative;
+            S.indicator = gInd;
+            phaseCleared = true;
+          }
+        }
+        return defaultsChanged || phaseCleared;
       }
       var nextPhase = typeof d.phase === "string" ? d.phase : (d.planning ? "planning" : "idle");
       var nativeOpen = d.native === true;
@@ -709,11 +794,15 @@ window.__ModuleLoader__.load({
       var url = sid ? API + "?session=" + encodeURIComponent(sid) : API;
       return fetchWithTimeout(url, { credentials: "same-origin", headers: { "x-plan-mode-client": "1" } }, 10000)
         .then(function (r) {
-          if (r.ok === false) {
+          if (!r || r.ok === false) {
+            var st = r && r.status ? r.status : "?";
+            if (!r || typeof r.json !== "function") return { ok: false, message: "HTTP " + st };
             return r.json().then(function (d) {
-              if (d !== null && typeof d === "object") { if (!d.message) d.message = "HTTP " + r.status; return d; }
-              return { ok: false, message: "HTTP " + r.status };
-            }, function () { return { ok: false, message: "HTTP " + r.status }; });
+              if (d !== null && typeof d === "object") {
+                return Object.assign({}, d, { ok: false, message: d.message ? String(d.message) : ("HTTP " + st) });
+              }
+              return { ok: false, message: "HTTP " + st };
+            }, function () { return { ok: false, message: "HTTP " + st }; });
           }
           return r.json();
         })
@@ -766,7 +855,7 @@ window.__ModuleLoader__.load({
 
     var visWakeListener = null;
     function loadState() {
-      if (disposed || S.loaded || isPlanModeDisabled()) return;
+      if (disposed || S.loaded || isPlanModeDisabled() || isPlanCapabilityPending()) return;
       S.loaded = true;
       if (typeof document !== "undefined" && typeof document.addEventListener === "function" && !visWakeListener) {
         visWakeListener = function () {
@@ -835,6 +924,7 @@ window.__ModuleLoader__.load({
     }
 
     function commit(patch, target) {
+      if (disposed || isPlanModeDisabled()) return;
       var sid = target === "global" ? "" : (S.open ? S.panelSid : currentSessionId());
       if (target !== "global" && !sid) { S.commitError = "拿不到会话 id"; notify(); return; }
       if (sid && sid !== S.sid) { stow(); hydrateActiveFrom(sid); }
@@ -1441,6 +1531,7 @@ window.__ModuleLoader__.load({
       var lastRootRef = React.useRef(null);
       var lastBtnRef = React.useRef(null);
       var detachedAnchorRef = React.useRef(false);
+      var observedHostRef = React.useRef(null);
       var sidState = React.useState("");
       function entrySession(fallback) {
         return rootRef.current && rootRef.current.isConnected ? sessionOfElement(rootRef.current) : fallback;
@@ -1449,6 +1540,8 @@ window.__ModuleLoader__.load({
       var setEntrySid = sidState[1];
       var prevSidRef = React.useRef(entrySid);
       var lastPulledSidRef = React.useRef("");
+      var wasRenderedRef = React.useRef(false);
+      var canRender = !isPlanModeDisabled() && !isPlanCapabilityPending();
 
       function handleInPlaceSessionSwitch(prevSid, nextSid) {
         if (nextSid === prevSid) return;
@@ -1466,7 +1559,7 @@ window.__ModuleLoader__.load({
           S.panelSid = "";
           S.rect = null;
         }
-        if (!isPlanModeDisabled()) {
+        if (!isPlanModeDisabled() && !isPlanCapabilityPending()) {
           if (nextSid) {
             lastPulledSidRef.current = nextSid;
             if (S.sid === prevSid || !S.sid) {
@@ -1492,68 +1585,149 @@ window.__ModuleLoader__.load({
         ensureCss();
         var record = { rootRef: rootRef, btnRef: btnRef };
         mountedEntries.add(record);
-        var found = sessionOfElement(rootRef.current);
-        if (found) {
-          prevSidRef.current = found;
-          setEntrySid(found);
-          if (!S.by[found] && !disposed && !isPlanModeDisabled()) {
+        if (isPlanCapabilityPending()) {
+          if (S.bundleSettingsStatus === "idle") fetchBundleSettings();
+        } else if (!disposed && !isPlanModeDisabled()) {
+          var found = sessionOfElement(rootRef.current);
+          if (found) {
+            prevSidRef.current = found;
+            setEntrySid(found);
+          }
+          if (!S.loaded) {
+            if (found) lastPulledSidRef.current = found;
+            loadState();
+            if (found && !S.by[found] && !pullingSids.has(found)) {
+              pull(found);
+            }
+          } else if (found && !S.by[found] && !pullingSids.has(found)) {
             lastPulledSidRef.current = found;
             pull(found);
           }
         }
-        loadState();
         return function () {
           mountedEntries.delete(record);
           if (lastRootRef.current !== null && slotEl === lastRootRef.current) slotEl = null;
           var wasAnchor = detachedAnchorRef.current || (lastBtnRef.current !== null && S.el === lastBtnRef.current);
           if (lastBtnRef.current !== null && S.el === lastBtnRef.current) S.el = null;
           detachedAnchorRef.current = false;
+          var needNotify = false;
           if (S.open && wasAnchor) {
             S.closeToken += 1;
             S.closing = false;
             S.open = false;
             S.panelSid = "";
             S.rect = null;
-            notify();
+            needNotify = true;
           }
+          if (mountedEntries.size === 0 && !currentSessionId()) {
+            stow();
+            if (S.phase !== "idle" || S.native || S.indicator !== null) {
+              S.phase = "idle";
+              S.native = false;
+              S.indicator = null;
+              needNotify = true;
+            }
+          }
+          if (needNotify) notify();
         };
       }, []);
 
       React.useEffect(function () {
-        var prev = prevSidRef.current;
-        if (entrySid !== prev) {
-          handleInPlaceSessionSwitch(prev, entrySid);
+        if (!canRender) {
+          wasRenderedRef.current = false;
           return;
         }
-        if (disposed || isPlanModeDisabled()) return;
-        if (entrySid && !S.by[entrySid] && lastPulledSidRef.current !== entrySid) {
-          lastPulledSidRef.current = entrySid;
-          pull(entrySid);
+        if (disposed) return;
+        var targetSid = entrySession(entrySid);
+        if (!wasRenderedRef.current) {
+          wasRenderedRef.current = true;
+          if (targetSid) {
+            prevSidRef.current = targetSid;
+            setEntrySid(targetSid);
+          }
+          if (!S.loaded) {
+            if (targetSid) lastPulledSidRef.current = targetSid;
+            loadState();
+          }
+          if (targetSid && !S.by[targetSid] && !pullingSids.has(targetSid) && lastPulledSidRef.current !== targetSid) {
+            lastPulledSidRef.current = targetSid;
+            pull(targetSid);
+          }
+          return;
         }
-      }, [entrySid]);
+        var prev = prevSidRef.current;
+        if (targetSid !== prev) {
+          handleInPlaceSessionSwitch(prev, targetSid);
+          return;
+        }
+        if (!S.loaded) {
+          if (targetSid) lastPulledSidRef.current = targetSid;
+          loadState();
+        }
+        if (targetSid && !S.by[targetSid] && !pullingSids.has(targetSid) && lastPulledSidRef.current !== targetSid) {
+          lastPulledSidRef.current = targetSid;
+          pull(targetSid);
+        }
+      }, [canRender, entrySid]);
 
       React.useEffect(function () {
-        if (typeof MutationObserver !== "function") return;
-        var root = rootRef.current;
-        var host = (root && root.isConnected && typeof root.closest === "function")
-          ? root.closest("[data-conversation-session]")
-          : null;
-        if (!host) return;
+        if (!canRender) return;
+        var checkSession = function () {
+          if (disposed) return;
+          var root = rootRef.current;
+          if (root && root.isConnected && typeof root.closest === "function") {
+            var curHost = root.closest("[data-conversation-session]");
+            if (curHost) observedHostRef.current = curHost;
+          }
+          var nextSid = sessionOfElement(root);
+          handleInPlaceSessionSwitch(prevSidRef.current, nextSid);
+        };
         var mo = null;
-        try {
-          mo = new MutationObserver(function () {
-            if (disposed) return;
-            var nextSid = sessionOfElement(rootRef.current);
-            handleInPlaceSessionSwitch(prevSidRef.current, nextSid);
-          });
-          mo.observe(host, { attributes: true, attributeFilter: ["data-conversation-session"] });
-        } catch (e) {
-          mo = null;
+        if (typeof MutationObserver === "function") {
+          var root = rootRef.current;
+          var host = (root && root.isConnected && typeof root.closest === "function")
+            ? root.closest("[data-conversation-session]")
+            : null;
+          if (host) observedHostRef.current = host;
+          var rootNode = (root && typeof root.getRootNode === "function") ? root.getRootNode() : null;
+          var observeTarget = null;
+          var observeOpts = { attributes: true, attributeFilter: ["data-conversation-session"] };
+          if (rootNode && typeof document !== "undefined" && rootNode !== document && rootNode !== root) {
+            observeTarget = rootNode;
+            observeOpts.subtree = true;
+          } else if (typeof document !== "undefined" && (document.body || document.documentElement)) {
+            observeTarget = document.body || document.documentElement;
+            observeOpts.subtree = true;
+          } else {
+            var fallbackTarget = host || observedHostRef.current || null;
+            if (!fallbackTarget && root) {
+              var cur = root;
+              while (cur && cur.parentElement) cur = cur.parentElement;
+              fallbackTarget = cur;
+            }
+            observeTarget = fallbackTarget;
+            if (observeTarget && observeTarget !== host) observeOpts.subtree = true;
+          }
+          if (observeTarget) {
+            try {
+              mo = new MutationObserver(checkSession);
+              mo.observe(observeTarget, observeOpts);
+            } catch (e) {
+              mo = null;
+            }
+          }
+        }
+        var hasPop = typeof window !== "undefined" && typeof window.addEventListener === "function";
+        if (hasPop) {
+          try { window.addEventListener("popstate", checkSession); } catch (e) { hasPop = false; }
         }
         return function () {
           if (mo) { try { mo.disconnect(); } catch (e) {} }
+          if (hasPop && typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+            try { window.removeEventListener("popstate", checkSession); } catch (e) {}
+          }
         };
-      }, [entrySid]);
+      }, [canRender]);
 
       var setRootElRef = React.useRef(null);
       if (!setRootElRef.current) {
@@ -1583,7 +1757,7 @@ window.__ModuleLoader__.load({
       }
       var setRootEl = setRootElRef.current;
       var setBtnEl = setBtnElRef.current;
-      if (isPlanModeDisabled()) return null;
+      if (!canRender) return null;
       var s = viewForSession(entrySid);
       var gp = glyphPhase(s);
       var isOpenHere = store.open && store.panelSid === entrySid;
@@ -1668,12 +1842,16 @@ window.__ModuleLoader__.load({
     function sanitizeMonitorText(str) {
       if (typeof str !== "string" || !str) return "";
       return str
-        // ANSI OSC 序列（如标题、超链接控制）
-        .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
-        // ANSI CSI 序列（颜色、光标移动、清屏等）
-        .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
-        // 非空白 C0 控制字符与 DEL（保留 \t / \n / \r）
-        .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "")
+        // ANSI OSC 序列（如标题、超链接控制，含未终止尾部 OSC）
+        .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)/g, "")
+        // ANSI DCS / SOS / PM / APC 字符串控制序列（含未终止尾部）
+        .replace(/\x1b[PX^_][\s\S]*?(?:\x1b\\|\x07|$)/g, "")
+        // ANSI CSI 序列（7-bit ESC[ 与 8-bit 0x9B：颜色、光标移动、清屏等）
+        .replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g, "")
+        // 其余 2 字节 ESC 转义序列
+        .replace(/\x1b[@-Z\\-_]/g, "")
+        // 非空白 C0 控制字符、DEL 与 8-bit C1 控制字符（保留 \t / \n / \r）
+        .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, "")
         // Unicode 双向覆盖 / 隔离 / 方向标记（防视觉欺骗）
         .replace(/[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/g, "");
     }
@@ -1695,11 +1873,17 @@ window.__ModuleLoader__.load({
       var tasks = rows[0] || [];
       var task = tasks.find(function (t) { return t.id === selected[0]; }) || tasks[0];
       var taskId = task && task.id;
+      var currentTaskIdRef = React.useRef(taskId);
+      currentTaskIdRef.current = taskId;
+      var currentSidRef = React.useRef(sid);
+      currentSidRef.current = sid;
       var inspect = resources[0] === taskId && taskId;
       var url = "?session=" + encodeURIComponent(sid);
       React.useEffect(function () {
         var active = true, stopped = false, inFlight = false;
-        var timer = null, request = null, reqEntry = null, failCount = 0;
+        var runGen = lifecycleGen;
+        var timer = null, failCount = 0;
+        var effectCtrl = typeof AbortController === "function" ? new AbortController() : null;
         var baseDelay = inspect ? 3000 : 1200;
         function clearPollTimer() {
           if (timer !== null) {
@@ -1710,44 +1894,24 @@ window.__ModuleLoader__.load({
         function isHidden() {
           return typeof document !== "undefined" && document.hidden === true;
         }
+        function isAlive() {
+          return active && !disposed && runGen === lifecycleGen;
+        }
         function scheduleNext() {
           clearPollTimer();
-          if (!active || disposed || stopped || isHidden()) return;
+          if (!isAlive() || stopped || isHidden()) return;
           var delay = failCount <= 0
             ? baseDelay
             : Math.min(10000, baseDelay * Math.pow(2, Math.min(failCount, 4)));
           timer = window.setTimeout(poll, delay);
         }
         function poll() {
-          if (!active || disposed || stopped || isHidden()) return;
+          if (!isAlive() || stopped || isHidden()) return;
           clearPollTimer();
           inFlight = true;
-          var hasAC = typeof AbortController === "function";
-          var ctrl = hasAC ? new AbortController() : null;
-          request = ctrl;
-          var limit = null;
-          var timedOut = false;
-          if (ctrl) {
-            reqEntry = {
-              controller: ctrl,
-              abort: function () {
-                if (limit !== null) { try { window.clearTimeout(limit); } catch (e) {} limit = null; }
-                try { ctrl.abort(); } catch (e) {}
-              }
-            };
-            activeControllers.add(reqEntry);
-            if (typeof window !== "undefined" && typeof window.setTimeout === "function") {
-              limit = window.setTimeout(function () {
-                limit = null;
-                timedOut = true;
-                try { ctrl.abort(); } catch (e) {}
-              }, 8000);
-            }
-          }
           var opts = { credentials: "same-origin", headers: { "x-plan-mode-client": "1" } };
-          if (ctrl) opts.signal = ctrl.signal;
-          var curEntry = reqEntry;
-          fetch(MONITOR_API + url + (inspect ? "&processes=" + encodeURIComponent(inspect) : ""), opts).then(function (r) {
+          if (effectCtrl) opts.signal = effectCtrl.signal;
+          fetchWithTimeout(MONITOR_API + url + (inspect ? "&processes=" + encodeURIComponent(inspect) : ""), opts, inspect ? 12000 : 8000).then(function (r) {
             if (!r) {
               var ne = new Error("network");
               ne.status = 0;
@@ -1760,7 +1924,7 @@ window.__ModuleLoader__.load({
             }
             return r.json();
           }).then(function (body) {
-            if (!active || disposed) return;
+            if (!isAlive()) return;
             if (!body || !body.ok || body.session !== sid || !Array.isArray(body.tasks)) {
               var ie = new Error("incomplete");
               ie.status = 0;
@@ -1770,7 +1934,7 @@ window.__ModuleLoader__.load({
             pollError[1](null);
             rows[1](body.tasks);
           }).catch(function (err) {
-            if (!active || disposed) return;
+            if (!isAlive()) return;
             var status = err && typeof err.status === "number" ? err.status : 0;
             var termMsg = monitorTerminalMessage(status);
             if (termMsg) {
@@ -1779,16 +1943,14 @@ window.__ModuleLoader__.load({
               return;
             }
             failCount += 1;
-            pollError[1]({ message: timedOut ? "刷新任务超时，正在重试" : "无法刷新任务，正在重试", terminal: false });
+            pollError[1]({ message: (err && err.isTimeout) ? "刷新任务超时，正在重试" : "无法刷新任务，正在重试", terminal: false });
           }).finally(function () {
             inFlight = false;
-            if (limit !== null) { try { window.clearTimeout(limit); } catch (e) {} limit = null; }
-            if (curEntry) activeControllers.delete(curEntry);
-            if (active && !disposed && !stopped) scheduleNext();
+            if (isAlive() && !stopped) scheduleNext();
           });
         }
         var onVis = function () {
-          if (!active || disposed || stopped) return;
+          if (!isAlive() || stopped) return;
           if (isHidden()) {
             clearPollTimer();
           } else if (!inFlight) {
@@ -1805,13 +1967,10 @@ window.__ModuleLoader__.load({
           if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
             try { document.removeEventListener("visibilitychange", onVis); } catch (e) {}
           }
-          if (reqEntry) {
-            var cur = reqEntry;
-            reqEntry = null;
-            activeControllers.delete(cur);
+          if (effectCtrl) {
+            var cur = effectCtrl;
+            effectCtrl = null;
             try { cur.abort(); } catch (e) {}
-          } else if (request) {
-            try { request.abort(); } catch (e) {}
           }
         };
       }, [sid, inspect, retry[0]]);
@@ -1841,8 +2000,11 @@ window.__ModuleLoader__.load({
 
       function stop() {
         var targetTaskId = taskId;
+        var targetSid = sid;
+        var runGen = lifecycleGen;
         if (!targetTaskId || stopping[0] === targetTaskId) return;
-        var cleanConfirm = sanitizeMonitorText(task && task.summary);
+        var cleanConfirm = sanitizeMonitorText(task && task.summary).replace(/[\r\n]+/g, " ").trim();
+        if (cleanConfirm.length > 160) cleanConfirm = cleanConfirm.slice(0, 160) + "…";
         if (!window.confirm("中止此命令及其子进程？\n" + cleanConfirm)) return;
         abortError[1]("");
         stopping[1](targetTaskId);
@@ -1861,28 +2023,37 @@ window.__ModuleLoader__.load({
             e.status = st;
             throw e;
           }
-          if (!aliveRef.current || disposed) return;
+          if (!aliveRef.current || disposed || runGen !== lifecycleGen) return;
+          if (currentTaskIdRef.current !== targetTaskId || currentSidRef.current !== targetSid) return;
+          if (stopReleaseTimerRef.current) {
+            try { window.clearTimeout(stopReleaseTimerRef.current); } catch (e) {}
+            stopReleaseTimerRef.current = null;
+          }
           // 202 Accepted 场景：若 6 秒后任务仍存活，自动解锁中止按钮允许重试
           if (typeof window !== "undefined" && typeof window.setTimeout === "function") {
             stopReleaseTimerRef.current = window.setTimeout(function () {
               stopReleaseTimerRef.current = null;
-              if (!aliveRef.current || disposed) return;
+              if (!aliveRef.current || disposed || runGen !== lifecycleGen) return;
               stopping[1](function (cur) { return cur === targetTaskId ? "" : cur; });
             }, 6000);
           }
         }).catch(function (err) {
-          if (!aliveRef.current || disposed) return;
+          if (!aliveRef.current || disposed || runGen !== lifecycleGen) return;
           stopping[1](function (cur) { return cur === targetTaskId ? "" : cur; });
+          if (currentTaskIdRef.current !== targetTaskId || currentSidRef.current !== targetSid) return;
           var msg = err && err.isTimeout
             ? "中止请求超时，请检查任务状态后重试"
             : (err && (err.status === 401 || err.status === 403)
               ? "请在已登录的宿主页面操作。"
-              : "中止请求未确认，请检查任务状态");
+              : (err && err.status === 404
+                ? "任务已结束，无需中止"
+                : "中止请求未确认，请检查任务状态"));
           abortError[1](msg);
         });
       }
       function seconds(ms) { return Math.floor(ms / 1000) + " 秒"; }
       var cleanSummary = task ? sanitizeMonitorText(task.summary) : "";
+      var cleanJobId = task && task.jobId ? sanitizeMonitorText(String(task.jobId)).replace(/[\r\n]+/g, " ").trim() : "";
       var cleanStdout = task ? sanitizeMonitorText(task.stdout) : "";
       var cleanStderr = task ? sanitizeMonitorText(task.stderr) : "";
       var logText = (cleanStdout || "") + (cleanStderr ? "\n[stderr]\n" + cleanStderr : "") || "尚无输出";
@@ -1902,7 +2073,7 @@ window.__ModuleLoader__.load({
               onChange: function (e) { resources[1](false); selected[1](e.target.value); }
             }, tasks.map(function (t, i) { return h("option", { key: t.id, value: t.id }, (i + 1) + ". " + sanitizeMonitorText(t.summary)); })) : null,
             h("div", { className: "pmo-report-head" },
-              h("strong", null, task.jobId ? "后台 · " + task.jobId : "前台 · fl_bash"),
+              h("strong", null, cleanJobId ? "后台 · " + cleanJobId : "前台 · fl_bash"),
               h("button", { type: "button", className: "pmo-refresh pmo-stop", onClick: stop,
                 disabled: stopping[0] === taskId }, stopping[0] === taskId ? "中止中…" : "中止任务")),
             h("div", { dir: "auto" }, cleanSummary),
@@ -1934,51 +2105,33 @@ window.__ModuleLoader__.load({
       var report = state[0], sid = props.sid;
       React.useEffect(function () {
         var alive = true;
-        var hasAC = typeof AbortController === "function";
-        var controller = hasAC ? new AbortController() : null;
-        var timeout = null;
-        var ctrlEntry = null;
-        if (controller) {
-          ctrlEntry = {
-            controller: controller,
-            abort: function () {
-              if (timeout !== null) { try { window.clearTimeout(timeout); } catch (e) {} timeout = null; }
-              try { controller.abort(); } catch (e) {}
-            }
-          };
-          activeControllers.add(ctrlEntry);
-          timeout = window.setTimeout(function () { timeout = null; try { controller.abort(); } catch (e) {} }, 15000);
-        }
+        var runGen = lifecycleGen;
+        var unmountCtrl = typeof AbortController === "function" ? new AbortController() : null;
         state[1](null);
         var opts = { credentials: "same-origin", headers: { "x-plan-mode-client": "1" } };
-        if (controller) opts.signal = controller.signal;
-        fetch("/api/plan-mode/insights?session=" + encodeURIComponent(sid), opts).then(function (r) {
-          if (!r.ok) throw new Error(String(r.status));
+        if (unmountCtrl) opts.signal = unmountCtrl.signal;
+        fetchWithTimeout("/api/plan-mode/insights?session=" + encodeURIComponent(sid), opts, 15000).then(function (r) {
+          if (!r || !r.ok) throw new Error(r && r.status ? String(r.status) : "network");
           return r.json();
         }).then(function (body) {
-          if (!body.ok || body.session !== sid || !body.runtime || !body.usage || !body.stats || !Array.isArray(body.acceptance?.rows)) {
+          if (!body || !body.ok || body.session !== sid
+              || !body.runtime || !body.runtime.plan || typeof body.runtime.plan !== "object"
+              || !body.runtime.tools || typeof body.runtime.tools !== "object"
+              || !body.usage || !body.stats || !Array.isArray(body.acceptance?.rows)) {
             throw new Error("incomplete");
           }
-          if (alive && !disposed) state[1](body);
+          if (alive && !disposed && runGen === lifecycleGen) state[1](body);
         }).catch(function (err) {
-          if (alive && !disposed) state[1]({ error: err.message === "404" ? "当前对话尚未载入，或宿主不支持诊断。"
-            : err.message === "403" || err.message === "401" ? "请在已登录的宿主页面查看。"
-            : "暂时无法读取会话，请稍后刷新。" });
-        }).finally(function () {
-          if (timeout !== null) { try { window.clearTimeout(timeout); } catch (e) {} timeout = null; }
-          if (ctrlEntry) { activeControllers.delete(ctrlEntry); ctrlEntry = null; }
+          if (alive && !disposed && runGen === lifecycleGen) {
+            var m = err && err.message ? String(err.message) : "";
+            state[1]({ error: m === "404" ? "当前对话尚未载入，或宿主不支持诊断。"
+              : m === "403" || m === "401" ? "请在已登录的宿主页面查看。"
+              : (err && err.isTimeout ? "读取会话超时，请稍后刷新。" : "暂时无法读取会话，请稍后刷新。") });
+          }
         });
         return function () {
           alive = false;
-          if (ctrlEntry) {
-            var cur = ctrlEntry;
-            ctrlEntry = null;
-            activeControllers.delete(cur);
-            try { cur.abort(); } catch (e) {}
-          } else {
-            if (timeout !== null) { try { window.clearTimeout(timeout); } catch (e) {} timeout = null; }
-            if (controller) { try { controller.abort(); } catch (e) {} }
-          }
+          if (unmountCtrl) { try { unmountCtrl.abort(); } catch (e) {} }
         };
       }, [sid, refresh[0]]);
       var h = React.createElement, checks = props.page === "acceptance";
@@ -1995,8 +2148,8 @@ window.__ModuleLoader__.load({
     }
 
     function efficiencyView(report, expanded) {
-      var h = React.createElement, u = report.usage, m = report.stats, runtime = report.runtime;
-      var tools = runtime.tools, c = runtime.compaction;
+      var h = React.createElement, u = report.usage, m = report.stats, runtime = report.runtime || {};
+      var plan = runtime.plan || {}, tools = runtime.tools || {}, c = runtime.compaction;
       var origins = { env: "环境变量", panel: "面板设置", profile: "插件配置", "compaction-basic": "手动配置", default: "预设默认", host: "宿主" };
       var modes = { native: "原生", patched: "插件补标", inactive: "未启用", unknown: "未知" };
       var components = runtime.components || {};
@@ -2059,10 +2212,10 @@ window.__ModuleLoader__.load({
             m.rereads ? h("p", { className: "pmo-foot" }, "裁切后 4 次操作内再次读取了相同文件和起始行，不一定是浪费。") : null),
           group("config", "运行配置与来源", modeHint, false,
             line("预设", runtime.preset || "未知"),
-            line("计划模式", runtime.plan.tier + (runtime.plan.source === "session" ? " · 本对话" : " · 全局")),
-            line("自动批准计划", runtime.plan.autoApprove ? "开" : "关"),
+            line("计划模式", (plan.tier || "off") + (plan.source === "session" ? " · 本对话" : " · 全局")),
+            line("自动批准计划", plan.autoApprove ? "开" : "关"),
             line("PTC 模式", runtime.ptcMode || "未知"),
-            line("并发 · glob / grep", modes[tools.glob] + " / " + modes[tools.grep]),
+            line("并发 · glob / grep", (modes[tools.glob] || "未知") + " / " + (modes[tools.grep] || "未知")),
             line("run_code", tools.runCode ? "工具表可见" : m.ptcRuns ? "本会话已调用" : "未能确认"),
             line("fl_bash", tools.flBash ? "工具表可见" : "未检测到"),
             line("前缀缓存稳定器", mounted(components.promptCache)),
@@ -2299,6 +2452,8 @@ window.__ModuleLoader__.load({
           close();
         };
         var onKey = function (e) {
+          var ae = document.activeElement;
+          if ((ae && ae.tagName === "SELECT") || (e.target && e.target.tagName === "SELECT")) return;
           if (e.key === "Escape") {
             if (typeof e.stopPropagation === "function") e.stopPropagation();
             close();
@@ -2329,7 +2484,7 @@ window.__ModuleLoader__.load({
         }, 120);
       }
 
-      if (!s.open || isPlanModeDisabled()) return null;
+      if (!s.open || isPlanModeDisabled() || isPlanCapabilityPending()) return null;
 
       var idx = s.tier === "off" ? 0 : s.tier === "light" ? 1 : 2;
       var pct = idx * 50;
@@ -2556,8 +2711,8 @@ window.__ModuleLoader__.load({
           if (bundleWritesInFlight > 0) return waitPendingWrites();
         });
       }
-      return waitPendingWrites().then(function () {
-        if (disposed || runGen !== lifecycleGen || fetchSeq !== bundleFetchSeq) return null;
+      function doFetch() {
+        if (disposed || runGen !== lifecycleGen || fetchSeq !== bundleFetchSeq) return Promise.resolve(null);
         var writeSeqAtStart = bundleWriteSeq;
         return fetchWithTimeout(SETTINGS_API, {
           credentials: "same-origin",
@@ -2567,6 +2722,7 @@ window.__ModuleLoader__.load({
           if (!r) {
             S.bundleSettingsStatus = "error";
             S.bundleSettingsError = "无法连接宿主设置接口";
+            syncPlanCapabilityEffects();
             notify();
             return null;
           }
@@ -2574,6 +2730,10 @@ window.__ModuleLoader__.load({
             // 独立版 dsh-plan-mode-ui 或旧宿主无此端点：静默降级为单页计划模式
             S.bundleSettings = null;
             S.bundleSettingsStatus = "unavailable";
+            if (bundleWritesInFlight === 0) {
+              bundleWriteErrors = Object.create(null);
+              if (S.bundleSaveState === "error") S.bundleSaveState = "";
+            }
             S.bundleSettingsError = joinUniqueBundleErrors(bundleWriteErrors);
             syncPlanCapabilityEffects();
             notify();
@@ -2588,6 +2748,7 @@ window.__ModuleLoader__.load({
               if (disposed || runGen !== lifecycleGen || fetchSeq !== bundleFetchSeq || writeSeqAtStart !== bundleWriteSeq) return null;
               S.bundleSettingsStatus = "error";
               S.bundleSettingsError = errObj.message;
+              syncPlanCapabilityEffects();
               notify();
               return null;
             });
@@ -2597,11 +2758,16 @@ window.__ModuleLoader__.load({
             if (!d || d.ok !== true || !d.capabilities) {
               S.bundleSettingsStatus = "error";
               S.bundleSettingsError = (d && d.message) ? String(d.message) : "设置响应格式异常";
+              syncPlanCapabilityEffects();
               notify();
               return null;
             }
             S.bundleSettings = d;
             S.bundleSettingsStatus = "ready";
+            if (bundleWritesInFlight === 0) {
+              bundleWriteErrors = Object.create(null);
+              if (S.bundleSaveState === "error") S.bundleSaveState = "";
+            }
             S.bundleSettingsError = joinUniqueBundleErrors(bundleWriteErrors);
             syncPlanCapabilityEffects();
             notify();
@@ -2611,10 +2777,12 @@ window.__ModuleLoader__.load({
           if (disposed || runGen !== lifecycleGen || fetchSeq !== bundleFetchSeq || writeSeqAtStart !== bundleWriteSeq) return null;
           S.bundleSettingsStatus = "error";
           S.bundleSettingsError = (err && err.isTimeout) ? "请求超时" : ("网络错误：" + (err && err.message ? err.message : "未知"));
+          syncPlanCapabilityEffects();
           notify();
           return null;
         });
-      });
+      }
+      return bundleWritesInFlight > 0 ? waitPendingWrites().then(doFetch) : doFetch();
     }
 
     function saveBundleSettings(patch) {
@@ -2678,6 +2846,10 @@ window.__ModuleLoader__.load({
             } else {
               for (var j = 0; j < targets.keys.length; j++) {
                 delete bundleWriteErrors[targets.keys[j]];
+              }
+              var resPresets = d.context && Array.isArray(d.context.presets) ? d.context.presets : null;
+              if (resPresets && !resPresets.some(function (p) { return p && p.modified === true; })) {
+                delete bundleWriteErrors["*"];
               }
             }
             S.bundleSettingsError = joinUniqueBundleErrors(bundleWriteErrors);
@@ -2890,13 +3062,14 @@ window.__ModuleLoader__.load({
         if (!eff0 || typeof eff0.thresholdRatio !== "number") continue;
         var idlePreset = !Object.prototype.hasOwnProperty.call(dirtyRef.current, pr0.id)
           && !(inFlightCountRef.current[pr0.id] > 0);
-        if (idlePreset || typeof lastQueuedRatioRef.current[pr0.id] !== "number") {
+        if (idlePreset) {
           lastQueuedRatioRef.current[pr0.id] = eff0.thresholdRatio;
         }
       }
 
       function currentKnownRatio(id) {
         if (typeof lastQueuedRatioRef.current[id] === "number") return lastQueuedRatioRef.current[id];
+        if (inFlightCountRef.current[id] > 0) return NaN;
         var list = presetsRef.current;
         for (var i = 0; i < list.length; i++) {
           if (list[i] && list[i].id === id) {
@@ -3033,6 +3206,22 @@ window.__ModuleLoader__.load({
         commitRatio(id, dirtyRef.current[id]);
       }
 
+      function optimisticResetRatio(preset) {
+        if (!preset) return NaN;
+        if (typeof preset.fallbackRatio === "number" && isFinite(preset.fallbackRatio)) {
+          return preset.fallbackRatio;
+        }
+        if (preset.fallback && typeof preset.fallback.thresholdRatio === "number" && isFinite(preset.fallback.thresholdRatio)) {
+          return preset.fallback.thresholdRatio;
+        }
+        var src = preset.sources && preset.sources.thresholdRatio;
+        if (src && src !== "default" && src !== "panel") {
+          return NaN;
+        }
+        var def0 = preset.defaults;
+        return (def0 && typeof def0.thresholdRatio === "number" && isFinite(def0.thresholdRatio)) ? def0.thresholdRatio : NaN;
+      }
+
       var anyModified = presets.some(function (p) { return p.modified === true; });
       var allEnvLocked = envLocks.auto === true && envLocks.thresholdRatio === true && envLocks.retainTokens === true;
 
@@ -3058,19 +3247,50 @@ window.__ModuleLoader__.load({
             onClick: function () {
               cancelAllPendingSliders();
               var list = presetsRef.current;
+              var touchedIds = [];
+              var seqById = Object.create(null);
               for (var i = 0; i < list.length; i++) {
                 var item = list[i];
-                if (!item) continue;
-                var d0 = item.defaults || { thresholdRatio: 0.25 };
-                lastQueuedRatioRef.current[item.id] = d0.thresholdRatio;
-                inFlightCountRef.current[item.id] = (inFlightCountRef.current[item.id] || 0) + 1;
+                if (!item || !item.id) continue;
+                var id = item.id;
+                touchedIds.push(id);
+                var nextSeq = (commitSeqRef.current[id] || 0) + 1;
+                commitSeqRef.current[id] = nextSeq;
+                seqById[id] = nextSeq;
+                var optR = optimisticResetRatio(item);
+                if (isFinite(optR)) lastQueuedRatioRef.current[id] = optR;
+                else delete lastQueuedRatioRef.current[id];
+                inFlightCountRef.current[id] = (inFlightCountRef.current[id] || 0) + 1;
               }
               saveBundleSettings({ context: { resetAll: true } }).then(function (res) {
-                if (!res || !res.ok) lastQueuedRatioRef.current = {};
+                if (!res || !res.ok) {
+                  for (var j = 0; j < touchedIds.length; j++) {
+                    var tid = touchedIds[j];
+                    if (commitSeqRef.current[tid] === seqById[tid]) {
+                      delete lastQueuedRatioRef.current[tid];
+                    }
+                  }
+                  return;
+                }
+                var updatedList = res.data && res.data.context && Array.isArray(res.data.context.presets)
+                  ? res.data.context.presets : null;
+                if (updatedList) {
+                  for (var u = 0; u < updatedList.length; u++) {
+                    var up = updatedList[u];
+                    if (!up || !up.id) continue;
+                    if (Object.prototype.hasOwnProperty.call(seqById, up.id) && commitSeqRef.current[up.id] === seqById[up.id]) {
+                      var uEff = up.effective || up.defaults;
+                      if (uEff && typeof uEff.thresholdRatio === "number") {
+                        lastQueuedRatioRef.current[up.id] = uEff.thresholdRatio;
+                      }
+                    }
+                  }
+                }
               }).finally(function () {
-                Object.keys(inFlightCountRef.current).forEach(function (k) {
-                  inFlightCountRef.current[k] = Math.max(0, (inFlightCountRef.current[k] || 1) - 1);
-                });
+                for (var k = 0; k < touchedIds.length; k++) {
+                  var fid = touchedIds[k];
+                  inFlightCountRef.current[fid] = Math.max(0, (inFlightCountRef.current[fid] || 1) - 1);
+                }
               });
             }
           }, "全部恢复默认")
@@ -3125,12 +3345,22 @@ window.__ModuleLoader__.load({
                     onClick: function () {
                       cancelPendingSlider(p.id);
                       var rSeq = commitSeqRef.current[p.id];
-                      lastQueuedRatioRef.current[p.id] = def.thresholdRatio;
+                      var optR = optimisticResetRatio(p);
+                      if (isFinite(optR)) lastQueuedRatioRef.current[p.id] = optR;
+                      else delete lastQueuedRatioRef.current[p.id];
                       inFlightCountRef.current[p.id] = (inFlightCountRef.current[p.id] || 0) + 1;
                       var m = {}; m[p.id] = { reset: true };
                       saveBundleSettings({ context: { presets: m } }).then(function (res) {
-                        if (commitSeqRef.current[p.id] === rSeq && (!res || !res.ok)) {
-                          delete lastQueuedRatioRef.current[p.id];
+                        if (commitSeqRef.current[p.id] === rSeq) {
+                          if (!res || !res.ok) {
+                            delete lastQueuedRatioRef.current[p.id];
+                          } else if (res.data && res.data.context && Array.isArray(res.data.context.presets)) {
+                            var updated = res.data.context.presets.find(function (x) { return x && x.id === p.id; });
+                            var uEff = updated && (updated.effective || updated.defaults);
+                            if (uEff && typeof uEff.thresholdRatio === "number") {
+                              lastQueuedRatioRef.current[p.id] = uEff.thresholdRatio;
+                            }
+                          }
                         }
                       }).finally(function () {
                         inFlightCountRef.current[p.id] = Math.max(0, (inFlightCountRef.current[p.id] || 1) - 1);
@@ -3362,25 +3592,37 @@ window.__ModuleLoader__.load({
         S.settingsTab = id;
         tabState[1](id);
       };
+      var tabBtnRefs = React.useRef({});
 
       React.useEffect(function () {
+        mountedSettingsCount += 1;
         ensureCss();
-        if (!isPlanModeDisabled()) loadState();
-        fetchBundleSettings();
+        if (!isPlanModeDisabled() && !isPlanCapabilityPending()) loadState();
+        if (S.bundleSettingsStatus !== "loading") fetchBundleSettings();
         var alive = true;
+        var runGen = lifecycleGen;
+        var coreCtrl = typeof AbortController === "function" ? new AbortController() : null;
+        var coreOpts = { credentials: "same-origin", headers: { "x-plan-mode-client": "1" } };
+        if (coreCtrl) coreOpts.signal = coreCtrl.signal;
         // 仅在设置页打开时读取一次只读运行时状态；独立安装无此端点（404）时静默隐藏
-        fetch(CORE_API, { credentials: "same-origin", headers: { "x-plan-mode-client": "1" } })
+        fetchWithTimeout(CORE_API, coreOpts, 10000)
           .then(function (r) { return r && r.ok === true ? r.json() : null; })
           .then(function (d) {
-            if (!alive || disposed || !d || d.ok !== true || !d.core || typeof d.core !== "object") return;
+            if (!alive || disposed || runGen !== lifecycleGen || !d || d.ok !== true || !d.core || typeof d.core !== "object") return;
             S.core = d.core;
             setCoreInfo(d.core);
           })
           .catch(function () {});
-        return function () { alive = false; };
+        return function () {
+          mountedSettingsCount = Math.max(0, mountedSettingsCount - 1);
+          alive = false;
+          if (coreCtrl) { try { coreCtrl.abort(); } catch (e) {} }
+        };
       }, []);
 
-      var gpNow = glyphPhase(s);
+      var activeSidNow = currentSessionId();
+      var phaseSource = activeSidNow ? viewForSession(activeSidNow) : s;
+      var gpNow = glyphPhase(phaseSource);
       var phaseLabelText = gpNow === "planning" ? "规划中"
         : gpNow === "executing" ? "执行中"
           : gpNow === "armed" ? "待命"
@@ -3395,13 +3637,31 @@ window.__ModuleLoader__.load({
       var model = { store: s, core: coreInfo, health: health, bundle: bundle, hasTabs: hasTabs };
       var versionText = (bundle && bundle.version) || (coreInfo && coreInfo.version) || "";
       var activeTabId = currentTab ? currentTab.id : "";
+      var planErr = s.globalCommitError || s.error;
       var errText = activeTabId === "plan"
-        ? (s.globalCommitError || s.error)
+        ? ((!hasTabs && s.bundleSettingsStatus === "error" && s.bundleSettingsError)
+          ? (planErr && planErr !== s.bundleSettingsError ? (planErr + " · " + s.bundleSettingsError) : (planErr || s.bundleSettingsError))
+          : planErr)
         : (activeTabId === "context" || activeTabId === "runtime"
           ? s.bundleSettingsError
-          : (s.bundleSettingsError || s.globalCommitError || s.error));
+          : (s.bundleSettingsError || planErr));
       var h = React.createElement;
       var planDisabled = isPlanModeDisabled();
+
+      function handleTabKeyDown(e, idx) {
+        if (!e || visibleTabs.length <= 1) return;
+        var nextIdx = -1;
+        if (e.key === "ArrowRight") nextIdx = (idx + 1) % visibleTabs.length;
+        else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + visibleTabs.length) % visibleTabs.length;
+        else if (e.key === "Home") nextIdx = 0;
+        else if (e.key === "End") nextIdx = visibleTabs.length - 1;
+        if (nextIdx < 0) return;
+        if (typeof e.preventDefault === "function") e.preventDefault();
+        var nextTab = visibleTabs[nextIdx];
+        setActiveTab(nextTab.id);
+        var btnEl = tabBtnRefs.current[nextTab.id];
+        if (btnEl && typeof btnEl.focus === "function") btnEl.focus();
+      }
 
       var bundleTitle = hasTabs || (BUNDLE_CLIENT && s.bundleSettingsStatus !== "unavailable");
       return h("div", { className: "pmo-set" },
@@ -3422,13 +3682,21 @@ window.__ModuleLoader__.load({
               : "这里的改动写入全局默认，对所有尚未单独设置的对话生效；单个对话请点输入框旁的图标。")
         ),
         hasTabs ? h("div", { className: "pmo-set-tabs", role: "tablist", "aria-label": "Flash 预设功能分区" },
-          visibleTabs.map(function (tab) {
+          visibleTabs.map(function (tab, idx) {
             var selected = currentTab && currentTab.id === tab.id;
             var count = typeof tab.badge === "function" ? tab.badge(model) : null;
             return h("button", {
               key: tab.id, type: "button", role: "tab",
+              id: "pmo-set-tab-" + tab.id,
               className: "pmo-set-tab",
+              tabIndex: selected ? 0 : -1,
               "aria-selected": selected ? "true" : "false",
+              "aria-controls": "pmo-set-panel-" + tab.id,
+              ref: function (el) {
+                if (el) tabBtnRefs.current[tab.id] = el;
+                else delete tabBtnRefs.current[tab.id];
+              },
+              onKeyDown: function (e) { handleTabKeyDown(e, idx); },
               onClick: function () { setActiveTab(tab.id); }
             },
               tab.label,
@@ -3436,12 +3704,51 @@ window.__ModuleLoader__.load({
             );
           })
         ) : null,
-        currentTab ? currentTab.render(model) : null,
+        currentTab ? (hasTabs
+          ? h("div", {
+            className: "pmo-set-panel",
+            role: "tabpanel",
+            id: "pmo-set-panel-" + currentTab.id,
+            "aria-labelledby": "pmo-set-tab-" + currentTab.id
+          }, currentTab.render(model))
+          : currentTab.render(model)) : null,
         errText ? h("div", { className: "pmo-err", role: "alert" }, "设置未生效：" + errText) : null
       );
     }
 
+    function cleanupActiveResources() {
+      S.loaded = false;
+      S.inFlight = 0;
+      S.pendingBy = Object.create(null);
+      bundleFetchSeq += 1;
+      bundleWriteSeq += 1;
+      bundleWritesInFlight = 0;
+      bundleWriteErrors = Object.create(null);
+      bundleWriteChain = Promise.resolve();
+      try { if (bundleSaveTimer) window.clearTimeout(bundleSaveTimer); } catch (e) {}
+      bundleSaveTimer = null;
+      var ctrlsToAbort = [];
+      activeControllers.forEach(function (item) { ctrlsToAbort.push(item); });
+      activeControllers.clear();
+      for (var ci = 0; ci < ctrlsToAbort.length; ci++) {
+        try {
+          if (ctrlsToAbort[ci] && typeof ctrlsToAbort[ci].abort === "function") ctrlsToAbort[ci].abort();
+        } catch (e) {}
+      }
+      pullingSids.clear();
+      if (visWakeListener && typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+        try { document.removeEventListener("visibilitychange", visWakeListener); } catch (e) {}
+      }
+      visWakeListener = null;
+      try { if (window.__pmoPoll) window.clearTimeout(window.__pmoPoll); } catch (e) {}
+      window.__pmoPoll = null;
+    }
+
     function apply(ctx) {
+      if (!disposed && lifecycleGen > 0) {
+        cleanupActiveResources();
+        if (S.bundleSettingsStatus === "loading") S.bundleSettingsStatus = "idle";
+      }
       disposed = false;
       lifecycleGen += 1;
       var myGen = lifecycleGen;
@@ -3472,6 +3779,9 @@ window.__ModuleLoader__.load({
         }
       } catch (e) {}
       ensureCss();
+      if (BUNDLE_CLIENT && S.bundleSettingsStatus === "idle") {
+        fetchBundleSettings();
+      }
       try { console.info("[plan-mode-ui] build " + BUILD); } catch (e) {}
       var slots = ctx.slots || (ctx.get && ctx.get("slots"));
       if (!slots) return;
@@ -3579,45 +3889,37 @@ window.__ModuleLoader__.load({
       disposed = true;
       lifecycleGen += 1;
       S.closeToken += 1;
-      S.loaded = false;
       S.open = false;
       S.closing = false;
       S.panelSid = "";
       S.el = null;
       S.rect = null;
-      S.inFlight = 0;
-      S.pendingBy = Object.create(null);
+      slotEl = null;
+      S.sid = null;
+      S.by = Object.create(null);
+      S.byOrder = [];
+      S.phase = "idle";
+      S.native = false;
+      S.indicator = null;
+      S.longTasks = 0;
+      S.fire = "";
+      S.fires = 0;
+      S.firesReady = false;
+      S.error = "";
+      S.commitError = "";
+      S.globalCommitError = "";
+      S.core = null;
       S.bundleSettings = null;
       S.bundleSettingsStatus = "idle";
       S.bundleSettingsError = "";
       S.bundleSaveState = "";
       S.bundleSaveNote = "";
       S.settingsTab = "plan";
-      bundleFetchSeq += 1;
-      bundleWriteSeq += 1;
-      bundleWritesInFlight = 0;
-      bundleWriteErrors = Object.create(null);
-      bundleWriteChain = Promise.resolve();
-      try { if (bundleSaveTimer) window.clearTimeout(bundleSaveTimer); } catch (e) {}
-      bundleSaveTimer = null;
-      var ctrlsToAbort = [];
-      activeControllers.forEach(function (item) { ctrlsToAbort.push(item); });
-      activeControllers.clear();
-      for (var ci = 0; ci < ctrlsToAbort.length; ci++) {
-        try {
-          if (ctrlsToAbort[ci] && typeof ctrlsToAbort[ci].abort === "function") ctrlsToAbort[ci].abort();
-        } catch (e) {}
-      }
+      cleanupActiveResources();
       errorsBy = Object.create(null);
       pullSeqByKey = Object.create(null);
       mountedEntries.clear();
-      pullingSids.clear();
-      if (visWakeListener && typeof document !== "undefined" && typeof document.removeEventListener === "function") {
-        try { document.removeEventListener("visibilitychange", visWakeListener); } catch (e) {}
-      }
-      visWakeListener = null;
-      try { if (window.__pmoPoll) window.clearTimeout(window.__pmoPoll); } catch (e) {}
-      window.__pmoPoll = null;
+      mountedSettingsCount = 0;
       try { hud(false); } catch (e) {}
       setNativePlanHidden(false);
       try {
@@ -3652,6 +3954,7 @@ window.__ModuleLoader__.load({
     exports.__PlanSettings = PlanSettings;
     exports.__MonitorView = MonitorView;
     exports.__SessionPages = SessionPages;
+    exports.__SessionReport = SessionReport;
     exports.__Entry = Entry;
     exports.__Panel = Panel;
     exports.__sanitizeMonitorText = sanitizeMonitorText;

@@ -162,7 +162,9 @@ fi
 # 判定一律走 node scripts/verify-published.mjs（内部用 npm view）：直连 registry 会命中边缘缓存，别自写探测。
 if [ "${ALLOW_MISSING_NPM:-0}" != "1" ]; then
   command -v node >/dev/null 2>&1 || fail "找不到 node，无法复核 npm 上是否已生效" "装 node 后重跑；确实只发 git 请设 ALLOW_MISSING_NPM=1"
-  if ! node scripts/verify-published.mjs --version "$PKG_VERSION" --timeout 8 --quiet >/dev/null 2>&1; then
+  VERIFY_PUB_ARGS=(--version "$PKG_VERSION" --timeout 8 --quiet)
+  [ -n "${NPM_DIST_TAG:-}" ] && VERIFY_PUB_ARGS+=(--tag "$NPM_DIST_TAG")
+  if ! node scripts/verify-published.mjs "${VERIFY_PUB_ARGS[@]}" >/dev/null 2>&1; then
     fail "npm 上查不到 ${PKG_VERSION}（Release 会给出装不到的版本）" \
       "先跑 bash scripts/publish-npm.sh（发布 + 复核），再回来建 Release" \
       "确实只发 git、不发 npm：ALLOW_MISSING_NPM=1 bash scripts/publish.sh"

@@ -197,7 +197,7 @@ DSH 的工具管线默认不为任何工具弹审批（审批只用于沙箱升�
   把代码从管道喂给解释器（`… | python3`）、`awk` 里的 `system()` / 管道 / 写文件、`sed` 的 `e` / `w`；`git push` / `clean` / `reset --hard` / `checkout .` / `restore` / `config`（写）/ `-c …` /
   `-C <工作区外>` 等；`find -delete` / `-exec` / `-fprint`；`chmod` / `chown` / `ln`；函数定义；`curl` / `wget` / `ssh` / `dd` / `kill` / `reg` / `setx` / `patch` / 包管理器等；参数里有 UNC 路径。
   这是一套保守的启发式规则，原则是**看不懂的写法一律每次都问**；规则键用原样的命令名，`/usr/bin/rm`、`RM.exe` 与 `rm` 互不借用批准。
-  对抗用例见 `test/adversarial.mjs`（466 条对抗 + 33 条良性写法 + 85 条只读/记忆绕过 + 165 条跨命令借用/敏感写/解包/git 子命令/点号执行 + 50 条「记忆仍生效」+ 8 条病态通配，另见 `test/sandbox.mjs` 的 937 项双路线沙箱/分类器回归）。仍然要知道：同一类里的命令参数不同也算同一类（批准过 `rm a.o` 后，工作区内的 `rm b.c` 不再问；
+  对抗用例见 `test/adversarial.mjs`（515 条对抗 + 43 条良性写法 + 94 条只读/记忆绕过 + 165 条跨命令借用/敏感写/解包/git 子命令/点号执行 + 50 条「记忆仍生效」+ 8 条病态通配，另见 `test/sandbox.mjs` 的 1037 项双路线沙箱/分类器回归）。仍然要知道：同一类里的命令参数不同也算同一类（批准过 `rm a.o` 后，工作区内的 `rm b.c` 不再问；
   批准过 `python3 x.py` 后，`python3 y.py` 不再问——脚本内容本身不受审查）。
 - **子进程环境脱敏**：名字里含 `KEY` / `PASSWORD` / `PASSWD` / `SECRET` / `TOKEN` / `CREDENTIAL` / `COOKIE` / `JWT`（不分大小写，`db_password` 也算）、
   以 `_PASS` / `_PWD` / `_PAT` / `_AUTH` / `_OAUTH` 为词（`DB_PASS`、`GITHUB_PAT`、`NPM_CONFIG__AUTH`、`SSH_AUTH_SOCK`；不误伤 `NODE_PATH` 这类 `*_PATH` 与 `GIT_AUTHOR_*`）、
@@ -259,24 +259,23 @@ UTF-8 日志随进程写入逐段可读。程序自身缓冲区里的内容需�
 
 ## 内置命令的已知差异
 
-随包版本为 [`flash-sh` 1.1.7](https://github.com/LarryE135/fl-bash/releases/tag/v1.1.7)（Windows x64，2,546,176 字节）。支持按行解析、`shopt -s expand_aliases`、`-s` 流式标准输入、`grep -P` 后顾断言和 `sed` 的 `l [WIDTH]`。动态文件描述符（`exec {fd}>file`）仍不支持，会在创建或截断目标文件之前报错。
+随包版本为 [`flash-sh` 1.1.7](https://github.com/LarryE135/fl-bash/releases/tag/v1.1.7)（Windows x64，2,546,176 字节）。支持按行解析、动态文件描述符（`exec {fd}>file`，1.0.5 起）、`shopt -s expand_aliases`、`-s` 流式标准输入、`grep -P` 后顾断言和 `sed` 的 `l [WIDTH]`。
 Windows 程序（`git`、`node`、`python`…）按 PATH 调用，不在此列。
 
-**awk**（POSIX 语言 + 常用 gawk 扩展：`length(arr)`、`tolower`、`-v`、正则 FS / RS、空 `FS=""` 逐字符切分、`printf %c`、`ENVIRON`、`getline` 各种形式、
-`print > 文件` / `>>` / `| 命令`、`cmd | getline`、`system`、`close`、`match(s, re, arr)`、`**`；0.1.9 起完整保留非 UTF-8/GBK 原始字节；1.0.10 起支持 `gensub`、`strtonum`、`patsplit`、`asort` / `asorti`（10 种 `@...` 排序模式）、`BEGINFILE` / `ENDFILE` / `ERRNO` 与 `nextfile`；1.1.1 起支持 `systime` / `strftime` / `mktime`、位运算 `and` / `or` / `xor` / `compl` / `lshift` / `rshift`、动态 `ARGV` / `ARGC` 与 `FPAT`。1.1.4 起支持 `PROCINFO["sorted_in"]` 的 10 种排序模式）。**不支持**：
+**awk**（POSIX 语言 + 常用 gawk 扩展：`length(arr)`、`tolower`、`-v`、正则 FS / RS 与 `RT`（1.0.5 起）、空 `FS=""` 逐字符切分、`printf %c`、`ENVIRON`、`getline` 各种形式、
+`print > 文件` / `>>` / `| 命令`、`cmd | getline`、`system`、`close`、`match(s, re, arr)`、`split` 第 4 参数（分隔符数组，1.0.6 起）、`**`；0.1.9 起完整保留非 UTF-8/GBK 原始字节；1.0.6 起支持 `FIELDWIDTHS`；1.0.9 起支持 `IGNORECASE`；1.0.10 起支持 `gensub`、`strtonum`、`patsplit`、`asort` / `asorti`（10 种 `@...` 排序模式）、`BEGINFILE` / `ENDFILE` / `ERRNO` 与 `nextfile`；1.1.1 起支持 `systime` / `strftime` / `mktime`、位运算 `and` / `or` / `xor` / `compl` / `lshift` / `rshift`、动态 `ARGV` / `ARGC` 与 `FPAT`；1.1.4 起支持 `PROCINFO["sorted_in"]` 的 10 种排序模式；1.1.5 起支持 `typeof`、`switch`、`@fn()` 间接调用与 `%n$` 位置参数）。**不支持**：
 
-- 函数：`typeof` / `isarray`（调用时报 `function … not defined`）；`split` 的第 4 参数（分隔符数组）不会被填充。
-- 语法 / 特殊变量：`|&` 协进程、`@include` / `@load`、`RT`、`FIELDWIDTHS`、
-  `IGNORECASE`，以及命令行选项 `--csv` 等 gawk 长选项。
+- 函数：`isarray`（调用时报 `function … not defined`）。
+- 语法 / 选项：`|&` 协进程、`@include` / `@load`，以及命令行选项 `--csv` 等 gawk 长选项。
 
 **sed**（0.1.7 起自写就地执行，0.1.8 升级为原生字节安全 `regex::bytes` + 内置反向引用回溯匹配，1.1.1 起新增 GNU `e` / `s///e` / `R` / `W` / `r /dev/stdin`：`-E` / `-r` / `-n` / `-e` / `-f` / `-i[后缀]` / `-s` / `-z`，完整保留非 UTF-8/GBK 字节，`s///` 任意分隔符与 `g`/`N`/`Ng`/`p`/`i`/`I`/`m`/`M`/`w`/`e` 标志及匹配侧/替换侧 `\1..\9`、`&`、`\n`/`\r`/`\t`、`\u`/`\U`/`\l`/`\L`/`\E`，`d` `D` `p` `P` `a` `i` `c` `q` `Q` `=` `F` `y` `n` `N` `h` `H` `g` `G` `x` `b` `t` `T` `:label` `w` `W` `r` `R` `e` `l` `z` `{...}`，`N` `$` `first~step` `/re/[IM]` `addr1,addr2` `addr1,+N` `0,/re/` `!`）。**不支持或行为不同**：
 
 - `-i` 备份后缀需连写（`-i.bak`）；BSD 的 `-i ''` / `-i .bak` 不支持。
 - 安全边界：`e`、`s///e`、`w`/`W`、`r`/`R` 在沙箱与兜底审批路线均默认要求确认。
 
-**diff**（自写，Myers 算法：普通格式、`-u` / `-U N` / `--unified=N`、`-c` / `-C N` / `--context[=N]`、`-q` / `--brief`、`-s` / `--report-identical-files`、`-r`、`-i`、`-w` / `-b` / `-B`、`-I RE` / `--ignore-matching-lines=RE`、`--label`、`-` 读 stdin、
-「\ No newline at end of file」，退出码同 GNU）。1.1.4 起支持 `-x`、`-E`、`-Z`、`-p`、`-e` 和 `-y` / `--side-by-side` 配合 `-W`。
-**不支持** `--normal`、`-n`、`-N` / `--new-file`、`-t`、`--color`、`--suppress-common-lines`。
+**diff**（自写，Myers 算法：普通格式、`-u` / `-U N` / `--unified=N`、`-c` / `-C N` / `--context[=N]`、`-q` / `--brief`、`-s` / `--report-identical-files`、`-r`、`-N` / `--new-file`、`-i`、`-w` / `-b` / `-B`、`-I RE` / `--ignore-matching-lines=RE`、`--label`、`-` 读 stdin、
+「\ No newline at end of file」，退出码同 GNU）。1.1.4 起支持 `-x`、`-E`、`-Z`、`-p`、`-e` 和 `-y` / `--side-by-side` 配合 `-W`；1.1.5 起支持 `--suppress-common-lines`、`--left-column` 和 `-F RE` / `--show-function-line=RE`。
+**不支持** `--normal`、`-n`、`-t`、`--color`。
 二进制文件按文本逐行比较。
 
 ### jq（内置最小子集）
@@ -293,11 +292,11 @@ PATH 上没有 jq 时用内置版本；设 `FLASH_SH_JQ=builtin` 可以强制使
   `with_entries(.value += 1)`、`.a.b |= . + 1`、`.items[] |= select(.ok)`、`.x //= "默认"` 都能用。左边不是路径（如 `(.a | length) = 1`）
   时报 `Invalid path expression with result …`，与 jq 相同。
 - **选项**：`-r` / `--raw-output`、`-j` / `--join-output`（同 `-r`，且每个结果后不加换行）、`-c`、`-e`、`-n`、`-s`、
-  `--arg`、`--argjson`，短选项可合写（`-rc`、`-jc`）。
+  `--arg`、`--argjson`，以及自 1.1.5 起支持的 `-R` / `--raw-input`、`-S` / `--sort-keys`、`--slurpfile`、`--rawfile`，短选项可合写（`-rc`、`-jc`）。
 - **不支持**（报 `jq: error: unsupported` 并返回 3；不认识的选项返回 2）：`reduce` / `foreach`、`if … then … else … end`、`as $x` 绑定、
   `def` 自定义函数、字符串插值 `"\(.a)"`、切片 `.[1:2]`（也不能作更新的左边）、递归 `..`、`?//`、`@csv` / `@tsv` / `@base64` 等格式化、
   `tostring` / `test` / `paths` / `getpath` / `setpath` / `del` 等其余内建函数、
-  `--tab` / `--indent` / `--slurpfile` / `--rawfile` 等选项。需要这些时装一个真 jq 放进 PATH（内置版只在找不到 jq 时才用）。
+  `--tab` / `--indent` 等选项。需要这些时装一个真 jq 放进 PATH（内置版只在找不到 jq 时才用）。
 
 ### read 与逐行读取
 

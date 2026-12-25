@@ -94,7 +94,7 @@ node benchmarks/first-call/paths-report.mjs
 node --test benchmarks/first-call/paths-windows.test.mjs
 ```
 
-根据[首轮生成方法](./README.md#离线复查)准备原始 36 行合成请求后，可离线重建三组输入。
+先检出实验归档提交 `41d17e4` 并按[首轮生成方法](./README.md#离线复查)运行 `generate.mjs` 准备原始 36 行合成请求后，可离线重建三组输入（较新提交已更新 `fl_bash` 工具 schema 与预设文案，只有在 `41d17e4` 上才能复现 `requests.local.jsonl` 的精确哈希 `e11665cf09a9d5b6497bd05036d0687918b7d2c1ad72a09610cb6ae5f91bbbd0`）。
 
 ```console
 node benchmarks/first-call/paths.mjs requests.local.jsonl > paths.local.jsonl

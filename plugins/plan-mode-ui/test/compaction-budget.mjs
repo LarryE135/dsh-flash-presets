@@ -214,6 +214,38 @@ full.checkRestored();
   assert.notEqual(innerOutcome, undefined);
   assert.equal(engine.compactPressure, original);
   assert.equal(Object.hasOwn(engine, 'compactPressure'), false);
+
+  // P2-5: 冻结的 TargetPressureConfigError 保留原异常类型，绝不因 error.message += 抛出 TypeError
+  class TargetPressureConfigError extends Error {
+    constructor(message, targetKey) {
+      super(message);
+      this.targetKey = targetKey;
+    }
+  }
+  const frozenErr = Object.freeze(new TargetPressureConfigError(
+    'BasicCompactionConfig: demo/other retainTokens (24000) must be less than threshold tokens 16384',
+    'demo/other',
+  ));
+  class BasicCompactionEngine {
+    constructor() {
+      this.config = Object.freeze({ auto: true, retainTokens: 24000, modelPolicies: [] });
+    }
+    async compactPressure() {
+      throw frozenErr;
+    }
+  }
+  const frozenEngine = new BasicCompactionEngine();
+  let caught = null;
+  try {
+    await withPressureBudget(frozenEngine, a2, manualResolved, async () => {
+      await frozenEngine.compactPressure(a2, { config: { provider: 'demo', model: 'other', maxTokens: 49152 } }, new AbortController().signal);
+    });
+  } catch (e) {
+    caught = e;
+  }
+  assert.equal(caught, frozenErr, '冻结的 TargetPressureConfigError 必须原样透传而非抛出 TypeError');
+  assert.equal(caught instanceof TargetPressureConfigError, true);
+  assert.equal(Object.hasOwn(frozenEngine, 'compactPressure'), false);
 }
 
-console.log('compaction-budget: 真实 pre-step 预算边界、并发、手动来源、多跳解包与重入刷新路径通过');
+console.log('compaction-budget: 真实 pre-step 预算边界、并发、手动来源、多跳解包、重入刷新与冻结异常路径通过');

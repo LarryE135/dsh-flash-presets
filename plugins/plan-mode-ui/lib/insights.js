@@ -1,5 +1,5 @@
 // 会话诊断只在面板请求时折叠，绝不订阅 token 流、修改历史或投递提示。
-import { createChecklist, isShell, resultId } from "./acceptance.js";
+import { createChecklist, isShell, resultId } from "./acceptance.js?api=2";
 
 const count = n => Number.isSafeInteger(n) && n >= 0;
 const isPtcRunner = name => name === "run_code" || name === "cua_run_code";

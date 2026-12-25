@@ -46,6 +46,7 @@
 benchmarks/office/
 ├── README.md
 ├── tools/check.mjs            # 结构与完整性校验（也是 L1 结构分）
+├── grading/                   # 公开评分标准、版本锚点（文件校验.json）与发布前复核清单
 ├── base-v1/
 │   ├── 任务目录.json / .csv    # 题目清单：规模、输入文件数/字节数、输出行数、manifest sha256
 │   ├── 开始说明.md

@@ -56,7 +56,7 @@ jobs:
           INPUT_DIST_TAG: ${{ inputs.dist_tag || 'auto' }}
         run: |
           set -euo pipefail
-          if [[ ! "$INPUT_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+          if [[ ! "$INPUT_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
             echo "✖ 非法 tag 格式：$INPUT_TAG（期望 vX.Y.Z）" >&2
             exit 1
           fi
@@ -107,10 +107,10 @@ jobs:
           for rfile in README.md README.en.md; do
             [ -f "$rfile" ] || continue
             grep -qF "dsh-flash-presets@${PKG_VER}" "$rfile" || { echo "✖ ${rfile} 缺少 dsh-flash-presets@${PKG_VER}" >&2; exit 1; }
-            STALE="$(grep -oE 'dsh-flash-presets@[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?' "$rfile" | sort -u | grep -vxF "dsh-flash-presets@${PKG_VER}" || true)"
+            STALE="$(grep -oE 'dsh-flash-presets@[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?' "$rfile" | sort -u | grep -vxF "dsh-flash-presets@${PKG_VER}" || true)"
             [ -z "$STALE" ] || { echo "✖ ${rfile} 残留旧版本安装命令：${STALE}" >&2; exit 1; }
           done
-          BADCMD="$(grep -hoE 'dsh-flash-presets[@#](v)?[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?' scripts/install.sh scripts/install.ps1 marketplace/plugin.json | sort -u | grep -vxF "dsh-flash-presets@${PKG_VER}" | grep -vxF "dsh-flash-presets#v${PKG_VER}" || true)"
+          BADCMD="$(grep -hoE 'dsh-flash-presets[@#](v)?[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?' scripts/install.sh scripts/install.ps1 marketplace/plugin.json | sort -u | grep -vxF "dsh-flash-presets@${PKG_VER}" | grep -vxF "dsh-flash-presets#v${PKG_VER}" || true)"
           [ -z "$BADCMD" ] || { echo "✖ 安装器/市场清单残留旧版本引用：${BADCMD}" >&2; exit 1; }
           echo "TAG_SHA=$TAG_SHA" >> "$GITHUB_ENV"
           echo "PKG_VER=$PKG_VER" >> "$GITHUB_ENV"

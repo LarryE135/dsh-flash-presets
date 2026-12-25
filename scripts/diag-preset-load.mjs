@@ -40,8 +40,15 @@ if (!fs.existsSync(pkgDir)) {
   bad('profile 里没有 dsh-flash-presets（未安装或装到别的 profile）');
   process.exit(1);
 }
-const version = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8')).version;
-ok('dsh-flash-presets ' + version);
+let version = null;
+try {
+  const pj = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8').replace(/^\uFEFF+/, ''));
+  version = typeof pj?.version === 'string' && pj.version ? pj.version : null;
+} catch (err) {
+  bad('无法读取或解析 dsh-flash-presets/package.json：' + String(err && err.message || err));
+}
+if (version) ok('dsh-flash-presets ' + version);
+else if (failures === 0) bad('dsh-flash-presets/package.json 缺少有效的 version 字段');
 
 // 2) 每个预设引用了哪些插件包
 const presetDir = path.join(pkgDir, 'presets');
@@ -145,7 +152,7 @@ if (fs.existsSync(client)) {
   say('  · 包内没有 lib/client.js（只有计划模式才需要，属于正常）');
 }
 
-// 5) 组合配置能否解析（同时检查 stdout 与 stderr：DSH 的 disabling/not found 告警写在 stderr）
+// 5) 组合配置能否解析（仅检查 stderr 告警，避免匹配 stdout 完整 YAML 中的预设提示正文）
 {
   const r = runDshCapture(['--profile', profile, '--dump-config'], {
     encoding: 'utf8',
@@ -157,7 +164,7 @@ if (fs.existsSync(client)) {
     const err = String(r.stderr || '');
     const rows = (out.match(/id: preset-flash-lean-ptc-v[\w-]+/g) || []);
     ok('--dump-config 解析成功，预设行 ' + rows.length + ' 条：' + [...new Set(rows)].join(', '));
-    const warns = (out + '\n' + err).split(/\r?\n/).filter((l) => /not found|mismatch|unknown|disabling profile plugin row/i.test(l));
+    const warns = err.split(/\r?\n/).filter((l) => /not found|mismatch|unknown|disabling profile plugin row/i.test(l));
     if (warns.length) { bad('组合期有 ' + warns.length + ' 条告警：'); warns.slice(0, 10).forEach((w) => say('      ' + w.trim())); }
   } else {
     const msg = String(r.stderr || (r.error && r.error.message) || ('exit ' + r.status)).split('\n')[0];

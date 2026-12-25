@@ -88,7 +88,7 @@ node --test benchmarks/first-call/fidelity.test.mjs benchmarks/first-call/path-f
 node benchmarks/first-call/fidelity-report.mjs
 ```
 
-根据[首轮生成方法](./README.md#离线复查)准备 36 行合成请求，再运行以下命令可离线重建四组输入。将输出逐行解析后，按排程组成数组，对 `JSON.stringify` 的 UTF-8 字节计算 SHA-256，结果为 `8a8e3851ac6de5b92fcdf9812ee2a094b5dc6d302ebef0216acfcb63009ca36c`。
+先检出实验归档提交 `41d17e4` 并按[首轮生成方法](./README.md#离线复查)运行 `generate.mjs` 准备 36 行合成请求（较新提交已更新 `fl_bash` 工具 schema 与预设文案，只有在 `41d17e4` 上才能复现 `requests.local.jsonl` 的精确哈希 `e11665cf09a9d5b6497bd05036d0687918b7d2c1ad72a09610cb6ae5f91bbbd0`），再运行以下命令可离线重建四组输入。将输出逐行解析后，按排程组成数组，对 `JSON.stringify` 的 UTF-8 字节计算 SHA-256，结果为 `8a8e3851ac6de5b92fcdf9812ee2a094b5dc6d302ebef0216acfcb63009ca36c`。
 
 ```console
 node benchmarks/first-call/fidelity.mjs requests.local.jsonl > fidelity.local.jsonl

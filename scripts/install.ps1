@@ -93,8 +93,8 @@ function Invoke-Merge([string[]]$ExtraArgs) {
   $only = ($Presets -join ',')
   $argv = @($merge, '--installer', '--patch', $patch, '--only', $only) + $ExtraArgs
   & node @argv
-  if ($LASTEXITCODE -eq 3) { Restore-DshHome; exit 3 }
-  if ($LASTEXITCODE -ne 0) { Restore-DshHome; exit 1 }
+  $mergeCode = $LASTEXITCODE
+  if ($mergeCode -ne 0) { Restore-DshHome; exit $mergeCode }
 }
 
 # ── 旧版：目录式 ──────────────────────────────────────────────────────────────
@@ -164,8 +164,9 @@ function Install-Modern {
     Restore-DshHome; exit 4
   }
   foreach ($presetId in $Presets) {
-    if ($presetId -eq 'flash-lean-ptc-v3-5-balance' -or $presetId -eq 'flash-lean-ptc-v3-7') {
-      [Console]::Error.WriteLine("✖ 预设 ${presetId} 依赖组合包运行时插件（dsh-flash-presets/hybrid），不能通过脚本安装。")
+    $barePresetId = ($presetId.Trim() -replace '\.patch\.yml$', '')
+    if ($barePresetId -eq 'flash-lean-ptc-v3-5-balance' -or $barePresetId -eq 'flash-lean-ptc-v3-7') {
+      [Console]::Error.WriteLine("✖ 预设 ${barePresetId} 依赖组合包运行时插件（dsh-flash-presets/hybrid），不能通过脚本安装。")
       [Console]::Error.WriteLine("  请改用插件管理器安装组合包：dsh plugin --profile $Profile add dsh-flash-presets@0.4.5-alpha2")
       Restore-DshHome; exit 2
     }
@@ -210,7 +211,10 @@ function Install-Runtime {
   $tuneRc = $tr.Code
   $tuneOut = if ($tr.Output) { $tr.Output.Trim() } else { '' }
   if ($tuneRc -eq 0) {
-    if ($tuneOut -match '\balready\b') {
+    $escapedProfile = [regex]::Escape($Profile)
+    $profileSep = if ($Profile.Length -ge 12) { '\s*' } else { '\s+' }
+    $alreadyPattern = '(?m)^\s*' + $escapedProfile + $profileSep + 'already(?:\s|$)'
+    if ($tuneOut -match $alreadyPattern) {
       Write-Host "  ptc-runtime 已处于常驻模式（persistent-in-memory），无需重复写入。"
     } else {
       Write-Host "  已写入 ptc-runtime: persistent-in-memory（profile 级覆盖，对该 profile 的所有预设生效）"

@@ -1,5 +1,5 @@
 // Audit 8 回归测试：lib/delivery-gate.js 完整运行时、安全与边界覆盖
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, existsSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -62,6 +62,8 @@ function ok(name, cond, extra) {
     ok("findScript 允许工作区内 .sh", dg.__findScriptForTest(ws, ["ok.sh"]) === join(ws, "ok.sh"));
     ok("findScript 允许工作区内 .ps1", dg.__findScriptForTest(ws, ["ok.ps1"]) === join(ws, "ok.ps1"));
     ok("findScript 拒绝 .exe / .js 非脚本扩展名", dg.__findScriptForTest(ws, ["evil.exe", "plain.js"]) === null);
+    ok("P3-4 findScript 拒绝含冒号的 NTFS ADS 与盘符相对路径",
+      dg.__findScriptForTest(ws, ["notes.txt:hidden.ps1", "ok.ps1:ads.sh", "C:ok.ps1"]) === null);
     let linkCreated = false;
     try {
       symlinkSync(join(root, "outside.sh"), join(ws, "escape-link.sh"));
@@ -294,38 +296,75 @@ function ok(name, cond, extra) {
   }
 }
 
-// 6. P1-3: findWindowsPwsh 绝对路径查找与劫持防护
+// 6. P1-3 & P1-6: findWindowsPwsh / findWindowsBash 绝对盘符路径查找与劫持防护
 if (process.platform === "win32") {
-  const root = mkdtempSync(join(tmpdir(), "dg-p13-pwsh-"));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "dg-p13-pwsh-")));
   try {
     const ws = join(root, "ws");
     const wsSub = join(ws, "tools");
     const pf = join(root, "ProgramFiles");
     const pf7 = join(pf, "PowerShell", "7");
+    const pfGitBin = join(pf, "Git", "bin");
     const winApps = join(root, "Microsoft", "WindowsApps");
+    const winAppsDistro = join(winApps, "Distro");
+    const fakeWin = join(root, "FakeWin");
+    const fakeSys32 = join(fakeWin, "System32");
     const safeBin = join(root, "safe-bin");
-    for (const d of [ws, wsSub, pf7, winApps, safeBin]) mkdirSync(d, { recursive: true });
-    writeFileSync(join(ws, "pwsh.exe"), "fake-ws");
-    writeFileSync(join(wsSub, "pwsh.exe"), "fake-ws-sub");
-    writeFileSync(join(winApps, "pwsh.exe"), "fake-winapps");
-    writeFileSync(join(safeBin, "pwsh.exe"), "fake-safe");
+    for (const d of [ws, wsSub, pf7, pfGitBin, winApps, winAppsDistro, fakeSys32, safeBin]) mkdirSync(d, { recursive: true });
+    for (const d of [ws, wsSub, winApps, winAppsDistro, safeBin]) {
+      writeFileSync(join(d, "pwsh.exe"), "fake");
+      writeFileSync(join(d, "bash.exe"), "fake");
+    }
+    writeFileSync(join(fakeSys32, "bash.exe"), "fake-wsl-stub");
     writeFileSync(join(pf7, "pwsh.exe"), "fake-pf7");
+    writeFileSync(join(pfGitBin, "bash.exe"), "fake-git-bash");
 
     ok("P1-3 findWindowsPwsh 优先命中 ProgramFiles\\PowerShell\\7\\pwsh.exe",
       dg.__findWindowsPwshForTest(ws, { ProgramFiles: pf, "ProgramFiles(x86)": "", PATH: safeBin }) === join(pf7, "pwsh.exe"));
 
-    ok("P1-3 findWindowsPwsh 跳过相对路径、工作区、工作区子目录、WindowsApps 桩与 UNC，命中可信 PATH 目录",
+    ok("P1-3 & P1-6 findWindowsPwsh 跳过相对路径、工作区、WindowsApps 子目录、混合斜杠 UNC 与盘符相对目录",
       dg.__findWindowsPwshForTest(ws, {
-        ProgramFiles: "",
-        "ProgramFiles(x86)": "",
-        PATH: [".", ".\\tools", ws, wsSub, winApps, "\\\\server\\share", safeBin].join(";"),
+        ProgramFiles: "\\/127.0.0.1/C$/Program Files",
+        "ProgramFiles(x86)": "\\Program Files (x86)",
+        PATH: [".", ".\\tools", "\\dir", "/dir", "C:rel", ws, wsSub, winApps, winAppsDistro, "\\\\server\\share", "\\/127.0.0.1/C$/evil", "/\\127.0.0.1\\C$\\evil", safeBin.replace(/\\/g, "/")].join(";"),
       }) === join(safeBin, "pwsh.exe"));
 
     ok("P1-3 findWindowsPwsh 仅存在受阻目录时返回 null（干净回退 powershell.exe）",
       dg.__findWindowsPwshForTest(ws, {
         ProgramFiles: "",
         "ProgramFiles(x86)": "",
-        PATH: [".", ws, wsSub, winApps].join(";"),
+        PATH: [".", "\\dir", "\\/127.0.0.1/C$/evil", ws, wsSub, winApps, winAppsDistro].join(";"),
+      }) === null);
+
+    ok("P1-6 findWindowsBash 优先命中 ProgramFiles\\Git\\bin\\bash.exe（先于 PATH）",
+      dg.__findWindowsBashForTest(ws, { ProgramFiles: pf, "ProgramFiles(x86)": "", PATH: safeBin }) === join(pfGitBin, "bash.exe"));
+
+    ok("P1-6 findWindowsBash 跳过 ws\\bash.exe、正斜杠 System32、WindowsApps\\Distro、混合斜杠 UNC 与盘符相对 \\dir",
+      dg.__findWindowsBashForTest(ws, {
+        ProgramFiles: "\\/127.0.0.1/C$/Program Files",
+        "ProgramFiles(x86)": "",
+        SystemRoot: fakeWin.replace(/\\/g, "/"),
+        PATH: [
+          ws,
+          wsSub,
+          "C:/Windows/System32",
+          fakeSys32.replace(/\\/g, "/"),
+          winApps,
+          winAppsDistro,
+          "\\/127.0.0.1/C$/evil",
+          "/\\127.0.0.1\\C$\\evil",
+          "\\dir",
+          "C:rel",
+          safeBin.replace(/\\/g, "/"),
+        ].join(";"),
+      }) === join(safeBin, "bash.exe"));
+
+    ok("P1-6 findWindowsBash 仅存在受阻目录时返回 null",
+      dg.__findWindowsBashForTest(ws, {
+        ProgramFiles: "",
+        "ProgramFiles(x86)": "",
+        SystemRoot: fakeWin,
+        PATH: [ws, wsSub, "C:/Windows/System32", fakeSys32.replace(/\\/g, "/"), winApps, winAppsDistro, "\\/127.0.0.1/C$/evil", "\\dir"].join(";"),
       }) === null);
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -427,7 +466,23 @@ if (process.platform === "win32") {
     };
     dg.apply(ctx, { enabled: true, scripts: [failScript], maxRounds: 5, timeoutMs: 10000 });
 
-    // registerSection 抑制检查
+    // registerSection 抑制与尾部 order（P3-5）检查
+    ok("P3-5 registerSection 默认注册在稳定区尾部（order >= 10200，不破坏前缀 KV 缓存）",
+      typeof sectionSpec?.order === "number" && sectionSpec.order >= 10200, sectionSpec?.order);
+    {
+      let customSpec = null;
+      dg.apply({
+        systemPrompt: {
+          section: (spec) => { customSpec = spec; return () => {}; },
+          getSectionOrder: (n) => (n === "DEPLOYMENT_PERSONA_SUFFIX" ? 10500 : 500),
+        },
+        effect: (fn) => fn(),
+        on: () => () => {},
+        get: () => undefined,
+      }, { enabled: true });
+      ok("P3-5 registerSection 在 DSH 0.3+ 跟随 DEPLOYMENT_PERSONA_SUFFIX 置尾",
+        customSpec?.order === 10512, customSpec?.order);
+    }
     ok("P2-4 registerSection 无参数调用保持向后兼容", String(sectionSpec.text()).includes("acceptance script"));
     ok("P2-4 registerSection 正常主会话注入 DELIVERY GATE",
       String(sectionSpec.text({ agent: { session: { id: "main" } } })).includes("acceptance script"));
@@ -473,9 +528,67 @@ if (process.platform === "win32") {
 
     ok("P2-4 助手明确等待用户确认时跳过交付门", (await runScenario("s-wait", [
       { type: "turn/start", turn: 1 },
-      { type: "tool/call", turn: 1, data: { name: "run_code" } },
+      { type: "tool/call", turn: 1, data: { name: "edit" } },
       { type: "assistant/message", turn: 1, data: { message: { content: [{ type: "text", text: "Please confirm before I proceed with the migration." }] } } },
     ])) === 0);
+
+    ok("P1-7 PTC 只读问答（run_code + 内层 read/grep）不误触发交付门", (await runScenario("s-ptc-ro", [
+      { type: "turn/start", turn: 1 },
+      { type: "tool/call", turn: 1, data: { name: "run_code" } },
+      { type: "tool/ptc-dispatch-start", turn: 1, data: { name: "read" } },
+      { type: "tool/ptc-dispatch-start", turn: 1, data: { name: "grep" } },
+      { type: "assistant/message", turn: 1, data: { message: { content: [{ type: "text", text: "该函数位于 lib/core.js 第 30 行。" }] } } },
+    ])) === 0);
+
+    ok("P1-7 PTC cua_run_code 未派发写工具时不误触发交付门", (await runScenario("s-cua-ro", [
+      { type: "turn/start", turn: 1 },
+      { type: "tool/call", turn: 1, data: { name: "cua_run_code" } },
+      { type: "assistant/message", turn: 1, data: { message: { content: [{ type: "text", text: "当前窗口标题是设置。" }] } } },
+    ])) === 0);
+
+    ok("P1-7 PTC run_code 内层调用修改工具（edit）正常触发交付门", (await runScenario("s-ptc-edit", [
+      { type: "turn/start", turn: 1 },
+      { type: "tool/call", turn: 1, data: { name: "run_code" } },
+      { type: "tool/ptc-dispatch-start", turn: 1, data: { name: "edit" } },
+      { type: "assistant/message", turn: 1, data: { message: { content: [{ type: "text", text: "已修改完成。" }] } } },
+    ])) === 1);
+
+    ok("P1-7 改动后附完成措辞 + 礼貌收尾问句（中文）不得绕过交付门", (await runScenario("s-polite-zh-1", [
+      { type: "turn/start", turn: 1 },
+      { type: "tool/call", turn: 1, data: { name: "edit" } },
+      { type: "assistant/message", turn: 1, data: { message: { content: [{ type: "text", text: "已修复问题，需要我顺便跑一下其他测试吗？" }] } } },
+    ])) === 1);
+
+    ok("P1-7 改动后附「改好了 + 要不要…？ / 修复了 + 请确认…」不得绕过交付门",
+      (await runScenario("s-polite-zh-2", [
+        { type: "turn/start", turn: 1 },
+        { type: "tool/call", turn: 1, data: { name: "edit" } },
+        { type: "assistant/message", turn: 1, data: { message: { content: [{ type: "text", text: "改好了，要不要再补充单测？" }] } } },
+      ])) === 1
+      && (await runScenario("s-polite-zh-3", [
+        { type: "turn/start", turn: 1 },
+        { type: "tool/call", turn: 1, data: { name: "edit" } },
+        { type: "assistant/message", turn: 1, data: { message: { content: [{ type: "text", text: "修复了这个边界问题，请确认是否符合预期。" }] } } },
+      ])) === 1);
+
+    ok("P1-7 改动后附完成措辞 + Let me know if（英文）不得绕过交付门", (await runScenario("s-polite-en", [
+      { type: "turn/start", turn: 1 },
+      { type: "tool/call", turn: 1, data: { name: "edit" } },
+      { type: "assistant/message", turn: 1, data: { message: { content: [{ type: "text", text: "Fixed and updated the module. Let me know if you need any further changes." }] } } },
+    ])) === 1);
+
+    {
+      // P1-7 场景 3：第 1 轮验收失败后，同回合复验即使助手以纯礼貌问句（无完成措辞）收尾也不得跳过
+      const steers = [];
+      const agent = { session: { id: "s-retry-polite", cwd: ws }, steer(m) { steers.push(m); } };
+      handlers["session/event"](agent.session, { type: "turn/start", turn: 1 });
+      handlers["session/event"](agent.session, { type: "tool/call", turn: 1, data: { name: "edit" } });
+      handlers["session/event"](agent.session, { type: "assistant/message", turn: 1, data: { message: { content: [{ type: "text", text: "已修复。" }] } } });
+      await handlers["agent/turn-stopping"]({ agent, turn: 1 });
+      handlers["session/event"](agent.session, { type: "assistant/message", turn: 1, data: { message: { content: [{ type: "text", text: "要不要我换个方案再试试？" }] } } });
+      await handlers["agent/turn-stopping"]({ agent, turn: 1 });
+      ok("P1-7 第 1 轮验收失败后，同回合复验不因礼貌收尾问句（yields=true）跳过", steers.length === 2, steers.length);
+    }
 
     ok("P2-4 调用修改工具并报告「已修复/任务已完成」交付时必须触发交付门（不能被 yieldsToUser 误跳过）", (await runScenario("s-deliver", [
       { type: "turn/start", turn: 1 },
@@ -517,6 +630,101 @@ if (process.platform === "win32") {
     ok("P2-7 孙进程占用 stdio 时 runScript 按 exit 排空并销毁管道快速结束",
       res.ok === false && res.code === 1 && res.out.includes("BEFORE_ORPHAN") && dt < 5000,
       JSON.stringify({ res, dt }));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// 10. P2-4（延迟 agent/disposed 归属保护 + 无 ctx.effect 回退）与 P3-3（非 AbortSignal 鸭子类型信号桥接）
+{
+  const root = mkdtempSync(join(tmpdir(), "dg-r13-p24-p33-"));
+  const ws = join(root, "ws");
+  mkdirSync(ws, { recursive: true });
+  const isWin = process.platform === "win32";
+  const failScript = isWin ? "fail.ps1" : "fail.sh";
+  const slowScript = isWin ? "slow.ps1" : "slow.sh";
+  writeFileSync(join(ws, failScript), isWin ? "Write-Output FAIL; exit 1\n" : "echo FAIL; exit 1\n");
+  writeFileSync(join(ws, slowScript), isWin ? "Start-Sleep -Seconds 8; Write-Output SLOW; exit 1\n" : "sleep 8; echo SLOW; exit 1\n");
+  try {
+    // 10a: 无 ctx.effect 时仍注册 agent/disposed，且延迟的旧 agent/disposed 不得误删新 agent 的 state 与 turnActivity
+    const handlers = {};
+    const ctxNoEffect = {
+      systemPrompt: { section: () => () => {} },
+      on: (ev, fn) => { handlers[ev] = fn; return () => {}; },
+      get: () => undefined,
+    };
+    dg.apply(ctxNoEffect, { enabled: true, scripts: [failScript], maxRounds: 1, timeoutMs: 10000 });
+    ok("P2-4 缺少 ctx.effect 时仍通过 ctx.on 回退注册 agent/disposed", typeof handlers["agent/disposed"] === "function");
+
+    const steers1 = [];
+    const steers2 = [];
+    const agent1 = { session: { id: "s-owned", cwd: ws }, steer(m) { steers1.push(m); } };
+    const agent2 = { session: { id: "s-owned", cwd: ws }, steer(m) { steers2.push(m); } };
+    handlers["agent/created"]?.({ agent: agent1 });
+    await handlers["agent/turn-stopping"]({ agent: agent1, turn: 1 });
+    handlers["agent/created"]?.({ agent: agent2 });
+    handlers["session/event"](agent2.session, { type: "turn/start", turn: 2 });
+    handlers["session/event"](agent2.session, { type: "tool/call", turn: 2, data: { name: "edit" } });
+    await handlers["agent/turn-stopping"]({ agent: agent2, turn: 2 });
+    // 此时 agent2 在 turn 2 已耗尽 maxRounds=1；旧 agent1 的延迟 disposed 到达后不得清掉 agent2 的 state
+    handlers["agent/disposed"]({ agent: agent1 });
+    await handlers["agent/turn-stopping"]({ agent: agent2, turn: 2 });
+    ok("P2-4 延迟的旧 agent/disposed 不误删新 agent 的 state（保持 maxRounds=1 限流）",
+      steers1.length === 1 && steers2.length === 1,
+      JSON.stringify({ steers1: steers1.length, steers2: steers2.length }));
+
+    // 再验证延迟的旧 agent/disposed 不误删新 agent 的只读 turnActivity
+    handlers["session/event"](agent2.session, { type: "turn/start", turn: 3 });
+    handlers["session/event"](agent2.session, { type: "tool/call", turn: 3, data: { name: "read" } });
+    handlers["agent/disposed"]({ agent: agent1 });
+    await handlers["agent/turn-stopping"]({ agent: agent2, turn: 3 });
+    ok("P2-4 延迟的旧 agent/disposed 不误删新 agent 的 turnActivity（只读回合仍跳过）",
+      steers2.length === 1, steers2.length);
+
+    // 新 agent 自身 dispose 后状态被正确清理
+    handlers["agent/disposed"]({ agent: agent2 });
+    const steers3 = [];
+    const agent3 = { session: { id: "s-owned", cwd: ws }, steer(m) { steers3.push(m); } };
+    await handlers["agent/turn-stopping"]({ agent: agent3, turn: 2 });
+    ok("P2-4 当前持有者 agent/disposed 正常释放状态", steers3.length === 1, steers3.length);
+
+    // 10b: P3-3 鸭子类型 payload.signal 不触发 AbortSignal.any TypeError，且可桥接中止并清理监听
+    const handlersDuck = {};
+    dg.apply({
+      systemPrompt: { section: () => () => {} },
+      effect: (fn) => fn(),
+      on: (ev, fn) => { handlersDuck[ev] = fn; return () => {}; },
+      get: () => undefined,
+    }, { enabled: true, scripts: [slowScript], maxRounds: 1, timeoutMs: 15000 });
+
+    const listeners = new Set();
+    let removedCount = 0;
+    const duckSignal = {
+      aborted: false,
+      reason: undefined,
+      addEventListener(type, fn) { if (type === "abort") listeners.add(fn); },
+      removeEventListener(type, fn) { if (type === "abort" && listeners.delete(fn)) removedCount += 1; },
+      fireAbort() {
+        this.aborted = true;
+        this.reason = new Error("duck aborted");
+        for (const fn of [...listeners]) fn();
+      },
+    };
+    const duckSteers = [];
+    let duckErr = null;
+    const t0 = Date.now();
+    const runDuck = handlersDuck["agent/turn-stopping"]({
+      agent: { session: { id: "s-duck", cwd: ws }, steer(m) { duckSteers.push(m); } },
+      turn: 1,
+      signal: duckSignal,
+    }).catch((e) => { duckErr = e; });
+    await new Promise((r) => setTimeout(r, 250));
+    duckSignal.fireAbort();
+    await runDuck;
+    const dtDuck = Date.now() - t0;
+    ok("P3-3 鸭子类型 payload.signal 经 AbortController 桥接不抛错、及时中止并移除监听",
+      duckErr === null && duckSteers.length === 0 && dtDuck < 6000 && removedCount >= 1 && listeners.size === 0,
+      JSON.stringify({ duckErr: duckErr?.message, duckSteers: duckSteers.length, dtDuck, removedCount, remaining: listeners.size }));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

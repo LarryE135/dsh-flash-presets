@@ -70,10 +70,11 @@ const ACCEPTANCE_RE = /验收|验证|测试|acceptance|validation|verification|\
 function planRows(markdown) {
   if (typeof markdown !== "string") return [];
   const subChecks = [], topChecks = [], boxes = [], steps = [];
-  let fence = "", acceptanceLevel = 0, inTopAcceptance = false, hasOtherSubheading = false;
+  let fence = "", acceptanceLevel = 0, inTopAcceptance = false, topTitleOpen = false, topHasOtherSubheading = false, seenHeading = false;
   for (const line of markdown.slice(0, 65536).split(/\r?\n/)) {
     if (!fence) {
-      const openDelim = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+      const openMatch = /^\s*(?:(`{3,})[^`]*$|(~{3,}))/.exec(line);
+      const openDelim = openMatch?.[1] ?? openMatch?.[2];
       if (openDelim) { fence = openDelim; continue; }
     } else {
       const closeDelim = /^\s*(`{3,}|~{3,})\s*$/.exec(line)?.[1];
@@ -85,20 +86,30 @@ function planRows(markdown) {
       const level = heading[1].length;
       const matches = ACCEPTANCE_RE.test(line);
       if (level === 1) {
-        // H1 文档标题仅覆盖其直接下属项，不得锁死后续非验收的 H2+ 章节。
-        acceptanceLevel = 0;
-        inTopAcceptance = matches;
+        if (seenHeading) {
+          // 多 H1 文档中后续 H1 是独立一级章节（如 # 实现方案 ... # 验收标准），命中验收关键词时按正式验收段收集。
+          inTopAcceptance = false;
+          topTitleOpen = false;
+          acceptanceLevel = matches ? 1 : 0;
+        } else {
+          // 首个 H1 文档标题仅覆盖其直接下属项，不得锁死后续非验收的 H2+ 章节。
+          acceptanceLevel = 0;
+          inTopAcceptance = matches;
+          topTitleOpen = matches;
+          topHasOtherSubheading = false;
+        }
       } else if (acceptanceLevel && level > acceptanceLevel) {
-        // H2–H6 验收段包括更深层子标题（#144）。只有同级或更高层级的标题才结束这一段。
+        // 验收段包括更深层子标题（#144）。只有同级或更高层级的标题才结束这一段。
       } else {
         inTopAcceptance = false;
         if (matches) {
           acceptanceLevel = level;
         } else {
           acceptanceLevel = 0;
-          hasOtherSubheading = true;
+          if (topTitleOpen) topHasOtherSubheading = true;
         }
       }
+      seenHeading = true;
       continue;
     }
     const match = /^\s*(?:[-*+]|\d+[.)、])\s+(?:\[([ xX])\]\s+)?(.+)/.exec(line);
@@ -113,7 +124,7 @@ function planRows(markdown) {
       if (list.length <= MAX_ROWS) list.push(item);
     }
   }
-  const checks = subChecks.length ? subChecks : (!hasOtherSubheading && topChecks.length ? topChecks : []);
+  const checks = subChecks.length ? subChecks : (!topHasOtherSubheading && topChecks.length ? topChecks : []);
   return checks.length ? checks : boxes.length ? boxes : steps;
 }
 

@@ -127,13 +127,13 @@ README_VER="$(sed -n 's/.*当前版本：v\([0-9][0-9A-Za-z.-]*\).*/\1/p' README
 for rfile in README.md README.en.md; do
   [ -f "$rfile" ] || continue
   grep -qF "dsh-flash-presets@${VER}" "$rfile" || fail "${rfile} 里没有 dsh-flash-presets@${VER} 的安装命令" "npm 页面照抄会装到别的版本"
-  STALE="$(grep -oE 'dsh-flash-presets@[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?' "$rfile" | sort -u | grep -vxF "dsh-flash-presets@${VER}" || true)"
+  STALE="$(grep -oE 'dsh-flash-presets@[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?' "$rfile" | sort -u | grep -vxF "dsh-flash-presets@${VER}" || true)"
   [ -z "$STALE" ] || fail "${rfile} 里还留着旧版本安装命令：${STALE}" "只允许出现 @${VER}"
 done
 
 # 安装器与市场清单同理（第二轮审计 P1-1）：命令里的包号/tag 必须就是本次版本，
 # 否则用户照抄 install.sh 的输出会装回上一个版本。
-BADCMD="$(grep -hoE 'dsh-flash-presets[@#](v)?[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?' scripts/install.sh scripts/install.ps1 marketplace/plugin.json | sort -u | grep -vxF "dsh-flash-presets@${VER}" | grep -vxF "dsh-flash-presets#v${VER}" || true)"
+BADCMD="$(grep -hoE 'dsh-flash-presets[@#](v)?[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?' scripts/install.sh scripts/install.ps1 marketplace/plugin.json | sort -u | grep -vxF "dsh-flash-presets@${VER}" | grep -vxF "dsh-flash-presets#v${VER}" || true)"
 [ -z "$BADCMD" ] || fail "安装器/市场清单里还留着旧版本引用：${BADCMD}" "只允许 @${VER} 与 #v${VER}"
 
 # 登录态快速前置校验：在耗时 prepublishOnly / 上传前先验证凭据有效，避免 401 白跑一轮

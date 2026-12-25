@@ -2,8 +2,8 @@
 // 零模块级可变状态：调用 createNativeBridge(deps) 获取独立实例，保证按 query 隔离测试。
 
 import { headlessForced, headlessPromptOnly } from "./fs-lock.js";
-import { capSet } from "./plan-paths.js";
-import { sessionKey } from "./plan-store.js";
+import { capSet } from "./plan-paths.js?api=2";
+import { sessionKey } from "./plan-store.js?api=2";
 
 // 跳出 session/event append 重入栈再执行 commands.execute（第 4 参数 AbortSignal 必需）
 export function defer(fn) {
@@ -22,8 +22,12 @@ export function createNativeBridge(deps) {
     getLastSession,
     capAdd,
     stateMapCap = 500,
+    isAlive,
+    captureAlive,
   } = deps;
   const resolveAgent = typeof agentFor === "function" ? agentFor : (_ctx, k) => agents.get(k);
+  const checkAlive = typeof isAlive === "function" ? isAlive : () => true;
+  const guardAlive = typeof captureAlive === "function" ? captureAlive : () => checkAlive;
 
   const bridgeStats = { service: 0, command: 0, unavailable: 0 };
   const bridgeTier = new Map(); // sessionKey → "light" | "assess"（本插件开的）
@@ -183,6 +187,7 @@ export function createNativeBridge(deps) {
   }
 
   function nativeEnter(ctx, agent, key, tier) {
+    if (!checkAlive()) return false;
     if (headlessForced() || headlessPromptOnly()) return false; // 无头没有审批通道：进去就出不来
     if (agent === undefined || key === undefined) return false;
     const alreadyNative = nativeOpen.has(key) || bridgeTier.has(key);
@@ -215,6 +220,7 @@ export function createNativeBridge(deps) {
     capSet(bridgeTier, key, tier, stateMapCap);
     store.markOwned(key);
     bridgeStats.command += 1;
+    const stillAlive = guardAlive();
     defer(() => {
       const rollbackEnter = (dropPlanned) => {
         bridgeTier.delete(key);
@@ -223,6 +229,10 @@ export function createNativeBridge(deps) {
         if (recNow && recNow.bridged === true) recNow.bridged = false;
         if (dropPlanned) store.forgetPlanned(key);
       };
+      if (!stillAlive()) {
+        if (!bridgeTier.has(key)) store.unmarkOwned(key);
+        return;
+      }
       // 延迟执行前再次核对当前档位与 agent 存活状态：
       // - 切回 off 或无头模式时中止并清理簿记；
       // - 从 light 切到 assess（或反向）时仍继续执行 /plan，保留已更新的 bridgeTier，避免 bridgeTier 滞留 active 却从未发 /plan
@@ -234,6 +244,7 @@ export function createNativeBridge(deps) {
       const pending = runPlanCommand(ctx, agent, "/plan");
       if (pending === null) { bridgeStats.unavailable += 1; rollbackEnter(true); return; }
       pending.then((outcome) => {
+        if (!stillAlive()) return;
         bridgeStats.lastCommand = "/plan:" + outcome;
         if (outcome === "ok") return;
         bridgeStats.command = Math.max(0, bridgeStats.command - 1);
@@ -250,6 +261,7 @@ export function createNativeBridge(deps) {
   }
 
   function nativeLeave(ctx, agent, key, immediate = false) {
+    if (!checkAlive()) { cancelIntent.delete(key); return "unavailable"; }
     const svc = planModeHandle(ctx, agent);
     if (agent === undefined) { cancelIntent.delete(key); return "unavailable"; }
     if (svc !== null && typeof svc.set === "function") {
@@ -276,10 +288,13 @@ export function createNativeBridge(deps) {
         return res === "cancelled" ? "committed" : res ?? "committed";
       } catch (error) { console.error("[plan-mode-ui] native plan-mode leave failed:", error); }
     }
+    const stillAlive = guardAlive();
     const dispatch = () => {
+      if (!stillAlive()) return "unavailable";
       const pending = runPlanCommand(ctx, agent, "/plan off");
       if (pending === null) { cancelIntent.delete(key); return "unavailable"; }
       return pending.then((outcome) => {
+        if (!stillAlive()) return "unavailable";
         bridgeStats.lastCommand = "/plan off:" + outcome;
         if (outcome !== "ok") { cancelIntent.delete(key); return "unavailable"; }
         // 若原生计划仍处于开启态（/plan off 仅排队等待下一 pre-step 提交），保留 bridgeTier 等 plan/mode{active:false} 统一清理
@@ -318,8 +333,14 @@ export function createNativeBridge(deps) {
     cancelIntent.delete(key);
   }
 
+  function resetStats() {
+    for (const k of Object.keys(bridgeStats)) delete bridgeStats[k];
+    Object.assign(bridgeStats, { service: 0, command: 0, unavailable: 0 });
+  }
+
   return {
     bridgeStats,
+    resetStats,
     bridgeTier,
     nativeOpen,
     cancelIntent,

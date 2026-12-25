@@ -46,8 +46,9 @@ function unquoteYaml(raw) {
 
 // 无 js-yaml 时只识别发行补丁与 dump 使用的块状行（含标准 Cordis before/after/delete），跳过标量正文及嵌套工具。
 function blockItems(text) {
+  text = String(text).replace(/^\uFEFF+/, '');
   const rows = [];
-  let row, indent, wrapper, deleting = false, scalar = -1, section, sub;
+  let row, indent, wrapper, scalar = -1, section, sub;
   for (const line of text.split(/\r?\n/)) {
     const n = line.length - line.trimStart().length;
     const value = stripInlineComment(line.trim());
@@ -58,20 +59,23 @@ function blockItems(text) {
       row = undefined;
       indent = undefined;
       wrapper = undefined;
-      deleting = /^-\s+delete:(?:\s+.*)?$/.test(value);
+      section = sub = undefined;
       if (/^\[\s*\]$/.test(value)) continue;
       if (/^-\s+(?:insert:|(?:before|after):\s*.+)$/.test(value)) {
         wrapper = { insert: [] };
         rows.push(wrapper);
         continue;
       }
-      if (deleting) {
-        const delVal = value.replace(/^-\s+delete:\s*/, '');
-        rows.push({ delete: delVal ? unquoteYaml(delVal) : true });
+      if (/^-\s+delete:(?:\s+.*)?$/.test(value)) {
+        const delRaw = value.replace(/^-\s+delete:\s*/, '');
+        if (!delRaw || /^[\[{]/.test(delRaw)) throw new Error('请安装 js-yaml@4 以读取非标准补丁格式');
+        const delVal = delRaw === 'true' ? true : delRaw === 'false' ? false : unquoteYaml(delRaw);
+        row = { delete: delVal };
+        rows.push(row);
+        indent = 0;
         continue;
       }
     }
-    if (deleting && n > 0) continue;
     if (n === 2 && value === 'insert:' && indent === 0) {
       wrapper = row;
       wrapper.insert = [];
@@ -92,27 +96,48 @@ function blockItems(text) {
     }
     if (!row || n <= indent) throw new Error('请安装 js-yaml@4 以读取非标准补丁格式');
     const m = /^([\w-]+):\s*(.*)$/.exec(value);
-    if (!m) continue;
+    if (!m) {
+      if (section === 'config' && sub === undefined && (row.id === 'ptc-runtime' || row.id === 'flash-presets' || row.id === 'flash-presets-alias')) {
+        throw new Error('请安装 js-yaml@4 以读取非标准补丁格式');
+      }
+      continue;
+    }
     const [, key, raw] = m;
     const val = raw === 'true' ? true : raw === 'false' ? false : unquoteYaml(raw);
     if (n === indent + 2) {
       section = key;
       sub = undefined;
       if (key === 'config' && !raw) row.config = {};
-      else if (key === 'name' || key === 'disabled' || key === 'group' || key === 'delete') row[key] = val;
+      else if (key === 'delete') {
+        if (!raw || /^[\[{]/.test(raw)) throw new Error('请安装 js-yaml@4 以读取非标准补丁格式');
+        row.delete = val;
+      } else if (key === 'id' || key === 'name' || key === 'disabled' || key === 'group') row[key] = val;
       else if (key === 'config' && row.id === 'ptc-runtime') {
         if (!/^(?:\{\s*\}|null|~)$/.test(raw)) throw new Error('需要 js-yaml 解析 ptc-runtime 行内配置');
         row.config = {};
       } else if (key === 'config' && raw.includes('alias')) throw new Error('需要 js-yaml 解析行内配置');
-    } else if (section === 'config' && row.config && n === indent + 4) {
-      sub = key;
-      if (key === 'id' || key === 'enabled' || key === 'executionMode') row.config[key] = val;
-      if (key === 'alias') {
-        if (raw && typeof val !== 'boolean') throw new Error('需要 js-yaml 解析行内别名');
-        row.config.alias = raw ? val : {};
+    } else if (section === undefined) {
+      throw new Error('请安装 js-yaml@4 以读取非标准补丁格式');
+    } else if (section === 'config' && row.config) {
+      if (n === indent + 4) {
+        sub = key;
+        if (key === 'id' || key === 'enabled' || key === 'executionMode') row.config[key] = val;
+        if (key === 'alias') {
+          if (raw && typeof val !== 'boolean') throw new Error('需要 js-yaml 解析行内别名');
+          row.config.alias = raw ? val : {};
+        }
+      } else if (sub === undefined) {
+        throw new Error('请安装 js-yaml@4 以读取非标准补丁格式');
+      } else if (sub === 'alias') {
+        if (n !== indent + 6 || typeof row.config.alias !== 'object' || row.config.alias === null) {
+          throw new Error('请安装 js-yaml@4 以读取非标准补丁格式');
+        }
+        if (key === 'enabled') row.config.alias.enabled = val;
+      } else if (n < indent + 4) {
+        throw new Error('请安装 js-yaml@4 以读取非标准补丁格式');
       }
-    } else if (section === 'config' && sub === 'alias' && n === indent + 6 && key === 'enabled') {
-      row.config.alias.enabled = val;
+    } else if (n < indent + 2) {
+      throw new Error('请安装 js-yaml@4 以读取非标准补丁格式');
     }
   }
   return rows;

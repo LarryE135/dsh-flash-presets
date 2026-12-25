@@ -247,13 +247,17 @@ if (blocks > 0 && bundleInstalled) {
 }
 
 console.log('[3] 托管块外的残留行');
-const insideBlock = (() => {
-  const i = rawNorm.indexOf(BEGIN);
-  if (i < 0) return '';
-  const j = rawNorm.indexOf(END, i + BEGIN.length);
-  return j > i ? rawNorm.slice(i, j + END.length) : '';
+const { insideBlock, outside } = (() => {
+  const lines = rawNorm.split('\n');
+  const startIdx = lines.findIndex(l => l.trimEnd() === BEGIN);
+  if (startIdx < 0) return { insideBlock: '', outside: rawNorm };
+  const endIdx = lines.findIndex((l, idx) => idx > startIdx && l.trimEnd() === END);
+  if (endIdx < 0) return { insideBlock: '', outside: rawNorm };
+  return {
+    insideBlock: lines.slice(startIdx, endIdx + 1).join('\n'),
+    outside: [...lines.slice(0, startIdx), ...lines.slice(endIdx + 1)].join('\n'),
+  };
 })();
-const outside = rawNorm.replace(insideBlock, '');
 // 区分真正的预设定义（带 name: '@deepseek-ai/dsh-agent-preset'）与用户合法的顶层覆盖（`- id: preset-xxx` 不带 name），同时跳过块标量正文
 const isStrayDefinition = (text, id) => {
   const lines = text.split('\n');
@@ -628,22 +632,30 @@ if (flag('--fix')) {
       resolvedText = null;
     }
     if (resolvedText !== null) {
-      const stat = fs.lstatSync(patchPath);
-      if (!stat.isFile()) {
-        bad('拒绝修改非普通文件（符号链接或目录）：' + patchPath);
-        problems.push('!!js 自动解析失败（非普通文件）');
-      } else {
-        const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
-        let backup = patchPath + '.bak-doctor-' + stamp + '-' + process.pid;
-        fs.writeFileSync(backup, origBytes, { flag: 'wx', mode: 0o600 });
-        replacePatch(patchPath, origBytes, resolvedText);
-        // 已就地修复的 !!js 项移出 problems，避免 --fix 成功后仍返回退出码 1
-        for (let i = problems.length - 1; i >= 0; i--) {
-          if (problems[i].startsWith('含 !!js 标签')) problems.splice(i, 1);
+      try {
+        const stat = fs.lstatSync(patchPath);
+        if (!stat.isFile()) {
+          bad('拒绝修改非普通文件（符号链接或目录）：' + patchPath);
+          problems.push('!!js 自动解析失败（非普通文件）');
+        } else if (!fs.readFileSync(patchPath).equals(origBytes)) {
+          bad('写回前检测到补丁文件已变化（未生成备份，也未改动原文件）：' + patchPath);
+          problems.push('!!js 自动解析失败（文件已变化）');
+        } else {
+          const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+          const backup = patchPath + '.bak-doctor-' + stamp + '-' + process.pid;
+          fs.writeFileSync(backup, origBytes, { flag: 'wx', mode: 0o600 });
+          replacePatch(patchPath, origBytes, resolvedText);
+          // 已就地修复的 !!js 项移出 problems，避免 --fix 成功后仍返回退出码 1
+          for (let i = problems.length - 1; i >= 0; i--) {
+            if (problems[i].startsWith('含 !!js 标签')) problems.splice(i, 1);
+          }
+          tagLines.length = 0;
+          ok('已解析并写回；原文件备份到 ' + path.basename(backup));
+          info('如需回滚：cp "' + backup + '" "' + patchPath + '"');
         }
-        tagLines.length = 0;
-        ok('已解析并写回；原文件备份到 ' + path.basename(backup));
-        info('如需回滚：cp "' + backup + '" "' + patchPath + '"');
+      } catch (err) {
+        bad('!!js 自动写回失败（请检查原文件与备份状态）：' + String(err && err.message || err));
+        problems.push('!!js 自动解析失败');
       }
     }
   }

@@ -14,6 +14,8 @@ const PLAN_ROOT_FILES_LOWER = new Set([...PLAN_ROOT_FILES].map((s) => s.toLowerC
 const CACHE_MAX = 500;
 const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
 const HEAD_CHUNK = 256 * 1024;
+const MAX_HEAD_DECOMPRESSED = 1024 * 1024;
+const MAX_MAGIC_RETRIES = 16;
 
 export function capSet(map, k, v, max = CACHE_MAX) {
   // 命中时先删再插：刷新插入顺序，热点会话不会被新会话挤掉（LRU 近似）
@@ -32,15 +34,19 @@ export function firstFrameText(file) {
     const n = readSync(fd, chunk, 0, HEAD_CHUNK, 0);
     if (n <= 0) return null;
     const buf = chunk.subarray(0, n);
-    // 压缩载荷内部偶发碰撞 ZSTD_MAGIC 4 字节序列：循环尝试后续边界，最后兜底整段（单帧）
+    // 压缩载荷内部偶发碰撞 ZSTD_MAGIC 4 字节序列：限次尝试后续边界，最后兜底整段（单帧）；限制解压输出上限防 zstd 炸弹
     let offset = 4;
-    while (offset < n) {
+    let attempts = 0;
+    while (offset < n && attempts < MAX_MAGIC_RETRIES) {
       const end = buf.indexOf(ZSTD_MAGIC, offset);
-      if (end <= 4) break;
-      try { return zstdDecompressSync(buf.subarray(0, end)).toString("utf8"); } catch (error) {}
+      if (end < 0) break;
+      attempts += 1;
+      if (end > 4) {
+        try { return zstdDecompressSync(buf.subarray(0, end), { maxOutputLength: MAX_HEAD_DECOMPRESSED }).toString("utf8"); } catch (error) {}
+      }
       offset = end + 1;
     }
-    try { return zstdDecompressSync(buf).toString("utf8"); } catch (error) {}
+    try { return zstdDecompressSync(buf, { maxOutputLength: MAX_HEAD_DECOMPRESSED }).toString("utf8"); } catch (error) {}
     return null;
   } catch (error) {
     return null;
@@ -276,9 +282,9 @@ export function createSessionInspector() {
 
   function isSubagent(session) {
     if (session === undefined || session === null) return false;
-    if (typeof session.delegationDepth === "number") return session.delegationDepth > 0;
-    if (typeof session.header?.delegationDepth === "number") return session.header.delegationDepth > 0;
+    if (session.delegationDepth > 0 || session.header?.delegationDepth > 0) return true;
     if (session.header?.origin === "subagent" || session.origin === "subagent") return true;
+    if (typeof session.delegationDepth === "number" || typeof session.header?.delegationDepth === "number") return false;
     const head = sessionHeader(session);
     return (head === null ? 0 : head.delegationDepth) > 0;
   }
