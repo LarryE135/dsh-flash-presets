@@ -81,6 +81,6 @@ export const schedule = () => fourArmSchedule(tasks, arms);
 export const requests = source => fourArmRequests(source, tasks, descriptions);
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const file = process.argv[2] ?? new URL('../../dist/first-call-wb-proxy-20261223.jsonl', import.meta.url);
+  const file = process.argv[2] ?? new URL('../../requests.local.jsonl', import.meta.url);
   for (const row of requests(jsonLines(file))) console.log(JSON.stringify(row));
 }

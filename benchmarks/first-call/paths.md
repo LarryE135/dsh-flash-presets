@@ -86,7 +86,7 @@ python -c 'import sys; print(open(sys.argv[1], encoding="utf-8").readline())' "/
 
 ## 复核方法
 
-[逐条记录](./wb-proxy-paths-20261223.jsonl)包含模型返回的工具名、参数、静态判定和用量。汇总脚本仅读取已有判定。Windows 实测脚本只运行手写的固定探针，在独立临时目录中生成并清理自建文件，需要 Windows x64、Python、Node 和随包的 `flash-sh 1.1.2`。这三条命令均不调用模型。
+[逐条记录](./wb-proxy-paths-20261223.jsonl)包含模型返回的工具名、参数、静态判定和用量。汇总脚本仅读取已有判定。Windows 实测脚本只运行手写的固定探针，在独立临时目录中生成并清理自建文件，需要 Windows x64、Python、Node 和随包的 `flash-sh 1.1.2+`（原始实验使用 `1.1.2`）。这三条命令均不调用模型。
 
 ```console
 node --test benchmarks/first-call/paths.test.mjs

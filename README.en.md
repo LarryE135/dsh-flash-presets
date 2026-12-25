@@ -134,7 +134,7 @@ dsh plugin --profile web add ./dsh-flash-presets-0.4.5-alpha2.tgz
 > - Always pin exact versions; to upgrade later, re-run `add` with the new version. CI covers 12 pinned DSH versions from `0.2.1-rc.5` through `0.4.0-alpha.1` (`0.3.0+` requires Node `^24.22.3` or `>=26.13.1`).
 
 > [!WARNING]
-> DSH `0.4.0-alpha.1` rejects a compaction setting in Flash `0.4.4`. If both presets are disabled or existing sessions fail to open, keep the session files, install `0.4.5-alpha2`, then fully quit and restart Desktop.
+> DSH `0.4.0-alpha.1` rejects a compaction setting in Flash `0.4.4`. If both presets are disabled or existing sessions fail to open, keep the session files, install `0.4.5-alpha2`, then fully quit and restart Desktop. See [compatibility notes](docs/版本与兼容性.md).
 >
 > **Keep separate data directories when switching DSH versions.** DSH `0.3.0-rc.4` and `0.3.0-rc.5` cannot read workspace data written by `0.4.0-alpha.1`. Back up your data before trying the alpha or use a separate `DSH_HOME` for the alpha on Web.
 
@@ -166,9 +166,9 @@ bash scripts/install.sh --uninstall --profile web
 
 ## Core Features
 
-### 1. "Flash Presets" Settings Workbench & Per-Preset Context Sliders (Latest on `main`)
+### 1. "Flash Presets" Settings Workbench & Per-Preset Context Sliders
 
-Upgrades **Settings → Plan Mode** into an extensible three-tab **"Settings → Flash Presets"** workbench (merged to `main` in [PR #140](https://github.com/LarryE135/dsh-flash-presets/pull/140); standalone `dsh-plan-mode-ui` gracefully falls back to single-page "Plan Mode"):
+Since `v0.4.4`, **Settings → Plan Mode** is upgraded into an extensible three-tab **"Settings → Flash Presets"** workbench (standalone `dsh-plan-mode-ui` gracefully falls back to single-page "Plan Mode"):
 
 | Tab | Capabilities |
 |---|---|
@@ -194,7 +194,7 @@ With the Plugin Manager installation and DSH's built-in compaction engine, a tar
 
 ### 3. Assess Plan Mode & Zero-Token Efficiency / Acceptance Panel
 
-Click the plan icon next to the composer to open a 4-way adaptive popover (compatible with third-party skins like `dsh-claude-style`, with split-pane per-session isolation) across three tabs: **Plan (`计划`)** · **Efficiency (`效率`)** · **Acceptance (`验收`)**:
+Click the plan icon next to the composer to open a 4-way adaptive popover (compatible with third-party skins like `dsh-claude-style`, with split-pane per-session isolation) across three tabs: **Plan (`计划`)** · **Efficiency (`效率`)** · **Acceptance (`验收`)** (plus a conditional 4th **Monitor (`监控`)** tab and task-count badge whenever the active session has `fl_bash` tasks running over 10 seconds):
 
 - **Three tiers** (defaults to `off + auto` so short Q&A stays untouched):
   - **`off`**: inactive; switching to `off` cleanly exits plugin-opened native plan mode while preserving manual `/plan`.
@@ -210,10 +210,10 @@ Click the plan icon next to the composer to open a 4-way adaptive popover (compa
 ### 4. `fl-bash 1.1.7` (Built-In Windows x64 Native Bash, On by Default)
 
 - **Bundled shell**. The bundle includes [fl-bash 1.1.7](https://github.com/LarryE135/fl-bash/releases/tag/v1.1.7) (2.43 MiB). Command substitution preserves non-UTF-8 bytes. The built-in `grep` accepts byte patterns on the command line and in pattern files. On CP936 systems, `test -f` and `cat` can use Chinese filenames from `cmd.exe /d /c dir /b` directly. The shell runs from a read-only copy under `LOCALAPPDATA` to avoid locking the installed file during upgrades.
-- **Background jobs and monitoring**. With DSH jobs available, pass `run_in_background: true` to get a `jobId`. Use `job_list` for status, `job_output` for logs and exit codes, or `job_kill` to stop a job. Foreground execution remains the default. Both modes share the same approval, sandbox and timeout settings (120 seconds by default). The session monitor appears after 10 seconds.
+- **Background jobs and monitoring**. With DSH jobs available, pass `run_in_background: true` to get a `jobId`. Use `job_list` for status, `job_output` for logs and exit codes, or `job_kill` to stop a job. Foreground execution remains the default. Both modes share the same approval, sandbox and timeout settings (120 seconds by default). Active foreground or background `fl_bash` tasks running over 10 seconds appear in the conditional 4th **Monitor** tab for that session (requires both `planMode` and Web UI enabled). [Usage example](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md#dsh-后台任务)
 - **Python and Node paths**. The tool description shows how to pass `"/tmp/a b.txt"` as a separate argument and read it with Python’s `sys.argv[1]`. `flash-sh` converts path arguments and leaves `/tmp/` and `/c/` paths embedded in source code unchanged.
 - **Default `pwsh` isolation**: once `fl_bash` registers on Windows x64, Flash presets hide inherited `pwsh` bindings and reject direct calls; set `DSH_FLASH_PRESETS_PREFER_FL_BASH=0` and restart to restore both shells.
-- **Security & approval boundaries** (guarded by 408 adversarial + 856 sandbox + 50 standby tests; full spec in [`plugins/flash-sh/README.md`](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md) & [SECURITY.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/SECURITY.md)):
+- **Security & approval boundaries** (guarded by 466 adversarial + 937 sandbox + 50 standby tests; full spec in [`plugins/flash-sh/README.md`](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md) & [SECURITY.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/SECURITY.md)):
 
 | Execution Mode | Default Behavior | Always Prompts |
 |---|---|---|
@@ -355,3 +355,7 @@ bash scripts/selftest.sh                   # Installer / uninstall / publish-gua
 Full changelog: [docs/CHANGELOG.md](docs/CHANGELOG.md).
 
 </details>
+
+---
+
+This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information.

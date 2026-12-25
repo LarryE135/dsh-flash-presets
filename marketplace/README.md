@@ -2,7 +2,7 @@
 
 本目录的 `plugin.json` 是 [ydhrdh/dsh-marketplace](https://github.com/ydhrdh/dsh-marketplace)（PR 审核制插件市场）的收录清单。
 
-**安装方式（0.3.x 锁版本）**：`target: npm`、`spec: dsh-flash-presets@<当前已发布版本>`（显式锁定精确版本号，避开已 `deprecate` 的 `0.3.3` 与 pnpm 11 `minimumReleaseAge` 冷却回落）。
+**安装方式（0.3.x+ 锁版本）**：`target: npm`、`spec: dsh-flash-presets@<当前已发布版本>`（显式锁定精确版本号，避开已 `deprecate` 的 `0.3.3` 与 pnpm 11 `minimumReleaseAge` 冷却回落）。预发布版本（如 `-alpha` / `-rc`）仅供预览验证，**仅在正式稳定版（GA）发布时向 `dsh-marketplace` 投稿更新**。
 清单里的 `version` / `install.spec` / `install.command` / `install.git` 须随发版同步——**改 `package.json` 版本后运行 `node scripts/sync-published-version.mjs` 同步，并经 `npm run verify:versions` 校验**。
 
 ## 什么时候需要更新清单

@@ -136,7 +136,7 @@ Prompt caching 采用严格前缀匹配（顺序：`tools -> system -> messages`
 
 ## 实测与自检命令
 
-DSH-Bench 110×6 四臂对照中，`lean-v3` 在正确率持平的前提下实现总 token −34.9%、费用 −21.2%、净耗时 −19.7%（Windows 组，详数见 [实测证据](实测证据.md)）。本地核对生效配置：
+DSH-Bench 110×6 四臂对照中，历史预设 `lean-v3` 在正确率持平的前提下实现总 token −34.9%、费用 −21.2%、净耗时 −19.7%（Windows 组，历史数据见 [研究与实验归档](https://github.com/LarryE135/dsh-flash-presets/blob/main/docs/%E7%A0%94%E7%A9%B6%E4%B8%8E%E5%AE%9E%E9%AA%8C%E5%BD%92%E6%A1%A3.md)，最新 `v3.5` 评测见 [实测证据](实测证据.md)）。本地核对生效配置：
 
 ```bash
 # 1. 查看预设里的裁剪、压缩与禁用项

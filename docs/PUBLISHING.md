@@ -15,7 +15,7 @@
 npm run verify:full
 ```
 
-它按 `.github/workflows/verify.yml` 的 ubuntu 分支顺序串起 13 步不依赖平台/不依赖装 DSH 的检查（`node scripts/verify-all.mjs` 里 `run()` 的条数）。
+它按 `.github/workflows/verify.yml` 的检查顺序串起 15 步不依赖装 DSH 的检查（`node scripts/verify-all.mjs` 里 `run()` 的条数；其中 Windows x64 额外执行随包引擎字节与路径回归，Linux/macOS 运行其余 14 步）。
 Windows/macOS 专属步骤、plugin-tests 矩阵、装 DSH 后的 bundle-install / integration 仍只在 CI 跑。
 
 ## 0. 前置
@@ -30,7 +30,8 @@ Windows/macOS 专属步骤、plugin-tests 矩阵、装 DSH 后的 bundle-install
 > **0.4.1（2026-12-12）**：GitHub Release 提供 `.tgz` 和源码 `.zip`（内置 `fl-bash` 1.0.4）。npm 单独发布。实际 npm 版本以 `npm view dsh-flash-presets version` 为准。
 >
 > 以下保留 0.3.2 / 0.3.3 历史发布记录以供核对（**0.3.3 是误发版本**：原计划按 0.3.2 发布，`package.json` 被写成 0.3.3 且已 `npm publish`，tag `v0.3.3` = `54fc895`。处置：0.3.2 追认为正式版，tag 移到 `ea8c3d8` 后重发，0.3.3 已 `npm deprecate` 并删除 GitHub Release `v0.3.3`）。
-> **残留在 npm 上的一个 dist-tag**：`restore032` → 0.3.2（2026-11-17 追认 0.3.2 时用它绕过「新版本号低于已发布最高版本」的限制）。granular token 删它返回 403（`Granular access tokens that bypass two-factor authentication may not perform this action`），要清理得换 classic automation token 或在网页上删；它不影响任何安装路径（`npm i` / `@latest` 只看 `latest`）。（下一版是 0.3.4 之类的更高号，别再写回 0.3.3 —— 它已 deprecate，registry 会以 E403 拒绝覆盖）。
+> **历史残留 dist-tag 记录**：`restore032` → 0.3.2（2026-11-17 追认 0.3.2 时用它绕过「新版本号低于已发布最高版本」的限制）**已于 2026-12-25 清理，当前 npm 仅保留 `latest`**。（切勿再写回已 `deprecate` 的 `0.3.3`，registry 会以 E403 拒绝覆盖）。
+> **预发布 dist-tag 策略**：`.github/workflows/release.yml` 与 `scripts/publish-npm.sh` 对带预发布后缀的版本（如 `-alpha` / `-rc`）默认发布到 `next`；如需另行指定渠道，可在 `scripts/publish-npm.sh` 中通过 `NPM_DIST_TAG` 显式覆盖（或按发版决策调整工作流 `dist-tag`）。当预发布版升为 `latest` 或正式版取代后，及时移除不再使用的预览 dist-tag，避免文档或用户误用过期渠道。
 > **0.3.1（2026-11-12）**：npm 已发（当时的 `latest` = 0.3.1，`gitHead` = `5d02bee`（孤儿提交，与 `04b889e` 同树））、tag `v0.3.1` = `04b889e`、GitHub Release 已发（18:03Z）。上一版正式版。
 > 下表是 **0.3.0（2026-11-07）** 当时的记录，原样保留作对照。
 
@@ -77,18 +78,6 @@ git config --global --unset http.https://github.com.proxy   # 用完撤掉
 
 **不要做的事**：把 `http_proxy` 写进 `~/.bashrc` / `/etc/environment`（会让本来直连的地址也失效）；
 改 `.wslconfig` 的 `networkingMode` / `autoProxy`；给 Windows 加 TUN —— 三者都会把「按需」变成「全局」。
-**本机状态（已收尾）**：Windows 桌面 profile 的依赖原来是 registry 规格 `0.2.9`，而 `node_modules` 里是手工刷进去的 0.3.0；npm 上出现 0.3.0 之后已把该依赖改成 `0.3.0`，并同步改了 `pnpm-lock.yaml` 的 importers / packages（integrity 取 `npm view dsh-flash-presets@0.3.0 dist.integrity`）/ snapshots 三处（备份为 `package.json.bak-0.3.0-*` / `pnpm-lock.yaml.bak-0.3.0-*`）。现在 `pnpm install` 不会再回退。
-
-剩下两步，按顺序（`--dry-run` 会把 `prepublishOnly` 整条链跑一遍，含 `selftest.sh`）：
-
-```bash
-git checkout v0.3.0                          # 让 npm 包的 gitHead 与 Release 完全对齐
-npm publish                                  # 本机账号用 passkey / PIN，必须在真终端跑
-node scripts/sync-published-version.mjs      # publishedVersion: 0.2.9 -> 0.3.0
-git checkout main
-```
-
-发完按 §8 复核，再把 CHANGELOG、审计索引、`版本与兼容性.md`、两份 README 里的「npm 待发」改成已发（附 `npm view` 的实测输出）。
 
 ## 1. 改预设并重新合成
 
@@ -111,10 +100,11 @@ bash scripts/selftest.sh
 npm version patch --no-git-tag-version      # package.json
 ```
 
-同时把 README 顶部那行改掉：
+同时把 `README.md` 与 `README.en.md` 顶部版本行改掉：
 
-```
-> 当前版本：vX.Y.Z（分支 main）
+```html
+<p><sub>当前版本：vX.Y.Z · 计划模式 1.0.0 · 内置 fl-bash A.B.C · 要求 DSH &gt;=0.2.1-rc.5</sub></p>
+<p><sub>Current version: X.Y.Z · Plan Mode 1.0.0 · fl-bash A.B.C · Requires DSH &gt;=0.2.1-rc.5</sub></p>
 ```
 
 **为什么两处**：`selftest.sh` 会从 README 解析版本去校验 `publish.sh` 取到的 tag，`verify-presets.mjs` 也会断言 README 里的版本串。漏改一处就报 `校验器未断言 vX.Y.Z`。
@@ -269,7 +259,7 @@ npm token revoke <id>                   # 实测 403：CLI 删不掉
 ```bash
 # 0) 打包插件 + 自检（lib/ 下全部同步模块 + cordis.patch.yml、README.md、LICENSE、NOTICE.md、package.json）
 node scripts/pack-plugin.mjs            # → dist/dsh-plan-mode-ui-A.B.C.tgz
-npm test --prefix plugins/plan-mode-ui  # 46 个测试文件全跑（test/run.sh 遍历 test/*.mjs）
+npm test --prefix plugins/plan-mode-ui  # 49 个测试文件全跑（test/run.sh 遍历 test/*.mjs）
 
 # 1) 插件先上 npm（需要 OTP；两个包用同一个 OTP 窗口内连发）
 npm publish plugins/plan-mode-ui --otp <code> --access public
@@ -298,7 +288,7 @@ curl -s https://registry.npmjs.org/dsh-flash-presets/latest | python3 -c "import
 
 # b) 真装一遍（临时 home，用完删）
 dsh plugin --profile web add dsh-flash-presets@X.Y.Z
-dsh --profile web --dump-config | grep -c 'id: preset-'        # 干净 profile = 6（两张卡 + 4 个内置）
+dsh --profile web --dump-config | grep -c 'id: preset-'        # 干净 profile：DSH 0.2.x = 6（两张卡 + 4 个内置），0.3.0+ = 7（两张卡 + 5 个内置）
 dsh --profile web --dump-config | grep -c '^- id: flash-presets$' # 必须是 1（0.3.4 起别名层在这一行下面），否则旧会话打不开
 rm -rf ~/.dsh/profiles/web
 
@@ -307,11 +297,11 @@ npm view dsh-flash-presets dist.fileCount dist.unpackedSize dist.shasum
 node scripts/sync-published-version.mjs      # publishedVersion 忘了跟进，lint 就拦不住旧版本号
 ```
 
-预期：6 行预设、1 行 `flash-presets`（0.3.2 及以前是 `flash-presets-alias`）。**注意** `verify-presets.mjs` 的第二层（安装层）针对的是 `scripts/install.sh` 写的托管块；0.3.4 起它认得插件卡安装（profile 的 `dsh.profile.bundles` 含本包且没有托管块时跳过托管块与 PTC 展示层两项，不判失败），插件卡的安装层仍以 `doctor` 与 `dump-config` 为准。
+预期：6 行（DSH 0.2.x）或 7 行（DSH 0.3.0+）预设、1 行 `flash-presets`（0.3.2 及以前是 `flash-presets-alias`）。**注意** `verify-presets.mjs` 的第二层（安装层）针对的是 `scripts/install.sh` 写的托管块；0.3.4 起它认得插件卡安装（profile 的 `dsh.profile.bundles` 含本包且没有托管块时跳过托管块与 PTC 展示层两项，不判失败），插件卡的安装层仍以 `doctor` 与 `dump-config` 为准。
 
 ```bash
 # c) npm 页面内容（README 只在 publish 时刷新，必须单独核对）
-curl -s https://registry.npmjs.org/dsh-flash-presets | python3 -c 'import sys,json;r=json.load(sys.stdin)["readme"];print(len(r));print("含基准节:", "DSH-Bench" in r);print("含 bench:office:", "bench:office" in r)'
+curl -s https://registry.npmjs.org/dsh-flash-presets | python3 -c 'import sys,json;r=json.load(sys.stdin)["readme"];print(len(r));print("含基准节:", "DSH-Bench" in r);print("含 fl-bash:", "fl-bash" in r)'
 ```
 
 README 是**发布那一刻的快照**：仓库改完不重新发布，npm 页面上就是旧内容（0.2.5 发布后仓库加了整节基准测试，npm 页面直到 0.2.6 才会变）。所以每次发版都要跑上面这条，确认 `含基准节: True`（README 有 `DSH-Bench` 那一节），否则说明发布的不是最新 README。
