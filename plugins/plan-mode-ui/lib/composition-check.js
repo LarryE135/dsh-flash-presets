@@ -13,6 +13,8 @@ const DEFAULT_INTERVAL_MS = 120000;
 const MAX_INTERVAL_MS = 86400000;
 const WARMUP_MS = 6000;
 const HEAD_CHUNK = 256 * 1024;
+const MAX_HEAD_DECOMPRESSED = 1024 * 1024;
+const MAX_MAGIC_RETRIES = 16;
 const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
 const CACHE_MAX = 500;
 
@@ -82,13 +84,17 @@ function firstFrameText(file) {
     if (n <= 0) return null;
     const buf = chunk.subarray(0, n);
     let offset = 4;
-    while (offset < n) {
+    let attempts = 0;
+    while (offset < n && attempts < MAX_MAGIC_RETRIES) {
       const end = buf.indexOf(ZSTD_MAGIC, offset);
       if (end < 0) break;
-      try { return zstdDecompressSync(buf.subarray(0, end)).toString("utf8"); } catch (error) {}
+      attempts += 1;
+      if (end > 4) {
+        try { return zstdDecompressSync(buf.subarray(0, end), { maxOutputLength: MAX_HEAD_DECOMPRESSED }).toString("utf8"); } catch (error) {}
+      }
       offset = end + 1;
     }
-    try { return zstdDecompressSync(buf).toString("utf8"); } catch (error) {}
+    try { return zstdDecompressSync(buf, { maxOutputLength: MAX_HEAD_DECOMPRESSED }).toString("utf8"); } catch (error) {}
     return null;
   } catch (error) {
     return null;

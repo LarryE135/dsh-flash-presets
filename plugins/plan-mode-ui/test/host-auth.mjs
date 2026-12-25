@@ -509,8 +509,9 @@ async function bootCore(opts = {}) {
   const coreSrc = readFileSync(join(repoRoot, "lib", "core.js"), "utf8");
   const idxSrc = readFileSync(join(here, "..", "lib", "index.js"), "utf8");
   const routesSrc = readFileSync(join(here, "..", "lib", "plan-routes.js"), "utf8");
+  const hostAuthImportRe = /from ["']\.\/host-auth\.js(?:\?api=\d+)?["']/;
   ok("lib/core.js 与 plan-mode-ui 共享 ./host-auth.js（无重复 admitHostRequest 实现）",
-    coreSrc.includes('from "./host-auth.js"') && routesSrc.includes('from "./host-auth.js"')
+    hostAuthImportRe.test(coreSrc) && hostAuthImportRe.test(routesSrc)
     && !coreSrc.includes("function admitHostRequest")
     && !idxSrc.includes("function admitHostRequest")
     && !routesSrc.includes("function admitHostRequest"));
