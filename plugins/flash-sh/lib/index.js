@@ -5147,7 +5147,7 @@ export const DESCRIPTION = [
   "Built-in subsets include ls cat head tail wc sort uniq cut tr grep sed awk jq diff find xargs mkdir rm cp mv tee env date mktemp base64 sha256sum timeout. Windows apps run via PATH.",
   "Fresh shell per call with host-managed DSH_*. Invalid UTF-8 output includes a byte count and inline base64 or a file path when available. Check pipeDrainTruncated for missing trailing output after exit. Read exitCode/stdout/stderr directly without appending exit checks.",
   "May run under the DSH file sandbox: a blocked write shows `[sandbox: file access denied under <mode> mode]`; do not work around it,",
-  "retry the exact command once with sandbox_permissions + justification (asks the user) or keep writes in the workspace.",
+  "retry the exact command once with sandbox_permissions + justification on fl_bash itself (outer run_code escalation does not widen tools.fl_bash) or keep writes in the workspace.",
 ].join(" ");
 
 // PTC 调用成功也可能包含子命令失败（例如管道的最后一段成功）。
@@ -5366,7 +5366,7 @@ export function needsApproval(approval, mode) {
 
 
 /** 审批闸：返回时表示可以执行；任何异常路径都抛错（＝不执行）。 */
-export async function gate(ctx, cfg, exec, command, where, memory, log) {
+export async function gate(ctx, cfg, exec, command, where, memory, log, opts = {}) {
   const mode = sandboxModeOf(ctx, exec);
   if (!needsApproval(cfg.approval, mode)) return { asked: false, mode };
   const modeText = mode === undefined ? "unknown (could not read the session permission mode)" : mode;
@@ -5392,13 +5392,14 @@ export async function gate(ctx, cfg, exec, command, where, memory, log) {
       ": later commands that only use already-approved command names and features run without asking (dangerous commands are still confirmed every time)."
     : "This command will be confirmed every time" + (cls.reasons.length ? ": " + cls.reasons.join("; ") : "") + ".";
   const rootBefore = sessionRootOf(ctx, exec);
+  const fallbackCause = typeof opts?.fallbackNote === "string" && opts.fallbackNote.trim() !== "" ? "; " + opts.fallbackNote.trim() : "";
   let outcome;
   try {
     outcome = await approval.request({
       agent: exec.agent,
       toolName: TOOL_NAME,
       ...(exec.callId !== undefined ? { callId: exec.callId } : {}),
-      ...approvalText({ kind: "fallback", command, detail: "fl_bash runs outside the DSH sandbox (session mode: " + modeText + "). " + scopeNote, reasons: [...(() => { try { return remoteRiskReasons(command); } catch (error) { return []; } })(), ...cls.reasons], remember, scope: { names: [...cls.heads, ...(cls.subcommands ?? [])], features: [...cls.features.filter((f) => f === "|"), ...(cls.boundFeatures ?? [])] }, mode }),
+      ...approvalText({ kind: "fallback", command, detail: "fl_bash runs outside the DSH sandbox (session mode: " + modeText + fallbackCause + "). " + scopeNote, reasons: [...(() => { try { return remoteRiskReasons(command); } catch (error) { return []; } })(), ...cls.reasons], remember, scope: { names: [...cls.heads, ...(cls.subcommands ?? [])], features: [...cls.features.filter((f) => f === "|"), ...(cls.boundFeatures ?? [])] }, mode }),
       ...(exec.signal !== undefined ? { signal: exec.signal } : {}),
     });
   } catch (error) {
@@ -5505,7 +5506,7 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
         timeoutMs: { type: "number", description: "Timeout in ms (default " + cfg.timeoutMs + ", max " + cfg.maxTimeoutMs + "); the whole process tree is killed on expiry." },
         encoding: { type: "string", enum: [...OUTPUT_ENCODINGS], description: "Output only (default " + cfg.encoding + "). raw returns base64 in stdout/stderr or original bytes at spillPath/stderrSpillPath." },
         description: { type: "string", description: "Optional short human-readable description." },
-        sandbox_permissions: { type: "string", enum: [...ESCALATION_TARGETS], description: "The narrowest wider sandbox mode for a one-shot retry of the exact command the sandbox just denied; the retry asks the user for approval." },
+        sandbox_permissions: { type: "string", enum: [...ESCALATION_TARGETS], description: "The narrowest wider sandbox mode for a one-shot retry of the exact command the sandbox just denied; the retry asks the user for approval. Inside run_code, pass this on tools.fl_bash itself (outer run_code escalation does not widen fl_bash)." },
         justification: { type: "string", description: "Required with sandbox_permissions: one sentence for the user explaining why this exact command needs the wider access." },
       },
       required: ["command"],
@@ -5567,7 +5568,8 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
         return dispatch(options => runPlain(options, env));
       }
       const secs = timeoutSeconds(timeoutMs);
-      // ── 沙箱路线：先升级审批（单次、不记忆），再看 (a)(b) 两类每次都问，再 confine ──
+      // ── 沙箱路线：先校 workdir，再升级审批（单次、不记忆），再看 (a)(b) 两类每次都问，再 confine ──
+      if (!isUsableWorkdir(cwd)) throw new Error("fl_bash: workdir is not an existing directory: " + cwd);
       const standing = { ...route.policy };
       let mode = standing.mode;
       const confineDirect = async () => {
@@ -5576,6 +5578,7 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
         return { ...c, argv: [...c.argv] };
       };
       let preparedConfinement = null;
+      let preparedError = null;
       const checkPreparedPolicy = () => {
         exec.signal?.throwIfAborted?.();
         const now = sandboxPolicyOf(ctx, exec);
@@ -5602,26 +5605,35 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
         // 有效只读 + 默认审批策略：只有隔离后端明确给出 full 强制时，纯本地写风险才由只读隔离兜底；
         // Windows ACL 是 partial，保守地继续要求审批；远端风险、未知行为和显式 approval=read-only 永不放宽。
         if (mode === "read-only" && cfg.approval === "sandboxed" && details.some((d) => d.localWrite)) {
-          // 只准使用本次命令实际核验的隔离。保留同一个 Promise，失败也只进入下方原有退回流程一次。
+          // 只准使用本次命令实际核验的隔离。保留同一个 Promise，失败时跳过「沙箱内运行」审批直接进入单次退回审批，避免连弹两窗。
           preparedConfinement = confineDirect();
-          const prepared = await preparedConfinement.catch(() => null);
+          let prepared = null;
+          try {
+            prepared = await preparedConfinement;
+          } catch (error) {
+            if (exec.signal && exec.signal.aborted) throw error;
+            preparedError = error;
+          }
           checkPreparedPolicy();
           if (prepared?.enforcement === "full") {
             reasons = details.filter((d) => !d.localWrite).map((d) => d.reason);
           }
         }
-        if (reasons.length > 0) {
+        if (reasons.length > 0 && preparedError === null) {
           const approval = serviceOf(ctx, exec, "approval");
           if (approval === undefined || typeof approval.request !== "function" || exec.agent === undefined) {
             throw new Error("fl_bash: not run — this command needs user approval (" + reasons[0] + ") but no approval channel is available");
           }
+          const sandboxDetail = mode === "danger-full-access"
+            ? "fl_bash runs outside the DSH sandbox (session mode: " + standing.mode + ", this call escalated to " + mode + "), and this command is confirmed every time: " + reasons.join("; ") + "."
+            : "fl_bash runs inside the DSH sandbox (session mode: " + standing.mode + (mode !== standing.mode ? ", this call escalated to " + mode : "") + "), but this command is confirmed every time: " + reasons.join("; ") + ".";
           let outcome;
           try {
             outcome = await approval.request({
               agent: exec.agent,
               toolName: TOOL_NAME,
               ...(exec.callId !== undefined ? { callId: exec.callId } : {}),
-              ...approvalText({ kind: "sandbox", command: a.command, detail: "fl_bash runs inside the DSH sandbox (session mode: " + standing.mode + (mode !== standing.mode ? ", this call escalated to " + mode : "") + "), but this command is confirmed every time: " + reasons.join("; ") + ".", reasons, mode, standingMode: standing.mode }),
+              ...approvalText({ kind: "sandbox", command: a.command, detail: sandboxDetail, reasons, mode, standingMode: standing.mode }),
               ...(exec.signal !== undefined ? { signal: exec.signal } : {}),
             });
           } catch (error) {
@@ -5649,6 +5661,7 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
       let takenStandby = null;
       let standbyEnv = env;
       try {
+        if (preparedError !== null) throw preparedError;
         if (canSandboxStandby && sandboxStandbyPool.hasReady()) {
           const sc = await route.sandbox.confine([bin, "--standby"], { ...standing, mode }, exec.signal);
           exec.signal?.throwIfAborted?.();
@@ -5673,7 +5686,7 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
         const why = (error && error.code ? error.code + ": " : "") + errorText(error);
         if (cfg.approval !== "sandboxed") throw new Error("fl_bash: SANDBOX_UNAVAILABLE — ctx.sandbox.confine failed (" + why + "); the command did not run.");
         sandboxState.note("warn", "confine:" + why, "ctx.sandbox.confine failed (" + why + "); this call falls back to per-command approval");
-        await gate(ctx, cfg, exec, a.command, { cwd, workspace: narrow }, memory, log);
+        await gate(ctx, cfg, exec, a.command, { cwd, workspace: narrow }, memory, log, { fallbackNote: "sandbox confinement failed: " + why });
         return dispatch(options => runPlain(options, env));
       }
       if (preparedConfinement || background) checkPreparedPolicy();

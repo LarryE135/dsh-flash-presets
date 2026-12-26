@@ -28,14 +28,14 @@ coreutils / grep / sed / awk / diff / find / xargs 都编在 exe 里，与 GNU �
 
 ### 桌面端（推荐：插件页）
 
-1. 把 `fl-bash-1.1.7.tgz` 放到一个**不会被删的固定位置**，例如 `C:\Users\<你>\dsh-plugins\fl-bash-1.1.7.tgz`。
+1. 把 `fl-bash-1.1.9.tgz` 放到一个**不会被删的固定位置**，例如 `C:\Users\<你>\dsh-plugins\fl-bash-1.1.9.tgz`。
 2. 打开 DSH 桌面端 → 侧边栏 **插件** → **添加插件**，填 tgz 的**绝对路径**（插件管理器只接受绝对路径；
-   `C:\...\fl-bash-1.1.7.tgz` 或 `file:C:\...\fl-bash-1.1.7.tgz` 都行）。
+   `C:\...\fl-bash-1.1.9.tgz` 或 `file:C:\...\fl-bash-1.1.9.tgz` 都行）。
 3. 装好后**完全退出并重启**桌面端（桌面 profile 只在启动时应用补丁层）。
 
 > 命令行 `dsh plugin --profile desktop …` 在 npm 装的 `dsh` 上会被拒绝（"profile "desktop" is managed exclusively by the
 > Electron application"），桌面 profile 只能由桌面端自带的管理器改。web / 自定义 profile 可以用
-> `dsh plugin --profile web add C:\...\fl-bash-1.1.7.tgz`。
+> `dsh plugin --profile web add C:\...\fl-bash-1.1.9.tgz`。
 
 ### 手动安装（插件页不可用时）
 
@@ -259,13 +259,12 @@ UTF-8 日志随进程写入逐段可读。程序自身缓冲区里的内容需�
 
 ## 内置命令的已知差异
 
-随包版本为 [`flash-sh` 1.1.7](https://github.com/LarryE135/fl-bash/releases/tag/v1.1.7)（Windows x64，2,546,176 字节）。支持按行解析、动态文件描述符（`exec {fd}>file`，1.0.5 起）、`shopt -s expand_aliases`、`-s` 流式标准输入、`grep -P` 后顾断言和 `sed` 的 `l [WIDTH]`。
+随包版本为 [`flash-sh` 1.1.9](https://github.com/LarryE135/fl-bash/releases/tag/v1.1.9)（Windows x64，3,047,936 字节）。支持按行解析、动态文件描述符（`exec {fd}>file`，1.0.5 起）、`shopt -s expand_aliases`、`-s` 流式标准输入、`grep -P` 后顾断言、`sed` 的 `l [WIDTH]`、内置 `expand`（1.1.8 起）与 GNU `readlink`（1.1.9 起）。
 Windows 程序（`git`、`node`、`python`…）按 PATH 调用，不在此列。
 
 **awk**（POSIX 语言 + 常用 gawk 扩展：`length(arr)`、`tolower`、`-v`、正则 FS / RS 与 `RT`（1.0.5 起）、空 `FS=""` 逐字符切分、`printf %c`、`ENVIRON`、`getline` 各种形式、
-`print > 文件` / `>>` / `| 命令`、`cmd | getline`、`system`、`close`、`match(s, re, arr)`、`split` 第 4 参数（分隔符数组，1.0.6 起）、`**`；0.1.9 起完整保留非 UTF-8/GBK 原始字节；1.0.6 起支持 `FIELDWIDTHS`；1.0.9 起支持 `IGNORECASE`；1.0.10 起支持 `gensub`、`strtonum`、`patsplit`、`asort` / `asorti`（10 种 `@...` 排序模式）、`BEGINFILE` / `ENDFILE` / `ERRNO` 与 `nextfile`；1.1.1 起支持 `systime` / `strftime` / `mktime`、位运算 `and` / `or` / `xor` / `compl` / `lshift` / `rshift`、动态 `ARGV` / `ARGC` 与 `FPAT`；1.1.4 起支持 `PROCINFO["sorted_in"]` 的 10 种排序模式；1.1.5 起支持 `typeof`、`switch`、`@fn()` 间接调用与 `%n$` 位置参数）。**不支持**：
+`print > 文件` / `>>` / `| 命令`、`cmd | getline`、`system`、`close`、`match(s, re, arr)`、`split` 第 4 参数（分隔符数组，1.0.6 起）、`**`；0.1.9 起完整保留非 UTF-8/GBK 原始字节；1.0.6 起支持 `FIELDWIDTHS`；1.0.9 起支持 `IGNORECASE`；1.0.10 起支持 `gensub`、`strtonum`、`patsplit`、`asort` / `asorti`（10 种 `@...` 排序模式）、`BEGINFILE` / `ENDFILE` / `ERRNO` 与 `nextfile`；1.1.1 起支持 `systime` / `strftime` / `mktime`、位运算 `and` / `or` / `xor` / `compl` / `lshift` / `rshift`、动态 `ARGV` / `ARGC` 与 `FPAT`；1.1.4 起支持 `PROCINFO["sorted_in"]` 的 10 种排序模式；1.1.5 起支持 `typeof`、`switch`、`@fn()` 间接调用与 `%n$` 位置参数；1.1.9 起支持 `isarray(x)`）。**不支持**：
 
-- 函数：`isarray`（调用时报 `function … not defined`）。
 - 语法 / 选项：`|&` 协进程、`@include` / `@load`，以及命令行选项 `--csv` 等 gawk 长选项。
 
 **sed**（0.1.7 起自写就地执行，0.1.8 升级为原生字节安全 `regex::bytes` + 内置反向引用回溯匹配，1.1.1 起新增 GNU `e` / `s///e` / `R` / `W` / `r /dev/stdin`：`-E` / `-r` / `-n` / `-e` / `-f` / `-i[后缀]` / `-s` / `-z`，完整保留非 UTF-8/GBK 字节，`s///` 任意分隔符与 `g`/`N`/`Ng`/`p`/`i`/`I`/`m`/`M`/`w`/`e` 标志及匹配侧/替换侧 `\1..\9`、`&`、`\n`/`\r`/`\t`、`\u`/`\U`/`\l`/`\L`/`\E`，`d` `D` `p` `P` `a` `i` `c` `q` `Q` `=` `F` `y` `n` `N` `h` `H` `g` `G` `x` `b` `t` `T` `:label` `w` `W` `r` `R` `e` `l` `z` `{...}`，`N` `$` `first~step` `/re/[IM]` `addr1,addr2` `addr1,+N` `0,/re/` `!`）。**不支持或行为不同**：
@@ -292,11 +291,8 @@ PATH 上没有 jq 时用内置版本；设 `FLASH_SH_JQ=builtin` 可以强制使
   `with_entries(.value += 1)`、`.a.b |= . + 1`、`.items[] |= select(.ok)`、`.x //= "默认"` 都能用。左边不是路径（如 `(.a | length) = 1`）
   时报 `Invalid path expression with result …`，与 jq 相同。
 - **选项**：`-r` / `--raw-output`、`-j` / `--join-output`（同 `-r`，且每个结果后不加换行）、`-c`、`-e`、`-n`、`-s`、
-  `--arg`、`--argjson`，以及自 1.1.5 起支持的 `-R` / `--raw-input`、`-S` / `--sort-keys`、`--slurpfile`、`--rawfile`，短选项可合写（`-rc`、`-jc`）。
-- **不支持**（报 `jq: error: unsupported` 并返回 3；不认识的选项返回 2）：`reduce` / `foreach`、`if … then … else … end`、`as $x` 绑定、
-  `def` 自定义函数、字符串插值 `"\(.a)"`、切片 `.[1:2]`（也不能作更新的左边）、递归 `..`、`?//`、`@csv` / `@tsv` / `@base64` 等格式化、
-  `tostring` / `test` / `paths` / `getpath` / `setpath` / `del` 等其余内建函数、
-  `--tab` / `--indent` 等选项。需要这些时装一个真 jq 放进 PATH（内置版只在找不到 jq 时才用）。
+  `--arg`、`--argjson`，自 1.1.5 起支持 `-R` / `--raw-input`、`-S` / `--sort-keys`、`--slurpfile`、`--rawfile`，自 1.1.9 起另支持 `--indent N`、`--tab`、`--args` / `--jsonargs`（`$ARGS`），以及 `foreach`、`try/catch`、`error`、`label`/`break`、解构 `as` 模式、`halt`/`halt_error`、正则族（`test`/`match`/`capture`/`sub`/`gsub`/`scan`/`splits`）、路径族（`paths`/`getpath`/`setpath`/`delpaths`/`walk`/`pick`）、UTC 日期与数学函数族；短选项可合写（`-rc`、`-jc`）。
+- **不支持**（报 `jq: error: unsupported` 并返回 3；不认识的选项返回 2）：`--stream`、`--seq`、模块系统（`import` / `include` / `-L`）等高阶选项。需要完整 jq 时装一个真 jq 放进 PATH（内置版只在找不到 jq 时才用）。
 
 ### read 与逐行读取
 
@@ -344,9 +340,9 @@ Windows x64 的 `test/read-regress.mjs` 用脚本文件和 `-c` 两种方式各�
 
 ### 与 bash / Git Bash 的其他已知差异
 
-以下是从 0.1.2 的实机对照（Windows 11 + DSH 0.2.2-rc.5，对照 Git Bash 5.2.37，108 个用例）延续跟踪的常见差异。1.0.4 另修正了 UTF-8 的 `read -n/-N`、`mapfile` 回调和 `sed` 的零地址范围。其他边界测试和已知限制见[上游发布说明](https://github.com/LarryE135/fl-bash/releases/tag/v1.1.7)。
+以下是从 0.1.2 的实机对照（Windows 11 + DSH 0.2.2-rc.5，对照 Git Bash 5.2.37，108 个用例）延续跟踪的常见差异。1.0.4 另修正了 UTF-8 的 `read -n/-N`、`mapfile` 回调和 `sed` 的零地址范围。其他边界测试和已知限制见[上游发布说明](https://github.com/LarryE135/fl-bash/releases/tag/v1.1.9)。
 
-| 项 | flash-sh 1.1.7 | bash / Git Bash | 说明 |
+| 项 | flash-sh 1.1.9 | bash / Git Bash | 说明 |
 | --- | --- | --- | --- |
 | `sh`、`bash` | **0.1.4 起可用**：`sh -c …`、`sh 脚本`、`bash -c …`、`bash 脚本` 都用 flash-sh 自己执行（Windows 上一律如此，不会调到 PATH 里的 Git Bash 或 System32 的 WSL `bash.exe`） | `/usr/bin/sh` | 行为等同 `bash`（不是 dash / POSIX 模式）。审批上 `sh -c` 与 `bash -c` 同等对待：每次都问 |
 | `cmp`、`nproc` | **0.1.4 起内置**（`cmp -s / -l / -b`；`nproc --all / --ignore`，认 `OMP_NUM_THREADS`） | 有 | |
