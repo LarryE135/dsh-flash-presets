@@ -845,7 +845,7 @@ jobs:
       - name: plan-mode-ui 全量测试（宿主包 = 这一版 DSH）
         timeout-minutes: 4
         env:
-          DSH_TEST_PTC_REGISTRY: ${{ startsWith(matrix.dsh, '0.2.') && '' || '1' }}
+          DSH_TEST_PTC_REGISTRY: ${{ startsWith(matrix.dsh, '0.2.') && '0' || '1' }}
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
             pwsh -NoProfile -Command "New-Item -ItemType Junction -Path plugins/plan-mode-ui/node_modules -Target '$DSH_NM' | Out-Null"
@@ -903,7 +903,7 @@ jobs:
       - name: 插件卡安装、启动探针与全量插件单测
         timeout-minutes: 8
         env:
-          DSH_TEST_PTC_REGISTRY: ${{ startsWith(matrix.dsh, '0.2.') && '' || '1' }}
+          DSH_TEST_PTC_REGISTRY: ${{ startsWith(matrix.dsh, '0.2.') && '0' || '1' }}
         run: |
           set -euo pipefail
           export DSH_HOME="$T/home-card"
