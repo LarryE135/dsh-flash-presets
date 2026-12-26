@@ -67,8 +67,8 @@ const ok = (cond, msg, detail = "") => {
     ["insights.js", "./insights.js?api=3"],
     ["preset-alias.js", "./preset-alias.js?api=3"],
     ["monitor-route.js", "./monitor-route.js?api=2"],
-    ["plan-bridge.js", "./plan-bridge.js?api=3"],
-    ["plan-routes.js", "./plan-routes.js?api=4"],
+    ["plan-bridge.js", "./plan-bridge.js?api=4"],
+    ["plan-routes.js", "./plan-routes.js?api=5"],
     ["insights-route.js", "./insights-route.js?api=3"],
   ]);
   const mismatches = [];

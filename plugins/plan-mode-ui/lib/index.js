@@ -13,8 +13,8 @@ import { resolvePlanProtocolOrder, attachPromptCacheStabilizer, isPromptCacheEna
 import { REPLAN_RE, ASSESS_RE, STEER_PREFIX_RE, isLongReplanPrompt, yieldsToUser, planNotice, TODO_SYNC, COPY, PHASE_PLAN_MISSING, PHASE_PLAN_FIRST, PHASE2, buildPlanPromptText } from "./plan-copy.js";
 import { isSafeSessionId, sessionKey, sidOfKey, createPlanStore } from "./plan-store.js?api=2";
 import { readService } from "./host-auth.js?api=2";
-import { defer, createNativeBridge } from "./plan-bridge.js?api=3";
-import { createStateHandler, createProgressHandler } from "./plan-routes.js?api=4";
+import { defer, createNativeBridge } from "./plan-bridge.js?api=4";
+import { createStateHandler, createProgressHandler } from "./plan-routes.js?api=5";
 import { createMonitorHandler } from "./monitor-route.js?api=2";
 
 const { sessionHeader, isSubagent, resolveCwd, hasPlanFile, isPlanArtifactWrite } = createSessionInspector();
@@ -123,7 +123,8 @@ const bridge = createNativeBridge({
 
 // 面板写入只改变设置。记住这批切换的起点，不排队每个中间值。
 // 显式选择与每轮自动判定不同：即使是 auto 下的简短跟进也要响应。
-const tierOrigins = new Map(); // sessionKey → { from, offCommandId? } 或 { manualOff: true }
+const tierOrigins = new Map(); // sessionKey → { from } 或 { manualOff: true }
+const pendingPlanCmds = new Map(); // sessionKey → { commandId, kind: "on" | "off", selection }
 function selectTier(key, previous) {
   const from = tierOrigins.get(key)?.from ?? previous;
   if (store.settingsFor(key).tier === from && !bridge.cancelIntent.has(key)) tierOrigins.delete(key);
@@ -153,22 +154,35 @@ function applyTier(ctx, key, inEvent) {
   const hasSetter = typeof bridge.planModeHandle(ctx, agent)?.set === "function";
   if (inEvent && !hasSetter && bridge.commandHandle(ctx, agent)) return true;
   tierOrigins.delete(key);
+  const nativeActive = bridge.nativeState(ctx, agent.session, key).active;
   if (disabled) {
-    clearAssessCycle(key);
-    if (phaseRecords.get(key)?.phase === "planning") phaseRecords.delete(key);
+    // 非本插件归属的手动 /plan 不受面板「关闭」影响，保留其研判交互状态
+    if (owned || !nativeActive) {
+      clearAssessCycle(key);
+      if (phaseRecords.get(key)?.phase === "planning") phaseRecords.delete(key);
+    }
     if (owned && !pendingApproval.has(key)) {
       capAdd(bridge.cancelIntent, key);
       bridge.nativeLeave(ctx, agent, key, !inEvent);
     }
     return true;
   }
-  if (tier === "assess") clearAssessCycle(key);
+  if (tier === "assess" && (owned || !nativeActive || bridge.cancelIntent.has(key))) clearAssessCycle(key);
   if (bridge.bridgeTier.has(key)) capSet(bridge.bridgeTier, key, tier, STATE_MAP_CAP);
   if (pendingApproval.has(key)) return true;
-  if (bridge.nativeState(ctx, agent.session, key).active && !bridge.cancelIntent.has(key)) return true;
+  if (nativeActive && !bridge.cancelIntent.has(key)) return true;
   if (scope === "first" && store.plannedSessions.has(key) && !owned) return true;
   const bridged = bridge.nativeEnter(ctx, agent, key, tier, !inEvent);
-  if (hasSetter) return bridged;
+  if (hasSetter) {
+    if (bridged && tier === "light") {
+      gateStats.bridgeOk += 1;
+      if (scope === "first") store.rememberPlanned(key);
+    } else if (bridged && tier === "assess") {
+      const live = phaseRecords.get(key);
+      if (live?.phase !== "planning") recordPlanning(key, turnTrack.get(key), bridged);
+    }
+    return bridged;
+  }
   // 命令结算可能晚于本次装配。与自动规划共用阶段记录，失败回滚只需撤销 bridged。
   const live = phaseRecords.get(key);
   if (live?.phase === "planning") live.bridged = bridged;
@@ -201,6 +215,7 @@ function clearSessionState(key, sess, ctx, evidence) {
   if (sess) clearPromptCachePolicy(ctx, sess);
   agents.delete(key);
   tierOrigins.delete(key);
+  pendingPlanCmds.delete(key);
   bridge.clearSession(key);
   plannedAt.delete(key);
   pendingApproval.delete(key);
@@ -400,6 +415,7 @@ function decidePlanning(ctx, session, key, evTurn, prompt) {
     return;
   }
   if (!bridged && !bridge.nativeOpen.has(key)) assessEngaged.delete(key);
+  tierOrigins.delete(key);
   recordPlanning(key, evTurn, bridged, prompt);
 }
 
@@ -435,12 +451,26 @@ function indicatorOf(ctx, id) {
   const key = id === null ? lastSession : "id:" + id;
   if (key === null || key === undefined || key === "") return "off";
   const selection = tierOrigins.get(key);
-  if (selection) return selection.manualOff || store.settingsFor(key).tier === "off" ? "off" : "armed";
+  if (selection) {
+    if (selection.manualOff) return "off";
+    const st = store.settingsFor(key);
+    const owned = bridge.bridgeTier.has(key) || store.bridgeOwned.has(key);
+    const nativeActive = bridge.nativeOf(ctx, id);
+    if (st.tier === "off") {
+      if (!owned && nativeActive) return turnRunning(key) ? "planning" : "armed";
+      return "off";
+    }
+    if (nativeActive && !bridge.cancelIntent.has(key)) return turnRunning(key) ? "planning" : "armed";
+    if (st.scope === "first" && store.plannedSessions.has(key) && !owned) return "off";
+    return "armed";
+  }
   const rec = phaseRecords.get(key);
   if (rec !== undefined && rec.phase === "executing") return "executing";
   if (rec !== undefined && rec.phase === "planning") return "planning";
   const approved = plannedAt.get(key);
   if (approved !== undefined && Date.now() - approved <= PLANNED_ICON_TTL_MS) return "planned";
+  const pending = bridge.nativePending(ctx, key);
+  if (typeof pending === "boolean") return pending ? (turnRunning(key) ? "planning" : "armed") : "off";
   if (bridge.nativeOf(ctx, id)) return turnRunning(key) ? "planning" : "armed";
   return "off";
 }
@@ -559,7 +589,7 @@ const handleState = createStateHandler({
   autoStats,
   reviewGuardStats,
   gateStats,
-  tierOrigins, selectTier,
+  tierOrigins, selectTier, supersedeTier,
   capAdd,
   stateMapCap: STATE_MAP_CAP,
   planningTtlMs: PLANNING_TTL_MS,
@@ -674,6 +704,7 @@ export default {
       bridge.nativeOpen.clear();
       bridge.cancelIntent.clear();
       tierOrigins.clear();
+      pendingPlanCmds.clear();
       bridge.resetStats();
       agents.clear();
       phaseRecords.clear();
@@ -770,16 +801,47 @@ export default {
         }
         if (live !== undefined) live.planningAt = Date.now();
 
-        // 原生已关闭时 /plan off 成功但不发 plan/mode。将命令绑定到当时的选择，
-        // 失败或命令执行期间新保存的档位都不受该命令的结算影响。
+        // 原生已关闭时 /plan off 或已开启时 /plan <msg> 成功但不发 plan/mode。
+        // 独立跟踪用户手动 /plan 命令，绑定当时选择快照：失败或命令执行期间新保存的档位不受该命令结算影响。
         if (type === "command/run" || type === "command/done") {
-          const selection = tierOrigins.get(key);
           const cmd = pd ?? event;
-          if (!selection || !cmd.commandId) return;
-          if (type === "command/run" && cmd.name === "plan" && typeof cmd.args === "string" && cmd.args.trim() === "off") {
-            selection.offCommandId = cmd.commandId;
-          } else if (type === "command/done" && cmd.commandId === selection.offCommandId && cmd.kind === "success") {
-            supersedeTier(key);
+          if (!key || !cmd?.commandId) return;
+          if (type === "command/run" && cmd.name === "plan") {
+            const rawArg = typeof cmd.args === "string" ? cmd.args.trim() : "";
+            const line = rawArg === "" ? "/plan" : "/plan " + rawArg;
+            if (bridge.takeOwnCommand(key, line)) return;
+            const kind = rawArg === "off" ? "off" : "on";
+            capSet(pendingPlanCmds, key, { commandId: cmd.commandId, kind, selection: tierOrigins.get(key) ?? null }, STATE_MAP_CAP);
+          } else if (type === "command/done") {
+            const entry = pendingPlanCmds.get(key);
+            if (!entry || entry.commandId !== cmd.commandId) return;
+            pendingPlanCmds.delete(key);
+            if (cmd.kind !== "success") return;
+            const curSel = tierOrigins.get(key) ?? null;
+            if (entry.kind === "off") {
+              if (curSel !== entry.selection) return;
+              if (curSel !== null) {
+                supersedeTier(key);
+              } else if (
+                (bridge.bridgeTier.has(key) || store.bridgeOwned.has(key))
+                && !bridge.nativeState(ctx, session, key).active
+                && bridge.nativePending(ctx, key) !== true
+              ) {
+                // step/end 排队 pending:true 后回合结束，空闲 /plan off 取消了 pending 且不发 plan/mode：清归属并压住下次边界自动重进
+                bridge.bridgeTier.delete(key);
+                store.unmarkOwned(key);
+                bridge.cancelIntent.delete(key);
+                clearAssessCycle(key);
+                if (phaseRecords.get(key)?.phase === "planning") phaseRecords.delete(key);
+                capSet(tierOrigins, key, { manualOff: true }, STATE_MAP_CAP);
+              }
+            } else {
+              // 用户手动 /plan 或 /plan <msg>：撤销未落地的面板切档并将归属交还手动 /plan，防 turn/start 的 releaseIfOff 误关
+              if (curSel === entry.selection && curSel !== null) tierOrigins.delete(key);
+              bridge.bridgeTier.delete(key);
+              store.unmarkOwned(key);
+              bridge.cancelIntent.delete(key);
+            }
           }
         } else if (type === "user/message") {
           const src = pd?.source?.kind !== undefined ? pd.source.kind : event?.source?.kind;
@@ -903,6 +965,10 @@ export default {
               bridge.cancelIntent.delete(key);
               plannedAt.delete(key);
               if (live?.phase === "executing") phaseRecords.delete(key);
+              // 闲置手动进入原生计划（含直接调用 planMode.set(agent, true)）或重新进入计划模式：清除滞留的 manualOff / 未生效 off 面板意图
+              if (tierOrigins.get(key)?.manualOff === true || (!bridge.bridgeTier.has(key) && !store.bridgeOwned.has(key) && tierOrigins.has(key) && store.settingsFor(key).tier === "off")) {
+                tierOrigins.delete(key);
+              }
             } else {
               if (!approved && !bridge.cancelIntent.has(key)) supersedeTier(key);
               bridge.nativeOpen.delete(key);
@@ -1148,10 +1214,16 @@ export default {
       if (typeof ctx.on !== "function") return undefined;
       return ctx.on("agent/pre-step", async (payload, next) => {
         if (!alive()) return next();
+        let deferCmdStep2 = false;
         try {
           if (!payload?.signal?.aborted) {
             const key = sessionKey(payload?.agent?.session);
-            if (tierOrigins.has(key) && !bridge.planModeHandle(ctx, payload.agent)?.set) applyTier(ctx, key, false);
+            if (tierOrigins.has(key) && !bridge.planModeHandle(ctx, payload.agent)?.set) {
+              // Step 2+ 的 ToolStep.capture 与 systemPrompt.assemble 已完成；若在 next() 前调 /plan 会造成本步提示词与切换旁白矛盾，
+              // 延到 next() 返回后再排队供下一步完整装配。
+              if (payload?.step > 1) deferCmdStep2 = true;
+              else applyTier(ctx, key, false);
+            }
           }
           if (payload?.step === 1 && !payload?.signal?.aborted) {
             const sess = payload?.agent?.session;
@@ -1180,6 +1252,14 @@ export default {
         } catch (error) {}
         const decision = await next();
         if (!alive()) return decision;
+        if (deferCmdStep2 && decision?.kind === "enter" && !payload?.signal?.aborted) {
+          try {
+            const key = sessionKey(payload?.agent?.session);
+            if (key !== undefined && tierOrigins.has(key) && !bridge.planModeHandle(ctx, payload.agent)?.set) {
+              applyTier(ctx, key, false);
+            }
+          } catch (error) {}
+        }
         try {
           if (!isPromptCacheEnabled(cfg.promptCache)) return decision;
           if (!decision || decision.kind !== "enter" || payload?.signal?.aborted) return decision;
@@ -1237,9 +1317,9 @@ export default {
         if (rec !== undefined) sectionStats.hits += 1;
         const bridgedTier = syncKey === undefined ? undefined : bridge.bridgeTier.get(syncKey);
         const nsNow = bridge.nativeState(ctx, context?.agent?.session, syncKey);
-        // 原生 plan:status 按本次选择装配，而投影仍是上一步；只在提示词里使用 pending 目标。
+        // 原生 plan:status 按本次选择装配，而投影仍是上一步；无论本插件桥接还是手动 /plan 均在提示词里对齐 pending 目标。
         let nativeGoverning = nsNow.active;
-        if (context?.agent && bridgedTier !== undefined) {
+        if (context?.agent) {
           try {
             const selected = bridge.planModeHandle(ctx, context.agent)?.get?.(context.agent);
             if (typeof selected?.pending === "boolean") nativeGoverning = selected.pending;
