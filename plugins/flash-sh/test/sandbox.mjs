@@ -685,14 +685,50 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   ok(takes === 1 && (!canExecDirect || warms === 1), "退回模式：照常用待命进程（c222b8a 行为）", "takes=" + takes + " warms=" + warms);
 }
 
-// ── 11. 工具参数 ──
+// ── 11. 工具参数 + 0.4.0-rc.1 父执行提权继承（parent token） ──
 {
   const h = harness();
   const p = h.def.parameters.properties;
   ok(JSON.stringify(p.sandbox_permissions.enum) === JSON.stringify(["workspace-write", "danger-full-access"]) && p.justification.type === "string", "参数里有 sandbox_permissions（enum）与 justification");
-  ok(/sandbox_permissions/.test(mod.DESCRIPTION) && /\[sandbox: file access denied under <mode> mode\]/.test(mod.DESCRIPTION) && /outer run_code escalation does not widen tools\.fl_bash/.test(mod.DESCRIPTION), "工具描述教模型认拒绝标记与 PTC 内层提权归属");
-  ok(/outer run_code escalation does not widen fl_bash/.test(p.sandbox_permissions.description), "sandbox_permissions 参数说明明确外层 run_code 提权不传导至 tools.fl_bash", p.sandbox_permissions.description);
+  ok(/sandbox_permissions/.test(mod.DESCRIPTION) && /\[sandbox: file access denied under <mode> mode\]/.test(mod.DESCRIPTION), "工具描述教模型认拒绝标记与提权重试");
+  ok(p.sandbox_permissions.description === "The narrowest wider sandbox mode for a one-shot retry of the exact command the sandbox just denied; the retry asks the user for approval.", "sandbox_permissions 描述与 DSH ESCALATION_SCHEMA_FIELDS.command 完全对齐（0.4.0-rc.1 PTC omitSandboxParameters 可识别）", p.sandbox_permissions.description);
+  ok(p.justification.description === "Required with sandbox_permissions: one sentence for the user explaining why this exact command needs the wider access. Use the language of the user\u2019s current request.", "justification 描述与 DSH ESCALATION_SCHEMA_FIELDS.command 完全对齐", p.justification.description);
   await rejects(h.run({ command: "ls", bogus: 1 }), /unknown argument/, "未知参数仍拒绝");
+
+  // 0.4.0-rc.1+: 外层 run_code 提权注册 parent token，内层 tools.fl_bash 必须透传 parent 并继承提权模式
+  const parentToken = Symbol("ptc-parent-escalation");
+  const seenParents = [];
+  const parentCtx = {
+    get(k) {
+      if (k === "sandbox") return fakeSandbox();
+      if (k === "sandboxPolicy") return {
+        resolve(req = {}) {
+          seenParents.push(req.parent);
+          const mode = req.mode ?? (req.parent === parentToken ? "danger-full-access" : "workspace-write");
+          return { mode, workspaceRoot: ws, sessionId: "s-parent" };
+        },
+      };
+      if (k === "approval") return { request: async () => { throw new Error("unexpected approval under parent escalation"); } };
+      return undefined;
+    },
+  };
+  const parentDef = mod.toolDefinition(parentCtx, mod.resolveConfig({ enabled: true, approval: "sandboxed" }), bin);
+  const parentExec = { agent: { session: { id: "s-parent", header: { cwd: ws } } }, parent: { token: parentToken }, callId: "c-parent" };
+  const routeWithParent = mod.sandboxRoute(parentCtx, mod.resolveConfig({ enabled: true }), parentExec);
+  ok(routeWithParent.kind === "direct" && routeWithParent.mode === "danger-full-access" && seenParents.includes(parentToken), "sandboxRoute 透传 exec.parent.token 并继承父执行 danger-full-access", JSON.stringify(routeWithParent));
+  if (canExecDirect) {
+    const rParent = await parentDef.execute({ command: "echo inherited-parent" }, parentExec);
+    ok(rParent.exitCode === 0 && rParent.sandbox?.mode === "danger-full-access" && rParent.sandbox?.confined === false, "0.4.0-rc.1 外层 run_code 提权下 tools.fl_bash 零二次审批直跑", JSON.stringify(rParent.sandbox));
+  }
+  const fallbackParentCtx = {
+    get(k) {
+      if (k === "sandboxPolicy") return parentCtx.get("sandboxPolicy");
+      if (k === "approval") return parentCtx.get("approval");
+      return undefined;
+    },
+  };
+  const gParent = await mod.gate(fallbackParentCtx, mod.resolveConfig({ enabled: true, approval: "sandboxed" }), parentExec, "rm -rf x", { cwd: ws, workspace: ws }, new mod.SessionApprovals());
+  ok(gParent.asked === false && gParent.mode === "danger-full-access", "退回模式 gate() 同样透传 exec.parent.token 并免重复审批", JSON.stringify(gParent));
 }
 
 // ── 12. [perf] 通配的只读判定：沙箱路线不做；confine 失败退回分类器时仍做完整判定 ──
