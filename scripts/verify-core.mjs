@@ -1494,7 +1494,7 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
     }
 
     // P1-16: tar-parity 内存比对（同内容通过、内容/权限/空目录差异拒绝、symlink/目录穿越拒绝）
-    const { compareTgz } = await import("./lib/tar-parity.mjs");
+    const { compareTgz } = await import("./tar-parity.mjs");
     const makeTarEntry = (name, body, mode = 0o644, typeflag = "0") => {
       const hdr = Buffer.alloc(512, 0);
       hdr.write(name, 0, 100, "utf8");

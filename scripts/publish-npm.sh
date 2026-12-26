@@ -247,7 +247,7 @@ if command -v gh >/dev/null 2>&1; then
       case "${OSTYPE:-}:$(uname -s 2>/dev/null || true):${OS:-}" in
         *msys*|*cygwin*|*MSYS*|*MINGW*|*CYGWIN*|*Windows_NT*) PARITY_ARGS=(--no-exec-check) ;;
       esac
-      PARITY_OUT="$(node scripts/lib/tar-parity.mjs ${PARITY_ARGS[@]+"${PARITY_ARGS[@]}"} "$TMP_WORK/gh/$REL_ASSET" "$TMP_WORK/local/$REL_ASSET" 2>&1)" || {
+      PARITY_OUT="$(node scripts/tar-parity.mjs ${PARITY_ARGS[@]+"${PARITY_ARGS[@]}"} "$TMP_WORK/gh/$REL_ASSET" "$TMP_WORK/local/$REL_ASSET" 2>&1)" || {
         fail "待发布包与 GitHub Release ${TAG} 附件不一致：${PARITY_OUT}" "确保 npm 与 GitHub Release 产物一致"
       }
       if [ -n "$PARITY_OUT" ] && printf '%s' "$PARITY_OUT" | grep -qE '^[0-9]+$'; then

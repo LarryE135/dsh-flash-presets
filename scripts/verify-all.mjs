@@ -43,7 +43,7 @@ const run = (label, cmd, args, env) => {
   return ok;
 };
 
-// 1) 权威闸门（17 个检查串联：sync-lib / sync-fl-bash / compose-bundle-patch / verify-fl-bash-release --offline / 核心行 / 会话兼容 / 升级回归 / YAML / 结构 / 文本审计 / 基准防泄漏 / 版本 / 兼容闸门 / 基准表 / bash3.2 / ps1 / checksums）
+// 1) 权威闸门（17 个检查串联：sync-lib / sync-fl-bash / compose-bundle-patch / verify-fl-bash-release --offline / 核心行 / 会话兼容 / 升级回归 / YAML / 结构 / 文本审计 / 基准防泄漏 / 版本 / 兼容闸门 / 办公基准校验 / bash3.2 / ps1 / checksums）
 run("npm run verify", NPM_BIN, ["run", "verify"]);
 
 // 1b) fl-bash 单元测试、安全对抗与沙箱回归（与 CI 对齐）

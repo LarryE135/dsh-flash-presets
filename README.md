@@ -309,6 +309,7 @@ bash scripts/selftest.sh                   # 安装 / 卸载 / 发布守卫自�
 | [版本与兼容性](docs/版本与兼容性.md) | DSH 宿主兼容矩阵与发版记录 |
 | [自适应混合工具说明](docs/lean-v3.7-hybrid.md) | `lean-v3.5` & `balance` 混合工具与纠错机制 |
 | [省 Token 四套机制](docs/技术文档-省token四机制.md) | 压缩、裁剪、停用插件与行为规则源码解析 |
+| [精简预设实现细节](docs/技术文档-精简预设实现.md) | 组合包结构、源码同步链、安装合并器与校验闸门 |
 | [研究与实验归档](https://github.com/LarryE135/dsh-flash-presets/blob/main/docs/%E7%A0%94%E7%A9%B6%E4%B8%8E%E5%AE%9E%E9%AA%8C%E5%BD%92%E6%A1%A3.md) | 历史基准数据与复现说明 |
 | [预设 ID 契约与升级](docs/预设-id-契约与升级.md) | 双轨内存别名与零改写会话保障 |
 | [fl-bash 文档](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md) · [SECURITY.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/SECURITY.md) | 沙箱策略、命令分类器与安全响应 |

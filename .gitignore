@@ -8,6 +8,8 @@ Thumbs.db
 settings.yaml
 *.local.yaml
 .credentials.yaml
+.env
+.env.*
 *.bak-*
 *.bak
 

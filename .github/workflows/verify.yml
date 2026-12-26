@@ -48,7 +48,7 @@ jobs:
         timeout-minutes: 6
         run: bash .github/scripts/npm-retry.sh install --no-save --silent --ignore-scripts js-yaml@4.1.0
 
-      # 同步、运行时、会话迁移、发行物等检查以 package.json 的 verify 脚本为准。
+      # 同步、运行时、会话迁移、办公基准校验（bench:office）、发行物等检查以 package.json 的 verify 脚本为准。
       - name: 权威闸门（npm run verify）
         shell: bash
         timeout-minutes: 12

@@ -435,7 +435,7 @@ const v35Bare = (v35 === null ? "" : v35[1]).replace(/^    /gm, "");
 /* ⑯ 第十四轮审计回归（P1-13 / P1-14 / P1-16 / P1-17 / P2-13 / P2-14 / P2-15 / P2-17 / P2-18 / P3-15 / P3-17） */
 {
   // P1-13: tar-parity.mjs --download 校验非法 URL / 非 HTTPS / 非 registry.npmjs.org / 自定义端口 / 缺参
-  const tarParity = join(here, "lib", "tar-parity.mjs");
+  const tarParity = join(here, "tar-parity.mjs");
   const dlDest = join(dir, "dl.tgz");
   for (const [label, dlArgs, expectCode, expectMsg] of [
     ["缺参数", ["--download"], 2, "usage:"],
