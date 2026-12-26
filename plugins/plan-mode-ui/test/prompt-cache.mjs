@@ -121,6 +121,38 @@ function buildSampleSdk(includeExitPlanMode) {
   const movedCrlf = moveSdkToolsToTail(crlfSdk);
   ok(movedCrlf.indexOf("'exit_plan_mode'?:") > movedCrlf.indexOf("read:") && movedCrlf.length === crlfSdk.length,
     "moveSdkToolsToTail 支持 CRLF、// 注释、单引号键与 ?: 可选成员且字节无损");
+
+  // 2b. DSH 0.4.0-rc.1+ 分段式 tools:sdk（Available `run_code` tool `<name>`:）
+  const buildRc1Sdk = (includeExit, eol = "\n") => {
+    const blocks = [
+      "```ts" + eol + "type JsonValue = null | boolean | number | string" + eol + "```",
+      "Available `run_code` tool `edit`:" + eol + eol + "Edit a file. Mentions Available `run_code` tool `fake`: inline." + eol + "```ts" + eol + "tools.edit: (args: { file_path: string }) => Promise<{ ok: boolean }>" + eol + "```",
+      ...(includeExit ? [
+        "Available `run_code` tool `exit_plan_mode`:" + eol + eol + "Present the plan for approval." + eol + "```ts" + eol + "tools.exit_plan_mode: (args: { plan: string }) => Promise<{ approved: boolean }>" + eol + "```",
+      ] : []),
+      "Available `run_code` tool `fl_bash`:" + eol + "```ts" + eol + "tools.fl_bash: (args: { command: string }) => Promise<{ exitCode: number }>" + eol + "```",
+      "Available `run_code` tool `write`:" + eol + eol + "Write a file." + eol + "```ts" + eol + "tools.write: (args: { file_path: string; content: string }) => Promise<{ path: string }>" + eol + "```",
+    ];
+    return "Program-only SDK bindings:" + eol + eol + blocks.join(eol + eol);
+  };
+  const rc1With = buildRc1Sdk(true);
+  const rc1Without = buildRc1Sdk(false);
+  const rc1Moved = moveSdkToolsToTail(rc1With);
+  const rc1IdxWrite = rc1Moved.indexOf("Available `run_code` tool `write`:");
+  const rc1IdxExit = rc1Moved.indexOf("Available `run_code` tool `exit_plan_mode`:");
+  ok(rc1IdxExit > rc1IdxWrite && rc1IdxWrite > 0, "0.4.0-rc.1 分段式 tools:sdk 中 exit_plan_mode 移至 write 之后");
+  ok(rc1Moved.length === rc1With.length, "0.4.0-rc.1 分段式重排字节无损", `${rc1Moved.length} vs ${rc1With.length}`);
+  ok(moveSdkToolsToTail(rc1Moved) === rc1Moved, "0.4.0-rc.1 分段式重排幂等");
+  ok(commonPrefixLen(rc1Moved, rc1Without) === rc1Without.length, "0.4.0-rc.1 进出计划模式 tools:sdk 公共前缀 100% 命中未进入版本");
+  const rc1Crlf = buildRc1Sdk(true, "\r\n");
+  const rc1CrlfMoved = moveSdkToolsToTail(rc1Crlf);
+  ok(rc1CrlfMoved.indexOf("tools.exit_plan_mode") > rc1CrlfMoved.indexOf("tools.write") && rc1CrlfMoved.length === rc1Crlf.length,
+    "0.4.0-rc.1 分段式重排支持 CRLF 且字节无损");
+  // Fail-closed：尾部存在非工具附加文本或未闭合围栏时不误改
+  const rc1Trailing = rc1With + "\n\nTrailing footer prose";
+  ok(moveSdkToolsToTail(rc1Trailing) === rc1Trailing, "0.4.0-rc.1 存在尾部附加段落时 fail-closed 原样返回");
+  const rc1Unclosed = rc1With.slice(0, -3);
+  ok(moveSdkToolsToTail(rc1Unclosed) === rc1Unclosed, "0.4.0-rc.1 围栏未闭合时 fail-closed 原样返回");
 }
 
 // 3. stabilizePlanPromptAssembly：
