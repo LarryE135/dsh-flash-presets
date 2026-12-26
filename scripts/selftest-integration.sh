@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 整体组合自测：预设 + 计划模式插件装进一个临时 DSH_HOME，再断言两者都到位。
-# 有 dsh 命令时走真实安装（CI 的 bundle-install job）；没有时断言降级提示正确。
+# 有 dsh 命令时走真实安装（CI 的 integration / dsh-real job）；没有时断言降级提示正确。
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
