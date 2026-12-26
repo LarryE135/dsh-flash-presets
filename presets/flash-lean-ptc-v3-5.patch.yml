@@ -29,7 +29,8 @@
                    the command the judge would use (/usr/bin/time -v, ulimit -v, ...), and treat over-limit as a failure
                    even when the answer is otherwise correct. Otherwise ONE consolidated check per deliverable is enough:
                    do not verify claim by claim, do not re-run a check that already passed, and name what you did not
-                   verify. Once the gate passes, stop testing and deliver: do not add extra randomized or stress rounds unless the gate itself failed.
+                   verify. If the user explicitly waives testing or verification, skip test runs, deliver directly, and
+                   name what was not run. Once the gate passes, stop testing and deliver: do not add extra randomized or stress rounds unless the gate itself failed.
 
                 5. Tool choice. Inspect files with read/glob/grep; never use the shell to browse a file
                    (no cat/head/tail/sed -n/find/ls -R); piping a command's own output through head is fine.

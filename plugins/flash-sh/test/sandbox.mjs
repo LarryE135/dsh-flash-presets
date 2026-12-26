@@ -590,11 +590,26 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   h = harness({ mode: "read-only", sandbox: fakeSandbox({ enforcement: "full", throwWith: Object.assign(new Error("no backend"), { code: "SANDBOX_UNAVAILABLE" }) }) });
   resetCalls();
   await h.run("echo x >> package.json");
-  ok(h.asked.length === 2 && h.sandbox.confineCalls.length === 1 && (!canExecDirect || calls().length === 1), "隔离失败只尝试一次，退回后保留分类器审批", JSON.stringify({ asked: h.asked.length, calls: calls().length }));
+  ok(h.asked.length === 1 && /outside the DSH sandbox/.test(h.asked[0].reason) && /sandbox confinement failed: SANDBOX_UNAVAILABLE: no backend/.test(h.asked[0].reason) && h.sandbox.confineCalls.length === 1 && (!canExecDirect || calls().length === 1), "read-only 预检 confine 失败时跳过沙箱内审批，仅弹一次沙箱外分类器审批并说明原因", JSON.stringify({ asked: h.asked.map((x) => x.reason), calls: calls().length }));
   h = harness({ outcome: "rejected", mode: "read-only", sandbox: fakeSandbox({ enforcement: "full", throwWith: Object.assign(new Error("no backend"), { code: "SANDBOX_UNAVAILABLE" }) }) });
   resetCalls();
   await rejects(h.run("echo x >> package.json"), /not run — approval rejected/, "隔离失败退回：拒绝后不执行");
-  ok(h.asked.length === 1 && calls().length === 0, "隔离失败退回：拒绝时 exe 未跑", JSON.stringify({ asked: h.asked.length, calls: calls().length }));
+  ok(h.asked.length === 1 && /outside the DSH sandbox/.test(h.asked[0].reason) && calls().length === 0, "隔离失败退回：仅问一次沙箱外审批且拒绝时 exe 未跑", JSON.stringify({ asked: h.asked.length, calls: calls().length }));
+  // workspace-write 下批准沙箱内敏感命令后 confine 失败：必须再次经沙箱外确认，且明确说明沙箱准备失败原因
+  h = harness({ mode: "workspace-write", sandbox: fakeSandbox({ throwWith: Object.assign(new Error("SetNamedSecurityInfoW failed (Win32 5)"), { code: "SANDBOX_UNAVAILABLE" }) }) });
+  resetCalls();
+  await h.run("echo x >> package.json");
+  ok(h.asked.length === 2 && /inside the DSH sandbox/.test(h.asked[0].reason) && /outside the DSH sandbox/.test(h.asked[1].reason) && /sandbox confinement failed: SANDBOX_UNAVAILABLE: SetNamedSecurityInfoW failed \(Win32 5\)/.test(h.asked[1].reason), "workspace-write 沙箱内审批后 confine 失败：退回沙箱外确认并写明沙箱失败原因", JSON.stringify(h.asked.map((x) => x.reason)));
+  // 升级到 danger-full-access 且触发敏感/不透明写确认时：第 2 张卡如实标明「沙箱外运行」而非「沙箱内运行」
+  h = harness({ mode: "workspace-write" });
+  resetCalls();
+  await h.run({ command: "echo x >> package.json", sandbox_permissions: "danger-full-access", justification: "repair workspace config" });
+  ok(h.asked.length === 2 && /escalate sandbox to danger-full-access/.test(h.asked[0].reason) && /Runs outside the DSH sandbox \(workspace-write, escalated to danger-full-access\)/.test(h.asked[1].reason) && /在 DSH 沙箱外运行（workspace-write，本次升级到 danger-full-access）/.test(h.asked[1].displayReason?.zh ?? ""), "升级到 danger-full-access 后的敏感写审批如实显示在 DSH 沙箱外运行", JSON.stringify(h.asked[1]));
+  // 无效 workdir 在提权/敏感审批前即报错（0 审批、0 confine）
+  h = harness({ mode: "workspace-write" });
+  resetCalls();
+  await rejects(h.run({ command: "echo x >> package.json", workdir: path.join(ws, "no-such-subdir-for-approval-test"), sandbox_permissions: "danger-full-access", justification: "should fail before approval" }), /workdir is not an existing directory/, "无效 workdir 在审批前直接拦截");
+  ok(h.asked.length === 0 && h.sandbox.confineCalls.length === 0 && calls().length === 0, "无效 workdir：0 审批、0 confine、0 执行", JSON.stringify({ asked: h.asked.length, confine: h.sandbox.confineCalls.length, calls: calls().length }));
   h = harness({ sandbox: undefined });
   let fallbackErr = "";
   try { await h.run(orig); } catch (e) { fallbackErr = e.message; }
@@ -640,7 +655,8 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   const h = harness();
   const p = h.def.parameters.properties;
   ok(JSON.stringify(p.sandbox_permissions.enum) === JSON.stringify(["workspace-write", "danger-full-access"]) && p.justification.type === "string", "参数里有 sandbox_permissions（enum）与 justification");
-  ok(/sandbox_permissions/.test(mod.DESCRIPTION) && /\[sandbox: file access denied under <mode> mode\]/.test(mod.DESCRIPTION), "工具描述教模型认拒绝标记与升级");
+  ok(/sandbox_permissions/.test(mod.DESCRIPTION) && /\[sandbox: file access denied under <mode> mode\]/.test(mod.DESCRIPTION) && /outer run_code escalation does not widen tools\.fl_bash/.test(mod.DESCRIPTION), "工具描述教模型认拒绝标记与 PTC 内层提权归属");
+  ok(/outer run_code escalation does not widen fl_bash/.test(p.sandbox_permissions.description), "sandbox_permissions 参数说明明确外层 run_code 提权不传导至 tools.fl_bash", p.sandbox_permissions.description);
   await rejects(h.run({ command: "ls", bogus: 1 }), /unknown argument/, "未知参数仍拒绝");
 }
 

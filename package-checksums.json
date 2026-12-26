@@ -1,7 +1,7 @@
 {
   "version": 1,
   "files": {
-    "cordis.patch.yml": "7537b872b1e48a9166d9c166c896d0587e9f164b1c95e96b7829be918c668cfa",
+    "cordis.patch.yml": "96e1ad0211f7c73dff8b4eff68a1c55f07ba88faeb9393c831f2578f2ed82458",
     "docs/plugin-detail.en.md": "0f7cb89420582b47a837c738312d0c8a86bb0dc45ed02dd6c07ead640b87c7bf",
     "docs/plugin-detail.zh.md": "6e9b535fdb84d7fe7ade77ae1f5769143d5080a63b14329c343b29084d49f5c3",
     "lib/acceptance.js": "ea892dbf1a2c39aabcf57fb68d602274c7a719d605a711888f2bd43cd371c447",
@@ -14,8 +14,8 @@
     "lib/core.js": "e72587202a85e34cd5884df9c5876482b70b4aabceaab965e79501348e584f06",
     "lib/delivery-gate.js": "40e6b9a5ad19dba3e04a075403bd32d308bb8e60ac30d6962039042b1848c038",
     "lib/fl-bash-row.js": "8aeafcc605b3c5b7d69b89df6a9aadc99ffa00f6208bc6296dab272eb61715b2",
-    "lib/fl-bash.js": "0e605f28afe9fcf78066bae007ef666118cb284e46ebf50ff9d0027e6aebc9a6",
-    "lib/fl-bash/approval-ui.js": "c5779bd05e36286da4eb3a8067c1763811e9b645da655127857c3e73e7864e7d",
+    "lib/fl-bash.js": "8195202bc529d95dff068dbeb5c3ffc5c788f66e85a76977d57cc469b10ff131",
+    "lib/fl-bash/approval-ui.js": "13dc2aa4220e1d027437307a38120ade1142acd79ef8f86e1b9d5b93911d87e2",
     "lib/fl-bash/coordinator.js": "615bc9ae9814792b5b087a8ddad3790460af62a16385a0354c51bec457c3058f",
     "lib/fl-bash/env.js": "84e75a62a0857fc0596a8e275bb2ae8f5163fd75413f7f7a10d93fde8dce521f",
     "lib/fl-bash/jobs.js": "11778d78ad98ed3d3a7ac4bfa98e28987bdf9defed7026b4a6abcc8c82915f3e",
@@ -55,8 +55,8 @@
     "locale/zh.json": "5124f2a5c9c11f669b1ca2240230ec37aa779530871d3e44edaa2eb211a6c824",
     "package.json": "64c140e272111c6d06ac54cd1ba67a96fcfd420c1302bf6ed14c25db8e400391",
     "presets/compat-exceptions.json": "37058575ab5ab72ba029331a610752e85fa3e49b6ce90b03bf21590d0ca5787b",
-    "presets/flash-lean-ptc-v3-5-balance.patch.yml": "dc7176b715188d2656376680448f5aee519f6fef4f244d3b19ede5ff74a834dc",
-    "presets/flash-lean-ptc-v3-5.patch.yml": "5fbda20f311d1f5cea41e9cb9905e4d2b8a111050017b3515b2f4f36d33f0131",
+    "presets/flash-lean-ptc-v3-5-balance.patch.yml": "5f1bb6d454c6bf80fcd62e314e82425aa0b5066421ecc43d593d87ae411d5c85",
+    "presets/flash-lean-ptc-v3-5.patch.yml": "32b6ba8097975ed6ff6eea7f1d16e350eec03c247973f06992e912872ee2ab6d",
     "presets/legacy-preset-map.json": "fbd69985559304b42a05bd5d5e13c62016ac78f6d63852dd0607eb7fd2c3a030",
     "scripts/audit-align.mjs": "b503c1f5449c376d893415910d8665c0d0bd5936607896b2abf715d51e78dd9c",
     "scripts/audit-compat.mjs": "285c02b6748567948f51e23d3398671d893f0f4d4580ea152dea80358c499a15",
@@ -80,7 +80,7 @@
     "scripts/verify-presets.mjs": "d4696015318eba0faaf9a9b4d533a04f356f270e25be3f67f3f981d319637290",
     "scripts/verify-runtime.mjs": "a0719718d8e89ae159fac4d05d7fab4b40a0eba9b9431d1372e59b0ab5b54ae7",
     "scripts/verify-yaml.mjs": "c1311eba60307c3be508676be07ec7aa4cdbc1225c604e3842bfa824f727ecf9",
-    "vendor/win32-x64/flash-sh.exe": "3a09b8e5d4ba5abfb54dd05866954dcd121318be8e698f1eeba4d8d2eb4e3ce3",
-    "vendor/win32-x64/flash-sh.exe.sha256": "2f9a16261c3154db6be5368a21044e3f924ea2759bc06270e11ba2f43e6a0a87"
+    "vendor/win32-x64/flash-sh.exe": "d05a48acc660ef4cc35e5776dac77cf37c558e9de79b152f4373da3e09bd2bf1",
+    "vendor/win32-x64/flash-sh.exe.sha256": "92cde4b633bc587dc99520d97e0a5d03fe097829915297a22e7f5f867deec45c"
   }
 }

@@ -971,7 +971,7 @@ jobs:
           node -e 'console.log("dsh-sandbox-local", require(process.argv[1] + "/@deepseek-ai/dsh-sandbox-local/package.json").version)' "$T/dsh-host/node_modules"
           git --version; npm --version; node --version
 
-      - name: Linux：安装 bubblewrap，使用 fl-bash v1.1.7 源码构建 flash-sh
+      - name: Linux：安装 bubblewrap，使用 fl-bash v1.1.9 源码构建 flash-sh
         if: runner.os == 'Linux'
         timeout-minutes: 10
         run: |
@@ -979,7 +979,7 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --ro-bind / / --dev /dev true && echo "bwrap ok"
           git clone -q https://github.com/LarryE135/fl-bash.git "$T/fl-bash"
-          git -C "$T/fl-bash" checkout -q 3d8effc8f03f75a71376922c384a61b53bd95897
+          git -C "$T/fl-bash" checkout -q 3e0853125961620663f8e649a6142c5c440af890
           (cd "$T/fl-bash" && cargo build --release --locked -q)
           echo "FLB_BIN=$T/fl-bash/target/release/flash-sh" >> "$GITHUB_ENV"
 
