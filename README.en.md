@@ -197,7 +197,7 @@ With the Plugin Manager installation and DSH's built-in compaction engine, a tar
 Click the plan icon next to the composer to open a 4-way adaptive popover (compatible with third-party skins like `dsh-claude-style`, with split-pane per-session isolation) across three tabs: **Plan (`计划`)** · **Efficiency (`效率`)** · **Acceptance (`验收`)** (plus a conditional 4th **Monitor (`监控`)** tab and task-count badge whenever the active session has `fl_bash` tasks running over 10 seconds):
 
 - **Three tiers** (defaults to `off + auto` so short Q&A stays untouched):
-  - **`off`**: inactive; switching to `off` cleanly exits plugin-opened native plan mode while preserving manual `/plan`.
+  - **`off`**: leaves only plugin-opened native plan mode, preserving manual `/plan`. Tier changes are saved immediately, but only the last choice applies at the next model step. Turning it on and back off before sending a message adds no switch notices.
   - **`light`**: bridges DSH's native plan review card; executes directly after approval.
   - **`assess`**: researches in read-only plan mode, answers feasibility/trade-offs directly first, and clarifies decisions via `ask_user_question` before submitting a plan.
 - **Zero-token Efficiency & Acceptance panel** (available even when plan mode is `off`; reads up to 20,000 events from the current branch locally, **sending zero messages and running zero commands**):

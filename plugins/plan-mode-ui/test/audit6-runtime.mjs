@@ -138,12 +138,12 @@ async function bootHost(opts = {}) {
 {
   const h = await bootHost({ tier: "off", scope: "always" });
   try {
-    // 1) 发消息前通过面板切到 assess（触发 nativeEnter）
+    // 发消息前的选择不应进入原生模式
     await h.call("POST", "/api/plan-mode/state?session=" + h.session.id, { tier: "assess" });
     await flush();
-    ok("P1-R1 前置: 切 assess 触发 nativeEnter", h.setCalls.includes(true));
-    // 2) 发消息 → turn/start 因 builtinPlanActive 提前返回（无 phaseRecords）→ 助手写出计划 → turn/end → 用户点击批准
+    ok("P1-R1 前置: 切 assess 只保存选择", h.setCalls.length === 0);
     h.fire("session/event", h.session, { type: "turn/start", turn: 1 });
+    ok("P1-R1 首次装配前进入一次", h.setCalls.length === 1 && h.setCalls[0]);
     h.fire("session/event", h.session, { type: "user/message", source: { kind: "user" }, content: [{ type: "text", text: "实现功能" }], turn: 1 });
     h.fire("session/event", h.session, { type: "assistant/message", turn: 1, message: { content: [{ type: "text", text: "计划如下" }] } });
     h.fire("session/event", h.session, { type: "turn/end", turn: 1 });

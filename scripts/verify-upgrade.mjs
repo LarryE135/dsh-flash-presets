@@ -185,13 +185,14 @@ async function verifyHotUpgrade() {
     'fl-bash/standby.js': [2, 3],
     'alias-plugin.js': [2],
     'core.js': [2],
-    'index.js': [2, 3],
+    'index.js': [2, 3, 4],
     'delivery-gate.js': [2],
     'package-integrity.js': [2],
     'settings-route.js': [2],
     'settings-store.js': [2],
     'preset-alias.js': [2],
-    'plan-routes.js': [2],
+    'plan-bridge.js': [2],
+    'plan-routes.js': [2, 3],
     'insights-route.js': [2],
     'insights.js': [2],
   };
@@ -244,8 +245,8 @@ async function verifyHotUpgrade() {
     assert.ok(mounted.some(m => m.name === 'dsh-flash-presets/hybrid-guidance'), '热更新不应命中旧 guidance.js?api=2/?api=3 缓存');
     assert.equal(st.features.deliveryGate, 'mounted', '热更新不应命中旧 delivery-gate.js?api=2 或 fl-bash/env.js?api=2 缓存: ' + st.features.deliveryGate);
     assert.ok(mounted.some(m => m.name === 'delivery-gate') && !mounted.some(m => m.name === 'old-delivery-gate'), '热更新不应命中旧 delivery-gate.js?api=2 缓存');
-    assert.equal(st.features.planMode, 'mounted', '热更新不应命中旧 index.js?api=3 或传递依赖缓存: ' + st.features.planMode);
-    assert.ok(!mounted.some(m => m.name === 'old-plan-mode'), '热更新不应命中旧 index.js?api=3 缓存');
+    assert.equal(st.features.planMode, 'mounted', '热更新不应命中旧 index.js?api=4 或传递依赖缓存: ' + st.features.planMode);
+    assert.ok(!mounted.some(m => m.name === 'old-plan-mode'), '热更新不应命中旧 index.js?api=4 缓存');
     assert.ok(!st.modifiedFiles.includes('stale-cache'), '热更新不应命中旧 package-integrity.js?api=2 缓存');
     assert.equal(st.compaction.retainTokens, 12345, '热更新不应命中旧 settings-store.js?api=2 缓存');
     for (const d of cleanups) d();

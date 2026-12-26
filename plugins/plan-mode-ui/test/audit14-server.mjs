@@ -283,23 +283,21 @@ const ok = (cond, msg, detail = "") => {
       ok(progAfterG1Dispose.body.debug.nudges === 1 && progAfterG1Dispose.body.debug.tracked === 1,
         "P1-06: 旧 dispose(ctx1) 不清空 gen-2 的 todoTrack 与 syncNudge", JSON.stringify(progAfterG1Dispose.body.debug));
 
-      // (2b) P1-06: plan-routes 过期 defer_off 不删除 gen-2 的 cancelIntent；plan-bridge 过期 command defer 不调用 store.unmarkOwned 抹掉 sessions.json
+      // (2b) P1-06: 旧代的命令结果不能覆盖新代的归属和退出意图
       const sOwn = { id: "g2-owned", cwd: home, delegationDepth: 0 };
       const aOwn = { id: "ag-g2-own", session: sOwn, steer() {} };
       liveAgents.set("g2-owned", aOwn);
       const h3 = makeHarness({
-        commandSvc: { execute: () => Promise.resolve({ result: { kind: "success" } }) },
+        commandSvc: { execute: async () => { await sleep(10); return { result: { kind: "error" } }; } },
         agentsRegistry: reg,
       });
       plugin.apply(h3.ctx, { promptCache: { enabled: false } });
       h3.emit("agent/created", { agent: aOwn });
       await h3.callRoute("/api/plan-mode/state?session=g2-owned", "POST", { tier: "light" });
-      // 在 h3 的 command defer 与 defer_off 落盘/排队期间立刻切到 h4（gen-4）！
-      h3.emit("session/event", sOwn, { type: "turn/start", data: { turn: 1 } }); // 同步调用 nativeEnter(command) 写 sessions.json 并排入 command defer
-      // 同时排入一个 gen-3 的 defer_off（模拟先 off，在 defer 执行前热重载到 gen-4）
+      h3.emit("session/event", sOwn, { type: "turn/start", data: { turn: 1 } });
+      h3.emit("agent/inbox/claimed", { agent: aOwn, turn: 1 });
+      // 在命令结算与下一步之前重载，旧代不得再发命令或清掉新代状态。
       await h3.callRoute("/api/plan-mode/state?session=g2-owned", "POST", { tier: "off" });
-
-      // 立刻启动 gen-4（在 gen-3 的 command defer 和 defer_off 触发前！）
       const g4SetCalls = [];
       const h4 = makeHarness({
         planModeSvc: {
@@ -313,7 +311,7 @@ const ok = (cond, msg, detail = "") => {
       // gen-4 先在同会话上发起 plan-off 置位 cancelIntent
       const g4Off = await h4.callRoute("/api/plan-mode/state?session=g2-owned", "POST", { action: "plan-off" });
       ok(g4Off.status === 202, "P1-06 准备: gen-4 发起 plan-off 并置位 cancelIntent");
-      // 等 gen-3 过期 defer_off 与 command defer 全部执行完
+      // 等旧代命令失败回调结算
       await sleep(30);
       // 1) sessions.json 中的 bridged 归属必须未被 gen-3 过期 command defer 删掉！
       const sessJson = JSON.parse(readFileSync(join(home, "plan-mode-ui", "sessions.json"), "utf8"));
@@ -322,13 +320,13 @@ const ok = (cond, msg, detail = "") => {
         "P1-06: gen-3 过期 plan-bridge command defer 不调用 store.unmarkOwned 擦除 sessions.json 归属",
         JSON.stringify(sessJson),
       );
-      // 2) gen-4 的 cancelIntent 必须未被 gen-3 过期 defer_off 删掉：现在 gen-4 切 assess 必须触发 nativeEnter(true) 撤销退出！
+      // 新代切 assess 必须撤销退出
       g4SetCalls.length = 0;
       await h4.callRoute("/api/plan-mode/state?session=g2-owned", "POST", { tier: "assess" });
-      await sleep(30);
+      h4.emit("session/event", sOwn, { type: "turn/start", data: { turn: 1 } });
       ok(
         g4SetCalls.some((c) => c.id === "g2-owned" && c.on === true),
-        "P1-06: gen-3 过期 defer_off 不删除 gen-4 cancelIntent，gen-4 切 assess 正常撤销退出",
+        "P1-06: gen-3 过期回调 不删除 gen-4 cancelIntent，gen-4 切 assess 正常撤销退出",
         JSON.stringify(g4SetCalls),
       );
 
@@ -361,7 +359,7 @@ const ok = (cond, msg, detail = "") => {
       liveAgents.set("race-1", a1);
       h.emit("agent/created", { agent: a1 });
       await h.callRoute("/api/plan-mode/state?session=race-1", "POST", { tier: "light" });
-      await sleep(25);
+      h.emit("session/event", s1, { type: "turn/start", data: { turn: 1 } });
       // 先通过 action=plan-off 触发 queued 退出（cancelIntent 置位）
       const qOff = await h.callRoute("/api/plan-mode/state?session=race-1", "POST", { action: "plan-off" });
       ok(qOff.status === 202, "P1-07 准备: race-1 已有 queued cancelIntent");
@@ -370,7 +368,7 @@ const ok = (cond, msg, detail = "") => {
       // 同 tick 连续发出 off -> assess（不要 await sleep！）
       await h.callRoute("/api/plan-mode/state?session=race-1", "POST", { tier: "off" });
       await h.callRoute("/api/plan-mode/state?session=race-1", "POST", { tier: "assess" });
-      await sleep(30);
+      h.emit("session/event", s1, { type: "step/end", data: { turn: 1 } });
       ok(
         !setCalls.some((c) => c.id === "race-1" && c.on === false)
           && setCalls.some((c) => c.id === "race-1" && c.on === true),
@@ -389,7 +387,7 @@ const ok = (cond, msg, detail = "") => {
       setCalls.length = 0;
       await h.callRoute("/api/plan-mode/state", "POST", { tier: "off" });
       await h.callRoute("/api/plan-mode/state", "POST", { tier: "assess" });
-      await sleep(30);
+      h.emit("session/event", s2, { type: "step/end", data: { turn: 1 } });
       ok(
         !setCalls.some((c) => c.id === "race-g" && c.on === false)
           && setCalls.some((c) => c.id === "race-g" && c.on === true),
@@ -401,18 +399,17 @@ const ok = (cond, msg, detail = "") => {
       setCalls.length = 0;
       await h.callRoute("/api/plan-mode/state?session=race-1", "POST", { tier: "off" });
       await h.callRoute("/api/plan-mode/state?session=race-1", "POST", { tier: "assess" });
-      await sleep(30);
+      h.emit("session/event", s1, { type: "step/end", data: { turn: 1 } });
       ok(
-        !setCalls.some((c) => c.id === "race-1" && c.on === false)
-          && setCalls.some((c) => c.id === "race-1" && c.on === true),
-        "P1-07: 无预存 cancelIntent 时同 tick off->assess 跳过 nativeLeave 并干净重入",
+        setCalls.length === 0,
+        "P1-07: 无预存 cancelIntent 时 off->assess 回到原档，不退出也不重入",
         JSON.stringify(setCalls),
       );
 
       // 场景 4: 正常单独 POST off 仍正常触发 nativeLeave
       setCalls.length = 0;
       await h.callRoute("/api/plan-mode/state?session=race-1", "POST", { tier: "off" });
-      await sleep(30);
+      h.emit("session/event", s1, { type: "step/end", data: { turn: 1 } });
       ok(
         setCalls.some((c) => c.id === "race-1" && c.on === false),
         "P1-07: 常规单次 POST off 正常触发 nativeLeave(false)",
