@@ -272,9 +272,9 @@ Windows 程序（`git`、`node`、`python`…）按 PATH 调用，不在此列�
 - `-i` 备份后缀需连写（`-i.bak`）；BSD 的 `-i ''` / `-i .bak` 不支持。
 - 安全边界：`e`、`s///e`、`w`/`W`、`r`/`R` 在沙箱与兜底审批路线均默认要求确认。
 
-**diff**（自写，Myers 算法：普通格式、`-u` / `-U N` / `--unified=N`、`-c` / `-C N` / `--context[=N]`、`-q` / `--brief`、`-s` / `--report-identical-files`、`-r`、`-N` / `--new-file`、`-i`、`-w` / `-b` / `-B`、`-I RE` / `--ignore-matching-lines=RE`、`--label`、`-` 读 stdin、
+**diff**（自写，Myers 算法：普通格式/`--normal`（1.1.8 起）、`-u` / `-U N` / `--unified=N`、`-c` / `-C N` / `--context[=N]`、`-q` / `--brief`、`-s` / `--report-identical-files`、`-r`、`-N` / `--new-file`、`-i`、`-w` / `-b` / `-B`、`-I RE` / `--ignore-matching-lines=RE`、`--label`、`-` 读 stdin、
 「\ No newline at end of file」，退出码同 GNU）。1.1.4 起支持 `-x`、`-E`、`-Z`、`-p`、`-e` 和 `-y` / `--side-by-side` 配合 `-W`；1.1.5 起支持 `--suppress-common-lines`、`--left-column` 和 `-F RE` / `--show-function-line=RE`。
-**不支持** `--normal`、`-n`、`-t`、`--color`。
+**不支持** `-n`、`-t`、`--color`。
 二进制文件按文本逐行比较。
 
 ### jq（内置最小子集）

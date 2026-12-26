@@ -916,7 +916,13 @@ jobs:
           node tools/probe/alias-vs-config.mjs "$T/dump-card.yml"
           node scripts/doctor.mjs --profile web --all
           dsh plugin --profile web add ./tools/probe/host-boot
-          DSH_HOST_PROBE_OUT="$T/probe-card.json" timeout 150 dsh --profile web --port 0 --no-open < /dev/null > "$T/boot-card.log" 2>&1
+          rc=0
+          DSH_HOST_PROBE_OUT="$T/probe-card.json" timeout 150 dsh --profile web --port 0 --no-open < /dev/null > "$T/boot-card.log" 2>&1 || rc=$?
+          if [ "$rc" -ne 0 ] && [ ! -f "$T/probe-card.json" ]; then
+            echo "dsh host-boot failed (rc=$rc):"
+            tail -30 "$T/boot-card.log" || true
+            exit "$rc"
+          fi
           node tools/probe/host-boot-check.mjs "$T/probe-card.json"
           if [ "$RUNNER_OS" = "Windows" ]; then
             FLASH_SH_TEST_BIN="plugins/flash-sh/vendor/win32-x64/flash-sh.exe" FLASH_SH_REQUIRE_BIN=1 DSH_HOST_NM="$DSH_NM" node plugins/flash-sh/test/host.mjs
