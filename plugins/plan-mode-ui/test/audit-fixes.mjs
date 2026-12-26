@@ -56,7 +56,7 @@ async function boot(opts) {
 const userMsg = (turn) => ({ type: "user/message", data: { turn, content: [{ type: "text", text: "继续" }], source: { kind: "user" } } });
 const tick = () => new Promise((r) => setTimeout(r, 20));
 // 稳定等待：插件把 /plan、/plan off 等会写会话的动作挪到宏任务里执行（defer = setTimeout 0），
-// 切档位、主动退出这类路径还要连续 defer 两层。慢机器（CI 的 Windows runner、CPU 被占满）上
+// 主动退出等路径还要连续 defer 两层。慢机器（CI 的 Windows runner、CPU 被占满）上
 // 固定只等一个 20ms tick 可能赶在第二层 defer 之前检查，造成偶发失败（PR #79 run #535 的 A6）。
 // 这里改成轮询：每 POLL_MS 查一次，条件成立立即继续；超过 WAIT_MS 仍不成立才判失败。
 // 只用于"最终必须发生"的正向断言；"不得发生"的反向断言仍按原样在 tick 之后检查。
@@ -84,6 +84,8 @@ const seenMsg = (c, text) => () => text + "，seen=" + JSON.stringify(c.seen);
   c.fire("session/event", c.session, { type: "plan/mode", data: { active: true } });
   if ((await c.state()).native !== true) throw new Error("A1 前置：手动原生没记上");
   await c.post({ tier: "off" });
+  c.fire("session/event", c.session, { type: "turn/start", data: { turn: 1 } });
+  c.fire("agent/inbox/claimed", { agent: { session: c.session }, turn: 1 });
   await tick();
   if (c.seen.includes("/plan off")) throw new Error("A1 切关闭时误关了用户手动开的原生计划，seen=" + JSON.stringify(c.seen));
   if ((await c.state()).native !== true) throw new Error("A1 簿记被越权清掉（native 应仍为 true）");
@@ -97,10 +99,12 @@ const seenMsg = (c, text) => () => text + "，seen=" + JSON.stringify(c.seen);
   c.fire("session/event", c.session, userMsg(1));
   await waitFor(() => c.seen.includes("/plan"), seenMsg(c, "A2 前置：没桥接上"));
   await c.post({ tier: "off" });
+  if (c.seen.includes("/plan off")) throw new Error("A2 不应在 POST 时退出");
+  c.fire("agent/inbox/claimed", { agent: { session: c.session }, turn: 1 });
   await waitFor(() => c.seen.includes("/plan off"), seenMsg(c, "A2 切关闭后没发 /plan off"));
   let sessions;
   await waitFor(async () => (sessions = (await c.state()).debug.bridge.sessions) === 0, () => "A2 桥接簿记没清，debug.bridge.sessions=" + sessions);
-  console.log("PASS A2 桥接中的会话切「关闭」→ 立即 /plan off 且簿记清零");
+  console.log("PASS A2 桥接中的会话切「关闭」→ 下一步 /plan off 且簿记清零");
 }
 
 // A3（D2）：投影明确说"原生已在跑"时，full 档不得再注入 PHASE 1（也不该白发一次 /plan）
@@ -144,15 +148,19 @@ const seenMsg = (c, text) => () => text + "，seen=" + JSON.stringify(c.seen);
   console.log("PASS A5 会话销毁后决策簿记回收，重建后同一回合号可重新决策");
 }
 
-// A6：切到轻量/全量 = 立刻进入原生计划模式（对称于"关闭即退出"），不用等下一句话
+// A6：面板立即显示选择，下一次请求捕获工具之前才进入原生计划模式
 {
   const c = await boot({ tier: "off" });
   if ((await c.state()).native !== false) throw new Error("A6 前置：off 档不该有原生");
   await c.post({ tier: "light" });
-  await waitFor(() => c.seen.includes("/plan"), seenMsg(c, "A6 切到轻量后没有立刻进入计划模式"));
+  await tick();
+  if (c.seen.length || (await c.state()).native) throw new Error("A6 发消息前不应进入原生模式");
+  c.fire("session/event", c.session, { type: "turn/start", data: { turn: 1 } });
+  c.fire("agent/inbox/claimed", { agent: { session: c.session }, turn: 1 });
+  await waitFor(() => c.seen.includes("/plan"), seenMsg(c, "A6 下一步未进入计划模式"));
   let native;
   await waitFor(async () => (native = (await c.state()).native) === true, () => "A6 切到轻量后 native 仍为 " + native);
-  console.log("PASS A6 切到「轻量」→ 立刻 /plan，native=true（不等下一句话）");
+  console.log("PASS A6 切到轻量后在下一步进入原生模式");
 }
 
 // A7（D4）：full 档"主动退出"不能被当成批准（否则退出即开始执行）

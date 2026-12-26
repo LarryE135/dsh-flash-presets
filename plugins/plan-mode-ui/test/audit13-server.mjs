@@ -67,8 +67,8 @@ const ok = (cond, msg, detail = "") => {
     ["insights.js", "./insights.js?api=3"],
     ["preset-alias.js", "./preset-alias.js?api=3"],
     ["monitor-route.js", "./monitor-route.js?api=2"],
-    ["plan-bridge.js", "./plan-bridge.js?api=2"],
-    ["plan-routes.js", "./plan-routes.js?api=3"],
+    ["plan-bridge.js", "./plan-bridge.js?api=3"],
+    ["plan-routes.js", "./plan-routes.js?api=4"],
     ["insights-route.js", "./insights-route.js?api=3"],
   ]);
   const mismatches = [];
@@ -553,7 +553,7 @@ const ok = (cond, msg, detail = "") => {
       // 全局默认改为 light：绝不能撤销非插件会话的 plan-off，也不得写进 bridgeTier
       setCalls.length = 0;
       await h.callRoute("/api/plan-mode/state", "POST", { tier: "light" });
-      await sleep(25);
+      h.emit("session/event", manualSess, { type: "step/end", data: { turn: 1 } });
       const stGlobal = await h.callRoute("/api/plan-mode/state?session=manual-1", "GET");
       ok(setCalls.length === 0 && stGlobal.body.debug.bridge.sessions === 0,
         "P1-12: 全局改档不撤销非插件手动 /plan 的 plan-off，且不污染 bridgeTier",
@@ -561,7 +561,7 @@ const ok = (cond, msg, detail = "") => {
 
       // 单会话切 assess（agent 仍在线，svc.set(true) 返回 cancelled）：不得劫持归属（bridge.sessions 仍为 0）
       await h.callRoute("/api/plan-mode/state?session=manual-1", "POST", { tier: "assess" });
-      await sleep(25);
+      h.emit("session/event", manualSess, { type: "step/end", data: { turn: 1 } });
       const stPerSess = await h.callRoute("/api/plan-mode/state?session=manual-1", "GET");
       ok(stPerSess.body.debug.bridge.sessions === 0,
         "P1-12: 单会话切档遇 cancelled 不预写/劫持非插件会话 bridgeTier", JSON.stringify(stPerSess.body.debug.bridge));
@@ -624,11 +624,11 @@ const ok = (cond, msg, detail = "") => {
       // 全局切 off 排队退出，再立刻切 assess 撤销排队退出
       setCalls.length = 0;
       await h.callRoute("/api/plan-mode/state", "POST", { tier: "off" });
-      await sleep(25);
+      h.emit("session/event", ownedSess, { type: "step/end", data: { turn: 1 } });
       ok(setCalls.some((c) => c.id === "owned-1" && c.on === false), "P1-12 正向对照: 全局切 off 发起退出");
       setCalls.length = 0;
       await h.callRoute("/api/plan-mode/state", "POST", { tier: "assess" });
-      await sleep(25);
+      h.emit("session/event", ownedSess, { type: "step/end", data: { turn: 1 } });
       ok(setCalls.some((c) => c.id === "owned-1" && c.on === true), "P1-12 正向对照: 插件归属会话在全局改档时正常撤销排队退出");
       h.disposeAll();
     }
