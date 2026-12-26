@@ -156,6 +156,71 @@ function reorderInterfaceBlock(text, header, tailSet) {
   return text.slice(0, bodyStart) + reordered + text.slice(closeIdx);
 }
 
+const SECTION_HEADING_RE = /^Available `run_code` tool `((?:\\`|[^`])+)`:\s*$/;
+
+// DSH 0.4.0-rc.1+ PTC tools:sdk 按独立分段 `Available `run_code` tool `<name>`:` 输出；
+// 将目标工具段移至所有工具段末尾；仅在围栏闭合并能逐字节还原原文时生效，否则 fail-closed 返回原文。
+function reorderToolSections(text, tailSet) {
+  if (typeof text !== "string" || text.length === 0) return text;
+  if (!text.includes("Available `run_code` tool `")) return text;
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const sep = eol + eol;
+  const lines = text.split(eol);
+
+  // 逐行扫描围栏，定位顶层（非围栏内、紧跟空行或文首）且后面紧接 ```ts 签名的工具段起点
+  const starts = [];
+  let inFence = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (/^```/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    if (i > 0 && lines[i - 1] !== "") continue;
+    const m = SECTION_HEADING_RE.exec(line);
+    if (!m) continue;
+    // 校验该标题后紧跟 ```ts（无描述）或空行 + 描述 + ```ts，避免工具说明正文误匹配
+    const directFence = lines[i + 1] === "```ts";
+    const descThenFence = lines[i + 1] === "" && typeof lines[i + 2] === "string" && lines[i + 2] !== "" && lines[i + 3] === "```ts";
+    if (!directFence && !descThenFence) continue;
+    starts.push({ lineIdx: i, key: m[1].replace(/\\`/g, "`") });
+  }
+  if (inFence || starts.length < 2) return text;
+
+  // 第一段工具标题前的全部前缀（包含导语、preamble 代码块以及紧邻的空行分隔符）
+  const firstLine = starts[0].lineIdx;
+  const prefix = firstLine === 0 ? "" : lines.slice(0, firstLine).join(eol) + eol;
+  const sections = [];
+  for (let s = 0; s < starts.length; s += 1) {
+    const from = starts[s].lineIdx;
+    const nextStart = s + 1 < starts.length ? starts[s + 1].lineIdx : lines.length;
+    // 相邻两段之间必须由单个空行（即 sep = eol + eol）分隔；最后一段取至末尾（保留可能存在的尾随换行之外不截断）
+    let end = nextStart;
+    if (s + 1 < starts.length) {
+      if (end < from + 2 || lines[end - 1] !== "") return text;
+      end -= 1;
+    }
+    // 每段末行必须是闭合围栏 ```（最后一段后若存在非工具尾部文本，fail-closed 返回原文避免越界移动）
+    const bodyLines = lines.slice(from, end);
+    if (bodyLines[bodyLines.length - 1] !== "```") return text;
+    sections.push({ key: starts[s].key, raw: bodyLines.join(eol) });
+  }
+
+  // Fail-closed 自检：按原顺序回拼必须与原文逐字节一致
+  if (prefix + sections.map((s) => s.raw).join(sep) !== text) return text;
+
+  const head = [];
+  const tail = [];
+  for (const sec of sections) {
+    if (tailSet.has(sec.key)) tail.push(sec);
+    else head.push(sec);
+  }
+  if (tail.length === 0 || head.length === 0) return text;
+  const reordered = prefix + [...head, ...tail].map((s) => s.raw).join(sep);
+  return reordered === text ? text : reordered;
+}
+
 export function moveSdkToolsToTail(text, tailToolNames = DEFAULT_TAIL_TOOLS) {
   if (typeof text !== "string" || text.length === 0) return text;
   const tailSet = new Set(Array.isArray(tailToolNames) ? tailToolNames : DEFAULT_TAIL_TOOLS);
@@ -167,6 +232,7 @@ export function moveSdkToolsToTail(text, tailToolNames = DEFAULT_TAIL_TOOLS) {
   if (!hasAny) return text;
   let out = reorderInterfaceBlock(text, "interface ToolArgsMap {", tailSet);
   out = reorderInterfaceBlock(out, "interface ToolOutputMap {", tailSet);
+  out = reorderToolSections(out, tailSet);
   return out;
 }
 

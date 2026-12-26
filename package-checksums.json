@@ -42,7 +42,7 @@
     "lib/preset-alias.js": "94decc085732c2c247a57ffc96bd8733059364c09e88e7af25efdb17bd43564a",
     "lib/preset-catalog.js": "58ed38d1fd8ad90d516a0ee511702cd9fd9244f3f6e85d3d3e645c62cdd476e7",
     "lib/progress.js": "94affb02779fb1bfb2a0d897f9cd21592b39f773e6f6c6094256f189e89abae6",
-    "lib/prompt-cache.js": "6bd0ef67d1c9d58533e7d5857476075f820bbf7b402d73fd1708c33d27bbd4b9",
+    "lib/prompt-cache.js": "71f78e7a3258c99c6ad553af3ae6566cd7665f834a91fbf2c24a90bbaa6df602",
     "lib/review-guard.js": "0ccb136e421c43482d791f5613da308ba8caedafc6d224645333f57378cf0413",
     "lib/row-overrides.js": "f53e1408cc677585f4c413c034167de7a7c79d2f1bf508222730571a2d4590ac",
     "lib/settings-route.js": "c75ee69db124acde71c3f1452c8cd4e77907b7536d1daf81cef69a31e59f86fe",
