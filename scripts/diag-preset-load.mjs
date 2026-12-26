@@ -50,19 +50,34 @@ try {
 if (version) ok('dsh-flash-presets ' + version);
 else if (failures === 0) bad('dsh-flash-presets/package.json 缺少有效的 version 字段');
 
-// 2) 每个预设引用了哪些插件包
+// 2) 每个预设引用了哪些插件包（区分活跃依赖与跨版本禁用护栏 disabled: true）
 const presetDir = path.join(pkgDir, 'presets');
 const presets = fs.existsSync(presetDir) ? fs.readdirSync(presetDir).filter((f) => f.endsWith('.yml')) : [];
 const names = new Set();
+const disabledNames = new Set();
 for (const f of presets) {
-  const text = fs.readFileSync(path.join(presetDir, f), 'utf8');
-  for (const m of text.matchAll(/name:\s*'(@deepseek-ai\/[^']+)'/g)) names.add(m[1]);
-  for (const m of text.matchAll(/name:\s*"(@deepseek-ai\/[^"]+)"/g)) names.add(m[1]);
-  if (/name:\s*['"]dsh-flash-presets\/hybrid['"]/.test(text)) {
-    names.add('@deepseek-ai/dsh-tool-registry-ptc');
+  const lines = fs.readFileSync(path.join(presetDir, f), 'utf8').split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^(\s*)(?:-\s+)?name:\s*(['"])(@deepseek-ai\/[^'"]+)\2/);
+    if (!m) {
+      if (/name:\s*['"]dsh-flash-presets\/hybrid['"]/.test(lines[i])) names.add('@deepseek-ai/dsh-tool-registry-ptc');
+      continue;
+    }
+    const baseIndent = m[1].length;
+    let isDisabled = false;
+    for (let j = i + 1; j < lines.length; j++) {
+      const next = lines[j];
+      if (!next.trim() || /^\s*#/.test(next)) continue;
+      const ind = next.match(/^(\s*)/)[1].length;
+      if (ind < baseIndent || (ind === baseIndent && /^\s*-\s/.test(next))) break;
+      if (ind === baseIndent && /^\s*disabled:\s*true\b/.test(next)) { isDisabled = true; break; }
+    }
+    if (isDisabled) disabledNames.add(m[3]);
+    else names.add(m[3]);
   }
 }
-say('预设引用插件数 : ' + names.size + '（来自 ' + presets.length + ' 个预设文件）');
+for (const n of names) disabledNames.delete(n);
+say('预设引用插件数 : ' + names.size + (disabledNames.size ? '（另含 ' + disabledNames.size + ' 个跨版本禁用护栏）' : '') + '（来自 ' + presets.length + ' 个预设文件）');
 
 // 3) 这些包在 profile / 应用自带依赖里能不能找到
 const pnpmDir = path.join(profileDir, 'node_modules', '.pnpm');
@@ -134,8 +149,12 @@ const haveBase = new Set([...have].map(baseName));
 const missing = [...names].filter((n) => !haveBase.has(baseName(n)));
 const unverified = missing.filter(n => desktop && /^@deepseek-ai\/(?:dsh-|cordis(?:-|$))/.test(baseName(n)));
 const unresolved = missing.filter(n => !unverified.includes(n));
+const missingDisabled = [...disabledNames].filter((n) => !haveBase.has(baseName(n)));
 if (missing.length === 0) {
-  ok('在 profile 或 DSH 安装目录中找到了预设引用的包名');
+  ok('在 profile 或 DSH 安装目录中找到了预设引用的全部活跃包名');
+}
+if (missingDisabled.length) {
+  say('  · ' + missingDisabled.length + ' 个已停用的旧版护栏包未出现在当前宿主（预期，0.4.0-rc.1+ 已移除）：' + missingDisabled.sort().join(', '));
 }
 if (unverified.length) {
   say('  · ' + unverified.length + ' 个宿主包待核实。Desktop 可能从 app.asar 加载这些包，目录扫描无法确认是否缺失。');

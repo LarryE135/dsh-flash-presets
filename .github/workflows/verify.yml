@@ -649,7 +649,7 @@ jobs:
           }
           if ($failed) { exit 1 }
 
-  # 真实 DSH 宿主矩阵（代际锚点：声明下限 0.2.1-rc.5 + 当前稳定 0.3.0-rc.4 + 下一代预览 0.4.0-alpha.1；
+  # 真实 DSH 宿主矩阵（代际锚点：声明下限 0.2.1-rc.5 + 当前稳定 0.3.0-rc.4 + 下一代预览 0.4.0-rc.1；
   # 覆盖插件卡安装、4 组件/退役 ID 结构断言、Windows dsh.cmd 包装回归、host-boot 探针、脚本安装与全量插件单测）。
   dsh-real:
     name: real DSH ${{ matrix.dsh }} (${{ matrix.os }})
@@ -659,7 +659,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        dsh: ['0.3.0-rc.4', '0.4.0-alpha.1']
+        dsh: ['0.3.0-rc.4', '0.4.0-rc.1']
         include:
           # 最低支持版本仍用单次 tools.execute；Windows 端覆盖随包 Shell 与旧版下限实机调用（Ubuntu 下限由 integration 守卫）。
           - os: windows-latest

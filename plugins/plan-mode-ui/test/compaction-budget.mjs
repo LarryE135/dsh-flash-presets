@@ -15,6 +15,20 @@ catch (error) {
 const { Context } = await import('@deepseek-ai/cordis');
 const { default: Basic } = await import('@deepseek-ai/dsh-compaction-basic');
 
+// 0.4.0-rc.1 起上游压力线不再扣除 reservedCompletionTokens（默认 headroom=32768），
+// 小上下文窗口才触发 retainTokens >= thresholdTokens；0.3.x / 0.4.0-alpha.1 则由 maxTokens 扣除触发。
+const v04Budget = Boolean(Basic.Config?.dict?.minSummaryTokens);
+const windowFor = maxTokens => {
+  if (!v04Budget) return 131072;
+  // 把旧版测试用的 maxTokens 档位映射到等价的 0.4.0-rc.1 压力线（20001 / 20000 / 16384 / <=0 / 25536）
+  if (maxTokens === 45535) return 80004;     // 80004 * 0.25 = 20001
+  if (maxTokens === 45536) return 80000;     // 80000 * 0.25 = 20000
+  if (maxTokens === 49152 || maxTokens === undefined) return 65536; // 65536 * 0.25 = 16384
+  if (maxTokens === 40000) return 102144;    // 102144 * 0.25 = 25536
+  if (maxTokens === 65536) return 32768;     // 32768 - 32768 = 0 (leaving no pressure budget)
+  return 131072;
+};
+
 function fixture(id, options = {}) {
   const ctx = new Context();
   const warnings = [];
@@ -23,7 +37,8 @@ function fixture(id, options = {}) {
   const { auto, thresholdRatio, retainTokens } = byId[id];
   ctx.provide('sessionProjections', { register: () => ({}) });
   if (options.registry) ctx.provide('agentPresets', options.registry);
-  ctx.provide('llm', { resolveModelInfo: async () => ({ context: { contextWindow: 131072 }, defaultMaxTokens: 49152 }) });
+  let activeWindow = options.contextWindow ?? 131072;
+  ctx.provide('llm', { resolveModelInfo: async () => ({ context: { contextWindow: activeWindow }, defaultMaxTokens: 49152 }) });
   const nodes = (options.tokens ?? []).map((tokens, seq) => ({ seq, tokens }));
   const events = nodes.map(({ seq }) => seq % 2 && !options.unanswered
     ? { seq, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: 'OK' }] } } }
@@ -53,6 +68,7 @@ function fixture(id, options = {}) {
   const sync = createCompactionSynchronizer(ctx, { getPresetCompactionById: () => byId });
   ctx.on('agent/pre-step', sync.withBudget, { prepend: true });
   const step = (maxTokens, model = 'other', agentPreset = id) => {
+    if (options.contextWindow === undefined) activeWindow = windowFor(maxTokens);
     const previous = { config: { provider: 'demo', model: 'before', maxTokens } };
     const agent = { ctx, session: {
       seq: nodes.length, header: { agentPreset }, requestHeader: () => previous,
@@ -69,6 +85,14 @@ function fixture(id, options = {}) {
     assert.equal(engine.compactPressure, original);
     assert.equal(Object.hasOwn(engine, 'compactPressure'), false);
   } };
+}
+
+// 0.4.0-rc.1+: 确认 128k 窗口 + 49152 maxTokens 不再塌陷至 20K 以下
+if (v04Budget) {
+  const f128 = fixture(PRESET_IDS[0], { contextWindow: 131072 });
+  assert.equal(await f128.step(49152), 'next');
+  assert.deepEqual(f128.warnings, []);
+  f128.checkRestored();
 }
 
 for (const id of PRESET_IDS) {
@@ -167,7 +191,7 @@ full.checkRestored();
   };
   const ctx = new Context();
   ctx.provide('sessionProjections', { register: () => ({}) });
-  ctx.provide('llm', { resolveModelInfo: async () => ({ context: { contextWindow: 131072 }, defaultMaxTokens: 49152 }) });
+  ctx.provide('llm', { resolveModelInfo: async () => ({ context: { contextWindow: windowFor(49152) }, defaultMaxTokens: 49152 }) });
   ctx.provide('tokenMeter', { measure: session => ({ totalTokens: session.total, nodes: [] }) });
   const defaults = runInNewContext(compactionExpression(id), { ctx: { fiber: { runtime: Basic } }, process: { env: {} } });
   const byId = { [id]: resolveCompactionConfig(undefined, {}, null, id, null) };
