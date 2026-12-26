@@ -211,7 +211,7 @@ if command -v gh >/dev/null 2>&1 && gh_ auth status >/dev/null 2>&1; then
       case "${OSTYPE:-}:$(uname -s 2>/dev/null || true):${OS:-}" in
         *msys*|*cygwin*|*MSYS*|*MINGW*|*CYGWIN*|*Windows_NT*) PARITY_ARGS=(--no-exec-check) ;;
       esac
-      PARITY_OUT="$(node scripts/lib/tar-parity.mjs ${PARITY_ARGS[@]+"${PARITY_ARGS[@]}"} "$NPM_VERIFY_DIR/npm.tgz" "$TGZ" 2>&1)" || {
+      PARITY_OUT="$(node scripts/tar-parity.mjs ${PARITY_ARGS[@]+"${PARITY_ARGS[@]}"} "$NPM_VERIFY_DIR/npm.tgz" "$TGZ" 2>&1)" || {
         fail "本地打包 $TGZ 与 npm 已上架 tarball 不一致：${PARITY_OUT}" "确保 GitHub Release 与 npm 产物一致，或设 ALLOW_RELEASE_DIFF=1 跳过"
       }
       rm -rf "$NPM_VERIFY_DIR"; NPM_VERIFY_DIR=""

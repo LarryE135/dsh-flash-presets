@@ -4,7 +4,7 @@
 
 ## 发版前必跑：`npm run verify:full`
 
-`npm run verify` 是第一步（17 个检查串联：sync-lib / sync-fl-bash / compose-bundle-patch / verify-fl-bash-release / 核心行 / 会话兼容 / 升级与回滚 / YAML / 结构 / 文本审计 / 基准防泄漏 / 版本一致 / 兼容闸门 / 基准表 / bash 3.2 / ps1 / 包完整性清单）。CI 还会跑 `selftest.sh`（断言 README 必须有 `### v<当前版本>` 小节）、`selftest-integration.sh`、装完再校验的 `verify-presets`、`alias-vs-config`、`verify-release-hygiene` 等
+`npm run verify` 是第一步（17 个检查串联：sync-lib / sync-fl-bash / compose-bundle-patch / verify-fl-bash-release / 核心行 / 会话兼容 / 升级与回滚 / YAML / 结构 / 文本审计 / 基准防泄漏 / 版本一致 / 兼容闸门 / 办公基准校验 / bash 3.2 / ps1 / 包完整性清单）。CI 还会跑 `selftest.sh`（断言 README 必须有 `### v<当前版本>` 小节）、`selftest-integration.sh`、装完再校验的 `verify-presets`、`alias-vs-config`、`verify-release-hygiene` 等
 —— 0.3.2 就因只跑 `verify` 而两次「本地绿、CI 红」。
 
 两步容易混：`lint-presets.mjs` 查的是**预设文本**（规则编号 / 缩进 / 自相矛盾 / 平台路径）加**代码块里的版本引用**与 `marketplace/plugin.json` 的版本；`package.json` / lock / 版本表 / 各文件 git tag 引用这类「版本真源」对账在 `verify-versions.mjs` 里。
@@ -261,7 +261,7 @@ npm token revoke <id>                   # 实测 403：CLI 删不掉
 ```bash
 # 0) 打包插件 + 自检（lib/ 下全部同步模块 + cordis.patch.yml、README.md、LICENSE、NOTICE.md、package.json）
 node scripts/pack-plugin.mjs            # → dist/dsh-plan-mode-ui-A.B.C.tgz
-npm test --prefix plugins/plan-mode-ui  # 53 个测试文件全跑（test/run.sh 遍历 test/*.mjs）
+npm test --prefix plugins/plan-mode-ui  # 54 个测试文件全跑（test/run.sh 遍历 test/*.mjs）
 
 # 1) 插件先上 npm（需要 OTP；两个包用同一个 OTP 窗口内连发）
 npm publish plugins/plan-mode-ui --otp <code> --access public

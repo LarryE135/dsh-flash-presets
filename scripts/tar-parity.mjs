@@ -187,7 +187,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   const args = process.argv.slice(2);
   if (args[0] === '--download') {
     if (args.length !== 3 || !args[1] || !args[2]) {
-      console.error('usage: node scripts/lib/tar-parity.mjs --download <https://registry.npmjs.org/...> <dest.tgz>');
+      console.error('usage: node scripts/tar-parity.mjs --download <https://registry.npmjs.org/...> <dest.tgz>');
       process.exit(2);
     }
     downloadNpmTarball(args[1], args[2]).catch((error) => {
@@ -202,7 +202,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
       else pos.push(arg);
     }
     if (pos.length < 2) {
-      console.error('usage: node scripts/lib/tar-parity.mjs [--no-exec-check] <remote.tgz> <local.tgz>');
+      console.error('usage: node scripts/tar-parity.mjs [--no-exec-check] <remote.tgz> <local.tgz>');
       process.exit(2);
     }
     try {

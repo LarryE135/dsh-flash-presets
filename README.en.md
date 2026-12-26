@@ -309,6 +309,7 @@ bash scripts/selftest.sh                   # Installer / uninstall / publish-gua
 | [Versions & Compatibility](docs/版本与兼容性.md) | DSH host matrix & release records (Chinese) |
 | [Adaptive Hybrid Guide](docs/lean-v3.7-hybrid.md) | `lean-v3.5` & `balance` hybrid tools & recovery (Chinese) |
 | [Four Token-Saving Mechanisms](docs/技术文档-省token四机制.md) | Source-level breakdown of compaction, trimming & rules (Chinese) |
+| [Implementation & Architecture Details](docs/技术文档-精简预设实现.md) | Bundle layout, source sync chain, installer merger & verification gates (Chinese) |
 | [Research & Experiment Archive](https://github.com/LarryE135/dsh-flash-presets/blob/main/docs/%E7%A0%94%E7%A9%B6%E4%B8%8E%E5%AE%9E%E9%AA%8C%E5%BD%92%E6%A1%A3.md) | Historical benchmarks & reproduction commands (Chinese) |
 | [Preset ID Contract & Upgrades](docs/预设-id-契约与升级.md) | Two-track alias architecture & zero-rewrite guarantee (Chinese) |
 | [fl-bash README](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md) · [SECURITY.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/SECURITY.md) | Sandbox policy, classifier rules & security contact |

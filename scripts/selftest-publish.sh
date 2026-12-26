@@ -4,9 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/scripts/lib" "$work/marketplace" "$work/package" "$work/temp dir"
-cp scripts/{publish.sh,publish-npm.sh,check-release-ci.mjs,check-publish-version.mjs} "$work/scripts/"
-cp scripts/lib/tar-parity.mjs "$work/scripts/lib/"
+mkdir -p "$work/scripts" "$work/marketplace" "$work/package" "$work/temp dir"
+cp scripts/{publish.sh,publish-npm.sh,check-release-ci.mjs,check-publish-version.mjs,tar-parity.mjs} "$work/scripts/"
 echo '{"name":"dsh-flash-presets","version":"1.2.3","publishedVersion":"1.2.3"}' > "$work/package.json"
 echo '当前版本：v1.2.3 dsh-flash-presets@1.2.3' > "$work/README.md"
 touch "$work/scripts/install.sh" "$work/scripts/install.ps1" "$work/marketplace/plugin.json"
