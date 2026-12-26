@@ -2,6 +2,83 @@
 import assert from "node:assert/strict";
 import { setTimeout as tick } from "node:timers/promises";
 import { boot } from "./helpers/progress.mjs";
+import { approvedReview } from "./helpers/plan-review.mjs";
+
+const state = async h => (await h.call("GET", "/api/plan-mode/state", null, h.session.id)).body;
+const emit = (h, type, data) => h.fire("session/event", h.session, { type, data });
+
+// 修改默认档位不能让已经批准并开始执行的会话重新进入计划模式。
+{
+  let active = false;
+  const calls = [];
+  const planMode = {
+    get: () => ({ active }),
+    set: (_agent, on) => { calls.push(on); active = on; return "committed"; },
+  };
+  const h = await boot("light", { scope: "auto", services: { planMode } });
+  emit(h, "turn/start", { turn: 1 });
+  emit(h, "plan/mode", { active: true });
+  approvedReview(h);
+  active = false;
+  emit(h, "plan/mode", { active: false });
+  assert.equal((await state(h)).indicator, "executing");
+  await h.call("POST", "/api/plan-mode/state", { tier: "assess" });
+  assert.equal((await state(h)).tier, "assess");
+  assert.equal((await state(h)).indicator, "executing");
+  emit(h, "step/end", { turn: 1, step: 2 });
+  assert.deepEqual(calls, [true]);
+  assert.equal((await state(h)).phase, "executing");
+}
+
+// 已关闭时 /plan off 不产生 plan/mode。只有成功的命令能撤销在它之前的选择。
+for (const outcome of ["success", "error", "newer-selection"]) {
+  const calls = [];
+  const planMode = {
+    get: () => ({ active: false }),
+    set: (_agent, on) => { calls.push(on); return "queued"; },
+  };
+  const h = await boot("off", { scope: "always", services: { planMode } });
+  const post = tier => h.call("POST", "/api/plan-mode/state", { tier }, h.session.id);
+  await post("light");
+  emit(h, "command/run", { name: "plan", args: "off", commandId: "off-1" });
+  if (outcome === "newer-selection") await post("assess");
+  emit(h, "command/done", { commandId: "off-1", kind: outcome === "error" ? "error" : "success" });
+  emit(h, "turn/start", { turn: 1 });
+  await h.preStep();
+  assert.deepEqual(calls, outcome === "success" ? [] : [true], outcome);
+  if (outcome === "success") {
+    emit(h, "turn/end", { turn: 1 });
+    emit(h, "turn/start", { turn: 2 });
+    await h.preStep({ turn: 2 });
+    assert.deepEqual(calls, [true], "手动退出不修改后续回合的规划范围");
+  }
+}
+
+// 仅有命令通道时，未注册或执行失败应恢复插件的规划流程，不能重发 /plan。
+for (const mode of ["missing", "unknown", "error"]) {
+  const calls = [];
+  const commands = {
+    ...(mode === "missing" ? { find: () => undefined } : {}),
+    execute: async (_agent, line) => {
+      calls.push(line);
+      return mode === "error" ? { result: { kind: "error" } } : undefined;
+    },
+  };
+  const h = await boot("off", { scope: "auto", services: { commands } });
+  await h.call("POST", "/api/plan-mode/state", { tier: "assess" }, h.session.id);
+  emit(h, "turn/start", { turn: 2 });
+  assert.deepEqual(calls, [], "session.append 内不能直接发命令");
+  h.fire("agent/inbox/claimed", { agent: { session: h.session }, turn: 2 });
+  if (mode === "missing") assert.match(h.section(), /PHASE 1/, "装配提示词前已知命令不可用");
+  await h.preStep({ turn: 2 });
+  await tick(0);
+  const current = await state(h);
+  assert.equal(current.phase, "planning", mode);
+  assert.equal(current.native, false);
+  assert.equal(current.debug.bridge.sessions, 0);
+  assert.match(h.section(), /PHASE 1/);
+  assert.deepEqual(calls, mode === "missing" ? [] : ["/plan"]);
+}
 
 // 不依赖 DSH_TEST_PTC_REGISTRY：同一实例内两个会话各自合并，重置跟随最新默认。
 {
@@ -114,6 +191,16 @@ if (process.env.DSH_TEST_PTC_REGISTRY === "1") {
     await request(3, 1, false, 0);
     assert.deepEqual(events, [true, false]);
     assert.deepEqual(injected, []);
+    emit("step/end", { turn: 3, step: 1 });
+    emit("turn/end", { turn: 3 });
+    open = false;
+    // 已有手动 /plan 时先切面板，再手动 /plan off，后一次原生操作优先。
+    assert.equal(ctx.planMode.set(agent, true), "committed");
+    await select("assess");
+    assert.equal(ctx.planMode.set(agent, false), "committed");
+    await request(4, 1, false, 0);
+    assert.deepEqual(events, [true, false, true, false]);
+    assert.equal((await h.call("GET", "/api/plan-mode/state", null, h.session.id)).body.debug.bridge.sessions, 0);
     console.log("PASS 真实 DSH：每次装配只应用最终档位，通知、工具、状态一致");
   } finally {
     off();
