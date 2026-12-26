@@ -36,6 +36,30 @@ export function createNativeBridge(deps) {
   const nativeOpen = new Set();
   // 用户主动退出意图标记（与 exit_plan_mode 批准区分）
   const cancelIntent = new Set();
+  // 记录本插件通过命令通道发出的 /plan / /plan off，供 session/event 区分用户手动命令
+  const ownCommands = new Map(); // sessionKey → Set<{ line }>
+
+  function markOwnCommand(key, line) {
+    if (key === undefined) return () => {};
+    let set = ownCommands.get(key);
+    if (!set) { set = new Set(); capSet(ownCommands, key, set, stateMapCap); }
+    const tok = { line };
+    set.add(tok);
+    return () => { set.delete(tok); if (set.size === 0) ownCommands.delete(key); };
+  }
+
+  function takeOwnCommand(key, line) {
+    const set = ownCommands.get(key);
+    if (!set) return false;
+    for (const tok of set) {
+      if (tok.line === line) {
+        set.delete(tok);
+        if (set.size === 0) ownCommands.delete(key);
+        return true;
+      }
+    }
+    return false;
+  }
 
   // 动态解析 planMode 服务（不再用模块级变量缓存，避免插件热重载后持有失效引用；
   // 有 agent 时优先经 agentPresets.serviceFor(agent, "planMode") 解析被预设 isolate 的服务）。
@@ -148,6 +172,18 @@ export function createNativeBridge(deps) {
     return { available: false, active: book, source: "bookkeeping" };
   }
 
+  function nativePending(ctx, key) {
+    if (key === undefined || key === null) return undefined;
+    const ag = resolveAgent(ctx, key);
+    if (!ag) return undefined;
+    try {
+      const status = planModeHandle(ctx, ag)?.get?.(ag);
+      return typeof status?.pending === "boolean" ? status.pending : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   function nativeOf(ctx, id) {
     if (id === null) {
       const last = getLastSession();
@@ -173,17 +209,21 @@ export function createNativeBridge(deps) {
   function runPlanCommand(ctx, agent, line) {
     const svc = commandHandle(ctx);
     if (svc === null || agent === undefined) return null;
+    const release = markOwnCommand(sessionKey(agent.session), line);
     try {
       const controller = new AbortController();
       return Promise.resolve(svc.execute(agent, line, [], controller.signal)).then((settled) => {
+        release();
         if (settled === undefined || settled === null) return "unknown"; // 命令名没解析到
         const kind = settled?.result?.kind;
         return kind === "success" ? "ok" : (typeof kind === "string" ? kind : "error");
       }, (error) => {
+        release();
         console.error("[plan-mode-ui] /plan bridge failed:", error);
         return "error";
       });
     } catch (error) {
+      release();
       console.error("[plan-mode-ui] /plan bridge threw:", error);
       return Promise.resolve("error");
     }
@@ -333,11 +373,13 @@ export function createNativeBridge(deps) {
     bridgeTier.delete(key);
     nativeOpen.delete(key);
     cancelIntent.delete(key);
+    ownCommands.delete(key);
   }
 
   function resetStats() {
     for (const k of Object.keys(bridgeStats)) delete bridgeStats[k];
     Object.assign(bridgeStats, { service: 0, command: 0, unavailable: 0 });
+    ownCommands.clear();
   }
 
   return {
@@ -354,7 +396,9 @@ export function createNativeBridge(deps) {
     builtinPlanActive,
     syncNativeBook,
     nativeState,
+    nativePending,
     nativeOf,
+    takeOwnCommand,
     reconcileNative,
     runPlanCommand,
     nativeEnter,
