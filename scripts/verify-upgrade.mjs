@@ -179,7 +179,8 @@ async function verifyHotUpgrade() {
     'tool-concurrency.js': 'export const installToolConcurrency = () => { throw new Error("stale tool-concurrency"); }; export const sessionTools = () => [];',
   };
   const legacyApis = {
-    'fl-bash.js': [2, 3, 4, 5],
+    'fl-bash.js': [2, 3, 4, 5, 6],
+    'fl-bash/approval-ui.js': [2],
     'fl-bash/env.js': [2],
     'fl-bash/spill.js': [2],
     'fl-bash/standby.js': [2, 3],

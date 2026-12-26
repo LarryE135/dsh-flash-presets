@@ -361,7 +361,7 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
 
   h = harness();
   await h.run({ command: "echo x >> package.json", sandbox_permissions: "danger-full-access", justification: "x" });
-  ok(h.asked.length === 2, "升级 + 敏感路径：两个审批都要过");
+  ok(h.asked.length === 1 && /escalate sandbox to danger-full-access/.test(h.asked[0].reason) && /package\.json/.test(h.asked[0].reason) && /Runs outside the DSH sandbox/.test(h.asked[0].reason), "升级 + 敏感路径：合并到单张提权审批卡，同时标明沙箱外运行与敏感写风险", h.asked[0]?.reason);
 }
 
 // ── 6. 拒绝标记与升级提示 ──
@@ -586,7 +586,7 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   ok(h.asked.length === 1 && /package\.json/.test(h.asked[0].reason), "显式 approval=read-only 保留既有保护", h.asked[0]?.reason);
   h = harness({ mode: "read-only", sandbox: fullSb() });
   await h.run({ command: "echo x >> package.json", sandbox_permissions: "workspace-write", justification: "write the build output" });
-  ok(h.asked.length === 2 && /escalate sandbox to workspace-write/.test(h.asked[0].reason) && /package\.json/.test(h.asked[1].reason), "提权保留升级审批 + 有效可写后的本地写审批", JSON.stringify(h.asked.map((x) => x.reason.split("\n")[1])));
+  ok(h.asked.length === 1 && /escalate sandbox to workspace-write/.test(h.asked[0].reason) && /package\.json/.test(h.asked[0].reason) && /Runs inside the DSH sandbox \(read-only, one-time escalation to workspace-write; also: writes code\/config: package\.json\)/.test(h.asked[0].reason) && /在 DSH 沙箱内运行（read-only，单次升级到 workspace-write；另含：写代码\/配置文件：package\.json）/.test(h.asked[0].displayReason?.zh ?? ""), "read-only 提权到 workspace-write + 本地敏感写：合并到单张审批卡", JSON.stringify(h.asked));
   h = harness({ mode: "read-only", sandbox: fakeSandbox({ enforcement: "full", throwWith: Object.assign(new Error("no backend"), { code: "SANDBOX_UNAVAILABLE" }) }) });
   resetCalls();
   await h.run("echo x >> package.json");
@@ -600,11 +600,46 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   resetCalls();
   await h.run("echo x >> package.json");
   ok(h.asked.length === 2 && /inside the DSH sandbox/.test(h.asked[0].reason) && /outside the DSH sandbox/.test(h.asked[1].reason) && /sandbox confinement failed: SANDBOX_UNAVAILABLE: SetNamedSecurityInfoW failed \(Win32 5\)/.test(h.asked[1].reason), "workspace-write 沙箱内审批后 confine 失败：退回沙箱外确认并写明沙箱失败原因", JSON.stringify(h.asked.map((x) => x.reason)));
-  // 升级到 danger-full-access 且触发敏感/不透明写确认时：第 2 张卡如实标明「沙箱外运行」而非「沙箱内运行」
+  // 升级到 danger-full-access 且触发敏感/不透明写确认时：合并到单张提权卡且如实标明「沙箱外运行」与敏感原因
   h = harness({ mode: "workspace-write" });
   resetCalls();
   await h.run({ command: "echo x >> package.json", sandbox_permissions: "danger-full-access", justification: "repair workspace config" });
-  ok(h.asked.length === 2 && /escalate sandbox to danger-full-access/.test(h.asked[0].reason) && /Runs outside the DSH sandbox \(workspace-write, escalated to danger-full-access\)/.test(h.asked[1].reason) && /在 DSH 沙箱外运行（workspace-write，本次升级到 danger-full-access）/.test(h.asked[1].displayReason?.zh ?? ""), "升级到 danger-full-access 后的敏感写审批如实显示在 DSH 沙箱外运行", JSON.stringify(h.asked[1]));
+  ok(h.asked.length === 1 && /escalate sandbox to danger-full-access: repair workspace config/.test(h.asked[0].reason) && /Runs outside the DSH sandbox \(workspace-write, one-time escalation to danger-full-access; also: writes code\/config: package\.json\)/.test(h.asked[0].reason) && /在 DSH 沙箱外运行（workspace-write，单次升级到 danger-full-access；另含：写代码\/配置文件：package\.json）/.test(h.asked[0].displayReason?.zh ?? ""), "升级到 danger-full-access + 敏感写：单张卡如实显示沙箱外运行与敏感风险", JSON.stringify(h.asked[0]));
+  // 诊断/修复技能常见模式（提权 + powershell）也仅弹 1 张卡
+  h = harness({ mode: "workspace-write" });
+  resetCalls();
+  await h.run({ command: "powershell -NoProfile -Command '& C:/tmp/diagnose-windows-sandbox-acl.ps1'", sandbox_permissions: "danger-full-access", justification: "run Windows ACL diagnostic" });
+  ok(h.asked.length === 1 && /escalate sandbox to danger-full-access/.test(h.asked[0].reason) && /runs another shell \(powershell\)/.test(h.asked[0].reason) && /Runs outside the DSH sandbox/.test(h.asked[0].reason), "提权 + powershell（ACL 诊断技能）：单张卡覆盖提权与 shell 风险", JSON.stringify(h.asked[0]));
+  // read-only 提权到 workspace-write + 敏感写 + confine 失败（真实 SANDBOX_PREPARATION_FAILED）：最多 2 张卡（非 3 张），且退回被拒时保留 ACL 失败原因
+  h = harness({ mode: "read-only", outcome: ["allowed-once", "rejected"], sandbox: fakeSandbox({ throwWith: Object.assign(new Error("SetNamedSecurityInfoW failed (Win32 5)"), { code: "SANDBOX_PREPARATION_FAILED" }) }) });
+  await rejects(
+    h.run({ command: "echo x >> package.json", sandbox_permissions: "workspace-write", justification: "write build config" }),
+    /approval rejected.*sandbox confinement failed: SANDBOX_PREPARATION_FAILED: SetNamedSecurityInfoW failed \(Win32 5\)/,
+    "提权后 confine 失败且退回被拒：抛错必须保留 SANDBOX_PREPARATION_FAILED 原因",
+  );
+  ok(h.asked.length === 2 && /Runs inside the DSH sandbox/.test(h.asked[0].reason) && /Runs outside the DSH sandbox/.test(h.asked[1].reason), "read-only→workspace-write 提权后 confine 失败：最多 2 窗（先沙箱内提权，失败后沙箱外确认）", JSON.stringify(h.asked));
+  // 无审批通道且 confine 抛 SANDBOX_INVALID_TEMP_ROOT：抛错同样保留原因
+  h = harness({ mode: "workspace-write", approvalSvc: false, sandbox: fakeSandbox({ throwWith: Object.assign(new Error("TEMP is inside workspace"), { code: "SANDBOX_INVALID_TEMP_ROOT" }) }) });
+  await rejects(
+    h.run("mkdir out"),
+    /no approval channel is available/,
+    "无审批通道时退回拒跑",
+  );
+  await rejects(
+    h.run("mkdir out"),
+    /sandbox confinement failed: SANDBOX_INVALID_TEMP_ROOT: TEMP is inside workspace/,
+    "无审批通道退回抛错必须保留 SANDBOX_INVALID_TEMP_ROOT 原因",
+  );
+  // 提权参数与 DSH 0.3.0-rc.5 原生对齐：无 sandbox_permissions 时空 justification:"" 视为未传；同模式不带 justification 按无操作
+  h = harness({ mode: "workspace-write" });
+  const rEmptyJust = await h.run({ command: "echo ok", justification: "" });
+  ok(rEmptyJust.sandbox?.mode === "workspace-write" && h.asked.length === 0, "空字符串 justification 无 sandbox_permissions 时按未传处理");
+  const rSameNoJust = await h.run({ command: "echo ok", sandbox_permissions: "workspace-write" });
+  ok(rSameNoJust.sandbox?.mode === "workspace-write" && h.asked.length === 0, "申请模式等于当前模式且省略 justification 时按无操作处理");
+  // 工作区外不存在的 workdir 在未批准提权前不暴露目录存在性（P3-2 防目录探测）
+  h = harness({ mode: "workspace-write", outcome: "rejected" });
+  await rejects(h.run({ command: "echo x", workdir: path.join(os.tmpdir(), "definitely-no-such-outside-dir-999999"), sandbox_permissions: "danger-full-access", justification: "probe outside" }), /user rejected escalating/, "工作区外不存在 workdir 在提权审批前不暴露存在性");
+  ok(h.asked.length === 1 && h.sandbox.confineCalls.length === 0, "工作区外 workdir 先走审批，拒绝后 0 confine", JSON.stringify({ asked: h.asked.length, confine: h.sandbox.confineCalls.length }));
   // 无效 workdir 在提权/敏感审批前即报错（0 审批、0 confine）
   h = harness({ mode: "workspace-write" });
   resetCalls();
@@ -1585,10 +1620,49 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
     `find . -ok head -n 1 {} \\;`,
     `find . -name '*.log' -delete`,
     `find . -printf -delete -name '*.log' -delete`,
+    `echo "\${x:-'ok'}"`,
+    `sed 's/foo/bar\\x41/g' f`,
+    `expand -t 4 README.md`,
+    `expand -i --tabs=4,8 src/a.js`,
+    `readlink -f README.md`,
   ]) {
     const sb = mod.sandboxAskReasons(cmd, where);
-    ok(sb.length === 0, "第十四轮 Route A 良性放行 " + cmd, JSON.stringify(sb));
+    ok(sb.length === 0, "第十四/十五轮 Route A 良性放行 " + cmd, JSON.stringify(sb));
   }
+  // ── 第十五轮审计（fl-bash 1.1.8/1.1.9 语法对齐：6 项 P0 绕过 + P1 边界回归）──
+  for (const [label, cmd, expectRoFalse] of [
+    ["P0-1a ParamDQ 单引号", `echo "\${x:-'}"'}"; echo pwn > package.json #'`, true],
+    ["P0-1b ParamDQ extquote", `echo "\${x:-$'}"'}"; bash -c "id" #'`, true],
+    ["P0-2a sed a \\c\\ RCE", "sed 'a x\\c\\\n1~1 e echo PWN' f", true],
+    ["P0-2b sed i \\c\\ 敏感写", "sed 'i x\\c\\\n1,+1 w package.json' f", true],
+    ["P0-2c sed c \\c\\ /I 敏感写", "sed 'c x\\c\\\n/a/I w .git/hooks/pre-commit' f", true],
+    ["P0-3a sed s \\c| RCE", "sed 's|a|echo PWN #\\c|#x|e' f", true],
+    ["P0-3b sed s \\c| 敏感写", "sed 's|a|pwn\\c|#x|w package.json' f", true],
+    ["P0-3c sed s \\d1 RCE", "sed 's1a1echo PWN #\\d1#x1e' f", true],
+    ["P0-3d sed s \\o1 RCE", "sed 's1a1echo PWN #\\o1#x1e' f", true],
+    ["P0-3e sed s \\xa RCE", "sed 'sabaecho PWN #\\xa#xae' f", true],
+    ["P0-4a xargs -I -n 2 cp", "echo package.json | xargs -I {} -n 2 cp evil", true],
+    ["P0-4b xargs -I -L 1 tee", "echo package.json | xargs -I {} -L 1 tee", true],
+    ["P0-4c xargs --replace --max-lines=1 tee", "echo package.json | xargs --replace --max-lines=1 tee", true],
+    ["P0-4d xargs -i --max-args=2 cp", "echo package.json | xargs -i --max-args=2 cp evil", true],
+    ["P0-4e xargs -I -n 3 git push", "printf '%s\\n' -f origin main | xargs -I {} -n 3 git push", true],
+    ["P0-5a 命名FD 转义下标", "echo hi {a[PATH\\=1]}>/dev/null", true],
+    ["P0-5b 命名FD 引号下标", "echo hi {a['PATH=1']}>/dev/null", true],
+    ["P0-5c 命名FD 拼接单引号下标", "echo hi {a[PA'TH'=1]}>/dev/null", true],
+    ["P0-5d 命名FD 拼接双引号下标", 'echo hi {a[PA"TH"=1]}>/dev/null', true],
+    ["P0-6a OLDPWD + dd of=~-", "OLDPWD=.git/hooks; dd if=x of=~-/pre-commit", true],
+    ["P0-6b dd of=~-/", "dd if=x of=~-/pre-commit", true],
+    ["P1 expand.exe CAB 仍拦截", "expand.exe p.cab -F:* .", true],
+    ["P1 路径限定 expand 仍拦截", "C:/Windows/System32/expand a.cab .", true],
+    ["P2 awk for (k in ENVIRON)", "awk 'BEGIN { for (k in ENVIRON) print k }'", true],
+  ]) {
+    const cls = mod.classifyCommand(cmd, where);
+    const sb = mod.sandboxAskReasons(cmd, where);
+    ok((!expectRoFalse || cls.readOnly === false) && cls.cacheable === false && sb.length > 0, "第十五轮审计拦截 " + label, JSON.stringify({ ro: cls.readOnly, cacheable: cls.cacheable, reasons: cls.reasons, sb }));
+  }
+  ok(mod.classifyCommand("grep -id recurse needle .", where).readOnly === false && mod.classifyCommand("grep -idrecurse needle .", where).readOnly === false, "第十五轮 P1 grep 组合短选项 -id recurse 不可免审");
+  ok(mod.classifyCommand("readlink -f README.md", where).readOnly === true && mod.classifyCommand("readlink -f /etc/passwd", where).readOnly === false, "第十五轮 P2 readlink 仅工作区内只读免审");
+  ok(mod.classifyCommand("trap -- -p EXIT", where).readOnly === false && mod.classifyCommand("trap -- -p EXIT", where).cacheable === false, "第十五轮 P1 trap -- -p EXIT 不可免审/记忆");
 }
 
 fs.rmSync(ws, { recursive: true, force: true });
