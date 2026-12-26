@@ -216,7 +216,7 @@ if command -v gh >/dev/null 2>&1; then
         if [ "${ALLOW_UNKNOWN_CI:-0}" = "1" ]; then
           echo "⚠ verify.yml 还有未结束的 run（${CI_MSG}），已按 ALLOW_UNKNOWN_CI=1 跳过"
         else
-          fail "本次提交在 verify.yml 上还有未结束的 run（${CI_MSG}）" "等 Actions 里全部跑完（含 windows-cli）再发"
+          fail "本次提交在 verify.yml 上还有未结束的 run（${CI_MSG}）" "等 Actions 里全部跑完（含 Windows dsh-real / fl-bash-sandbox）再发"
         fi ;;
       5) fail "本次提交的 verify.yml CI 有失败的 run（${CI_MSG}）" "等 CI 全绿再发；偶发的红 run 在 Actions 里 Re-run 变绿（后来别的 run 绿了也不算数）" ;;
       *) fail "verify.yml CI 数据无效或不完整（${CI_MSG}）" "请核对 gh 返回的完整 run 列表后重试" ;;

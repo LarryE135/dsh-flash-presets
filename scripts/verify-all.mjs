@@ -119,5 +119,5 @@ if (skipped.length) {
 } else {
   console.log("✓ verify:full 全部通过（" + results.length + " 步）。");
 }
-console.log("  未覆盖：Windows/macOS 专属步骤、plugin-tests 矩阵、装 DSH 后的 bundle-install / integration");
+console.log("  未覆盖：Windows/macOS 专属步骤、plugin-tests、装 DSH 后的 dsh-real / fl-bash-sandbox / integration");
 console.log("  —— 这些只在 CI 跑，改动涉及它们时请看 Actions 结果。");

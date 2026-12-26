@@ -380,228 +380,8 @@ jobs:
         shell: bash
         run: bash scripts/selftest-integration.sh
 
-  # Windows 下全局 dsh 为 dsh.cmd：覆盖 doctor / verify-runtime / tune-runtime 等 CLI 路径回归
-  windows-cli:
-    runs-on: windows-latest
-    timeout-minutes: 45   # 安装步骤平时就要 11–12 分钟（run 47148714902：675s），给一次重试留出余量
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-
-      # npm 缓存：key 含 job、OS、DSH/pnpm 版本与年月（变更版本或跨月自然过期，避免 --prefer-offline 命中旧 packument）。
-      # 只缓存 npm 的下载缓存目录，不缓存安装结果；装出来的内容仍由下面的安装步骤与版本确认决定。
-      - name: npm 缓存目录
-        id: npm-cache
-        shell: bash
-        run: |
-          echo "dir=$(npm config get cache)" >> "$GITHUB_OUTPUT"
-          echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
-      - name: 缓存 npm（DSH 0.2.2-rc.1）
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.npm-cache.outputs.dir }}
-          key: npm-${{ github.job }}-${{ runner.os }}-dsh-0.2.2-rc.1-pnpm-${{ env.PNPM_VERSION }}-${{ steps.npm-cache.outputs.month }}-v2
-
-      - name: 安装 DSH（npm 全局装出来的是 dsh.cmd）
-        shell: bash
-        timeout-minutes: 34
-        env:
-          NPM_RETRY_ATTEMPTS: '2'     # Windows 全局安装平时 11–12 分钟，单次上限 16 分钟，最多 2 次
-          NPM_RETRY_TIMEOUT: '960'
-        run: |
-          bash .github/scripts/npm-retry.sh i -g --prefer-offline --no-audit --no-fund "pnpm@${PNPM_VERSION}" @deepseek-ai/dsh@0.2.2-rc.1
-          dsh --version
-
-      - name: runDsh 包装能调起 dsh
-        shell: bash
-        run: |
-          node -e "import('./scripts/lib/run-dsh.mjs').then((m) => { const r = m.resolveDsh(); console.log('resolved:', JSON.stringify(r)); const v = m.tryDshVersion(); console.log('version:', v); if (!v) { console.error('runDsh 调不到 dsh —— issue #23 回归'); process.exit(1); } })"
-
-      - name: 装上组合包后 doctor / verify-runtime 在 Windows 上真的能跑
-        shell: bash
-        run: |
-          set -o pipefail
-          dsh plugin --profile ci add . 2>&1 | tail -3
-          dsh --profile ci --dump-config > "$RUNNER_TEMP/dump.txt"
-          node scripts/verify-runtime.mjs "$RUNNER_TEMP/dump.txt" | tail -3
-          # 第六轮审计 P1-C4：不再用 || true 或无 pipefail 管道吞掉 doctor / tune-runtime / audit-compat 的失败退出码
-          node scripts/doctor.mjs --profile ci --dump > "$RUNNER_TEMP/doctor.log" 2>&1
-          tail -15 "$RUNNER_TEMP/doctor.log"
-          for bad in "找不到 dsh 命令" "dsh 能定位但调不起来"; do
-            if grep -q "$bad" "$RUNNER_TEMP/doctor.log"; then
-              echo "::error::doctor 在 Windows 上拿不到 dsh（$bad）—— issue #23 回归"
-              exit 1
-            fi
-          done
-          # tune-runtime / diag-preset-load / audit-compat 走同一条 runDsh 路径，断言非零即失败
-          node scripts/tune-runtime.mjs --check --profile ci > "$RUNNER_TEMP/tune.log" 2>&1
-          head -5 "$RUNNER_TEMP/tune.log"
-          node scripts/audit-compat.mjs --dsh-home "$RUNNER_TEMP/nohome" --profile ci > "$RUNNER_TEMP/audit.log" 2>&1
-          head -5 "$RUNNER_TEMP/audit.log"
-  # 真实安装验证（评审清单第 7 项）：把本组合包装进一个全新 profile，
-  # 再断言两个现役预设行（v3.5 / v3.5 balance）确实进了组合配置——证明"装得上"且"装完真的生效"。
-  bundle-install:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        # 不使用 allow-version：覆盖声明下限、历史 RC，以及 0.2.3 和 0.3.0 预览线。
-        # 0.2.3-alpha.4 起要求 Node ^24.22.3 || >=26.13.1，由 setup-node 解析到最新 24.x。
-        dsh: ["0.2.1-rc.5", "0.2.2-rc.1", "0.2.2-rc.3", "0.2.3-alpha.4", "0.3.0-alpha.1", "0.3.0-rc.1", "0.3.0-rc.2"]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'   # dsh CLI 在 Node 20 下会静默退出（0 输出 / 退出码 0）
-
-      # npm 缓存：key 含 job、OS、DSH/pnpm 版本与年月（变更版本或跨月自然过期，避免 --prefer-offline 命中旧 packument）。
-      # 只缓存 npm 的下载缓存目录，不缓存安装结果；装出来的内容仍由下面的安装步骤与版本确认决定。
-      - name: npm 缓存目录
-        id: npm-cache
-        run: |
-          echo "dir=$(npm config get cache)" >> "$GITHUB_OUTPUT"
-          echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
-      - name: 缓存 npm（DSH ${{ matrix.dsh }}）
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.npm-cache.outputs.dir }}
-          key: npm-${{ github.job }}-${{ runner.os }}-dsh-${{ matrix.dsh }}-pnpm-${{ env.PNPM_VERSION }}-${{ steps.npm-cache.outputs.month }}-v2
-
-      - name: 安装 DSH 与 pnpm
-        timeout-minutes: 12
-        run: bash .github/scripts/npm-retry.sh i -g --prefer-offline --no-audit --no-fund "pnpm@${PNPM_VERSION}" @deepseek-ai/dsh@${{ matrix.dsh }}   # 矩阵覆盖 engines 下限与历史 rc（latest 见 dsh-real）；canary 走脚本路径，不加载插件，不能替代这里
-
-      - name: 环境诊断
-        run: |
-          set -x
-          which -a dsh || true
-          dsh --version || true
-          node -v; pnpm -v; echo "HOME=$HOME DSH_HOME=${DSH_HOME:-unset}"
-          ls -la "$HOME/.dsh" 2>/dev/null || echo "(尚无 ~/.dsh)"
-
-      - name: dsh plugin add（组合包一键安装）
-        run: |
-          set -o pipefail
-          dsh plugin --profile ci add . 2>&1 | tee /tmp/add.log
-          echo "add 退出码: ${PIPESTATUS[0]}"
-          echo "--- profile 清单 ---"
-          cat "$HOME/.dsh/profiles/ci/package.json" 2>/dev/null || { echo "profile 未创建，目录树："; find "$HOME/.dsh" -maxdepth 3 2>/dev/null | head -20; }
-
-      - name: 断言两个现役预设进组合配置（退役与旧 id 不进）
-        run: |
-          # 注意：dump-config 是旗标（--dump-config），当子命令跑会挂起且 stdout 为空
-          if ! dsh --profile ci --dump-config > "$RUNNER_TEMP/dump.txt" 2> "$RUNNER_TEMP/dump.err"; then
-            echo "::error::dsh --profile ci --dump-config 退出码非 0"
-            tail -20 "$RUNNER_TEMP/dump.err" || true
-            exit 1
-          fi
-          echo "dump 大小: $(wc -c < "$RUNNER_TEMP/dump.txt") B；stderr 尾部："
-          tail -5 "$RUNNER_TEMP/dump.err" || true
-          echo "dump 前 5 行："; head -5 "$RUNNER_TEMP/dump.txt" || true
-          # id 必须精确比对——`flash-lean-ptc-v3-5`
-          # 是 `-v3-5-balance` 的前缀，用 grep 子串匹配等于什么都没断言。
-          for id in flash-lean-ptc-v3-5 flash-lean-ptc-v3-5-balance; do
-            n=$(grep -cE -- "$id([^-]|$)" "$RUNNER_TEMP/dump.txt" || true)
-            grep -m2 -E -- "$id" "$RUNNER_TEMP/dump.txt" | sed "s/^/    /" || true
-            echo "$id: $n"
-            [ "$n" -ge 1 ] || { echo "::error::$id 未进入组合配置"; exit 1; }
-          done
-          # 现役发行包仅保留 lean v3.5 与 v3.5 balance；旧 v3 / v3.7 / v3-balance / v3.6 及更早历史 id 不建卡（由别名层无感兼容）。
-          for id in flash-lean-ptc-v3 flash-lean-ptc-v3-7 flash-lean-ptc-v3-balance flash-lean-ptc-v3-6 flash-lean-ptc-v1 flash-lean-ptc-v2 flash-lean-ptc-v3-lite flash-lean flash-lean-ptc; do
-            n=$(grep -cE -- "id: preset-$id(\s|$)" "$RUNNER_TEMP/dump.txt" || true)
-            echo "$id: $n（期望 0）"
-            [ "$n" -eq 0 ] || { echo "::error::$id 不应进组合配置"; exit 1; }
-          done
-
-      # 装到真实 DSH 上的组合配置：别名表指向的 id 必须真的在里面（0.2.8→0.2.9 那次事故的形状）。
-      - name: 别名层 × 真实组合配置
-        run: node tools/probe/alias-vs-config.mjs "$RUNNER_TEMP/dump.txt"
-
-      # 只断言"id 出现过"还不够：order / 阈值 / 规则条数 / PTC 才是预设真正的行为参数
-      - name: 断言合成结果里的取值
-        run: node scripts/verify-runtime.mjs "$RUNNER_TEMP/dump.txt"
-
-      # 0.3.4 起 4 个运行时功能（优化 A / 计划模式 / 别名层 / 交付门）只占一行 flash-presets，fl-bash 单独成行：
-      # 插件页上本包 = 2 个现役预设（v3.5 / v3.5 balance）+ flash-presets + fl-bash（共 4 个组件）。旧的 4 个行 id 不能再进组合配置；交付门默认关闭。
-      - name: 断言运行时功能是单行 flash-presets + 独立 fl-bash 行（交付门默认关闭）
-        run: |
-          grep -A3 -E "^- id: flash-presets$" "$RUNNER_TEMP/dump.txt" | sed 's/^/    /'
-          grep -A1 -E "^- id: flash-presets$" "$RUNNER_TEMP/dump.txt" | grep -q "name: '\?dsh-flash-presets'\?$" || { echo "::error::flash-presets 行缺失或 name 不是包根 dsh-flash-presets"; exit 1; }
-          for old in flash-presets-core plan-mode-ui flash-presets-alias delivery-gate; do
-            n=$(grep -cE -- "^- id: $old$" "$RUNNER_TEMP/dump.txt" || true)
-            echo "$old: $n（期望 0）"
-            [ "$n" -eq 0 ] || { echo "::error::旧行 $old 不应再进组合配置（插件页会变回多个组件，且与 flash-presets 重复启动）"; exit 1; }
-          done
-          node -e '
-            const fs = require("node:fs");
-            const dump = fs.readFileSync(process.argv[1], "utf8").replace(/\r\n/g, "\n");
-            const m = /(?:^|\n)- id: flash-presets\n([\s\S]*?)(?=\n- id: |$)/.exec(dump);
-            if (!m || !/deliveryGate:\s*\n\s+enabled:\s*false\b/.test(m[1])) {
-              console.error("::error::deliveryGate 默认应为 enabled: false");
-              process.exit(1);
-            }
-          ' "$RUNNER_TEMP/dump.txt"
-          # 第六轮审计 P1-C2：断言 fl-bash 组件行存在且默认 enabled: true
-          grep -A4 -E "^- id: fl-bash$" "$RUNNER_TEMP/dump.txt" | sed 's/^/    /'
-          grep -A1 -E "^- id: fl-bash$" "$RUNNER_TEMP/dump.txt" | grep -q "name: '\?dsh-flash-presets/fl-bash'\?$" || { echo "::error::fl-bash 行缺失或 name 不是 dsh-flash-presets/fl-bash"; exit 1; }
-          grep -A4 -E "^- id: fl-bash$" "$RUNNER_TEMP/dump.txt" | grep -q "enabled: true" || { echo "::error::fl-bash 行默认应为 enabled: true"; exit 1; }
-
-      # 升级回归守卫（第七轮审计 A5）：造 10 类会话（5 个历史 id + 现役 + 内建 + 无 id + 事件覆盖 header），
-      # 交给真正的解析器判「能不能打开」；另带两个反向控制（去掉别名层、塞孤儿 id 必须判红）。
-      - name: 断言升级后旧会话仍能打开（A5 会话兼容守卫）
-        run: node scripts/verify-session-compat.mjs
-
-      # 0.3 的 Web 入口改由宿主事件提供。用独立 profile 实测打包安装和登录后的接口。
-      - name: 从 tgz 启动 DSH RC2 Web，验证预设与计划模式接口
-        if: matrix.dsh == '0.3.0-rc.2'
-        timeout-minutes: 5
-        run: |
-          set -euo pipefail
-          export DSH_HOME="$RUNNER_TEMP/rc2-web"
-          export DSH_HOST_PROBE_OUT="$RUNNER_TEMP/probe-rc2.json"
-          tgz=$(npm pack --silent --ignore-scripts --pack-destination "$RUNNER_TEMP")
-          (cd "$RUNNER_TEMP" && dsh plugin --profile web add "./$tgz")
-          dsh plugin --profile web add ./tools/probe/host-boot
-          timeout 150 dsh --profile web --port 0 --no-open < /dev/null > "$RUNNER_TEMP/rc2-boot.log" 2>&1
-          node tools/probe/host-boot-check.mjs "$DSH_HOST_PROBE_OUT"
-
-      # 使用同一份真实 0.3.0 依赖，覆盖会话投影、PTC 注册表及计划模式（旧版矩阵不变）。
-      - name: 运行计划模式全量测试（含真实 PTC 根注册表）
-        if: matrix.dsh == '0.3.0-alpha.1' || matrix.dsh == '0.3.0-rc.1' || matrix.dsh == '0.3.0-rc.2'
-        working-directory: plugins/plan-mode-ui
-        env:
-          DSH_TEST_PTC_REGISTRY: '1'
-        run: bash test/run.sh
-
-  canary:
-    name: canary (dsh latest)
-    if: github.event_name == 'schedule'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-      - name: 安装 latest DSH
-        timeout-minutes: 12
-        run: bash .github/scripts/npm-retry.sh i -g --no-audit --no-fund "pnpm@${PNPM_VERSION}" @deepseek-ai/dsh   # latest 不缓存、不 --prefer-offline：要拿真正的最新版
-      - name: 运行时合成断言（latest）
-        run: |
-          export DSH_HOME="$RUNNER_TEMP/dsh"
-          mkdir -p "$DSH_HOME/profiles/web"
-          printf '# canary\n[]\n' > "$DSH_HOME/profiles/web/cordis.patch.yml"
-          bash scripts/install.sh --profile web
-          rc=0
-          dsh --profile web --dump-config > "$RUNNER_TEMP/dump.yml" 2>/dev/null || rc=$?
-          if [ "$rc" -ne 0 ]; then echo "dsh 无法合成 —— latest 可能不兼容"; exit 1; fi
-          node scripts/verify-runtime.mjs "$RUNNER_TEMP/dump.yml"
-
-  # 真实 dsh 环境下的整体组合：--with-plan-mode 装插件 + doctor --all 全绿
+  # 真实 dsh 环境下的整体组合：脚本安装（--with-runtime）+ doctor --all 全绿。
+  # 保留下限版本 0.2.1-rc.5（Ubuntu），与 dsh-real 的 0.2.1-rc.5（Windows）共同守住 engines.dsh 下限。
   integration:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -628,14 +408,14 @@ jobs:
       - name: 整体组合自测（有 dsh 分支）
         run: bash scripts/selftest-integration.sh
 
-  # 插件自测：全量 test/*.mjs（含 Windows 回归已在下方 dsh-real 阻断执行；此处保持 check 名称 plugin-tests (24) 不变）。
+  # 插件自测：全量 test/*.mjs（保持 Ruleset 必需检查名 plugin-tests (24) 不变；Node 22 移至周检/手动触发）。
   plugin-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        node-version: ["22", "24"]   # zstdDecompressSync 从 Node 22.15 起才有，20 会直接 import 失败
+        node-version: ["24"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -647,17 +427,74 @@ jobs:
         run: |
           echo "dir=$(npm config get cache)" >> "$GITHUB_OUTPUT"
           echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
-      - name: 缓存 npm（DSH 0.2.1-rc.5-node${{ matrix.node-version }}）
+      - name: 缓存 npm（DSH 0.3.0-rc.4-node${{ matrix.node-version }}）
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.npm-cache.outputs.dir }}
-          key: npm-${{ github.job }}-${{ runner.os }}-dsh-0.2.1-rc.5-node${{ matrix.node-version }}-${{ steps.npm-cache.outputs.month }}-v1
-      - name: 安装 DSH（提供 @deepseek-ai/dsh-llm）
+          key: npm-${{ github.job }}-${{ runner.os }}-dsh-0.3.0-rc.4-node${{ matrix.node-version }}-${{ steps.npm-cache.outputs.month }}-v2
+      - name: 安装 DSH（提供 @deepseek-ai/dsh-llm 与 PTC 注册表）
         timeout-minutes: 12
-        run: bash .github/scripts/npm-retry.sh i -g --prefer-offline --no-audit --no-fund @deepseek-ai/dsh@0.2.1-rc.5
-      - name: 跑插件全量测试
+        run: bash .github/scripts/npm-retry.sh i -g --prefer-offline --no-audit --no-fund @deepseek-ai/dsh@0.3.0-rc.4
+      - name: 跑插件全量测试（含真实 PTC 根注册表）
         working-directory: plugins/plan-mode-ui
+        env:
+          DSH_TEST_PTC_REGISTRY: '1'
         run: bash test/run.sh
+
+  # Node 22 最低运行时兼容巡检（zstdDecompressSync 需 >=22.15）：每周定时或手动发版前执行，不阻塞日常 PR。
+  plugin-tests-node22:
+    name: plugin-tests (22, extended)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+      - name: npm 缓存目录
+        id: npm-cache
+        run: |
+          echo "dir=$(npm config get cache)" >> "$GITHUB_OUTPUT"
+          echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - name: 缓存 npm（DSH 0.3.0-rc.4-node22）
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.npm-cache.outputs.dir }}
+          key: npm-${{ github.job }}-${{ runner.os }}-dsh-0.3.0-rc.4-node22-${{ steps.npm-cache.outputs.month }}-v1
+      - name: 安装 DSH（提供 @deepseek-ai/dsh-llm 与 PTC 注册表）
+        timeout-minutes: 12
+        run: bash .github/scripts/npm-retry.sh i -g --prefer-offline --no-audit --no-fund @deepseek-ai/dsh@0.3.0-rc.4
+      - name: 跑插件全量测试（Node 22）
+        working-directory: plugins/plan-mode-ui
+        env:
+          DSH_TEST_PTC_REGISTRY: '1'
+        run: bash test/run.sh
+
+  canary:
+    name: canary (dsh latest)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: 安装 latest DSH
+        timeout-minutes: 12
+        run: bash .github/scripts/npm-retry.sh i -g --no-audit --no-fund "pnpm@${PNPM_VERSION}" @deepseek-ai/dsh   # latest 不缓存、不 --prefer-offline：要拿真正的最新版
+      - name: 运行时合成断言（latest）
+        run: |
+          export DSH_HOME="$RUNNER_TEMP/dsh"
+          mkdir -p "$DSH_HOME/profiles/web"
+          printf '# canary\n[]\n' > "$DSH_HOME/profiles/web/cordis.patch.yml"
+          bash scripts/install.sh --profile web
+          rc=0
+          dsh --profile web --dump-config > "$RUNNER_TEMP/dump.yml" 2>/dev/null || rc=$?
+          if [ "$rc" -ne 0 ]; then echo "dsh 无法合成 —— latest 可能不兼容"; exit 1; fi
+          node scripts/verify-runtime.mjs "$RUNNER_TEMP/dump.yml"
 
   # 用户侧回归：装的是 npm 包内容，不是仓库目录。在只发出去的那些文件里跑一遍用户真会跑的命令，
   # 才能发现「白名单把 doctor 依赖的脚本排掉了」这类只有安装后才炸的问题（第二轮审计 N2-1 / N3-7）。
@@ -812,26 +649,21 @@ jobs:
           }
           if ($failed) { exit 1 }
 
-  # 真实 DSH 宿主矩阵（独立前缀安装，覆盖插件卡 + host-boot 探针、脚本安装与全量插件单测；固定版本均阻断，Linux latest 为 canary）
+  # 真实 DSH 宿主矩阵（代际锚点：声明下限 0.2.1-rc.5 + 当前稳定 0.3.0-rc.4 + 下一代预览 0.4.0-alpha.1；
+  # 覆盖插件卡安装、4 组件/退役 ID 结构断言、Windows dsh.cmd 包装回归、host-boot 探针、脚本安装与全量插件单测）。
   dsh-real:
     name: real DSH ${{ matrix.dsh }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 40 || 20 }}
-    continue-on-error: ${{ matrix.canary }}
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 30 || 20 }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        dsh: ['0.2.2-rc.5', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5', '0.4.0-alpha.1']
-        canary: [false]
+        dsh: ['0.3.0-rc.4', '0.4.0-alpha.1']
         include:
-          # 最低支持版本仍用单次 tools.execute。Windows 端覆盖随包 Shell 的实际调用。
+          # 最低支持版本仍用单次 tools.execute；Windows 端覆盖随包 Shell 与旧版下限实机调用（Ubuntu 下限由 integration 守卫）。
           - os: windows-latest
             dsh: 0.2.1-rc.5
-            canary: false
-          - os: ubuntu-latest
-            dsh: latest
-            canary: true
     defaults:
       run:
         shell: bash
@@ -841,18 +673,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24'   # DSH 0.2.2 要求 Node >= 24.9
+          node-version: '24'   # DSH 0.2.2+ 要求 Node >= 24.9；0.2.3-alpha.4+ 要求 ^24.22.3
 
       # npm 缓存：key 含 job、OS、DSH/pnpm 版本与年月（变更版本或跨月自然过期，避免 --prefer-offline 命中旧 packument）。
       # 只缓存 npm 的下载缓存目录，不缓存安装结果；装出来的内容仍由下面的安装步骤与版本确认决定。
       - name: npm 缓存目录
         id: npm-cache
-        if: matrix.dsh != 'latest'
         run: |
           echo "dir=$(npm config get cache)" >> "$GITHUB_OUTPUT"
           echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
       - name: 缓存 npm（DSH ${{ matrix.dsh }}）
-        if: matrix.dsh != 'latest'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.npm-cache.outputs.dir }}
@@ -864,25 +694,24 @@ jobs:
         run: |
           T="${RUNNER_TEMP//\\//}"
           echo "T=$T" >> "$GITHUB_ENV"
-          # 锁版本时优先用缓存；latest（canary）不加 --prefer-offline，要拿真正的最新版
-          OFF=--prefer-offline; [ "$DSH_VERSION" = "latest" ] && OFF=
-          bash .github/scripts/npm-retry.sh i -g $OFF "pnpm@${PNPM_VERSION}"
-          bash .github/scripts/npm-retry.sh i --prefix "$T/dsh-host" $OFF --no-audit --no-fund "@deepseek-ai/dsh@$DSH_VERSION"
+          bash .github/scripts/npm-retry.sh i -g --prefer-offline "pnpm@${PNPM_VERSION}"
+          bash .github/scripts/npm-retry.sh i --prefix "$T/dsh-host" --prefer-offline --no-audit --no-fund "@deepseek-ai/dsh@$DSH_VERSION"
           echo "$T/dsh-host/node_modules/.bin" >> "$GITHUB_PATH"
           echo "DSH_NM=$T/dsh-host/node_modules" >> "$GITHUB_ENV"
-          bash .github/scripts/npm-retry.sh install --no-save --silent --ignore-scripts $OFF js-yaml@4.1.0
+          bash .github/scripts/npm-retry.sh install --no-save --silent --ignore-scripts --prefer-offline js-yaml@4.1.0
 
       - name: 版本确认
         run: |
           v=$(dsh --version | tail -1)
           echo "dsh $v / node $(node -v) / pnpm $(pnpm -v) / $RUNNER_OS-$RUNNER_ARCH"
-          if [ "$DSH_VERSION" != "latest" ] && [ "$v" != "$DSH_VERSION" ]; then
+          if [ "$v" != "$DSH_VERSION" ]; then
             echo "::error::装到的 DSH 是 $v，不是 $DSH_VERSION"; exit 1
           fi
 
-      - name: 路径 A：插件卡（npm pack → dsh plugin add <tgz>）
+      - name: 路径 A：插件卡（npm pack → dsh plugin add <tgz> + 4 组件与退役 ID 结构断言）
         timeout-minutes: 3
         run: |
+          set -euo pipefail
           export DSH_HOME="$T/home-card"
           mkdir -p "$T/pkg"
           npm pack --ignore-scripts --pack-destination "$T/pkg" >/dev/null
@@ -891,9 +720,55 @@ jobs:
           (cd "$T/pkg" && dsh plugin --profile web add "./$tgz")
           echo "--- dsh 自己初始化的 profile ---"; ls -la "$DSH_HOME/profiles/web"
           dsh --profile web --dump-config > "$T/dump-card.yml"
+          # 断言 2 个现役预设进组合配置、9 个历史/退役 ID 不建卡，且运行时功能收口为单行 flash-presets + 独立 fl-bash 行
+          for id in flash-lean-ptc-v3-5 flash-lean-ptc-v3-5-balance; do
+            n=$(grep -cE -- "$id([^-]|$)" "$T/dump-card.yml" || true)
+            [ "$n" -ge 1 ] || { echo "::error::$id 未进入组合配置"; exit 1; }
+          done
+          for id in flash-lean-ptc-v3 flash-lean-ptc-v3-7 flash-lean-ptc-v3-balance flash-lean-ptc-v3-6 flash-lean-ptc-v1 flash-lean-ptc-v2 flash-lean-ptc-v3-lite flash-lean flash-lean-ptc; do
+            n=$(grep -cE -- "id: preset-$id(\s|$)" "$T/dump-card.yml" || true)
+            [ "$n" -eq 0 ] || { echo "::error::$id 不应进组合配置"; exit 1; }
+          done
+          grep -A1 -E "^- id: flash-presets$" "$T/dump-card.yml" | grep -q "name: '\?dsh-flash-presets'\?$" || { echo "::error::flash-presets 行缺失或 name 不是包根 dsh-flash-presets"; exit 1; }
+          for old in flash-presets-core plan-mode-ui flash-presets-alias delivery-gate; do
+            n=$(grep -cE -- "^- id: $old$" "$T/dump-card.yml" || true)
+            [ "$n" -eq 0 ] || { echo "::error::旧行 $old 不应再进组合配置"; exit 1; }
+          done
+          node -e '
+            const fs = require("node:fs");
+            const dump = fs.readFileSync(process.argv[1], "utf8").replace(/\r\n/g, "\n");
+            const m = /(?:^|\n)- id: flash-presets\n([\s\S]*?)(?=\n- id: |$)/.exec(dump);
+            if (!m || !/deliveryGate:\s*\n\s+enabled:\s*false\b/.test(m[1])) {
+              console.error("::error::deliveryGate 默认应为 enabled: false");
+              process.exit(1);
+            }
+          ' "$T/dump-card.yml"
+          grep -A1 -E "^- id: fl-bash$" "$T/dump-card.yml" | grep -q "name: '\?dsh-flash-presets/fl-bash'\?$" || { echo "::error::fl-bash 行缺失或 name 不是 dsh-flash-presets/fl-bash"; exit 1; }
+          grep -A4 -E "^- id: fl-bash$" "$T/dump-card.yml" | grep -q "enabled: true" || { echo "::error::fl-bash 行默认应为 enabled: true"; exit 1; }
           node scripts/verify-runtime.mjs "$T/dump-card.yml"
           node tools/probe/alias-vs-config.mjs "$T/dump-card.yml"
           node scripts/doctor.mjs --profile web --all
+
+      # 合并原 windows-cli 断言：在 Windows dsh.cmd 环境下覆盖 runDsh / doctor --dump / tune-runtime / audit-compat（issue #23 回归）
+      - name: Windows dsh.cmd CLI 包装回归（runDsh / doctor / tune-runtime / audit-compat）
+        if: runner.os == 'Windows'
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          export DSH_HOME="$T/home-card"
+          node -e "import('./scripts/lib/run-dsh.mjs').then((m) => { const r = m.resolveDsh(); console.log('resolved:', JSON.stringify(r)); const v = m.tryDshVersion(); console.log('version:', v); if (!v || !r.shell) { console.error('runDsh 未按 Windows .cmd 包装调起 dsh —— issue #23 回归'); process.exit(1); } })"
+          node scripts/doctor.mjs --profile web --dump > "$T/doctor-win-cli.log" 2>&1
+          tail -15 "$T/doctor-win-cli.log"
+          for bad in "找不到 dsh 命令" "dsh 能定位但调不起来"; do
+            if grep -q "$bad" "$T/doctor-win-cli.log"; then
+              echo "::error::doctor 在 Windows 上拿不到 dsh（$bad）—— issue #23 回归"
+              exit 1
+            fi
+          done
+          node scripts/tune-runtime.mjs --check --profile web > "$T/tune-win-cli.log" 2>&1
+          head -5 "$T/tune-win-cli.log"
+          node scripts/audit-compat.mjs --dsh-home "$T/nohome" --profile web > "$T/audit-win-cli.log" 2>&1
+          head -5 "$T/audit-win-cli.log"
 
       - name: 路径 A：真实宿主启动探针（插件页行 / 预设 / #29 / 计划模式 / fl-bash 默认开）
         timeout-minutes: 3
@@ -966,12 +841,86 @@ jobs:
           node scripts/verify-yaml.mjs "$DSH_HOME/profiles/web/cordis.patch.yml"
           node scripts/doctor.mjs --profile web --all
 
-      # 宿主包（@deepseek-ai/dsh-llm 等）换成这一版 DSH 的。run.sh 发现 node_modules 已在就直接用、不删。
-      # 第六轮审计 P1-C3：Windows 全部测试已转绿，去掉 continue-on-error 改为阻断检查。
+      # 宿主包（@deepseek-ai/dsh-llm 等）换成这一版 DSH 的。0.3+ 同时启用真实 PTC 根注册表回归。
       - name: plan-mode-ui 全量测试（宿主包 = 这一版 DSH）
         timeout-minutes: 4
+        env:
+          DSH_TEST_PTC_REGISTRY: ${{ startsWith(matrix.dsh, '0.2.') && '' || '1' }}
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
+            pwsh -NoProfile -Command "New-Item -ItemType Junction -Path plugins/plan-mode-ui/node_modules -Target '$DSH_NM' | Out-Null"
+          else
+            ln -s "$DSH_NM" plugins/plan-mode-ui/node_modules
+          fi
+          cd plugins/plan-mode-ui && bash test/run.sh
+
+  # 扩展兼容巡检（仅每周定时 schedule 或发版前手动 workflow_dispatch 执行）：覆盖 next (0.3.0-rc.5) 与历史 0.2.2-rc.5。
+  dsh-compat-extended:
+    name: extended DSH ${{ matrix.dsh }} (${{ matrix.os }})
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 30 || 20 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            dsh: 0.3.0-rc.5
+          - os: windows-latest
+            dsh: 0.3.0-rc.5
+          - os: ubuntu-latest
+            dsh: 0.2.2-rc.5
+    defaults:
+      run:
+        shell: bash
+    env:
+      DSH_VERSION: ${{ matrix.dsh }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: npm 缓存目录
+        id: npm-cache
+        run: |
+          echo "dir=$(npm config get cache)" >> "$GITHUB_OUTPUT"
+          echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - name: 缓存 npm（DSH ${{ matrix.dsh }}）
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.npm-cache.outputs.dir }}
+          key: npm-${{ github.job }}-${{ runner.os }}-dsh-${{ matrix.dsh }}-pnpm-${{ env.PNPM_VERSION }}-${{ steps.npm-cache.outputs.month }}-v1
+      - name: 安装 DSH（独立前缀）、pnpm 与 js-yaml
+        timeout-minutes: 15
+        run: |
+          T="${RUNNER_TEMP//\\//}"
+          echo "T=$T" >> "$GITHUB_ENV"
+          bash .github/scripts/npm-retry.sh i -g --prefer-offline "pnpm@${PNPM_VERSION}"
+          bash .github/scripts/npm-retry.sh i --prefix "$T/dsh-host" --prefer-offline --no-audit --no-fund "@deepseek-ai/dsh@$DSH_VERSION"
+          echo "$T/dsh-host/node_modules/.bin" >> "$GITHUB_PATH"
+          echo "DSH_NM=$T/dsh-host/node_modules" >> "$GITHUB_ENV"
+          bash .github/scripts/npm-retry.sh install --no-save --silent --ignore-scripts --prefer-offline js-yaml@4.1.0
+      - name: 插件卡安装、启动探针与全量插件单测
+        timeout-minutes: 8
+        env:
+          DSH_TEST_PTC_REGISTRY: ${{ startsWith(matrix.dsh, '0.2.') && '' || '1' }}
+        run: |
+          set -euo pipefail
+          export DSH_HOME="$T/home-card"
+          mkdir -p "$T/pkg"
+          npm pack --ignore-scripts --pack-destination "$T/pkg" >/dev/null
+          tgz=$(cd "$T/pkg" && ls dsh-flash-presets-*.tgz | head -1)
+          (cd "$T/pkg" && dsh plugin --profile web add "./$tgz")
+          dsh --profile web --dump-config > "$T/dump-card.yml"
+          node scripts/verify-runtime.mjs "$T/dump-card.yml"
+          node tools/probe/alias-vs-config.mjs "$T/dump-card.yml"
+          node scripts/doctor.mjs --profile web --all
+          dsh plugin --profile web add ./tools/probe/host-boot
+          DSH_HOST_PROBE_OUT="$T/probe-card.json" timeout 150 dsh --profile web --port 0 --no-open < /dev/null > "$T/boot-card.log" 2>&1
+          node tools/probe/host-boot-check.mjs "$T/probe-card.json"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            FLASH_SH_TEST_BIN="plugins/flash-sh/vendor/win32-x64/flash-sh.exe" FLASH_SH_REQUIRE_BIN=1 DSH_HOST_NM="$DSH_NM" node plugins/flash-sh/test/host.mjs
+            DSH_HOST_NM="$DSH_NM" FLASH_SH_JOBS_LATE=1 FLASH_SH_MONITOR=1 node plugins/flash-sh/test/host-jobs.mjs
             pwsh -NoProfile -Command "New-Item -ItemType Junction -Path plugins/plan-mode-ui/node_modules -Target '$DSH_NM' | Out-Null"
           else
             ln -s "$DSH_NM" plugins/plan-mode-ui/node_modules
@@ -992,7 +941,7 @@ jobs:
       run:
         shell: bash
     env:
-      DSH_VERSION: '0.2.2-rc.5'
+      DSH_VERSION: '0.3.0-rc.4'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -1010,7 +959,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.npm-cache.outputs.dir }}
-          key: npm-${{ github.job }}-${{ runner.os }}-dsh-${{ env.DSH_VERSION }}-${{ steps.npm-cache.outputs.month }}-v1
+          key: npm-${{ github.job }}-${{ runner.os }}-dsh-${{ env.DSH_VERSION }}-${{ steps.npm-cache.outputs.month }}-v2
 
       - name: 安装 DSH（独立前缀）
         timeout-minutes: 12
