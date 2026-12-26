@@ -698,9 +698,10 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   // 0.4.0-rc.1+: 外层 run_code 提权注册 parent token，内层 tools.fl_bash 必须透传 parent 并继承提权模式
   const parentToken = Symbol("ptc-parent-escalation");
   const seenParents = [];
+  const parentSb = fakeSandbox();
   const parentCtx = {
     get(k) {
-      if (k === "sandbox") return fakeSandbox();
+      if (k === "sandbox") return parentSb;
       if (k === "sandboxPolicy") return {
         resolve(req = {}) {
           seenParents.push(req.parent);
@@ -718,7 +719,7 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   ok(routeWithParent.kind === "direct" && routeWithParent.mode === "danger-full-access" && seenParents.includes(parentToken), "sandboxRoute 透传 exec.parent.token 并继承父执行 danger-full-access", JSON.stringify(routeWithParent));
   if (canExecDirect) {
     const rParent = await parentDef.execute({ command: "echo inherited-parent" }, parentExec);
-    ok(rParent.exitCode === 0 && rParent.sandbox?.mode === "danger-full-access" && rParent.sandbox?.confined === false, "0.4.0-rc.1 外层 run_code 提权下 tools.fl_bash 零二次审批直跑", JSON.stringify(rParent.sandbox));
+    ok(rParent.exitCode === 0 && rParent.sandbox?.mode === "danger-full-access" && rParent.sandbox?.denied === false && parentSb.confineCalls.length === 0, "0.4.0-rc.1 外层 run_code 提权下 tools.fl_bash 零二次审批直跑", JSON.stringify(rParent.sandbox));
   }
   const fallbackParentCtx = {
     get(k) {
