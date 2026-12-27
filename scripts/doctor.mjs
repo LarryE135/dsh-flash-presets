@@ -605,18 +605,37 @@ if (flag('--dump') || flag('--all')) {
   }
 }
 
-// ── 9. 因精确 peer 版本不兼容会被静默禁用的 @deepseek-ai/* 插件行 ────────────
-console.log('[9] profile 里有没有与本机 dsh 版本对不上、会被静默禁用的插件');
+// ── 9. 因精确 peer 版本不兼容会被静默禁用的 @deepseek-ai/* 插件行，及遮蔽宿主核心包的局部副本（#186）──
+console.log('[9] profile 里有没有与本机 dsh 版本对不上、或遮蔽宿主核心包的 @deepseek-ai/* 本地副本');
 {
   const dshVersion = tryDshVersion({ timeout: 10000 });
   const EXACT = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+  const SHADOW_CORE = new Set(['dsh-tool-registry-ptc', 'dsh-ptc-runtime', 'dsh-ptc-runtime-node', 'dsh-tools']);
   const nm = path.join(home, 'profiles', profile, 'node_modules', '@deepseek-ai');
+  const nestedNm = path.join(pluginDir, 'node_modules', '@deepseek-ai');
+  const shadowed = [];
+  for (const [label, dir] of [['profile', nm], ['dsh-flash-presets', nestedNm]]) {
+    if (!fs.existsSync(dir)) continue;
+    for (const entry of fs.readdirSync(dir)) {
+      if (!SHADOW_CORE.has(entry)) continue;
+      const pkgFile = path.join(dir, entry, 'package.json');
+      let ver = '?';
+      try { ver = readJsonNoBom(pkgFile).version || '?'; } catch { continue; }
+      shadowed.push(`${label}: @deepseek-ai/${entry}@${ver}`);
+    }
+  }
+  if (shadowed.length > 0) {
+    for (const s of shadowed) info(s);
+    bad('检测到 ' + shadowed.length + ' 个宿主核心运行库局部副本（即使与本机 dsh 同版本也会形成双实例，导致 PtcInspectableValue instanceof 失配，run_code 内工具报 binding resolution must be lossless JSON）');
+    info('排查建议：检查 profiles/' + profile + '/pnpm-workspace.yaml 是否含 autoInstallPeers: false，并从 profile 依赖/node_modules 中移除冗余的 @deepseek-ai/dsh-{tool-registry-ptc,ptc-runtime,ptc-runtime-node,tools} 后改用 dsh plugin --profile ' + profile + ' 安装');
+    problems.push('profile 局部副本遮蔽宿主核心包 ' + shadowed.length + ' 处');
+  }
   const findings = [];
   let scanned = 0;
   if (!dshVersion) {
-    warn('读不到 dsh 版本，跳过');
+    warn('读不到 dsh 版本，跳过 peer 版本比对');
   } else if (!fs.existsSync(nm)) {
-    info('该 profile 没有本地上游副本（全部走 dsh 自带解析），跳过');
+    if (shadowed.length === 0) info('该 profile 没有本地上游副本（全部走 dsh 自带解析），跳过');
   } else {
     for (const entry of fs.readdirSync(nm)) {
       const pkgFile = path.join(nm, entry, 'package.json');
@@ -630,8 +649,10 @@ console.log('[9] profile 里有没有与本机 dsh 版本对不上、会被静�
         if (range !== dshVersion) findings.push(meta.name + '@' + meta.version + ' 要求 ' + dep + '@' + range);
       }
     }
-    if (findings.length === 0) ok('扫过 ' + scanned + ' 个包，没有版本对不上的');
-    else {
+    if (findings.length === 0) {
+      if (shadowed.length === 0) ok('扫过 ' + scanned + ' 个包，没有版本对不上或遮蔽宿主核心包的副本');
+      else ok('peer 版本比对扫过 ' + scanned + ' 个包，无版本失配（但仍需处理上方遮蔽副本）');
+    } else {
       for (const f of findings.slice(0, 4)) info(f);
       bad(findings.length + ' 处版本对不上（挂载时该插件行会被静默禁用，它提供的工具/命令整体缺失）');
       info('本机 dsh 版本 ' + dshVersion + '；修法：dsh plugin --profile ' + profile + ' add <包名>@' + dshVersion);
@@ -712,6 +733,9 @@ if (problems.length === 0) {
     } else {
       console.log('      认领残留、重建托管块：node scripts/merge-presets.mjs --patch "' + patchPath + '"');
     }
+  }
+  if (has('遮蔽宿主核心包')) {
+    console.log('      清理遮蔽的宿主核心包：确认 profiles/' + profile + '/pnpm-workspace.yaml 含 autoInstallPeers: false，移除 profile 中多余的 @deepseek-ai/dsh-{tool-registry-ptc,ptc-runtime,ptc-runtime-node,tools} 副本后重启 DSH');
   }
   if (tagLines.length > 0) {
     console.log('      就地解析 !!js：node scripts/doctor.mjs --profile ' + profile + ' --fix');

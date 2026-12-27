@@ -256,6 +256,51 @@ const v35Bare = (v35 === null ? "" : v35[1]).replace(/^    /gm, "");
   check("#124 重复执行不改写或另作备份", backups().length === 1 && readFileSync(patch).equals(body));
 }
 
+// #186 profile 或插件嵌套 node_modules 中存在宿主核心 PTC 包局部副本时，doctor 即使离线/同版本也必须告警并退出 1。
+{
+  const home = join(dir, "doctor-shadow-186");
+  const dest = join(home, "profiles", "desktop");
+  const shadowPtc = join(dest, "node_modules", "@deepseek-ai", "dsh-tool-registry-ptc");
+  const shadowRt = join(dest, "node_modules", "@deepseek-ai", "dsh-ptc-runtime");
+  mkdirSync(shadowPtc, { recursive: true });
+  mkdirSync(shadowRt, { recursive: true });
+  writeFileSync(join(dest, "cordis.patch.yml"), "[]\n");
+  writeFileSync(join(shadowPtc, "package.json"), JSON.stringify({ name: "@deepseek-ai/dsh-tool-registry-ptc", version: "0.3.0-rc.5" }));
+  writeFileSync(join(shadowRt, "package.json"), JSON.stringify({ name: "@deepseek-ai/dsh-ptc-runtime", version: "0.3.0-rc.5" }));
+  const runDoctor = (...args) => {
+    try {
+      const out = execFileSync(process.execPath, [join(here, "doctor.mjs"), "--profile", "desktop", ...args], {
+        encoding: "utf8", env: { ...process.env, DSH_HOME: home }, stdio: ["ignore", "pipe", "pipe"],
+      });
+      return { code: 0, out };
+    } catch (e) {
+      return { code: e.status === null ? -1 : e.status, out: String(e.stdout || "") + String(e.stderr || "") };
+    }
+  };
+  const shadowedRes = runDoctor();
+  check("#186 doctor 检出 profile 遮蔽宿主 PTC 核心包并退出 1",
+    shadowedRes.code === 1
+      && shadowedRes.out.includes("profile: @deepseek-ai/dsh-tool-registry-ptc@0.3.0-rc.5")
+      && shadowedRes.out.includes("profile: @deepseek-ai/dsh-ptc-runtime@0.3.0-rc.5")
+      && shadowedRes.out.includes("binding resolution must be lossless JSON")
+      && shadowedRes.out.includes("profile 局部副本遮蔽宿主核心包"),
+    "code=" + shadowedRes.code + " out=" + shadowedRes.out.slice(-300));
+  rmSync(shadowPtc, { recursive: true, force: true });
+  rmSync(shadowRt, { recursive: true, force: true });
+  const nestedShadow = join(dest, "node_modules", "dsh-flash-presets", "node_modules", "@deepseek-ai", "dsh-tool-registry-ptc");
+  mkdirSync(nestedShadow, { recursive: true });
+  writeFileSync(join(nestedShadow, "package.json"), JSON.stringify({ name: "@deepseek-ai/dsh-tool-registry-ptc", version: "0.3.0-rc.5" }));
+  const nestedRes = runDoctor();
+  check("#186 doctor 检出插件嵌套 node_modules 遮蔽宿主核心包",
+    nestedRes.code === 1 && nestedRes.out.includes("dsh-flash-presets: @deepseek-ai/dsh-tool-registry-ptc@0.3.0-rc.5"),
+    "code=" + nestedRes.code + " out=" + nestedRes.out.slice(-300));
+  rmSync(nestedShadow, { recursive: true, force: true });
+  const cleanRes = runDoctor("--warn-only");
+  check("#186 清理局部副本后 doctor 不再报遮蔽宿主核心包",
+    !cleanRes.out.includes("profile 局部副本遮蔽宿主核心包") && !cleanRes.out.includes("binding resolution must be lossless JSON"),
+    cleanRes.out.slice(-200));
+}
+
 /* ⑪ 第六轮审计 P2：--check 也必须走 looksLikeYamlArray 结构闸 */
 {
   const file = join(dir, "check-bad.yml");
