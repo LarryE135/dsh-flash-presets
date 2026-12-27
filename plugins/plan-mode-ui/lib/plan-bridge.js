@@ -95,7 +95,7 @@ export function createNativeBridge(deps) {
     return null;
   }
 
-  // 原生计划模式的统一投影读取（优先非弃用 snapshot()，无 snapshot() 时仅对旧测试夹具退回 stateOf()）
+  // 原生计划模式的统一投影读取（优先 DSH 0.4+ getProjections()，次选 0.3 snapshot()，最后兼容旧宿主/测试夹具 stateOf()）
   function readPlanProjection(ctx, session) {
     try {
       // 服务可能挂在 ctx 属性上，也可能只能通过 ctx.get 拿到（取决于 isolate）
@@ -103,8 +103,11 @@ export function createNativeBridge(deps) {
       try { if (typeof ctx.get === "function") proj = ctx.get("sessionProjections") ?? null; } catch (error) { proj = null; }
       if (proj === null || proj === undefined) proj = ctx.sessionProjections;
       if (proj !== null && proj !== undefined) {
-        if (typeof proj.snapshot === "function") {
-          const snap = proj.snapshot(session, ["plan"]);
+        const read = typeof proj.getProjections === "function"
+          ? () => proj.getProjections(session, ["plan"])
+          : (typeof proj.snapshot === "function" ? () => proj.snapshot(session, ["plan"]) : null);
+        if (read !== null) {
+          const snap = read();
           const st = snap && snap.values && Object.prototype.hasOwnProperty.call(snap.values, "plan") ? snap.values.plan : undefined;
           if (st !== null && st !== undefined && typeof st.active === "boolean") return { available: true, active: st.active, source: "projection" };
         } else if (typeof proj.stateOf === "function") {

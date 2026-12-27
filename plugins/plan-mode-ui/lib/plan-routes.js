@@ -5,7 +5,7 @@ import { headlessForced } from "./fs-lock.js";
 import { sendJson, readBody, admitHostRequest, sameOrigin } from "./host-auth.js?api=2";
 import { capSet } from "./plan-paths.js?api=2";
 import { SCOPES, UNSAFE_KEYS, isSafeSessionId, pickTier } from "./plan-store.js?api=2";
-import { defer } from "./plan-bridge.js?api=4";
+import { defer } from "./plan-bridge.js?api=5";
 import { longTaskCount } from "./monitor-route.js?api=2";
 
 export function createStateHandler(deps) {

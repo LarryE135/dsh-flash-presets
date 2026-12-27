@@ -10,11 +10,11 @@ import { headlessForced, headlessPromptOnly } from "./fs-lock.js";
 import { reviewTimeoutReason, planReviewOf, isInquiryRequest, hasSubstantiveAnswer, isSubstantiveQuestionReply } from "./review-guard.js";
 import { WRITE_TOOL_RE, capSet, createSessionInspector } from "./plan-paths.js?api=2";
 import { resolvePlanProtocolOrder, attachPromptCacheStabilizer, isPromptCacheEnabled, clearPromptCachePolicy } from "./prompt-cache.js?api=2";
-import { REPLAN_RE, ASSESS_RE, STEER_PREFIX_RE, isLongReplanPrompt, yieldsToUser, planNotice, TODO_SYNC, COPY, PHASE_PLAN_MISSING, PHASE_PLAN_FIRST, PHASE2, buildPlanPromptText } from "./plan-copy.js";
+import { REPLAN_RE, ASSESS_RE, STEER_PREFIX_RE, isLongReplanPrompt, yieldsToUser, planNotice, TODO_SYNC, COPY, PHASE_PLAN_MISSING, PHASE_PLAN_FIRST, PHASE2, buildPlanPromptText } from "./plan-copy.js?api=2";
 import { isSafeSessionId, sessionKey, sidOfKey, createPlanStore } from "./plan-store.js?api=2";
 import { readService } from "./host-auth.js?api=2";
-import { defer, createNativeBridge } from "./plan-bridge.js?api=4";
-import { createStateHandler, createProgressHandler } from "./plan-routes.js?api=5";
+import { defer, createNativeBridge } from "./plan-bridge.js?api=5";
+import { createStateHandler, createProgressHandler } from "./plan-routes.js?api=6";
 import { createMonitorHandler } from "./monitor-route.js?api=2";
 
 const { sessionHeader, isSubagent, resolveCwd, hasPlanFile, isPlanArtifactWrite } = createSessionInspector();
@@ -39,6 +39,7 @@ const store = createPlanStore();
 const phaseRecords = new Map();       // sessionKey → { phase, steeredTurn, planningAt, ... }
 const planningProduced = new Set();   // 助手发过言仅用于研判交互判定，不作为计划获批证据
 const pendingApproval = new Map();    // sessionKey → 批准时间戳（等待宿主在下次 pre-step 提交 plan/mode）
+const inFlightReviews = new Map();    // sessionKey → { exec, token, callId, at, signal, detach }（同一步 exit_plan_mode 互斥）
 const plannedAt = new Map();          // sessionKey → 计划批准时间戳（受 PLANNED_ICON_TTL_MS 约束）
 const assessEngaged = new Map();      // sessionKey → 本轮研判周期内已发生真实用户交互
 const autoFires = new Map();          // sessionKey → 自动批准累计命中次数
@@ -61,7 +62,7 @@ const nudgeCount = new Map();         // sessionKey → 已提醒次数（todo/w
 const sectionStats = { evals: 0, hits: 0 };
 const gateStats = { turnStart: 0, noKey: 0, subagent: 0, builtin: 0, notUser: 0, scope: 0, seen: 0, off: 0, bridgeOk: 0, noAgent: 0, lastTurn: null, lastType: null };
 const autoStats = { approved: 0, skipped: 0, gatedAssess: 0, failed: 0 };
-const reviewGuardStats = { blocked: 0, unavailable: false, disabled: false };
+const reviewGuardStats = { blocked: 0, deduped: 0, unavailable: false, disabled: false };
 
 let lastSession = null;               // UI 轮询看“最近活跃会话”的阶段
 let lastPlanCheck = { at: null, cwd: null, result: null };
@@ -207,6 +208,7 @@ function clearTurnState(key) {
   phaseRecords.delete(key);
   activeTurns.delete(key);
   turnOpening.delete(key);
+  releaseInFlightReview(key);
   clearFlight(key);
 }
 
@@ -219,10 +221,188 @@ function clearSessionState(key, sess, ctx, evidence) {
   bridge.clearSession(key);
   plannedAt.delete(key);
   pendingApproval.delete(key);
+  releaseInFlightReview(key);
   clearAssessCycle(key);
   clearTurnState(key);
   userPrompts.delete(key);
   decidedTurn.delete(key);
+}
+
+function hasFreshPendingApproval(key) {
+  if (key === undefined) return false;
+  const at = pendingApproval.get(key);
+  if (at === undefined) return false;
+  if (Date.now() - at > PENDING_APPROVAL_TTL_MS) {
+    pendingApproval.delete(key);
+    return false;
+  }
+  return true;
+}
+
+function isPlanExitPending(ctx, key, ns = undefined) {
+  if (key === undefined) return false;
+  const pending = ctx !== undefined ? bridge.nativePending(ctx, key) : undefined;
+  if (pending === true) return false;
+  if (hasFreshPendingApproval(key)) return true;
+  if (pending === false) {
+    const active = ns !== undefined ? ns.active : (ctx !== undefined && bridge.nativeState(ctx, agentFor(ctx, key)?.session, key).active);
+    if (active) return true;
+  }
+  return false;
+}
+
+function detachInFlightEntry(entry) {
+  if (entry && typeof entry.detach === "function") {
+    try { entry.detach(); } catch {}
+    entry.detach = null;
+  }
+}
+
+function matchesInFlightEntry(entry, exec) {
+  if (!entry) return false;
+  if (!exec) return true;
+  if (entry.exec === exec) return true;
+  if (entry.token !== undefined || exec.token !== undefined) return entry.token === exec.token;
+  if (entry.callId !== undefined || exec.callId !== undefined) return entry.callId === exec.callId;
+  return true;
+}
+
+function releaseInFlightReview(key, exec = undefined) {
+  if (key === undefined) return;
+  const entry = inFlightReviews.get(key);
+  if (!entry) return;
+  if (exec !== undefined && !matchesInFlightEntry(entry, exec)) return;
+  detachInFlightEntry(entry);
+  inFlightReviews.delete(key);
+}
+
+function clearAllInFlightReviews() {
+  for (const entry of inFlightReviews.values()) detachInFlightEntry(entry);
+  inFlightReviews.clear();
+}
+
+function activeInFlightReview(key) {
+  if (key === undefined) return undefined;
+  const entry = inFlightReviews.get(key);
+  if (!entry) return undefined;
+  if (entry.signal?.aborted === true || Date.now() - entry.at > ACTIVE_TURN_MAX_MS) {
+    detachInFlightEntry(entry);
+    inFlightReviews.delete(key);
+    return undefined;
+  }
+  return entry;
+}
+
+function claimInFlightReview(key, exec) {
+  const signal = exec?.signal;
+  const entry = {
+    exec,
+    token: exec?.token,
+    callId: exec?.callId,
+    at: Date.now(),
+    signal,
+    detach: null,
+  };
+  if (signal && typeof signal.addEventListener === "function") {
+    const onAbort = () => {
+      if (inFlightReviews.get(key) === entry) {
+        entry.detach = null;
+        inFlightReviews.delete(key);
+      }
+    };
+    try {
+      signal.addEventListener("abort", onAbort, { once: true });
+      entry.detach = () => {
+        try { signal.removeEventListener?.("abort", onAbort); } catch {}
+      };
+    } catch {}
+  }
+  if (!inFlightReviews.has(key) && inFlightReviews.size >= STATE_MAP_CAP) {
+    const oldestKey = inFlightReviews.keys().next().value;
+    detachInFlightEntry(inFlightReviews.get(oldestKey));
+    inFlightReviews.delete(oldestKey);
+  }
+  if (inFlightReviews.has(key)) detachInFlightEntry(inFlightReviews.get(key));
+  inFlightReviews.set(key, entry);
+}
+
+function guardExitPlanMode(ctx, exec) {
+  const sess = exec?.agent?.session;
+  if (sess === undefined || sess === null || isSubagent(sess)) return undefined;
+  const key = sessionKey(sess);
+  if (key === undefined) return undefined;
+  if (exec.signal?.aborted === true) return undefined;
+  // 宿主权威状态已确认不在原生计划模式时，交由宿主返回 PLAN_NOT_ACTIVE，不加锁也不误报重复。
+  const ns = bridge.nativeState(ctx, sess, key);
+  if (ns.available && !ns.active) return undefined;
+  const pending = bridge.nativePending(ctx, key);
+  if (pending !== true && hasFreshPendingApproval(key)) {
+    reviewGuardStats.deduped += 1;
+    return "Plan review was already approved in this step and plan mode is exiting on the next step. Do not call exit_plan_mode again; finish this step and carry out the approved plan in the next step.";
+  }
+  if (ns.active && pending === false) {
+    reviewGuardStats.deduped += 1;
+    return "Plan mode is already scheduled to exit on the next step. Do not call exit_plan_mode again; finish this step and continue in the next step.";
+  }
+  if (activeInFlightReview(key) !== undefined) {
+    reviewGuardStats.deduped += 1;
+    return "A plan review (exit_plan_mode) is already in progress for this session. Do not call exit_plan_mode concurrently or twice in one step; await the existing review result.";
+  }
+  claimInFlightReview(key, exec);
+  return undefined;
+}
+
+function isFlashPresetAgent(ctx, agent, cfg) {
+  if (!agent) return false;
+  const byId = cfg && typeof cfg.presetCompactionById === "object" && cfg.presetCompactionById !== null
+    ? cfg.presetCompactionById
+    : null;
+  let preset = null;
+  try {
+    const ap = readService(ctx, "agentPresets");
+    if (typeof ap?.composedPreset === "function" && agent.ctx) {
+      preset = ap.composedPreset(agent.ctx) ?? null;
+    }
+    if (!preset && typeof ap?.presetForSession === "function" && agent.session) {
+      preset = ap.presetForSession(agent.session) ?? null;
+    }
+  } catch {}
+  if (!preset) preset = agent.session?.header?.agentPreset ?? null;
+  if (typeof preset !== "string" || preset.length === 0) return false;
+  if (byId && Object.hasOwn(byId, preset)) return true;
+  return /^flash-lean-ptc-/.test(preset);
+}
+
+function hasNodePtcRunCode(ctx, agent, context) {
+  if (!agent) return false;
+  let ap;
+  try { ap = readService(ctx, "agentPresets"); } catch { ap = undefined; }
+  try {
+    const ptc = ap?.serviceFor?.(agent, "ptcRuntime")
+      ?? (typeof agent.ctx?.get === "function" ? agent.ctx.get("ptcRuntime") : undefined)
+      ?? readService(ctx, "ptcRuntime");
+    if (ptc && typeof ptc.programFormat === "string" && !/^(?:function-body|repl|scoped-repl|script)$/.test(ptc.programFormat)) {
+      return false;
+    }
+  } catch {}
+  try {
+    const decls = context?.toolStep?.declarations;
+    if (Array.isArray(decls) && decls.some((t) => t?.name === "run_code")) return true;
+  } catch {}
+  try {
+    const tools = ap?.serviceFor?.(agent, "tools")
+      ?? (typeof agent.ctx?.get === "function" ? agent.ctx.get("tools") : undefined)
+      ?? agent.ctx?.tools
+      ?? readService(ctx, "tools");
+    if (tools) {
+      if (typeof tools.get === "function" && tools.get("run_code", agent)) return true;
+      if (typeof tools.getAll === "function") {
+        const list = tools.getAll(agent);
+        if (Array.isArray(list) && list.some((t) => t?.name === "run_code")) return true;
+      }
+    }
+  } catch {}
+  return false;
 }
 
 function consumePendingApproval(key) {
@@ -293,6 +473,12 @@ function pruneStale() {
   // H2：「已计划」与「待提交批准」标记定期清理，避免长期挂条目
   for (const [k, at] of plannedAt) { if (now - at > PLANNED_ICON_TTL_MS) plannedAt.delete(k); }
   for (const [k, at] of pendingApproval) { if (now - at > PENDING_APPROVAL_TTL_MS) pendingApproval.delete(k); }
+  for (const [k, entry] of inFlightReviews) {
+    if (entry.signal?.aborted === true || now - entry.at > ACTIVE_TURN_MAX_MS) {
+      detachInFlightEntry(entry);
+      inFlightReviews.delete(k);
+    }
+  }
   for (const [key, rec] of phaseRecords) {
     if (now - rec.planningAt <= PLANNING_TTL_MS) continue;
     // 活跃回合或仍有飞行工具调用时不清理；超 2×TTL 按 0 兜底防永久泄漏
@@ -310,7 +496,7 @@ function pruneStale() {
 // 仅供回归测试导出（保持历史接口完全兼容）
 export { sessionHeader as __sessionHeaderForTest };
 export { reviewTimeoutReason as __reviewTimeoutReasonForTest, reviewGuardStats as __reviewGuardStatsForTest };
-export { pendingTools as __pendingToolsForTest, pendingPtc as __pendingPtcForTest, phaseRecords as __phaseRecordsForTest, pruneStale as __pruneStaleForTest };
+export { pendingTools as __pendingToolsForTest, pendingPtc as __pendingPtcForTest, phaseRecords as __phaseRecordsForTest, inFlightReviews as __inFlightReviewsForTest, pruneStale as __pruneStaleForTest };
 
 // ── todo 同步监测 ──────────────────────────────────────────────
 function todoModeOf(value) {
@@ -323,8 +509,11 @@ function todosProjection(ctx, session) {
     try { if (typeof ctx.get === "function") proj = ctx.get("sessionProjections") ?? null; } catch (error) { proj = null; }
     if (proj === null || proj === undefined) proj = ctx.sessionProjections;
     if (proj !== null && proj !== undefined) {
-      if (typeof proj.snapshot === "function") {
-        const snap = proj.snapshot(session, ["todos"]);
+      const read = typeof proj.getProjections === "function"
+        ? () => proj.getProjections(session, ["todos"])
+        : (typeof proj.snapshot === "function" ? () => proj.snapshot(session, ["todos"]) : null);
+      if (read !== null) {
+        const snap = read();
         const st = snap && snap.values && Object.prototype.hasOwnProperty.call(snap.values, "todos") ? snap.values.todos : null;
         if (Array.isArray(st)) return { available: true, todos: st, service: true };
         return { available: true, todos: [], service: true };
@@ -427,11 +616,12 @@ function recordPlanning(key, turn, bridged, prompt) {
   }, STATE_MAP_CAP);
 }
 
-function canAutoApprovePlan(key, st) {
+function canAutoApprovePlan(key, st, ctx = undefined) {
   // 切档尚未生效时不能用旧交互记录为新档位自动批准。
   if (headlessForced() || tierOrigins.has(key)) return false;
   if (st === undefined || st === null || st.autoApprove !== true || st.tier === "off") return false;
   if (st.tier === "assess" && (key === undefined || !assessEngaged.has(key))) return false;
+  if (key !== undefined && isPlanExitPending(ctx, key)) return false;
   return true;
 }
 
@@ -709,6 +899,7 @@ export default {
       agents.clear();
       phaseRecords.clear();
       pendingApproval.clear();
+      clearAllInFlightReviews();
       plannedAt.clear();
       activeTurns.clear();
       turnOpening.clear();
@@ -739,6 +930,7 @@ export default {
       autoStats.gatedAssess = 0;
       autoStats.failed = 0;
       reviewGuardStats.blocked = 0;
+      reviewGuardStats.deduped = 0;
       reviewGuardStats.unavailable = false;
       reviewGuardStats.disabled = false;
     }, "plan-mode-ui: runtime state cleanup");
@@ -752,6 +944,7 @@ export default {
         const session = exec.agent?.session;
         const key = sessionKey(session);
         if (key === undefined || isSubagent(session)) return;
+        releaseInFlightReview(key, exec);
         // 同时覆盖直调和 PTC 子调用。空 stdout、助手文字、超时及取消均不能替代结构化批准。
         if (result?.isError === false && result.value?.approved === true) capSet(pendingApproval, key, Date.now(), STATE_MAP_CAP);
         // 同一步重复调用可能得到 PLAN_NOT_ACTIVE，不能抹掉尚待 pre-step 提交的批准。
@@ -819,6 +1012,8 @@ export default {
             if (cmd.kind !== "success") return;
             const curSel = tierOrigins.get(key) ?? null;
             if (entry.kind === "off") {
+              pendingApproval.delete(key);
+              releaseInFlightReview(key);
               if (curSel !== entry.selection) return;
               if (curSel !== null) {
                 supersedeTier(key);
@@ -837,6 +1032,7 @@ export default {
               }
             } else {
               // 用户手动 /plan 或 /plan <msg>：撤销未落地的面板切档并将归属交还手动 /plan，防 turn/start 的 releaseIfOff 误关
+              pendingApproval.delete(key);
               if (curSel === entry.selection && curSel !== null) tierOrigins.delete(key);
               bridge.bridgeTier.delete(key);
               store.unmarkOwned(key);
@@ -883,6 +1079,7 @@ export default {
           const newTurn = evTurn === undefined || live?.turn !== evTurn;
           if (newTurn) {
             phaseRecords.delete(key);
+            releaseInFlightReview(key);
             clearFlight(key);
             // turn/end 丢失时也收尾。仍在等原生退出提交的批准必须跨回合保留。
             if (!bridge.nativeState(ctx, session, key).active) {
@@ -957,6 +1154,7 @@ export default {
           const bridgedTier = key === undefined ? undefined : bridge.bridgeTier.get(key);
           const approved = !active && key !== undefined && consumePendingApproval(key);
           if (key !== undefined) {
+            releaseInFlightReview(key);
             if (active) {
               pendingApproval.delete(key);
               const wasNative = bridge.nativeOpen.has(key);
@@ -1151,7 +1349,7 @@ export default {
         const key = sessionKey(sess);
         if (key === undefined) return next();
         const st = store.settingsFor(key);
-        if (!canAutoApprovePlan(key, st)) {
+        if (!canAutoApprovePlan(key, st, ctx)) {
           autoStats.skipped += 1;
           if (st.autoApprove === true && st.tier === "assess") autoStats.gatedAssess += 1;
           return next();
@@ -1186,6 +1384,9 @@ export default {
       return tools.guard((exec) => {
         if (!alive()) return undefined;
         try {
+          if (exec?.name === "exit_plan_mode") {
+            return guardExitPlanMode(ctx, exec);
+          }
           const reason = reviewTimeoutReason(exec, (agent, toolName) => {
             const sess = agent === undefined || agent === null ? undefined : agent.session;
             if (sess === undefined || sess === null || isSubagent(sess)) return true;
@@ -1194,8 +1395,9 @@ export default {
             // 宿主权威状态已确认不在原生计划模式时，exit_plan_mode 会立刻以 PLAN_NOT_ACTIVE 失败（Issue #133）
             const ns = bridge.nativeState(ctx, sess, key);
             if (ns.available && !ns.active) return true;
+            if (key !== undefined && isPlanExitPending(ctx, key, ns)) return true;
             const st = key === undefined ? undefined : store.settingsFor(key);
-            return canAutoApprovePlan(key, st);
+            return canAutoApprovePlan(key, st, ctx);
           });
           if (reason !== undefined) reviewGuardStats.blocked += 1;
           return reason;
@@ -1346,6 +1548,10 @@ export default {
           sources: { via: nsNow.source, available: nsNow.available },
           at: Date.now(),
         });
+        const ptcVisibility = st.tier !== "off"
+          && !headlessPromptOnly()
+          && !isFlashPresetAgent(ctx, context?.agent, cfg)
+          && hasNodePtcRunCode(ctx, context?.agent, context);
         return buildPlanPromptText({
           tier: st.tier,
           scope: st.scope,
@@ -1358,6 +1564,7 @@ export default {
           nativeGoverning,
           rec,
           bridgedTier,
+          ptcVisibility,
         });
       }
     }), "plan-mode-ui: prompt section");
