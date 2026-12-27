@@ -1,7 +1,7 @@
 // Issue #945 宿主身份鉴权回归测试：
 // 覆盖 /api/plan-mode/state、/api/plan-mode/progress、/api/flash-presets/core 与 client.js，
 // 断言未认证 401、不可信来源 403、非 owner peer 403、缺少/损坏/抛错认证服务 fail-closed（503/401）、
-// DSH 0.2.1/0.2.2（admit 与 requestRejection）及 0.2.3+（auth:"required" + peer）兼容，以及补充 CSRF/来源检查。
+// DSH 0.2.1-rc.5/0.2.2-rc.5（admit + owner）及 0.2.3+（auth:"required" + peer）兼容，以及补充 CSRF/来源检查。
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -299,7 +299,7 @@ async function bootCore(opts = {}) {
   } finally { h.cleanup(); }
 }
 
-// 4. Fail-closed：缺少 connection / 空对象 / get 抛错 / admit 抛错 / admit 返回非法值 / requestRejection 抛错
+// 4. Fail-closed：缺少 connection / 空对象 / get 抛错 / admit 抛错 / admit 返回非法值 / 仅暴露 requestRejection（无 owner 校验能力）
 {
   const h = await bootPlanMode({ connection: undefined });
   try {
@@ -310,7 +310,7 @@ async function bootCore(opts = {}) {
 
     h.setConnection({});
     const emptyConn = await h.call("GET", "/api/plan-mode/state");
-    ok("connection 缺 admit 与 requestRejection → 503 fail-closed", emptyConn.status === 503, JSON.stringify(emptyConn));
+    ok("connection 缺 admit → 503 fail-closed", emptyConn.status === 503, JSON.stringify(emptyConn));
 
     h.setConnection(() => { throw new Error("service registry error"); });
     const getThrows = await h.call("POST", "/api/plan-mode/state", { tier: "off" });
@@ -328,42 +328,48 @@ async function bootCore(opts = {}) {
     const admitEmpty = await h.call("GET", "/api/plan-mode/state");
     ok("connection.admit 返回空对象 → 403 fail-closed", admitEmpty.status === 403, JSON.stringify(admitEmpty));
 
-    h.setConnection({ requestRejection() { throw new Error("boom"); } });
-    const rrThrows = await h.call("POST", "/api/plan-mode/progress", { session: h.session.id, action: "nudge" });
-    ok("connection.requestRejection 抛错 → 401 fail-closed", rrThrows.status === 401, JSON.stringify(rrThrows));
+    // L-03：DSH >= 0.2.1-rc.5 均提供 admit(req) 返回 peer；仅暴露 requestRejection(req) 无法验证 owner，一律 503 fail-closed
+    h.setConnection({ requestRejection: () => undefined });
+    const rrOnly = await h.call("POST", "/api/plan-mode/state?session=" + h.session.id, { tier: "light" });
+    ok("L-03：仅暴露 requestRejection（缺 admit）→ 503 fail-closed 不绕过 owner 校验",
+      rrOnly.status === 503 && h.readDiskState().sessions[h.session.id] === undefined, JSON.stringify(rrOnly));
   } finally { h.cleanup(); }
 }
 
-// 5. DSH 0.2.1-rc.5 / 0.2.2-rc.5 仅暴露 requestRejection 形态 + 0.2.3+ 仅通过 peer 传参形态
+// 5. DSH 0.2.1-rc.5 / 0.2.2-rc.5 admit 形态 + 0.2.3+ 仅通过 peer 传参形态
 {
   let mode = "deny401";
   const h = await bootPlanMode({
     connection: {
-      requestRejection() {
-        if (mode === "deny401") return 401;
-        if (mode === "deny403") return 403;
-        return undefined;
+      admit() {
+        if (mode === "deny401") return { rejection: 401 };
+        if (mode === "deny403") return { rejection: 403 };
+        if (mode === "guest") return { peer: GUEST_PEER };
+        return { peer: OWNER_PEER };
       },
     },
   });
   try {
     const r401 = await h.call("POST", "/api/plan-mode/state?session=" + h.session.id, { tier: "light" });
-    ok("requestRejection 返回 401 → 401", r401.status === 401, JSON.stringify(r401));
+    ok("admit 返回 rejection=401 → 401", r401.status === 401, JSON.stringify(r401));
     mode = "deny403";
     const r403 = await h.call("POST", "/api/plan-mode/state?session=" + h.session.id, { tier: "light" });
-    ok("requestRejection 返回 403 → 403", r403.status === 403, JSON.stringify(r403));
+    ok("admit 返回 rejection=403 → 403", r403.status === 403, JSON.stringify(r403));
+    mode = "guest";
+    const rGuest = await h.call("POST", "/api/plan-mode/state?session=" + h.session.id, { tier: "light" });
+    ok("admit 返回非 owner peer → 403", rGuest.status === 403, JSON.stringify(rGuest));
     mode = "allow";
     const r200 = await h.call("POST", "/api/plan-mode/state?session=" + h.session.id, { tier: "light" });
-    ok("requestRejection 返回 undefined → 200 并落盘", r200.status === 200 && r200.body.tier === "light" && h.readDiskState().sessions[h.session.id]?.tier === "light", JSON.stringify(r200));
+    ok("admit 返回 owner peer → 200 并落盘", r200.status === 200 && r200.body.tier === "light" && h.readDiskState().sessions[h.session.id]?.tier === "light", JSON.stringify(r200));
 
-    // DSH 0.2.3+：connection 无 requestRejection / admit，但 webServer 以 auth:"required" 认证后传入 owner peer
+    // DSH 0.2.3+：connection 无 admit，但 webServer 以 auth:"required" 认证后传入 owner peer
     h.setConnection({});
     const r203State = await h.call("POST", "/api/plan-mode/state?session=" + h.session.id, { tier: "off" }, {}, OWNER_PEER);
     const r203Prog = await h.call("POST", "/api/plan-mode/progress", { session: h.session.id, action: "nudge" }, {}, OWNER_PEER);
     const r203NoPeer = await h.call("POST", "/api/plan-mode/state?session=" + h.session.id, { tier: "full" });
     ok("DSH 0.2.3+ owner peer → /state 200", r203State.status === 200 && r203State.body.tier === "off", JSON.stringify(r203State));
     ok("DSH 0.2.3+ owner peer → /progress 200", r203Prog.status === 200 && r203Prog.body.queued === true, JSON.stringify(r203Prog));
-    ok("DSH 0.2.3+ 缺 peer 且无 admit/requestRejection → 503 fail-closed", r203NoPeer.status === 503, JSON.stringify(r203NoPeer));
+    ok("DSH 0.2.3+ 缺 peer 且无 admit → 503 fail-closed", r203NoPeer.status === 503, JSON.stringify(r203NoPeer));
   } finally { h.cleanup(); }
 }
 

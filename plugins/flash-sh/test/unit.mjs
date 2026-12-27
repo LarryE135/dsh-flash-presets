@@ -168,10 +168,22 @@ ok(/^[0-9a-f]{64}$/.test(mod.sha256File(exe)) && mod.sha256File(exe) === digest,
   ok(short.length === 2000 && mod.commandPreview(short) === short, "2000 字以内原样显示");
   const long = "x".repeat(2500);
   const p = mod.commandPreview(long);
-  ok(p.startsWith("x".repeat(2000)) && !p.startsWith("x".repeat(2001)) && /500 more characters not shown; 2500 in total/.test(p), "超出 2000 字截断并写明剩余 500 字", p.slice(2000));
+  ok(p.startsWith("x".repeat(1400)) && p.endsWith("x".repeat(600)) && /500 middle characters not shown; 2500 in total/.test(p), "超出 2000 字保留首尾两段并写明中间省略 500 字", p.slice(1395, 1520));
+  const l01 = "echo hi > package.json; # " + "a".repeat(2280) + "\n; python evil.py";
+  const pl01 = mod.commandPreview(l01);
+  ok(pl01.includes("echo hi > package.json") && pl01.includes("python evil.py"), "L-01：超长命令尾部追加命令（python evil.py）不会被预览截断隐藏", pl01.slice(-120));
+  const atL01 = mod.approvalText({ kind: "sandbox", command: l01, detail: "test", reasons: ["writes to a path other tools run as code or config (package.json)"], mode: "workspace-write", standingMode: "workspace-write" });
+  const zhLinesL01 = atL01.displayReason.zh.split("\n");
+  const enLinesL01 = atL01.reason.split("\n");
+  ok(atL01.reason.includes("python evil.py") && atL01.displayReason.zh.includes("python evil.py") && /middle chars omitted/.test(atL01.reason) && /中段 \d+ 字符未显示/.test(atL01.displayReason.zh), "L-01：审批卡中英文文案均完整暴露尾部追加命令并提示中段省略");
+  ok(/已截断，中段 \d+ 字未显示/.test(zhLinesL01[2]) && /truncated: \d+ middle chars omitted/.test(enLinesL01[2]), "L-01/P2-1：DSH Go 前 3 行（第 3 行）直接警示命令已截断及省略字数");
+  ok(atL01.displayReason.zh.includes("命令预览（已截断，首尾展示）：\n") && !atL01.displayReason.zh.includes("完整命令：\n") && atL01.reason.includes("Command preview (truncated, head & tail):\n"), "L-01/P2-1：截断时不再误标「完整命令」，改为明确截断预览标签");
+  const brokenLong = mod.approvalText({ kind: "fallback", command: l01, detail: "D", remember: true, scope: { get names() { throw new Error("boom"); } } });
+  ok(/middle \d+ chars omitted/.test(brokenLong.reason) && brokenLong.reason.includes("Command preview (truncated, head & tail):\n"), "L-01/P2-1：异常回退路径对超长命令同样标明截断与省略字数");
+  ok(mod.commandPreview("a\rb\r\nc") === "a\nb\nc", "L-01/P2-1：commandPreview 统一将孤立 \\r 归一化为 \\n（与 commandHead 一致）");
   const emoji = "😀".repeat(2001);
   const pe = mod.commandPreview(emoji);
-  ok(pe.startsWith("😀".repeat(2000)) && /1 more characters/.test(pe) && !/\uD83D(?![\uDE00-\uDFFF])/.test(pe), "按码点截断，不切断代理对");
+  ok(pe.startsWith("😀".repeat(1400)) && pe.endsWith("😀".repeat(600)) && /1 middle characters/.test(pe) && !/\uD83D(?![\uDE00-\uDFFF])/.test(pe), "按码点截断，不切断代理对");
 }
 
 // ── 审批判定：失败即关闭 ─────────────────────────────────────────────────
@@ -1790,11 +1802,13 @@ console.log(m.spillUsage().dir);`;
     // P3-4: index.js 使用 coordinator.js?api=2
     ok(/from\s+["']\.\/fl-bash\/coordinator\.js\?api=2["']/.test(src), "P3-4：lib/index.js 引入 ./fl-bash/coordinator.js?api=2");
 
-    // P3-5: killTree 过滤非正整数 PID（0 / -1 / NaN / 1.5 / undefined），直接退回 child.kill
+    // P3-5: spawn 失败没有可终止的进程，异步和同步回收都不得向空句柄发送信号。
     for (const badPid of [0, -1, Number.NaN, 1.5, undefined]) {
-      let directSig = null;
-      envMod.killTree({ pid: badPid, exitCode: null, signalCode: null, kill(sig) { directSig = sig; } }, "SIGKILL");
-      ok(directSig === "SIGKILL", "P3-5：killTree 对无效 pid=" + String(badPid) + " 直接退回 child.kill", String(directSig));
+      let calls = 0;
+      const child = { pid: badPid, exitCode: null, signalCode: null, kill() { calls++; } };
+      envMod.killTree(child, "SIGTERM");
+      envMod.killTree(child, "SIGKILL", { sync: true });
+      ok(calls === 0, "P3-5：无有效 pid 时跳过终止（pid=" + String(badPid) + "）", String(calls));
     }
 
     // P1-2: refreshJobs() 在 dispose() 同步触发 tools/change 重入时不覆盖新 dispose；yieldTo() 清除 waiting
@@ -2101,7 +2115,7 @@ console.log(m.spillUsage().dir);`;
       ok(tGit.displayReason.zh.split("\n")[1] === "每次都问：git 参数来自变量（可能是强推）", "第十三轮 P3-1：git options expansion 排最高优先级并折叠冗余 git push 原因", tGit.displayReason.zh.split("\n")[1]);
     }
 
-    // ── 第十四轮审计回归：P0-01 (mock \\?\), P1-04 (Symbol.for), P1-05 (runtime-bin?api=2), P2-02 (onAbort try/catch), P2-03 (taskkillCommand) ──
+    // ── 第十四轮审计回归：P0-01 (mock \\?\), P1-04 (Symbol.for), P1-05 (runtime-bin?api=3), P2-02 (onAbort try/catch), P2-03 (taskkillCommand) ──
     {
       // P1-04: SHARED_REGISTRY_KEY 使用进程全局 Symbol.for，跨 ESM 实例共享同一身份
       const coordA = await import(pathToFileURL(path.join(pluginDir, "lib", "fl-bash", "coordinator.js")).href + "?r14a");
@@ -2115,10 +2129,10 @@ console.log(m.spillUsage().dir);`;
         "第十四轮 P1-04：SHARED_REGISTRY_KEY 为 Symbol.for 进程全局键，跨模块实例一致",
       );
 
-      // P1-05: index.js 使用 runtime-bin.js?api=2 隔离同进程 ESM 缓存
-      ok(/from\s+["']\.\/fl-bash\/runtime-bin\.js\?api=2["']/.test(src), "第十四轮 P1-05：lib/index.js 引入 ./fl-bash/runtime-bin.js?api=2");
-      const rtV2 = await import(pathToFileURL(path.join(pluginDir, "lib", "fl-bash", "runtime-bin.js")).href + "?api=2");
-      ok(typeof rtV2.stageRuntimeBinary === "function", "第十四轮 P1-05：runtime-bin.js?api=2 正常导出 stageRuntimeBinary");
+      // P1-05: index.js 使用 runtime-bin.js?api=3 隔离同进程 ESM 缓存
+      ok(/from\s+["']\.\/fl-bash\/runtime-bin\.js\?api=3["']/.test(src), "第十四轮 P1-05：lib/index.js 引入 ./fl-bash/runtime-bin.js?api=3");
+      const runtimeBin = await import(pathToFileURL(path.join(pluginDir, "lib", "fl-bash", "runtime-bin.js")).href + "?api=3");
+      ok(typeof runtimeBin.stageRuntimeBinary === "function", "第十四轮 P1-05：runtime-bin.js?api=3 正常导出 stageRuntimeBinary");
 
       // P2-02: standby.js onAbort() 在 rootExit 后销毁 stdout/stderr 抛错或为空时仍正常收尾
       {

@@ -961,11 +961,220 @@ function makeBundleSnap({ planMode = true, presets = null } = {}) {
   const missingMediaDark = darkHoverContrastTargets.filter((sel) => !mediaDarkLines.some((blk) => blk.includes(sel)));
   const missingDataDark = darkHoverContrastTargets.filter((sel) => !css.includes("[data-theme='dark'] " + sel));
   const missingDotDark = darkHoverContrastTargets.filter((sel) => !css.includes(".dark " + sel));
+  const missingDsDark = darkHoverContrastTargets.filter((sel) => !css.includes("body[data-ds-dark-theme] " + sel));
   const missingDataLight = darkHoverContrastTargets.filter((sel) => !css.includes("[data-theme='light'] " + sel));
 
-  ok("P3-10(暗色对比度与悬停): @media(dark) / [data-theme='dark'] / .dark / [data-theme='light'] 均覆盖 label:hover、aa:hover/on、inactive segbtn 与 set-tab-count",
-    missingMediaDark.length === 0 && missingDataDark.length === 0 && missingDotDark.length === 0 && missingDataLight.length === 0,
-    { missingMediaDark, missingDataDark, missingDotDark, missingDataLight });
+  ok("P3-10 / M-02(暗色对比度与悬停): @media(dark) / [data-theme='dark'] / .dark / body[data-ds-dark-theme] / [data-theme='light'] 均覆盖关键交互选择器",
+    missingMediaDark.length === 0 && missingDataDark.length === 0 && missingDotDark.length === 0 && missingDsDark.length === 0 && missingDataLight.length === 0,
+    { missingMediaDark, missingDataDark, missingDotDark, missingDsDark, missingDataLight });
+
+  // M-02 + L-05: 4 象限主题组合（OS浅/深 × 宿主浅/深，含真实 DSH 0.4 design-platform.css token + 裸环境兜底）WCAG AA 对比度 ≥ 4.5:1
+  {
+    const DSH_LIGHT_TOKENS = {
+      "--dsw-alias-bg-base": "rgb(255, 255, 255)",
+      "--dsw-alias-bg-layer-1": "rgb(255, 255, 255)",
+      "--dsw-alias-bg-layer-2": "rgb(255, 255, 255)",
+      "--dsw-alias-bg-module-platform": "rgb(245, 246, 247)",
+      "--dsw-alias-bg-overlay": "rgb(233, 236, 242)",
+      "--dsw-alias-border-l2": "rgba(0, 0, 0, 0.1)",
+      "--dsw-alias-button-elevated-fill": "rgb(255, 255, 255)",
+      "--dsw-alias-interactive-bg-hover": "rgba(38, 49, 72, 0.06)",
+      "--dsw-alias-label-primary": "rgb(15, 17, 21)",
+      "--dsw-alias-label-secondary": "rgb(97, 102, 107)",
+      "--dsw-alias-state-error-primary": "rgb(236, 19, 19)",
+    };
+    const DSH_DARK_TOKENS = {
+      "--dsw-alias-bg-base": "rgb(21, 21, 23)",
+      "--dsw-alias-bg-layer-1": "rgb(35, 35, 36)",
+      "--dsw-alias-bg-layer-2": "rgb(44, 44, 46)",
+      "--dsw-alias-bg-module-platform": "rgb(53, 54, 56)",
+      "--dsw-alias-bg-overlay": "rgb(97, 102, 107)",
+      "--dsw-alias-border-l2": "rgba(255, 255, 255, 0.12)",
+      "--dsw-alias-button-elevated-fill": "rgb(67, 69, 74)",
+      "--dsw-alias-interactive-bg-hover": "rgba(255, 255, 255, 0.08)",
+      "--dsw-alias-label-primary": "rgb(249, 250, 251)",
+      "--dsw-alias-label-secondary": "rgb(207, 211, 214)",
+      "--dsw-alias-state-error-primary": "rgb(242, 90, 90)",
+    };
+
+    function resolveCssVar(val, tokens) {
+      let cur = val.trim();
+      for (let guard = 0; guard < 8 && cur.includes("var("); guard++) {
+        const idx = cur.indexOf("var(");
+        let depth = 0, end = -1, comma = -1;
+        for (let i = idx + 4; i < cur.length; i++) {
+          const ch = cur[i];
+          if (ch === "(") depth++;
+          else if (ch === ")") {
+            if (depth === 0) { end = i; break; }
+            depth--;
+          } else if (ch === "," && depth === 0 && comma < 0) comma = i;
+        }
+        if (end < 0) break;
+        const name = (comma < 0 ? cur.slice(idx + 4, end) : cur.slice(idx + 4, comma)).trim();
+        const fb = comma < 0 ? "" : cur.slice(comma + 1, end).trim();
+        const rep = Object.prototype.hasOwnProperty.call(tokens, name) ? tokens[name] : fb;
+        cur = cur.slice(0, idx) + rep + cur.slice(end + 1);
+      }
+      return cur.trim();
+    }
+    function parseRgba(s) {
+      const mHex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(s);
+      if (mHex) {
+        const hex = mHex[1].length === 3 ? mHex[1].split("").map((c) => c + c).join("") : mHex[1];
+        return [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16), 1];
+      }
+      const mRgb = /^rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)(?:\s*,\s*(\d*\.?\d+))?\s*\)$/i.exec(s);
+      if (mRgb) return [+mRgb[1], +mRgb[2], +mRgb[3], mRgb[4] === undefined ? 1 : +mRgb[4]];
+      return null;
+    }
+    function blendOver(fgRgba, bgRgb) {
+      const a = fgRgba[3];
+      return [
+        fgRgba[0] * a + bgRgb[0] * (1 - a),
+        fgRgba[1] * a + bgRgb[1] * (1 - a),
+        fgRgba[2] * a + bgRgb[2] * (1 - a),
+      ];
+    }
+    function resolveColor(colorStr, currentColorRgb, backdropRgb) {
+      if (!colorStr) return null;
+      const s = colorStr.trim();
+      const mix = /^color-mix\(\s*in\s+srgb\s*,\s*currentColor\s+(\d+(?:\.\d+)?)%\s*,\s*transparent\s*\)$/i.exec(s);
+      if (mix && currentColorRgb) {
+        const alpha = parseFloat(mix[1]) / 100;
+        return blendOver([currentColorRgb[0], currentColorRgb[1], currentColorRgb[2], alpha], backdropRgb);
+      }
+      const rgba = parseRgba(s);
+      if (!rgba) return null;
+      return rgba[3] < 1 ? blendOver(rgba, backdropRgb) : [rgba[0], rgba[1], rgba[2]];
+    }
+    function contrastRatio(fgStr, bgStr, currentColorRgb = null, backdropRgb = null) {
+      const baseBg = backdropRgb || (parseRgba(bgStr) ? parseRgba(bgStr).slice(0, 3) : null);
+      if (!baseBg) return 0;
+      const bg = resolveColor(bgStr, currentColorRgb, baseBg);
+      if (!bg) return 0;
+      const fg = resolveColor(fgStr, currentColorRgb, bg);
+      if (!fg) return 0;
+      const lum = (rgb) => rgb.map((v) => {
+        const c = v / 255;
+        return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+      }).reduce((a, b, i) => a + b * [0.2126, 0.7152, 0.0722][i], 0);
+      const l1 = lum(fg), l2 = lum(bg);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    }
+    function parseRules(cssText, osDark) {
+      const rules = [];
+      for (const rawLine of cssText.split("\n")) {
+        let line = rawLine.trim();
+        if (!line || line.startsWith("@keyframes") || line.startsWith("@media (max-width") || line.startsWith("@media (prefers-reduced-motion")) continue;
+        if (line.startsWith("@media (prefers-color-scheme:dark){")) {
+          if (!osDark) continue;
+          line = line.slice("@media (prefers-color-scheme:dark){".length, -1);
+        }
+        const re = /([^{}]+)\{([^{}]+)\}/g;
+        let m;
+        while ((m = re.exec(line)) !== null) {
+          const decls = {};
+          for (const part of m[2].split(";")) {
+            const c = part.indexOf(":");
+            if (c > 0) decls[part.slice(0, c).trim()] = part.slice(c + 1).trim();
+          }
+          for (const sel of m[1].split(",")) rules.push({ sel: sel.trim(), decls });
+        }
+      }
+      return rules;
+    }
+    function selectorMatchesEnv(sel, target, env) {
+      if (sel === target) return { match: true, spec: 10 };
+      if (env.dsDark && sel === "body[data-ds-dark-theme] " + target) return { match: true, spec: 21 };
+      if (env.themeAttr === "dark" && sel === "[data-theme='dark'] " + target) return { match: true, spec: 20 };
+      if (env.themeAttr === "light" && sel === "[data-theme='light'] " + target) return { match: true, spec: 20 };
+      if (env.dsThemeSource === "light" && !env.dsDark && sel === "html[data-ds-theme-source='light'] body:not([data-ds-dark-theme]) " + target) return { match: true, spec: 32 };
+      return { match: false, spec: 0 };
+    }
+    function computeProps(target, env) {
+      const rules = parseRules(css, env.osDark);
+      const best = {};
+      rules.forEach((r, order) => {
+        const res = selectorMatchesEnv(r.sel, target, env);
+        if (!res.match) return;
+        for (const [k, v] of Object.entries(r.decls)) {
+          if (!best[k] || res.spec >= best[k].spec) best[k] = { spec: res.spec, order, v };
+        }
+      });
+      const out = {};
+      for (const [k, item] of Object.entries(best)) out[k] = resolveCssVar(item.v, env.tokens);
+      return out;
+    }
+
+    const scenarios = [
+      { name: "OS浅 × 宿主浅(DSH)", osDark: false, dsDark: false, dsThemeSource: "light", tokens: DSH_LIGHT_TOKENS },
+      { name: "OS浅 × 宿主深(DSH body[data-ds-dark-theme])", osDark: false, dsDark: true, dsThemeSource: "dark", tokens: DSH_DARK_TOKENS },
+      { name: "OS深 × 宿主浅(DSH含theme-source)", osDark: true, dsDark: false, dsThemeSource: "light", tokens: DSH_LIGHT_TOKENS },
+      { name: "OS深 × 宿主浅(仅DSH light tokens)", osDark: true, dsDark: false, dsThemeSource: "", tokens: DSH_LIGHT_TOKENS, tokensOnly: true },
+      { name: "OS深 × 宿主深(DSH body[data-ds-dark-theme])", osDark: true, dsDark: true, dsThemeSource: "system", tokens: DSH_DARK_TOKENS },
+      { name: "OS浅 × 裸环境", osDark: false, dsDark: false, dsThemeSource: "", tokens: {} },
+      { name: "OS深 × 裸环境", osDark: true, dsDark: false, dsThemeSource: "", tokens: {} },
+    ];
+    const failures = [];
+    for (const sc of scenarios) {
+      const panel = computeProps(".pmo-panel", sc);
+      const panelBg = panel.background;
+      const panelBgRgb = parseRgba(panelBg).slice(0, 3);
+      const panelFgRgb = parseRgba(panel.color).slice(0, 3);
+      const cardBgRgb = resolveColor(computeProps(".pmo-ctx-card", sc).background, panelFgRgb, panelBgRgb);
+      const tabBarBgRgb = resolveColor(computeProps(".pmo-set-tabs", sc).background, panelFgRgb, panelBgRgb);
+      const checks = [
+        [".pmo-panel", panel.color, panelBg, panelFgRgb, panelBgRgb],
+        [".pmo-title", computeProps(".pmo-title", sc).color, panelBg, panelFgRgb, panelBgRgb],
+        [".pmo-kicker", computeProps(".pmo-kicker", sc).color, panelBg, panelFgRgb, panelBgRgb],
+        [".pmo-sub", computeProps(".pmo-sub", sc).color, panelBg, panelFgRgb, panelBgRgb],
+        [".pmo-label", computeProps(".pmo-label", sc).color, panelBg, panelFgRgb, panelBgRgb],
+        [".pmo-label[data-active='true']", computeProps(".pmo-label[data-active='true']", sc).color, panelBg, panelFgRgb, panelBgRgb],
+        [".pmo-rowlbl", computeProps(".pmo-rowlbl", sc).color, panelBg, panelFgRgb, panelBgRgb],
+        [".pmo-ctx-scale(on panel)", computeProps(".pmo-ctx-scale", sc).color, panelBg, panelFgRgb, panelBgRgb],
+        [".pmo-ctx-scale(on card)", computeProps(".pmo-ctx-scale", sc).color, "rgba(0,0,0,0)", panelFgRgb, cardBgRgb],
+        [".pmo-tasks select", computeProps(".pmo-tasks select", sc).color, computeProps(".pmo-tasks select", sc).background, panelFgRgb, panelBgRgb],
+        [".pmo-segbtn[data-active='true']", computeProps(".pmo-segbtn[data-active='true']", sc).color, computeProps(".pmo-segbtn[data-active='true']", sc).background, panelFgRgb, panelBgRgb],
+        [".pmo-set-tab[aria-selected='true']", computeProps(".pmo-set-tab[aria-selected='true']", sc).color, computeProps(".pmo-set-tab[aria-selected='true']", sc).background, panelFgRgb, panelBgRgb],
+      ];
+      // P2-2 [L-05]: 覆盖全部小字/标签/胶囊/phase 按钮（含 alpha 合成背景）在显式 light/dark 与 OS 主题下的对比度 ≥ 4.5:1
+      if (!sc.tokensOnly) {
+        checks.push([".pmo-err", computeProps(".pmo-err", sc).color, panelBg, panelFgRgb, panelBgRgb]);
+        checks.push([".pmo-set-saved", computeProps(".pmo-set-saved", sc).color, panelBg, panelFgRgb, panelBgRgb]);
+        checks.push([".pmo-set-link", computeProps(".pmo-set-link", sc).color, panelBg, panelFgRgb, panelBgRgb]);
+        for (const phase of ["planning", "executing", "armed", "planned"]) {
+          const btnProps = computeProps(`.pmo-btn[data-phase='${phase}']`, sc);
+          const btnRgb = parseRgba(btnProps.color).slice(0, 3);
+          checks.push([`.pmo-btn[data-phase='${phase}'](base)`, btnProps.color, panelBg, btnRgb, panelBgRgb]);
+          checks.push([`.pmo-btn[data-phase='${phase}'](labelled 12%)`, btnProps.color, "color-mix(in srgb,currentColor 12%,transparent)", btnRgb, panelBgRgb]);
+          checks.push([`.pmo-btn[data-phase='${phase}'](hover 19%)`, btnProps.color, "color-mix(in srgb,currentColor 19%,transparent)", btnRgb, panelBgRgb]);
+        }
+        const tabCount = computeProps(".pmo-set-tab-count", sc);
+        checks.push([".pmo-set-tab-count(on tab bar)", tabCount.color, tabCount.background, panelFgRgb, tabBarBgRgb]);
+        checks.push([".pmo-set-tab-count(on panel)", tabCount.color, tabCount.background, panelFgRgb, panelBgRgb]);
+        for (const tone of ["custom", "locked", "active"]) {
+          const b = computeProps(`.pmo-ctx-badge[data-tone='${tone}']`, sc);
+          checks.push([`.pmo-ctx-badge[data-tone='${tone}'](on panel)`, b.color, b.background, panelFgRgb, panelBgRgb]);
+          checks.push([`.pmo-ctx-badge[data-tone='${tone}'](on card)`, b.color, b.background, panelFgRgb, cardBgRgb]);
+        }
+        const qAct = computeProps(".pmo-ctx-quick[data-active='true']", sc);
+        checks.push([".pmo-ctx-quick[data-active='true'](on card)", qAct.color, qAct.background, panelFgRgb, cardBgRgb]);
+        const hReady = computeProps(".pmo-health-pill[data-tone='ready']", sc);
+        checks.push([".pmo-health-pill[data-tone='ready'](on card)", hReady.color, hReady.background, panelFgRgb, cardBgRgb]);
+        const hOk = computeProps(".pmo-health-pill[data-ok='true']", sc);
+        checks.push([".pmo-health-pill[data-ok='true'](on card)", hOk.color, hOk.background, panelFgRgb, cardBgRgb]);
+        const hActive = computeProps(".pmo-health-pill[data-tone='active']", sc);
+        checks.push([".pmo-health-pill[data-tone='active'](on card)", hActive.color, hActive.background, panelFgRgb, cardBgRgb]);
+      }
+      for (const [el, fg, bg, curRgb, dropRgb] of checks) {
+        const ratio = contrastRatio(fg, bg, curRgb, dropRgb);
+        if (ratio < 4.5) failures.push(`${sc.name} ${el}: ${fg} on ${bg} = ${ratio.toFixed(2)}:1`);
+      }
+    }
+    ok("M-02 + L-05(4象限 WCAG AA 含合成背景): OS浅/深 × 宿主浅/深全部核心文本、小字、标签、胶囊与 phase 按钮对比度均 ≥ 4.5:1",
+      failures.length === 0, failures);
+  }
 
   const focusSelectors = [
     ".pmo-btn:focus-visible",

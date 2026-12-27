@@ -7,11 +7,24 @@
 // 6. DSH 0.4+ sessionProjections.getProjections() 优先于弃用 snapshot()，旧宿主无缝回退；
 // 7. 真实 DSH（Cordis + Tools + PlanModeController + PtcToolRegistry）直调与 PTC 顺序/并发端到端验证。
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { boot } from "./helpers/progress.mjs";
 import { PTC_PLAN_VISIBILITY } from "../lib/plan-copy.js";
+
+const tempDirs = new Set();
+const makeTempHome = (prefix) => {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.add(dir);
+  return dir;
+};
+process.on("exit", () => {
+  for (const dir of tempDirs) {
+    try { rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+  tempDirs.clear();
+});
 
 const state = async (h, sid) => (await h.call("GET", "/api/plan-mode/state", null, sid ?? h.session.id)).body;
 const progress = async (h, sid) => (await h.call("GET", "/api/plan-mode/progress", null, sid ?? h.session.id)).body;
@@ -174,7 +187,8 @@ const emit = (h, type, data, sess) => h.fire("session/event", sess ?? h.session,
 
 // ── 5. 防御纵深：即使关闭 tools.guard (DSH_FLASH_PRESETS_REVIEW_GUARD=0)，自动批准也不在同一步重复放行 ──
 {
-  const home = mkdtempSync(join(tmpdir(), "pmui-182-noguard-"));
+  const home = makeTempHome("pmui-182-noguard-");
+  try {
   mkdirSync(join(home, "plan-mode-ui"), { recursive: true });
   writeFileSync(join(home, "plan-mode-ui", "state.json"), JSON.stringify({
     version: 1, default: { tier: "light", scope: "always", max: false, autoApprove: true }, sessions: {},
@@ -213,12 +227,16 @@ const emit = (h, type, data, sess) => h.fire("session/event", sess ?? h.session,
   const r2 = ask(req, () => "NEXT");
   assert.equal(r2, "NEXT", "无 tools.guard 时 canAutoApprovePlan 仍拒绝同一步二次自动批准");
   console.log("PASS #182-5 关闭 tools.guard 时 canAutoApprovePlan 仍兜底阻止二次自动批准");
+  } finally {
+    tempDirs.delete(home);
+    try { rmSync(home, { recursive: true, force: true }); } catch {}
+  }
 }
 
 // ── 6. Node PTC 结果可见性提示：外部 PTC 预设恒定注入且 0 字节缓存变动；Flash / 非 PTC / off 不注入 ──
 {
   const makePromptHost = async ({ tier = "light", presetId, hasRunCode, planActive = false }) => {
-    const home = mkdtempSync(join(tmpdir(), "pmui-182-ptc-"));
+    const home = makeTempHome("pmui-182-ptc-");
     mkdirSync(join(home, "plan-mode-ui"), { recursive: true });
     writeFileSync(join(home, "plan-mode-ui", "state.json"), JSON.stringify({
       version: 1, default: { tier, scope: "auto", max: false, autoApprove: true }, sessions: {},
@@ -310,7 +328,7 @@ if (process.env.DSH_TEST_PTC_REGISTRY === "1") {
   const { PlanModeController, planProjectionDefinition: projection } = await import("@deepseek-ai/dsh-plan-mode");
 
   const runRealScenario = async ({ usePtc, mode }) => {
-    const home = mkdtempSync(join(tmpdir(), "pmui-182-real-"));
+    const home = makeTempHome("pmui-182-real-");
     mkdirSync(join(home, "plan-mode-ui"), { recursive: true });
     writeFileSync(join(home, "plan-mode-ui", "state.json"), JSON.stringify({
       version: 1, default: { tier: "light", scope: "always", max: false, autoApprove: true }, sessions: {},
@@ -455,6 +473,8 @@ if (process.env.DSH_TEST_PTC_REGISTRY === "1") {
     } finally {
       removeRoot();
       await ctx.stop?.();
+      tempDirs.delete(home);
+      try { rmSync(home, { recursive: true, force: true }); } catch {}
     }
   };
 

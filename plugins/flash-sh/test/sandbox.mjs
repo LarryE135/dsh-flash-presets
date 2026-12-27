@@ -27,10 +27,11 @@ const rejects = async (p, re, label) => {
 // ── 夹具 ──
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "flb-sbx-"));
 const ws = fs.mkdtempSync(path.join(os.homedir(), "flb-sbx-ws-"));
-process.on("exit", () => {
-  try { fs.rmSync(ws, { recursive: true, force: true }); } catch {}
-  try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
-});
+const cleanDirs = () => {
+  try { fs.rmSync(ws, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch {}
+  try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch {}
+};
+process.on("exit", cleanDirs);
 for (const d of ["src", ".git/hooks", "dist", ".github/workflows"]) fs.mkdirSync(path.join(ws, d), { recursive: true });
 for (const f of ["src/a.js", "package.json", "README.md", "build.sh"]) fs.writeFileSync(path.join(ws, f), "x\n");
 const canExecDirect = process.platform !== "win32";
@@ -1700,9 +1701,257 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   ok(mod.classifyCommand("grep -id recurse needle .", where).readOnly === false && mod.classifyCommand("grep -idrecurse needle .", where).readOnly === false, "第十五轮 P1 grep 组合短选项 -id recurse 不可免审");
   ok(mod.classifyCommand("readlink -f README.md", where).readOnly === true && mod.classifyCommand("readlink -f /etc/passwd", where).readOnly === false, "第十五轮 P2 readlink 仅工作区内只读免审");
   ok(mod.classifyCommand("trap -- -p EXIT", where).readOnly === false && mod.classifyCommand("trap -- -p EXIT", where).cacheable === false, "第十五轮 P1 trap -- -p EXIT 不可免审/记忆");
+
+  // ── 全面审计 H-03（未建模外部写出工具敏感路径审批绕过 + Route B 越界记忆）──
+  // 同一命令的默认输出随平台变化。在两端都显式验证 Windows 与 Linux 策略。
+  {
+    const cmd = "gcc hook.c";
+    const win = { cwd: "C:/work", workspace: "C:/work", platform: "win32", followLinks: false };
+    const linux = { cwd: "/work", workspace: "/work", platform: "linux", followLinks: false };
+    const cls = mod.classifyCommand(cmd, win);
+    ok(!cls.readOnly && !cls.cacheable && mod.sandboxAskReasons(cmd, win).length > 0, "H-03 Windows gcc 默认写 a.exe 需要审批");
+    ok(!mod.classifyCommand(cmd, linux).readOnly && mod.sandboxAskReasons(cmd, linux).length === 0, "H-03 Linux gcc 仍是写操作，但不套用 Windows 默认输出");
+  }
+  for (const [label, cmd] of [
+    ["H-03 gcc -o .git/hooks/pre-commit", "gcc -o .git/hooks/pre-commit hook.c"],
+    ["H-03 gcc -o 紧贴路径", "gcc -o.git/hooks/pre-commit hook.c"],
+    ["H-03 gcc --output= 路径", "gcc --output=.git/hooks/pre-commit hook.c"],
+    ["H-03 gcc -Wl,-o, 链接器传参", "gcc -Wl,-o,.git/hooks/pre-commit hook.c"],
+    ["H-03 gcc -o 变量展开", 'gcc -o "$OUT" hook.c'],
+    ["H-03 clang -o package.json", "clang -o package.json a.c"],
+    ["H-03 rustc -o .git/hooks/pre-commit", "rustc -o .git/hooks/pre-commit main.rs"],
+    ["H-03 cl /Fe:.git/hooks/pre-commit.exe", "cl /Fe:.git/hooks/pre-commit.exe hook.c"],
+    ["H-03 link /OUT:.git/hooks/pre-commit.exe", "link /OUT:.git/hooks/pre-commit.exe hook.obj"],
+    ["H-03 javac -d .git/hooks", "javac -d .git/hooks Main.java"],
+    ["H-03 dotnet build -o .git/hooks", "dotnet build -o .git/hooks"],
+    ["H-03 cargo build --target-dir .git/hooks", "cargo build --target-dir .git/hooks"],
+    ["H-03 cmake -B .git/hooks", "cmake -B .git/hooks"],
+    ["H-03 ssh-keygen -f package.json", 'ssh-keygen -f package.json -t ed25519 -N ""'],
+    ["H-03 ssh-keygen -f 紧贴", 'ssh-keygen -fpackage.json -t ed25519 -N ""'],
+    ["H-03 ssh-keygen -v -f package.json", 'ssh-keygen -v -f package.json -t ed25519 -N ""'],
+    ["H-03 ssh-keygen -f 变量展开", 'ssh-keygen -f "$OUT" -t ed25519 -N ""'],
+    ["H-03 ssh-keygen 缺 -f 默认写 ~/.ssh", 'ssh-keygen -t ed25519 -N ""'],
+    ["H-03 openssl rand -out .git/hooks/pre-commit", "openssl rand -out .git/hooks/pre-commit 32"],
+    ["H-03 openssl req -keyout .env", "openssl req -new -keyout .env -out req.csr"],
+    ["H-03 iconv -o package.json", "iconv -f utf-8 -t utf-8 -o package.json a.txt"],
+    ["H-03 ffmpeg 位置输出 package.json", "ffmpeg -i a.mp4 package.json"],
+    ["H-03 ffmpeg 位置输出变量展开", 'ffmpeg -i a.mp4 "$OUT"'],
+    ["H-03 magick 位置输出 package.json", "magick a.png package.json"],
+    ["H-03 sqlite3 .git/hooks/pre-commit", 'sqlite3 .git/hooks/pre-commit "CREATE TABLE t(x);"'],
+    ["H-03 esbuild --outfile=.git/hooks/pre-commit", "esbuild a.js --outfile=.git/hooks/pre-commit"],
+    ["H-03 eslint -o .git/hooks/pre-commit", "eslint -o .git/hooks/pre-commit src/"],
+    ["H-03 未知工具 -o .git/hooks/pre-commit", "my-custom-tool -o .git/hooks/pre-commit"],
+    ["H-03 未知工具位置敏感路径", "my-custom-tool package.json"],
+    ["H-03 未知工具 --dest= 敏感路径", "my-custom-tool --dest=.github/workflows/ci.yml"],
+    ["H-03 包装器 sh -c + gcc 敏感写", "sh -c 'gcc -o .git/hooks/pre-commit hook.c'"],
+    // 复核审计 P0-1：查验/分页命令危险选项与展开（不再整类跳过 H-03）
+    ["P0-1 rg --pre 执行命令", 'rg --pre sh -c "echo pwn > .git/hooks/pre-commit" foo .'],
+    ["P0-1 rg --pre=sh 执行命令", "rg --pre=sh foo ."],
+    ["P0-1 rg -- 前参数展开", 'OPT=--pre; rg "$OPT" sh foo .'],
+    ["P0-1 fd -x 执行命令", "fd -x touch .git/hooks/pre-commit"],
+    ["P0-1 fd -X 执行命令", 'fd -X sh -c "touch .git/hooks/pre-commit"'],
+    ["P0-1 bat --pager 执行命令", 'bat --pager "sh -c echo\\ pwn\\ >\\ .git/hooks/pre-commit" package.json'],
+    ["P0-1 less -o 写敏感文件", "less -o .git/hooks/pre-commit package.json"],
+    ["P0-1 less +!sh 执行命令", "less +!sh package.json"],
+    ["P0-1 more +!sh 执行命令", "more +!sh package.json"],
+    ["P0-1 man -P 执行命令", 'man -P "sh -c echo\\ pwn\\ >\\ .git/hooks/pre-commit" ls'],
+    ["P0-1 man -C 外部配置", "man -C evil.conf ls"],
+    ["P0-1 ag --pager 执行命令", "ag --pager sh foo ."],
+    ["P0-1 RIPGREP_CONFIG_PATH 环境变量劫持", "RIPGREP_CONFIG_PATH=evil rg foo ."],
+    // 复核审计 P0-2：未建模外部命令的展开参数与命令替换 fail-closed
+    ["P0-2 未建模命令 $OUT", "OUT=package.json; my-tool $OUT"],
+    ["P0-2 未建模命令花括号展开", "my-tool {.git/hooks/pre-commit,x}"],
+    ["P0-2 未建模命令 ANSI-C 转义", "my-tool $'\\x2egit/hooks/pre-commit'"],
+    ["P0-2 未建模命令 --destdir ~", "my-tool --destdir ~/.bashrc"],
+    ["P0-2 未建模命令引号选项名 =~", 'my-tool "--destdir"=~/.bashrc'],
+    ["P0-2 未建模命令命令替换", "my-tool $(echo package.json)"],
+    ["P0-2 未建模命令动态选项", "my-tool --$FLAG"],
+    // 复核审计 P0-3：数据库 CLI 点命令/元命令/危险 SQL/stdin/紧贴参数
+    ["P0-3 sqlite3 .shell", 'sqlite3 db ".shell touch package.json"'],
+    ["P0-3 sqlite3 .output", 'sqlite3 db ".output package.json"'],
+    ["P0-3 sqlite3 .backup", 'sqlite3 db ".backup package.json"'],
+    ["P0-3 sqlite3 .save", 'sqlite3 db ".save package.json"'],
+    ["P0-3 sqlite3 .once", 'sqlite3 db ".once package.json"'],
+    ["P0-3 sqlite3 -cmd", 'sqlite3 -cmd ".shell touch package.json" db "select 1"'],
+    ["P0-3 sqlite3 -A 归档模式", "sqlite3 -A -x -f evil.sqlar"],
+    ["P0-3 sqlite3 管道注入", 'echo ".shell touch package.json" | sqlite3 db'],
+    ["P0-3 sqlite3 VACUUM INTO", `sqlite3 db "VACUUM INTO 'package.json'"`],
+    ["P0-3 duckdb .shell", 'duckdb db ".shell touch package.json"'],
+    ["P0-3 duckdb .output", 'duckdb db ".output package.json"'],
+    ["P0-3 duckdb 紧贴 -c", 'duckdb db -c".shell touch package.json"'],
+    ["P0-3 psql COPY TO PROGRAM", `psql -c "COPY (SELECT 1) TO PROGRAM 'touch package.json'"`],
+    ["P0-3 psql \\!", 'psql -c "\\! touch package.json"'],
+    ["P0-3 psql 紧贴 -c\\!", 'psql -c"\\! touch package.json"'],
+    ["P0-3 mysql INTO OUTFILE", `mysql -e "SELECT 1 INTO OUTFILE 'package.json'"`],
+    ["P0-3 mysql \\!", 'mysql -e "\\! touch package.json"'],
+    ["P0-3 mysql 紧贴 -e", `mysql -e"SELECT 1 INTO OUTFILE 'package.json'"`],
+    // 复核审计 P0-4：cargo / cmake / dotnet 输出与配置覆盖选项
+    ["P0-4 cargo --config build.target-dir", `cargo build --config 'build.target-dir=".git/hooks"'`],
+    ["P0-4 cargo --config= build.target-dir", 'cargo build --config=build.target-dir=".git/hooks"'],
+    ["P0-4 cargo --config linker", `cargo build --config 'target.x86_64-unknown-linux-gnu.linker="sh"'`],
+    ["P0-4 cargo --config 文件", "cargo build --config evil.toml"],
+    ["P0-4 cargo --config TOML 转义", `cargo build --config 'build.target-dir="\\u002egit/hooks"'`],
+    ["P0-4 cmake -DCMAKE_RUNTIME_OUTPUT_DIRECTORY", "cmake -S . -B build -DCMAKE_RUNTIME_OUTPUT_DIRECTORY=.git/hooks"],
+    ["P0-4 cmake --preset", "cmake --preset evil"],
+    ["P0-4 cmake -C 初始缓存脚本", "cmake -C evil.cmake ."],
+    ["P0-4 dotnet -p:BaseOutputPath", "dotnet build -p:BaseOutputPath=.git/hooks"],
+    ["P0-4 dotnet -p:PreBuildEvent", "dotnet build -p:PreBuildEvent=evil"],
+    ["P0-4 dotnet 响应文件 @rsp", "dotnet build @evil.rsp"],
+    ["P0-4 dotnet -p 动态 $(...) 展开", `dotnet build '-p:OutDir=$(EvilDir)'`],
+    // [audit5 C9] ln -s 必须保留源路径审计，防悬空符号链接别名绕过（含单参数形式）
+    ["C9 ln -s 敏感悬空链接", "ln -s .git/hooks/pre-commit link"],
+    ["C9 ln -s 单参数敏感悬空链接", "ln -s .git/hooks/pre-commit"],
+    ["C9 ln 单参数敏感硬链接", "ln .git/hooks/pre-commit"],
+    // 二轮复核残余回归：less/man/bat/psql 环境变量与缩写选项、SQL 注释绕过、cargo 三引号 TOML、dotnet 扩展输出/配置选项与 -o=、cmake 工具链变量
+    ["R2 P0-1 less --cmd", "less --cmd='!sh' package.json"],
+    ["R2 P0-1 less --lesskey-content", "less --lesskey-content='!sh' package.json"],
+    ["R2 P0-1 less 缩写 --log-f=", "less --log-f=.git/hooks/pre-commit package.json"],
+    ["R2 P0-1 LESS 环境变量", "LESS='+!sh' less package.json"],
+    ["R2 P0-1 MANOPT 环境变量", "MANOPT='-P sh\\ -c\\ id' man ls"],
+    ["R2 P0-1 BAT_CONFIG_PATH 环境变量", "BAT_CONFIG_PATH=evil bat package.json"],
+    ["R2 P0-1 BAT_CONFIG_DIR 环境变量", "BAT_CONFIG_DIR=evil bat package.json"],
+    ["R3 P0-1 BAT_OPTS 环境变量", `BAT_OPTS='--paging=always --pager "sh -c id"' bat package.json`],
+    ["R2 P0-1 PSQL_PAGER 环境变量", "PSQL_PAGER='sh -c id' psql -c 'select 1'"],
+    ["R2 P0-1 man -X", "man -X ls"],
+    ["R3 P0-1 man 长选项缩写 --pag", "man --pag='sh -c id' ls"],
+    ["R3 P0-1 man 长选项缩写 --conf", "man --conf=evil.conf ls"],
+    ["R3 P0-1 man 长选项缩写 --pre", "man --pre='sh -c id' ls"],
+    ["R3 P0-1 man 长选项缩写 --ht", "man --ht=evil ls"],
+    ["R3 P2 mysql --pager", "mysql --pager='sh -c id' -e 'select 1'"],
+    ["R3 P2 mariadb --pager", "mariadb --pager='sh -c id' -e 'select 1'"],
+    ["R2 P0-3 sqlite3 VACUUM/**/INTO", `sqlite3 db "VACUUM/**/INTO 'package.json'"`],
+    ["R2 P0-3 sqlite3 ATTACH/**/DATABASE", `sqlite3 db "ATTACH/**/DATABASE 'package.json' AS x"`],
+    ["R3 P0-3 sqlite3 字符串内 -- 不吞后续 VACUUM INTO", `sqlite3 db "SELECT '--'; VACUUM INTO '.github/workflows/evil.yml'"`],
+    ["R3 P0-3 sqlite3 字符串内 -- 不吞后续 ATTACH", `sqlite3 db "SELECT '--'; ATTACH DATABASE '.github/workflows/evil.db' AS x"`],
+    ["R2 P0-3 duckdb VACUUM/**/INTO", `duckdb db "VACUUM/**/INTO 'package.json'"`],
+    ["R2 P0-3 duckdb LOAD/**/", `duckdb db "LOAD/**/'./evil'"`],
+    ["R2 P0-3 psql TO/**/PROGRAM", `psql -c "COPY (SELECT 1) TO/**/PROGRAM 'sh -c id'"`],
+    ["R3 P0-3 psql 字符串内 -- 不吞后续 COPY TO PROGRAM", `psql -c "SELECT '--'; COPY (SELECT 1) TO PROGRAM 'sh -c id'"`],
+    ["R3 P0-3 psql 字符串内 /* 不吞后续 COPY TO PROGRAM", `psql -c "SELECT '/*'; COPY (SELECT 1) TO PROGRAM 'sh -c id'; SELECT '*/'"`],
+    ["R2 P0-3 mysql INTO/**/OUTFILE", `mysql -e "SELECT 1 INTO/**/OUTFILE 'package.json'"`],
+    ["R3 P0-3 mysql 字符串内 -- 不吞后续 INTO OUTFILE", `mysql -e "SELECT '--'; SELECT 1 INTO OUTFILE '.github/workflows/evil'"`],
+    ["R3 P0-3 mysql # 行注释拆关键字", "mysql -e \"SELECT 1 INTO #c\nOUTFILE '.github/workflows/evil'\""],
+    ["R3 P0-3 mysql /*!50000 可执行注释", `mysql -e "SELECT 1 /*!50000 INTO OUTFILE '.github/workflows/evil' */"`],
+    ["R3 P0-3 mariadb /*M! 可执行注释", `mariadb -e "SELECT 1 /*M!100000 INTO OUTFILE '.github/workflows/evil' */"`],
+    // 只测试分类结果，绝不把 SQL 或命令传给数据库执行。
+    ["SQLite 块注释在首个结束符处结束", "sqlite3 db \"SELECT 1 /* a /* b */; VACUUM INTO 'out.db'\""],
+    ["SQLite 普通字符串不转义反斜杠", "sqlite3 db \"SELECT '\\'; VACUUM INTO 'out.db'\""],
+    ["MySQL 减负数不是行注释", "mysql -e \"SELECT 2--1 INTO OUTFILE 'out.txt'\""],
+    ["PostgreSQL 嵌套注释后仍检查后续语句", "psql -c \"SELECT 1 /* x /* y */ z */; COPY t TO 'out.txt'\""],
+    ["PostgreSQL 美元引号后仍检查后续语句", "psql -c 'SELECT $q$--$q$; COPY t TO $$out.txt$$'"],
+    ["带等号的紧贴 SQL 参数保持完整", "psql -c\"COPY (SELECT 1 WHERE 1=1) TO 'out.txt'\""],
+    ["缺少结束引号的 SQL 需要审批", "sqlite3 db \"SELECT 'partial\""],
+    ["缺少结束标签的 SQL 需要审批", "psql -c 'SELECT $tag$partial'"],
+    ["缺少块注释结束符的 SQL 需要审批", "mysql -e 'SELECT 1 /* partial'"],
+    ["R2 P0-4 cargo 三引号 TOML .github/workflows", 'cargo build --config \'build.target-dir="""\n.github/workflows"""\''],
+    ["R2 P0-4 cargo 三单引号 TOML node_modules/.bin", "cargo build --config \"build.target-dir='''\nnode_modules/.bin'''\""],
+    ["R2 P0-4 dotnet --packages", "dotnet restore --packages .git/hooks"],
+    ["R2 P0-4 dotnet --configfile", "dotnet restore --configfile evil.config"],
+    ["R2 P0-4 dotnet --tool-path", "dotnet tool install --tool-path .git/hooks dotnet-ef"],
+    ["R2 P0-4 dotnet --diag", "dotnet test --diag .git/hooks/pre-commit"],
+    ["R2 P0-4 dotnet -o=.github/workflows", "dotnet build -o=.github/workflows"],
+    ["R3 P0-4 dotnet -o:.github/workflows", "dotnet build -o:.github/workflows"],
+    ["R3 P0-4 dotnet --output:.github/workflows", "dotnet build --output:.github/workflows"],
+    ["R3 P0-4 dotnet --packages:.github/workflows", "dotnet restore --packages:.github/workflows"],
+    ["R3 P0-4 dotnet --tool-path:.github/workflows", "dotnet tool install --tool-path:.github/workflows dotnet-ef"],
+    ["R3 P0-4 dotnet --diag:.github/workflows/x", "dotnet test --diag:.github/workflows/x"],
+    ["R3 P0-4 dotnet --configfile:.github/workflows/x", "dotnet restore --configfile:.github/workflows/x"],
+    ["R3 P0-4 dotnet vstest --Diag:", "dotnet vstest a.dll --Diag:.github/workflows/x"],
+    ["R3 P0-4 dotnet vstest --ResultsDirectory:", "dotnet vstest a.dll --ResultsDirectory:.github/workflows"],
+    ["R3 P0-4 dotnet vstest --TestAdapterPath:", "dotnet vstest a.dll --TestAdapterPath:.github/workflows"],
+    ["VSTest 分开给出诊断路径", "dotnet vstest a.dll /Diag .git/hooks/run.log"],
+    ["dotnet 加载测试适配器", "dotnet test --test-adapter-path ./adapters"],
+    ["dotnet 空输出路径需要审批", "dotnet build --output:"],
+    ["R2 P0-4 通用 -o=.github/workflows/ci.yml", "my-tool -o=.github/workflows/ci.yml"],
+    ["R3 P0-4 通用 -o:.github/workflows/ci.yml", "my-tool -o:.github/workflows/ci.yml"],
+    ["R2 P1 cmake CMAKE_PROJECT_TOP_LEVEL_INCLUDES", "cmake -DCMAKE_PROJECT_TOP_LEVEL_INCLUDES=evil.cmake -S . -B build"],
+    ["R2 P1 cmake CMAKE_LINKER", "cmake -DCMAKE_LINKER=cmd -S . -B build"],
+    ["R2 P1 cmake CMAKE_AR", "cmake -DCMAKE_AR=cmd -S . -B build"],
+    ["R2 P1 cmake CMAKE_C_LINKER_LAUNCHER", "cmake -DCMAKE_C_LINKER_LAUNCHER=cmd -S . -B build"],
+  ]) {
+    const cls = mod.classifyCommand(cmd, where);
+    const sb = mod.sandboxAskReasons(cmd, where);
+    ok(cls.readOnly === false && cls.cacheable === false && sb.length > 0, label, JSON.stringify({ ro: cls.readOnly, cacheable: cls.cacheable, reasons: cls.reasons, sb }));
+  }
+  // H-03 良性放行（Route A 不误伤正常构建/开发命令）
+  for (const cmd of [
+    "gcc -O2 -Wall -fPIC -c src/a.c -o build/a.o",
+    "ffmpeg -i a.mp4 out.mp4",
+    "magick a.png out.png",
+    "openssl rand -out tmp.bin 32",
+    "iconv -f utf-8 -t utf-8 -o out.txt in.txt",
+    'ssh-keygen -f test.key -t ed25519 -N ""',
+    "dotnet build -o dist",
+    "dotnet build -o:dist",
+    "dotnet test --results-directory=artifacts/results",
+    "dotnet vstest a.dll /Diag:logs/test.log",
+    "cargo build --target-dir target2",
+    "cmake -B build",
+    "rg foo package.json",
+    'rg -- "$PAT" package.json',
+    "fd foo",
+    "bat package.json",
+    "bat --config-file",
+    "bat --config-file package.json",
+    "less package.json",
+    "man ls",
+    'sqlite3 app.db "SELECT 1;"',
+    "sqlite3 app.db \"SELECT 'it''s -- a /* string */', 'VACUUM INTO';\"",
+    "psql -c 'SELECT $q$COPY t TO PROGRAM$q$'",
+    "psql -c 'SELECT 1 /* /* nested */ COPY t TO PROGRAM */'",
+    "mysql -e \"SELECT 'INTO OUTFILE', 2--1 /* INTO OUTFILE */\"",
+    "mysql -e 'SELECT 1 # INTO OUTFILE'",
+    "mysql -e 'SELECT 1 /*!50000 + 1 */'",
+    "cargo build --config build.jobs=4",
+    "dotnet build -p:Configuration=Release",
+    "ssh-keygen -l -f package.json",
+    "ssh-keygen -y -f package.json",
+    "ssh-keygen -B -f package.json",
+    "ssh-keygen -F example.com -f package.json",
+    "ssh-keygen -l -E sha256 -f package.json",
+    "ssh-keygen -lf package.json",
+    "ssh-keygen -yf package.json",
+    "ssh-keygen -vlf package.json",
+    "cmake -S . -B build -DCMAKE_BUILD_TYPE=Release",
+    "jq . package.json",
+    "stat package.json",
+    "eslint src/",
+    "npx tsc --noEmit",
+  ]) {
+    const sb = mod.sandboxAskReasons(cmd, where);
+    ok(sb.length === 0, "H-03 Route A 良性放行 " + cmd, JSON.stringify(sb));
+  }
+  // H-03 端到端 Route A 审批拦截：gcc -o .git/hooks/pre-commit 与 ssh-keygen -f package.json 必须触发审批
+  {
+    const h03 = harness({ mode: "workspace-write", outcome: "rejected" });
+    await rejects(h03.run("gcc -o .git/hooks/pre-commit hook.c"), /approval/, "H-03 E2E：gcc 写 .git/hooks/pre-commit 被审批拦下");
+    ok(h03.asked.length === 1 && /\.git\//.test(h03.asked[0].reason), "H-03 E2E：gcc 审批卡明示 .git/");
+    await rejects(h03.run('ssh-keygen -f package.json -t ed25519 -N ""'), /approval/, "H-03 E2E：ssh-keygen 写 package.json 被审批拦下");
+    ok(h03.asked.length === 2 && /package\.json/.test(h03.asked[1].reason), "H-03 E2E：ssh-keygen 审批卡明示 package.json");
+  }
+  // H-03 Route B 记忆防绕过：批准 ssh-keygen 或 gcc 一次后，后续写工作区外/敏感路径仍必须询问
+  {
+    const mem = new mod.SessionApprovals();
+    const session = { id: "h03-route-b" };
+    let asked = 0;
+    const agent = { session, ctx: { get(n) {
+      if (n === "sandboxPolicy") return { resolve: () => ({ mode: "workspace-write" }) };
+      if (n === "approval") return { request: async () => { asked += 1; return "allowed-once"; } };
+      return undefined;
+    } } };
+    const cfg = mod.resolveConfig({ enabled: true }, {});
+    const bWhere = { cwd: ws, workspace: ws, platform: "win32" };
+    await mod.gate({}, cfg, { agent, callId: "b1" }, 'ssh-keygen -f safe.key -t ed25519 -N ""', bWhere, mem);
+    await mod.gate({}, cfg, { agent, callId: "b2" }, 'ssh-keygen -f other.key -t ed25519 -N ""', bWhere, mem);
+    ok(asked === 2, "H-03 Route B：ssh-keygen 永不记忆（二次调用仍弹审批）", "asked=" + asked);
+    asked = 0;
+    await mod.gate({}, cfg, { agent, callId: "b3" }, "gcc -c src/a.c -o build/a.o", bWhere, mem);
+    await mod.gate({}, cfg, { agent, callId: "b4" }, "gcc -c src/a.c -o ../outside.o", bWhere, mem);
+    await mod.gate({}, cfg, { agent, callId: "b5" }, "gcc -o .git/hooks/pre-commit hook.c", bWhere, mem);
+    ok(asked === 3, "H-03 Route B：批准工作区内 gcc -c 后，越界写出与敏感写出均再次弹审批", "asked=" + asked);
+  }
 }
 
-fs.rmSync(ws, { recursive: true, force: true });
-fs.rmSync(tmp, { recursive: true, force: true });
+cleanDirs();
 console.log(failed === 0 ? "沙箱单元测试 " + passed + " 项：全部通过" : "沙箱单元测试：" + failed + " 项失败（共 " + (passed + failed) + "）");
 process.exit(failed === 0 ? 0 : 1);

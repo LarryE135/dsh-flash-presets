@@ -1,7 +1,7 @@
 import { approvedReview } from "./helpers/plan-review.mjs";
 // 接管官方胶囊：隐藏 [data-slot=conversation.input.plan]，本插件动画按状态驱动；
 // 退出原生计划模式改由面板提供（POST {action:"plan-off"} → /plan off）。
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,9 +9,12 @@ import { EventEmitter } from "node:events";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 let seq = 0;
+const tempHomes = [];
+process.on("exit", () => { for (const d of tempHomes) { try { rmSync(d, { recursive: true, force: true }); } catch {} } });
 
 async function boot(tier, withCommands) {
   const home = mkdtempSync(join(tmpdir(), "pmui-takeover-"));
+  tempHomes.push(home);
   mkdirSync(join(home, "plan-mode-ui"), { recursive: true });
   writeFileSync(join(home, "plan-mode-ui", "state.json"), JSON.stringify({ version: 1, default: { tier, scope: "always", max: false }, sessions: {} }));
   process.env.DSH_HOME = home;

@@ -155,6 +155,8 @@ async function verifyHotUpgrade() {
     'fl-bash.js': 'export const name = "fl-bash";',
     'fl-bash/coordinator.js': 'export const TOOL_NAME = "fl_bash", OWNERS = {}, PRESETS_INTENT_KEY = Symbol.for("dsh-flash-sh/presets-intent@1"), DEFER = { long: 15000, short: 3000 }, SHARED_REGISTRY_KEY = {}; export const presetsIntent = () => ({ state: undefined, listeners: new Set() }), setPresetsIntent = () => {}, _setDeferTimings = () => {}, coordinator = () => ({ claims: [], seq: 0, ours: new WeakSet(), watchers: new Set() }), registryKey = () => SHARED_REGISTRY_KEY, claimTool = () => "fl_bash", lookup = () => null, elect = () => null, claimsSnapshot = () => [], presetsRowHint = () => null, configDiff = () => [];',
     'fl-bash/env.js': 'export const childEnv = () => ({});',
+    'fl-bash/monitor.js': 'export const __staleMonitor = true;',
+    'fl-bash/runtime-bin.js': 'export const __staleBinary = true;',
     'fl-bash/jobs.js': 'export const __staleJobs = true;',
     'fl-bash/approval-ui.js': 'export const __staleApprovalUi = true;',
     'fl-bash/spill.js': 'export const SPILL_TOTAL_CAP = 0;',
@@ -176,26 +178,32 @@ async function verifyHotUpgrade() {
     'plan-paths.js': 'export const __stalePlanPaths = true;',
     'plan-store.js': 'export const __stalePlanStore = true;',
     'composition-check.js': 'export const __staleCompositionCheck = true;',
+    'prompt-cache.js': 'export const __stalePromptCache = true;',
     'tool-concurrency.js': 'export const installToolConcurrency = () => { throw new Error("stale tool-concurrency"); }; export const sessionTools = () => [];',
   };
   const legacyApis = {
-    'fl-bash.js': [2, 3, 4, 5, 6],
-    'fl-bash/approval-ui.js': [2],
-    'fl-bash/env.js': [2],
-    'fl-bash/spill.js': [2],
-    'fl-bash/standby.js': [2, 3],
+    'fl-bash.js': [2, 3, 4, 5, 6, 7],
+    'fl-bash/approval-ui.js': [2, 3],
+    'fl-bash/env.js': [2, 3],
+    'fl-bash/runtime-bin.js': [2],
+    'fl-bash/spill.js': [2, 3],
+    'fl-bash/standby.js': [2, 3, 4],
     'alias-plugin.js': [2],
-    'core.js': [2],
-    'index.js': [2, 3, 4, 5],
-    'delivery-gate.js': [2],
+    'core.js': [2, 3],
+    'index.js': [2, 3, 4, 5, 6, 7],
+    'delivery-gate.js': [2, 3, 4],
     'package-integrity.js': [2],
-    'settings-route.js': [2],
+    'settings-route.js': [2, 3],
     'settings-store.js': [2],
     'preset-alias.js': [2],
+    'host-auth.js': [2],
+    'tool-concurrency.js': [2],
+    'monitor-route.js': [2],
     'plan-bridge.js': [2, 3],
-    'plan-routes.js': [2, 3, 4],
-    'insights-route.js': [2],
+    'plan-routes.js': [2, 3, 4, 5, 6],
+    'insights-route.js': [2, 3],
     'insights.js': [2],
+    'prompt-cache.js': [2],
   };
   for (const [file, source] of Object.entries(legacy)) {
     fs.writeFileSync(path.join(lib, file), source);
@@ -203,10 +211,11 @@ async function verifyHotUpgrade() {
     const url = pathToFileURL(path.join(lib, file)).href;
     for (const ver of legacyApis[file] || []) await import(url + '?api=' + ver);
   }
-  // 单独预热 guidance.js?api=2/?api=3（不污染裸 guidance.js，校验 bundle 升级至新版本而不命中旧缓存）
+  // 单独预热 guidance.js?api=2/?api=3/?api=4（不污染裸 guidance.js，校验 bundle 升级至新版本而不命中旧缓存）
   fs.writeFileSync(path.join(lib, 'guidance.js'), 'export const isHybridGuidanceEnabled = () => false; export default { name: "old-guidance", apply() {} };');
   await import(pathToFileURL(path.join(lib, 'guidance.js')).href + '?api=2');
   await import(pathToFileURL(path.join(lib, 'guidance.js')).href + '?api=3');
+  await import(pathToFileURL(path.join(lib, 'guidance.js')).href + '?api=4');
   fs.cpSync(path.join(repo, 'lib'), lib, { recursive: true });
   fs.mkdirSync(path.join(dir, 'plan-mode-ui'));
   fs.writeFileSync(path.join(dir, 'plan-mode-ui/state.json'), '{"default":{"tier":"assess"}}');
@@ -238,16 +247,18 @@ async function verifyHotUpgrade() {
       else process.env.DSH_HOME = prevHome;
     }
     const st = bundleMod.bundleState();
-    assert.equal(st.features.core, 'mounted', '热更新不应命中旧 core.js?api=2 或 host-auth.js 缓存: ' + st.features.core);
-    assert.ok(mounted.some(m => m.name === 'flash-presets-core'), '热更新不应命中旧 core.js?api=2 缓存');
+    assert.equal(st.features.core, 'mounted', '热更新不应命中旧 core.js?api=2/?api=3、tool-concurrency.js?api=2 或 host-auth.js?api=2 缓存: ' + st.features.core);
+    assert.ok(mounted.some(m => m.name === 'flash-presets-core'), '热更新不应命中旧 core.js?api=2/?api=3 缓存');
+    assert.equal(st.features.promptCache, 'mounted', '热更新不应命中旧 prompt-cache.js?api=2 缓存: ' + st.features.promptCache);
+    assert.ok(mounted.some(m => m.name === 'dsh-flash-presets/prompt-cache'), '热更新不应命中旧 prompt-cache.js?api=2 缓存');
     assert.equal(st.features.alias, 'mounted', '热更新不应命中旧 alias-plugin.js?api=2 或 preset-alias.js?api=2 缓存: ' + st.features.alias);
     assert.ok(mounted.some(m => m.name === 'dsh-flash-presets/alias'), '热更新不应命中旧 alias-plugin.js?api=2 缓存');
-    assert.equal(st.features.hybridGuidance, 'mounted', '热更新不应命中旧 guidance.js?api=2/?api=3 缓存: ' + st.features.hybridGuidance);
-    assert.ok(mounted.some(m => m.name === 'dsh-flash-presets/hybrid-guidance'), '热更新不应命中旧 guidance.js?api=2/?api=3 缓存');
+    assert.equal(st.features.hybridGuidance, 'mounted', '热更新不应命中旧 guidance.js?api=2/?api=3/?api=4 缓存: ' + st.features.hybridGuidance);
+    assert.ok(mounted.some(m => m.name === 'dsh-flash-presets/hybrid-guidance'), '热更新不应命中旧 guidance.js?api=2/?api=3/?api=4 缓存');
     assert.equal(st.features.deliveryGate, 'mounted', '热更新不应命中旧 delivery-gate.js?api=2 或 fl-bash/env.js?api=2 缓存: ' + st.features.deliveryGate);
     assert.ok(mounted.some(m => m.name === 'delivery-gate') && !mounted.some(m => m.name === 'old-delivery-gate'), '热更新不应命中旧 delivery-gate.js?api=2 缓存');
-    assert.equal(st.features.planMode, 'mounted', '热更新不应命中旧 index.js?api=4 或传递依赖缓存: ' + st.features.planMode);
-    assert.ok(!mounted.some(m => m.name === 'old-plan-mode'), '热更新不应命中旧 index.js?api=4 缓存');
+    assert.equal(st.features.planMode, 'mounted', '热更新不应命中旧 index.js?api=7、plan-routes.js?api=6、monitor-route.js?api=2 或传递依赖缓存: ' + st.features.planMode);
+    assert.ok(!mounted.some(m => m.name === 'old-plan-mode'), '热更新不应命中旧 index.js?api=7 缓存');
     assert.ok(!st.modifiedFiles.includes('stale-cache'), '热更新不应命中旧 package-integrity.js?api=2 缓存');
     assert.equal(st.compaction.retainTokens, 12345, '热更新不应命中旧 settings-store.js?api=2 缓存');
     for (const d of cleanups) d();

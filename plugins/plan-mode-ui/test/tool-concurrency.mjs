@@ -17,11 +17,13 @@ const makeTools = (globalDefs, scoped = {}) => ({
 });
 const quiet = async (fn) => {
   const origInfo = console.info;
+  const origWarn = console.warn;
   const origError = console.error;
   const logs = [];
   console.info = (line) => logs.push(String(line));
+  console.warn = (line) => logs.push(String(line));
   console.error = (line) => logs.push(String(line));
-  try { await fn(logs); } finally { console.info = origInfo; console.error = origError; }
+  try { await fn(logs); } finally { console.info = origInfo; console.warn = origWarn; console.error = origError; }
 };
 
 await check("标记 glob/grep：分类函数返回 true", () => {
@@ -71,6 +73,115 @@ await check("parseTargets：数组 / 逗号串 / 默认", () => {
   assert.deepEqual(__internals.parseTargets(["a", "b"]), ["a", "b"]);
   assert.deepEqual(__internals.parseTargets("glob, grep"), ["glob", "grep"]);
   assert.deepEqual(__internals.parseTargets(undefined), ["glob", "grep"]);
+});
+
+await check("L-06：拒绝将已知写/执行类工具标为并发安全（大小写无关，覆盖 parseTargets / markConcurrencySafe / installExecutableHook）", async () => {
+  const dangerous = [
+    "write", "EDIT", "Multi_Edit", "apply_patch", "patch", "bash", "FL_BASH",
+    "pwsh", "PowerShell", "shell", "run_code", "cua_run_code",
+    "delete", "remove", "notebook_edit", "working_directory", "exit_plan_mode",
+  ];
+  // 1. parseTargets 过滤已知危险工具并打印警告日志
+  await quiet((logs) => {
+    const filtered = __internals.parseTargets(["glob", ...dangerous, "grep"]);
+    assert.deepEqual(filtered, ["glob", "grep"]);
+    assert.ok(logs.some((l) => l.includes("拒绝") && l.includes("write") && l.includes("FL_BASH") && l.includes("exit_plan_mode")),
+      "parseTargets 应输出明确警告：" + logs.join(" | "));
+  });
+
+  // 2. markConcurrencySafe 直接调用也拒绝标记并记录警告与 rejected/failed
+  await quiet((logs) => {
+    const defs = {
+      glob: { name: "glob" },
+      write: { name: "write" },
+      FL_BASH: { name: "FL_BASH" },
+      exit_plan_mode: { name: "exit_plan_mode" },
+    };
+    const r = markConcurrencySafe(makeTools(defs), ["glob", "write", "FL_BASH", "exit_plan_mode"]);
+    assert.deepEqual(r.marked, ["glob"]);
+    assert.deepEqual(r.rejected, ["write", "FL_BASH", "exit_plan_mode"]);
+    assert.equal(defs.glob.isConcurrencySafe({ pattern: "*" }), true);
+    assert.equal(defs.write.isConcurrencySafe, undefined);
+    assert.equal(defs.FL_BASH.isConcurrencySafe, undefined);
+    assert.equal(defs.exit_plan_mode.isConcurrencySafe, undefined);
+    assert.ok(logs.some((l) => l.includes("拒绝") && l.includes("write")), "markConcurrencySafe 应输出警告：" + logs.join(" | "));
+  });
+
+  // 3. installExecutableHook 直接调用也拒绝标记已知危险工具，且同一工具仅警告一次
+  await quiet((logs) => {
+    const defs = { bash: { name: "bash" }, glob: { name: "glob" } };
+    const tools = {
+      get: (n) => defs[n],
+      executable: (n) => defs[n],
+    };
+    const unhook = __internals.installExecutableHook(tools, new Set(["bash", "glob"]));
+    try {
+      assert.equal(tools.executable("bash").isConcurrencySafe, undefined, "executable 钩子绝不为 bash 打标");
+      assert.equal(tools.executable("bash").isConcurrencySafe, undefined);
+      assert.equal(tools.executable("glob").isConcurrencySafe({ pattern: "*" }), true);
+      const warns = logs.filter((l) => l.includes("executable") && l.includes("bash"));
+      assert.equal(warns.length, 1, "同一危险工具在 executable 钩子中只警告一次：" + logs.join(" | "));
+    } finally {
+      unhook();
+    }
+  });
+
+  // 4. installToolConcurrency 通过 tools 配置误传写工具时只保留只读工具且绝不标记写工具
+  await quiet((logs) => {
+    const defs = { glob: { name: "glob" }, edit: { name: "edit" }, run_code: { name: "run_code" } };
+    let disposer = null;
+    const ctx = {
+      inject(_names, fn) { fn({ tools: makeTools(defs), agents: { list: () => [] } }); },
+      effect(factory) { disposer = factory(); },
+    };
+    const res = installToolConcurrency(ctx, { tools: ["glob", "edit", "run_code"], sweepMs: 600000 });
+    assert.deepEqual(res.targets, ["glob"]);
+    assert.equal(defs.glob.isConcurrencySafe({ pattern: "*" }), true);
+    assert.equal(defs.edit.isConcurrencySafe, undefined);
+    assert.equal(defs.run_code.isConcurrencySafe, undefined);
+    assert.ok(logs.some((l) => l.includes("拒绝") && l.includes("edit") && l.includes("run_code")),
+      "installToolConcurrency 应输出警告：" + logs.join(" | "));
+    if (disposer) disposer();
+  });
+
+  // 5. P2-1 [L-06]: 覆盖真实 DSH 0.4.0-rc.1 全量写/副作用工具与 MCP 前缀（^mcp__?），同时不误伤只读工具
+  await quiet((logs) => {
+    const dsh04Unsafe = [
+      "schedule_create", "schedule_edit", "schedule_delete", "schedule_remove",
+      "terminal_open", "terminal_send", "terminal_signal", "terminal_close",
+      "document_convert", "document_recalculate", "document_render",
+      "team_task_create", "team_task_update", "team_send_message", "team_create", "team_delete",
+      "compact", "session_send_message", "send_message", "interrupt_agent",
+      "update_goal", "create_goal", "delete_goal",
+      "job_kill", "job_stop", "job_cancel",
+      "enter_worktree", "exit_worktree", "change_host", "computer_use",
+      "timeline_pull", "timeline_reply", "timeline_tasks", "timeline_tree",
+      "browser_click", "cua_screenshot",
+      "mcp_github_create_or_update_file", "mcp__fs__write_file", "MCP__Slack__Post",
+    ];
+    const dsh04ReadOnly = [
+      "glob", "grep", "read", "list_mcp_resources", "read_mcp_resource",
+      "terminal_read", "terminal_list", "schedule_list", "schedule_view",
+      "session_search", "team_task_get", "get_goal", "timeline_read",
+    ];
+    for (const u of dsh04Unsafe) {
+      assert.equal(__internals.isUnsafeConcurrencyTool(u), true, "应拒绝 DSH 0.4 写/副作用或 MCP 工具: " + u);
+    }
+    for (const r of dsh04ReadOnly) {
+      assert.equal(__internals.isUnsafeConcurrencyTool(r), false, "不应误伤 DSH 0.4 只读工具: " + r);
+    }
+    const defs = Object.fromEntries([...dsh04Unsafe, ...dsh04ReadOnly].map((n) => [n, { name: n }]));
+    const filtered = __internals.parseTargets([...dsh04ReadOnly, ...dsh04Unsafe]);
+    assert.deepEqual(filtered, dsh04ReadOnly);
+    const r = markConcurrencySafe(makeTools(defs), dsh04Unsafe);
+    assert.deepEqual(r.marked, []);
+    assert.deepEqual(r.rejected, dsh04Unsafe);
+    for (const u of dsh04Unsafe) {
+      assert.equal(defs[u].isConcurrencySafe, undefined, "不应标记危险工具: " + u);
+    }
+    assert.ok(logs.some((l) => l.includes("schedule_create") && l.includes("mcp__fs__write_file")),
+      "应记录 DSH 0.4 工具拒绝日志：" + logs.join(" | "));
+  });
 });
 
 await check("install：全局 + 会话作用域都标记，并打出调度器判据", async () => {

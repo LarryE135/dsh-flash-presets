@@ -3,7 +3,7 @@
 // 2) 改档位不能丢掉本会话的 autoApprove；
 // 3) 守卫只认调用形态（含 ?. 与方括号取值），且自动批准只放行 exit_plan_mode；
 // 4) 交付门关着时一个字都不注入。
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventEmitter } from "node:events";
@@ -24,8 +24,12 @@ registerHooks({
 let failed = 0;
 const ok = (cond, msg) => { if (cond) console.log("  ✓ " + msg); else { failed += 1; console.log("  ✗ " + msg); } };
 
+const tempHomes = [];
+process.on("exit", () => { for (const d of tempHomes) { try { rmSync(d, { recursive: true, force: true }); } catch {} } });
+
 function home(settings) {
   const h = mkdtempSync(join(tmpdir(), "pmui-a3-"));
+  tempHomes.push(h);
   mkdirSync(join(h, "plan-mode-ui"), { recursive: true });
   writeFileSync(join(h, "plan-mode-ui", "state.json"), JSON.stringify({ version: 1, ...settings }));
   process.env.DSH_HOME = h;

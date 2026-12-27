@@ -1,10 +1,14 @@
-// 前缀缓存稳定器：将 plan:policy 迁出 system 至追加式 contexts、plan-mode:protocol 置尾、
-// tools:sdk 中的 exit_plan_mode 排至末尾，保持进出计划模式时 system 零变动；DSH_FLASH_PRESETS_PROMPT_CACHE=0 可关闭。
+// 前缀缓存稳定器：将 plan:policy 与 plan:status 迁出 system 至追加式 contexts、plan-mode:protocol 置尾、
+// tools:sdk 中的 exit_plan_mode 剥离至独立尾部节（0.4 分段格式）或排至接口末尾（0.2/0.3），
+// 保持进出计划模式时 system 稳定；DSH_FLASH_PRESETS_PROMPT_CACHE=0 可关闭。
 
 const TAG = "[prompt-cache]";
 const DEFAULT_TAIL_TOOLS = Object.freeze(["exit_plan_mode"]);
-const PLAN_TAIL_SECTIONS = Object.freeze(["plan:policy", "plan-mode:protocol"]);
+const PLAN_TAIL_SECTIONS = Object.freeze(["plan:policy", "plan:status", "plan-mode:protocol"]);
+const SDK_TAIL_SECTION = "tools:sdk:tail";
+const RETIREABLE_SECTIONS = Object.freeze(["plan:policy", "plan:status", SDK_TAIL_SECTION]);
 const PLAN_POLICY_CONTEXT_ORDER = 900;
+const PLAN_STATUS_CONTEXT_ORDER = 901;
 const CORDIS_ORIGINAL = Symbol.for("cordis.original");
 const ATTACHED_KEY = Symbol.for("dsh-flash-presets.prompt-cache.attached.v2");
 const ATTACHED_PROMPTS = globalThis[ATTACHED_KEY] instanceof WeakMap
@@ -12,8 +16,8 @@ const ATTACHED_PROMPTS = globalThis[ATTACHED_KEY] instanceof WeakMap
   : (globalThis[ATTACHED_KEY] = new WeakMap());
 const SESSION_POLICY_ID_CAP = 500;
 
-// 解包 Cordis Proxy 取底层 SystemPrompt 标识用于幂等去重
-function resolvePromptKey(sp) {
+// 解包 Cordis Proxy 取底层 SystemPrompt 实例（不拆 .layers）
+function resolveRawPrompt(sp) {
   if (!sp || (typeof sp !== "object" && typeof sp !== "function")) return undefined;
   let cur = sp;
   for (let i = 0; i < 8; i += 1) {
@@ -22,6 +26,13 @@ function resolvePromptKey(sp) {
     if (!orig || orig === cur || (typeof orig !== "object" && typeof orig !== "function")) break;
     cur = orig;
   }
+  return cur;
+}
+
+// 解包 Cordis Proxy 取底层 SystemPrompt 标识用于幂等去重
+function resolvePromptKey(sp) {
+  const cur = resolveRawPrompt(sp);
+  if (!cur) return undefined;
   try {
     if (cur.layers && typeof cur.layers === "object") return cur.layers;
   } catch (error) {}
@@ -158,11 +169,11 @@ function reorderInterfaceBlock(text, header, tailSet) {
 
 const SECTION_HEADING_RE = /^Available `run_code` tool `((?:\\`|[^`])+)`:\s*$/;
 
-// DSH 0.4.0-rc.1+ PTC tools:sdk 按独立分段 `Available `run_code` tool `<name>`:` 输出；
-// 将目标工具段移至所有工具段末尾；仅在围栏闭合并能逐字节还原原文时生效，否则 fail-closed 返回原文。
-function reorderToolSections(text, tailSet) {
-  if (typeof text !== "string" || text.length === 0) return text;
-  if (!text.includes("Available `run_code` tool `")) return text;
+// 解析 DSH 0.4.0-rc.1+ PTC 分段式 tools:sdk（`Available \`run_code\` tool \`<name>\`:`）；
+// 仅在围栏闭合并能逐字节还原原文时返回切片结构，否则 fail-closed 返回 null。
+function parseToolSections(text) {
+  if (typeof text !== "string" || text.length === 0) return null;
+  if (!text.includes("Available `run_code` tool `")) return null;
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   const sep = eol + eol;
   const lines = text.split(eol);
@@ -186,7 +197,7 @@ function reorderToolSections(text, tailSet) {
     if (!directFence && !descThenFence) continue;
     starts.push({ lineIdx: i, key: m[1].replace(/\\`/g, "`") });
   }
-  if (inFence || starts.length < 2) return text;
+  if (inFence || starts.length < 1) return null;
 
   // 第一段工具标题前的全部前缀（包含导语、preamble 代码块以及紧邻的空行分隔符）
   const firstLine = starts[0].lineIdx;
@@ -198,27 +209,66 @@ function reorderToolSections(text, tailSet) {
     // 相邻两段之间必须由单个空行（即 sep = eol + eol）分隔；最后一段取至末尾（保留可能存在的尾随换行之外不截断）
     let end = nextStart;
     if (s + 1 < starts.length) {
-      if (end < from + 2 || lines[end - 1] !== "") return text;
+      if (end < from + 2 || lines[end - 1] !== "") return null;
       end -= 1;
     }
-    // 每段末行必须是闭合围栏 ```（最后一段后若存在非工具尾部文本，fail-closed 返回原文避免越界移动）
+    // 每段末行必须是闭合围栏 ```（最后一段后若存在非工具尾部文本，fail-closed 返回 null 避免越界移动）
     const bodyLines = lines.slice(from, end);
-    if (bodyLines[bodyLines.length - 1] !== "```") return text;
+    if (bodyLines[bodyLines.length - 1] !== "```") return null;
     sections.push({ key: starts[s].key, raw: bodyLines.join(eol) });
   }
 
   // Fail-closed 自检：按原顺序回拼必须与原文逐字节一致
-  if (prefix + sections.map((s) => s.raw).join(sep) !== text) return text;
+  if (prefix + sections.map((s) => s.raw).join(sep) !== text) return null;
+  return { eol, sep, prefix, sections };
+}
 
+// DSH 0.4.0-rc.1+ PTC tools:sdk 按独立分段 `Available `run_code` tool `<name>`:` 输出；
+// 将目标工具段移至所有工具段末尾；仅在围栏闭合并能逐字节还原原文时生效，否则 fail-closed 返回原文。
+function reorderToolSections(text, tailSet) {
+  const parsed = parseToolSections(text);
+  if (!parsed || parsed.sections.length < 2) return text;
   const head = [];
   const tail = [];
-  for (const sec of sections) {
+  for (const sec of parsed.sections) {
     if (tailSet.has(sec.key)) tail.push(sec);
     else head.push(sec);
   }
   if (tail.length === 0 || head.length === 0) return text;
-  const reordered = prefix + [...head, ...tail].map((s) => s.raw).join(sep);
+  const reordered = parsed.prefix + [...head, ...tail].map((s) => s.raw).join(parsed.sep);
   return reordered === text ? text : reordered;
+}
+
+// 将 DSH 0.4.0-rc.1+ 分段式 tools:sdk 中的目标工具段剥离为独立尾部正文；
+// 当存在至少一个目标工具段且（存在其他稳定工具段或非空导语/preamble 前缀）并通过逐字节自检时返回 { head, tail }，否则 fail-closed 返回 null。
+export function extractSdkTailSections(text, tailToolNames = DEFAULT_TAIL_TOOLS) {
+  if (typeof text !== "string" || text.length === 0) return null;
+  const tailSet = new Set(Array.isArray(tailToolNames) ? tailToolNames : DEFAULT_TAIL_TOOLS);
+  if (tailSet.size === 0) return null;
+  let hasAny = false;
+  for (const name of tailSet) {
+    if (text.includes(name)) { hasAny = true; break; }
+  }
+  if (!hasAny) return null;
+  const parsed = parseToolSections(text);
+  if (!parsed) return null;
+  const head = [];
+  const tail = [];
+  for (const sec of parsed.sections) {
+    if (tailSet.has(sec.key)) tail.push(sec);
+    else head.push(sec);
+  }
+  if (tail.length === 0) return null;
+  if (head.length === 0 && parsed.prefix.trim().length === 0) return null;
+  const headText = head.length > 0
+    ? parsed.prefix + head.map((s) => s.raw).join(parsed.sep)
+    : (parsed.prefix.endsWith(parsed.sep)
+      ? parsed.prefix.slice(0, -parsed.sep.length)
+      : parsed.prefix.trimEnd());
+  return {
+    head: headText,
+    tail: tail.map((s) => s.raw).join(parsed.sep),
+  };
 }
 
 export function moveSdkToolsToTail(text, tailToolNames = DEFAULT_TAIL_TOOLS) {
@@ -236,25 +286,30 @@ export function moveSdkToolsToTail(text, tailToolNames = DEFAULT_TAIL_TOOLS) {
   return out;
 }
 
-// DSH 0.3 的 entered 在退出后仍为真，plan:policy 不再随开关清空。
+// DSH 0.3/0.4 的 entered 在退出后仍为真，plan:policy 不再随开关清空。
 // 以本次装配的 plan:status 为准（含即将提交的切换），未知或旧版状态保留原生规则。
 function isInactivePlanStatus(sec) {
-  return sec?.name === "plan:status" && typeof sec.text === "string"
+  return sec?.name === "plan:status" && sec.retire !== true && typeof sec.text === "string"
     && /^\s*Plan mode is inactive\.(?:\s|$)/.test(sec.text);
 }
 
-// 稳定化 system-prompt/assemble：迁出 plan:policy 至 contexts（无 contexts 时置尾）、protocol 置尾、SDK 目标工具置尾
+// 稳定化 system-prompt/assemble：迁出 plan:policy 与 plan:status 至 contexts（无 contexts 时置尾）、
+// protocol 置尾、0.4 分段式 SDK 目标工具剥离至独立尾部节 tools:sdk:tail（0.2/0.3 接口式仍在段内置尾）
 export function stabilizePlanPromptAssembly(assembly, opts = {}) {
   if (!assembly || typeof assembly !== "object" || !Array.isArray(assembly.sections)) return assembly;
   const tailToolNames = opts.tailTools ?? DEFAULT_TAIL_TOOLS;
   const relocate = opts.relocatePlanPolicy !== false && Array.isArray(assembly.contexts);
+  const splitSdkTail = opts.splitSdkTail !== false;
   const sections = assembly.sections;
   const inactive = sections.some(isInactivePlanStatus);
+  const hasExistingSdkTail = sections.some((s) => s && typeof s === "object" && s.name === SDK_TAIL_SECTION);
   let changed = false;
 
   const stable = [];
   const planPolicy = [];
+  const planStatus = [];
   const planProtocol = [];
+  const sdkTail = [];
   for (let i = 0; i < sections.length; i += 1) {
     const sec = sections[i];
     if (!sec || typeof sec !== "object") {
@@ -270,11 +325,34 @@ export function stabilizePlanPromptAssembly(assembly, opts = {}) {
       planPolicy.push(sec);
       continue;
     }
+    if (sec.name === "plan:status") {
+      planStatus.push(sec);
+      continue;
+    }
     if (sec.name === "plan-mode:protocol") {
       planProtocol.push(sec);
       continue;
     }
+    if (sec.name === SDK_TAIL_SECTION) {
+      sdkTail.push(sec);
+      continue;
+    }
     if (sec.name === "tools:sdk" && typeof sec.text === "string") {
+      if (splitSdkTail && !hasExistingSdkTail) {
+        const split = extractSdkTailSections(sec.text, tailToolNames);
+        if (split !== null) {
+          changed = true;
+          stable.push({ ...sec, text: split.head });
+          const tailSec = {
+            name: SDK_TAIL_SECTION,
+            ...(typeof sec.order === "number" && Number.isFinite(sec.order) ? { order: sec.order } : {}),
+            text: split.tail,
+            interpolate: false,
+          };
+          sdkTail.push(tailSec);
+          continue;
+        }
+      }
       const nextText = moveSdkToolsToTail(sec.text, tailToolNames);
       if (nextText !== sec.text) {
         changed = true;
@@ -285,19 +363,21 @@ export function stabilizePlanPromptAssembly(assembly, opts = {}) {
     stable.push(sec);
   }
 
-  // DSH 0.3 在 waterfall 后按 order 重新排序 sections；把置尾节的 order 提升到 stable 最大 order 之后
+  // DSH 0.3/0.4 在 waterfall 后按 order 重新排序 sections；把置尾节的 order 提升到 stable 最大 order 之后
   let maxStableOrder = -Infinity;
   for (let i = 0; i < stable.length; i += 1) {
     const s = stable[i];
-    if (s && typeof s.order === "number" && Number.isFinite(s.order) && s.order > maxStableOrder) {
+    if (s && s.retire !== true && typeof s.order === "number" && Number.isFinite(s.order) && s.order > maxStableOrder) {
       maxStableOrder = s.order;
     }
   }
   const bumpTailOrder = (list) => list.map((sec) => {
-    if (Number.isFinite(maxStableOrder) && typeof sec.order === "number" && Number.isFinite(sec.order) && sec.order <= maxStableOrder) {
-      maxStableOrder += 1;
-      changed = true;
-      return { ...sec, order: maxStableOrder };
+    if (Number.isFinite(maxStableOrder)) {
+      if (!(typeof sec.order === "number" && Number.isFinite(sec.order)) || sec.order <= maxStableOrder) {
+        maxStableOrder += 1;
+        changed = true;
+        return { ...sec, order: maxStableOrder };
+      }
     }
     if (typeof sec.order === "number" && Number.isFinite(sec.order) && sec.order > maxStableOrder) {
       maxStableOrder = sec.order;
@@ -307,29 +387,97 @@ export function stabilizePlanPromptAssembly(assembly, opts = {}) {
 
   let nextSections;
   let nextContexts = assembly.contexts;
-  if (relocate && (planPolicy.length > 0 || (inactive && assembly.contexts.some(c => c?.name === "plan:policy")))) {
-    nextSections = [...stable, ...bumpTailOrder(planProtocol)];
+  const shouldRelocatePolicy = relocate && (planPolicy.length > 0 || (inactive && assembly.contexts.some((c) => c?.name === "plan:policy")));
+  const shouldRelocateStatus = relocate && (planStatus.length > 0 || assembly.contexts.some((c) => c?.name === "plan:status" && (!c.text || typeof c.text !== "string")));
+  if (shouldRelocatePolicy || shouldRelocateStatus) {
+    const tailSections = [
+      ...(shouldRelocatePolicy ? [] : planPolicy),
+      ...(shouldRelocateStatus ? [] : planStatus),
+      ...planProtocol,
+      ...sdkTail,
+    ];
+    nextSections = [...stable, ...bumpTailOrder(tailSections)];
     changed = true;
-    const baseContexts = assembly.contexts.filter((c) => !c || typeof c !== "object" || c.name !== "plan:policy");
-    const activePolicies = planPolicy.filter((sec) => typeof sec.text === "string" && sec.text.length > 0);
-    if (activePolicies.length > 0) {
-      const mergedText = activePolicies.map((sec) => sec.text).join("\n\n");
-      const allLiteral = activePolicies.every((sec) => sec.interpolate === false);
-      nextContexts = [
-        ...baseContexts,
-        {
+    const baseContexts = assembly.contexts.filter((c) => {
+      if (!c || typeof c !== "object") return true;
+      if (shouldRelocatePolicy && c.name === "plan:policy") return false;
+      if (shouldRelocateStatus && c.name === "plan:status") return false;
+      return true;
+    });
+    const appended = [];
+    if (shouldRelocatePolicy) {
+      const activePolicies = planPolicy.filter((sec) => typeof sec.text === "string" && sec.text.length > 0);
+      if (activePolicies.length > 0) {
+        const mergedText = activePolicies.map((sec) => sec.text).join("\n\n");
+        const allLiteral = activePolicies.every((sec) => sec.interpolate === false);
+        appended.push({
           name: "plan:policy",
           order: PLAN_POLICY_CONTEXT_ORDER,
           required: true,
           text: mergedText,
           ...(allLiteral ? { interpolate: false } : {}),
-        },
-      ];
-    } else {
-      nextContexts = baseContexts;
+        });
+      }
     }
+    if (shouldRelocateStatus) {
+      const activeStatuses = planStatus.filter((sec) => typeof sec.text === "string" && sec.text.length > 0);
+      if (activeStatuses.length > 0) {
+        const mergedText = activeStatuses.map((sec) => sec.text).join("\n\n");
+        const allLiteral = activeStatuses.every((sec) => sec.interpolate === false);
+        appended.push({
+          name: "plan:status",
+          order: PLAN_STATUS_CONTEXT_ORDER,
+          required: true,
+          text: mergedText,
+          ...(allLiteral ? { interpolate: false } : {}),
+        });
+      }
+    }
+    nextContexts = appended.length > 0 ? [...baseContexts, ...appended] : baseContexts;
   } else {
-    nextSections = [...stable, ...bumpTailOrder([...planPolicy, ...planProtocol])];
+    nextSections = [...stable, ...bumpTailOrder([...planPolicy, ...planStatus, ...planProtocol, ...sdkTail])];
+  }
+
+  // DSH 0.4+ 的 assembleSystemAdmission 规定：省略先前已提交的 section 会保持旧指令不变；
+  // 对已存在于 committedSections 但本次已迁出/消失的托管节追加 retire: true，促使其从 systemSections projection 彻底清除。
+  const committedRaw = opts.committedSections;
+  if (committedRaw) {
+    let committedByName = null;
+    if (committedRaw instanceof Map) {
+      committedByName = committedRaw;
+    } else if (Array.isArray(committedRaw) && committedRaw.length > 0) {
+      committedByName = new Map();
+      for (let i = 0; i < committedRaw.length; i += 1) {
+        const entry = committedRaw[i];
+        if (entry && typeof entry === "object" && typeof entry.name === "string" && entry.name.length > 0) {
+          committedByName.set(entry.name, entry);
+        }
+      }
+    }
+    if (committedByName && committedByName.size > 0) {
+      const presentNames = new Set();
+      for (let i = 0; i < nextSections.length; i += 1) {
+        const s = nextSections[i];
+        if (s && typeof s === "object" && typeof s.name === "string") presentNames.add(s.name);
+      }
+      for (let i = 0; i < RETIREABLE_SECTIONS.length; i += 1) {
+        const secName = RETIREABLE_SECTIONS[i];
+        if (presentNames.has(secName) || !committedByName.has(secName)) continue;
+        const committedSec = committedByName.get(secName);
+        const order = typeof committedSec?.order === "number" && Number.isFinite(committedSec.order)
+          ? committedSec.order
+          : (secName === "plan:policy" ? 500 : (secName === "plan:status" ? 501 : 10212));
+        nextSections.push({
+          name: secName,
+          order,
+          text: `The earlier instructions from ${secName} no longer apply.`,
+          interpolate: false,
+          retire: true,
+        });
+        presentNames.add(secName);
+        changed = true;
+      }
+    }
   }
 
   if (!changed) {
@@ -361,13 +509,64 @@ function extractPlanPolicyText(assembly) {
   return found ? parts.join("\n\n") : null;
 }
 
+function extractPlanStatusText(assembly) {
+  if (!assembly || typeof assembly !== "object" || !Array.isArray(assembly.sections)) return null;
+  let found = false;
+  const parts = [];
+  for (let i = 0; i < assembly.sections.length; i += 1) {
+    const sec = assembly.sections[i];
+    if (sec && typeof sec === "object" && sec.retire !== true && sec.name === "plan:status") {
+      found = true;
+      if (typeof sec.text === "string" && sec.text.length > 0) parts.push(sec.text);
+    }
+  }
+  return found ? parts.join("\n\n") : null;
+}
+
 function sessionIdOf(sess) {
   if (!sess || typeof sess !== "object") return undefined;
   const id = sess.id !== undefined ? sess.id : sess.sessionId;
   return typeof id === "string" && id.length > 0 ? id : undefined;
 }
 
-export function clearPromptCachePolicy(ctxOrSp, sess) {
+function readCommittedSections(ctx, sp, sess) {
+  if (!sess || typeof sess !== "object") return undefined;
+  // 1. DSH 0.4+ SystemPrompt 内部持有的 ProjectionHandle（无废弃日志且可读取非 wire 宿主私有投影 systemSections）
+  try {
+    const rawSp = resolveRawPrompt(sp);
+    const state = rawSp?.admission?.stateOf?.(sess);
+    if (Array.isArray(state?.sections)) return state.sections;
+  } catch (error) {}
+  // 2. 直接经 Session.readonlyView().getState("systemSections") 读取（同样零副作用、不触发 stateOf 废弃告警）
+  try {
+    const view = typeof sess.readonlyView === "function" ? sess.readonlyView() : undefined;
+    const entry = typeof view?.getState === "function" ? view.getState("systemSections") : undefined;
+    if (entry && !entry.meta?.error && Array.isArray(entry.value?.sections)) return entry.value.sections;
+  } catch (error) {}
+  // 3. 回退经宿主 sessionProjections 服务读取（兼容 getProjections 与 stateOf 桩/扩展宿主）
+  let projections;
+  try { projections = typeof ctx?.get === "function" ? ctx.get("sessionProjections") : undefined; } catch (error) { projections = undefined; }
+  if (projections === undefined) {
+    try { projections = ctx?.sessionProjections; } catch (error) { projections = undefined; }
+  }
+  if (!projections || typeof projections !== "object") return undefined;
+  try {
+    if (typeof projections.getProjections === "function") {
+      const snap = projections.getProjections(sess, ["systemSections"]);
+      const sections = snap?.values?.systemSections?.sections ?? snap?.systemSections?.sections;
+      if (Array.isArray(sections)) return sections;
+    }
+  } catch (error) {}
+  try {
+    if (typeof projections.stateOf === "function") {
+      const state = projections.stateOf(sess, "systemSections");
+      if (Array.isArray(state?.sections)) return state.sections;
+    }
+  } catch (error) {}
+  return undefined;
+}
+
+export function clearPromptCachePolicy(ctxOrSp, sess, opts = {}) {
   if (!sess || typeof sess !== "object") return;
   let sp = ctxOrSp;
   if (ctxOrSp && typeof ctxOrSp === "object" && (typeof ctxOrSp.get === "function" || "systemPrompt" in ctxOrSp)) {
@@ -379,7 +578,9 @@ export function clearPromptCachePolicy(ctxOrSp, sess) {
   const spKey = resolvePromptKey(sp);
   if (!spKey) return;
   const entry = ATTACHED_PROMPTS.get(spKey);
-  if (entry && typeof entry.clearPolicy === "function") entry.clearPolicy(sess);
+  if (!entry) return;
+  if (opts && opts.includeStatus === true && typeof entry.clearAll === "function") entry.clearAll(sess);
+  else if (typeof entry.clearPolicy === "function") entry.clearPolicy(sess);
 }
 
 export function attachPromptCacheStabilizer(ctx, config, opts = {}) {
@@ -399,39 +600,58 @@ export function attachPromptCacheStabilizer(ctx, config, opts = {}) {
   // 同一 ID 的事件与装配可能拿到不同的 session 包装对象。只存一份，避免退出后从旧对象取回规则。
   const policyBySession = new WeakMap(); // 无 ID 的会话
   const policyById = new Map();
-  const setPolicy = (sess, text) => {
+  const statusBySession = new WeakMap();
+  const statusById = new Map();
+  const setIn = (bySession, byId, sess, text) => {
     const sid = sessionIdOf(sess);
     if (sid === undefined) {
-      policyBySession.set(sess, text);
+      bySession.set(sess, text);
     } else {
-      policyById.delete(sid);
-      while (policyById.size >= SESSION_POLICY_ID_CAP) policyById.delete(policyById.keys().next().value);
-      policyById.set(sid, text);
+      byId.delete(sid);
+      while (byId.size >= SESSION_POLICY_ID_CAP) byId.delete(byId.keys().next().value);
+      byId.set(sid, text);
     }
   };
-  const clearPolicy = (sess) => {
-    if (sess && typeof sess === "object") policyBySession.delete(sess);
+  const clearIn = (bySession, byId, sess) => {
+    if (sess && typeof sess === "object") bySession.delete(sess);
     const sid = sessionIdOf(sess);
-    if (sid !== undefined) policyById.delete(sid);
+    if (sid !== undefined) byId.delete(sid);
   };
-  const readPolicy = (sess) => {
+  const readIn = (bySession, byId, sess) => {
     if (!sess || typeof sess !== "object") return "";
     const sid = sessionIdOf(sess);
-    return (sid === undefined ? policyBySession.get(sess) : policyById.get(sid)) ?? "";
+    return (sid === undefined ? bySession.get(sess) : byId.get(sid)) ?? "";
+  };
+  const setPolicy = (sess, text) => setIn(policyBySession, policyById, sess, text);
+  const clearPolicyOnly = (sess) => clearIn(policyBySession, policyById, sess);
+  const readPolicy = (sess) => readIn(policyBySession, policyById, sess);
+  const setStatus = (sess, text) => setIn(statusBySession, statusById, sess, text);
+  const clearStatusOnly = (sess) => clearIn(statusBySession, statusById, sess);
+  const readStatus = (sess) => readIn(statusBySession, statusById, sess);
+  // 退出计划模式（plan/mode active=false）当步处于 assemble() -> pre-step -> refreshContext() 之间，
+  // 仅清除 policy 缓存，保留本步刚写入的 inactive status 缓存；仅在会话销毁（agent/disposed）时清空两项。
+  const clearPolicy = (sess) => {
+    clearPolicyOnly(sess);
+  };
+  const clearAll = (sess) => {
+    clearPolicyOnly(sess);
+    clearStatusOnly(sess);
   };
 
   let owner = null;
   let offContext;
+  let offStatusContext;
   let off;
   let offSessionEvent;
   let offAgentDisposed;
 
   const teardownListeners = () => {
     if (typeof offContext === "function") { try { offContext(); } catch (error) {} }
+    if (typeof offStatusContext === "function") { try { offStatusContext(); } catch (error) {} }
     if (typeof off === "function") { try { off(); } catch (error) {} }
     if (typeof offSessionEvent === "function") { try { offSessionEvent(); } catch (error) {} }
     if (typeof offAgentDisposed === "function") { try { offAgentDisposed(); } catch (error) {} }
-    offContext = off = offSessionEvent = offAgentDisposed = undefined;
+    offContext = offStatusContext = off = offSessionEvent = offAgentDisposed = undefined;
   };
 
   const bindHolder = (h) => {
@@ -452,34 +672,59 @@ export function attachPromptCacheStabilizer(ctx, config, opts = {}) {
           interpolate: false,
           text: (context) => {
             if (!isPromptCacheEnabled(h.config)) return "";
-            return readPolicy(context?.agent?.session);
+            return readPolicy(context?.session ?? context?.agent?.session);
           },
         });
       } catch (error) {
         offContext = undefined;
       }
+      try {
+        offStatusContext = targetSp.context({
+          name: "plan:status",
+          order: PLAN_STATUS_CONTEXT_ORDER,
+          required: true,
+          interpolate: false,
+          text: (context) => {
+            if (!isPromptCacheEnabled(h.config)) return "";
+            return readStatus(context?.session ?? context?.agent?.session);
+          },
+        });
+      } catch (error) {
+        offStatusContext = undefined;
+      }
     }
     const ownContext = typeof offContext === "function";
+    const ownStatusContext = typeof offStatusContext === "function";
     try {
       off = h.ctx.on("system-prompt/assemble", async (assembly, context, next) => {
         const out = await next();
         if (!isPromptCacheEnabled(h.config)) return out;
         try {
           const policyText = extractPlanPolicyText(out);
-          const sess = context?.agent?.session;
+          const statusText = extractPlanStatusText(out);
+          const sess = context?.session ?? context?.agent?.session;
           let nextOut = out;
           if (sess && typeof sess === "object") {
             if (policyText !== null && policyText.length > 0) {
               setPolicy(sess, policyText);
             } else if (readPolicy(sess).length > 0) {
-              clearPolicy(sess);
+              clearPolicyOnly(sess);
               // 若 plan:policy section 被热卸载（policyText === null），仅当由本实例注册了 plan:policy context 时才清掉旧缓存
               if (ownContext && policyText === null && nextOut && Array.isArray(nextOut.contexts) && nextOut.contexts.some((c) => c && c.name === "plan:policy")) {
                 nextOut = { ...nextOut, contexts: nextOut.contexts.filter((c) => !c || c.name !== "plan:policy") };
               }
             }
+            if (statusText !== null && statusText.length > 0) {
+              setStatus(sess, statusText);
+            } else if (readStatus(sess).length > 0) {
+              clearStatusOnly(sess);
+              if (ownStatusContext && statusText === null && nextOut && Array.isArray(nextOut.contexts) && nextOut.contexts.some((c) => c && c.name === "plan:status")) {
+                nextOut = { ...nextOut, contexts: nextOut.contexts.filter((c) => !c || c.name !== "plan:status") };
+              }
+            }
           }
-          return stabilizePlanPromptAssembly(nextOut);
+          const committedSections = readCommittedSections(h.ctx, targetSp, sess);
+          return stabilizePlanPromptAssembly(nextOut, committedSections ? { committedSections } : undefined);
         } catch (error) {
           return out;
         }
@@ -497,7 +742,7 @@ export function attachPromptCacheStabilizer(ctx, config, opts = {}) {
         try {
           offAgentDisposed = h.ctx.on("agent/disposed", (payload) => {
             const sess = payload?.agent?.session;
-            if (sess) clearPolicy(sess);
+            if (sess) clearAll(sess);
           });
         } catch (error) { offAgentDisposed = undefined; }
       }
@@ -518,6 +763,7 @@ export function attachPromptCacheStabilizer(ctx, config, opts = {}) {
     owner = null;
     if (spKey && ATTACHED_PROMPTS.get(spKey) === entry) ATTACHED_PROMPTS.delete(spKey);
     policyById.clear();
+    statusById.clear();
     teardownListeners();
   };
   const releaseHolder = (h) => {
@@ -544,7 +790,7 @@ export function attachPromptCacheStabilizer(ctx, config, opts = {}) {
       if (!rebound) realDispose();
     }
   };
-  const entry = { holders, dispose: realDispose, clearPolicy, releaseHolder };
+  const entry = { holders, dispose: realDispose, clearPolicy, clearAll, releaseHolder };
   if (spKey) ATTACHED_PROMPTS.set(spKey, entry);
   return () => releaseHolder(holder);
 }
@@ -562,5 +808,5 @@ export function apply(ctx, config) {
   else mount();
 }
 
-export { DEFAULT_TAIL_TOOLS, PLAN_TAIL_SECTIONS };
+export { DEFAULT_TAIL_TOOLS, PLAN_TAIL_SECTIONS, SDK_TAIL_SECTION };
 export default { name, inject, apply };

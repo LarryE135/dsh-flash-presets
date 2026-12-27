@@ -1,5 +1,5 @@
 // 面板绑定对话、设置页管全局：取消「仅本会话」后的语义
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,9 +7,12 @@ import { EventEmitter } from "node:events";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 let seq = 0;
+const tempHomes = [];
+process.on("exit", () => { for (const d of tempHomes) { try { rmSync(d, { recursive: true, force: true }); } catch {} } });
 
 async function boot(globalTier, opts = {}) {
   const home = mkdtempSync(join(tmpdir(), "pmui-scope-"));
+  tempHomes.push(home);
   if (opts.noStateFile !== true) {
     mkdirSync(join(home, "plan-mode-ui"), { recursive: true });
     const content = opts.rawState !== undefined

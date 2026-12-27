@@ -307,11 +307,39 @@ ok("组合包拉取设置成功并解析 3 个可扩展分区",
     && rtText.includes("统一注册表"));
 }
 
-// 3. formatLiveSyncNote 与错误处理
-ok("formatLiveSyncNote 区分热同步 / 只读 / 默认新建",
+// 3. formatLiveSyncNote 与 M-03 只读宿主实态展示、错误处理
+ok("formatLiveSyncNote 区分热同步 / 只读 / 默认提示（M-03 准确文案）",
   bundled.__formatLiveSyncNote({ syncedAgents: 2, readOnlyAgents: 0 }).includes("2 个活跃对话")
-  && bundled.__formatLiveSyncNote({ syncedAgents: 0, readOnlyAgents: 1 }).includes("重启后生效")
-  && bundled.__formatLiveSyncNote(null).includes("新建对话即生效"));
+  && bundled.__formatLiveSyncNote({ syncedAgents: 0, readOnlyAgents: 1 }).includes("当前宿主配置只读，需重启 DSH 或重载预设后生效")
+  && bundled.__formatLiveSyncNote({ syncedAgents: 0, readOnlyAgents: 0, readonly: true }).includes("当前宿主配置只读，需重启 DSH 或重载预设后生效")
+  && bundled.__formatLiveSyncNote(null).includes("重启 DSH 或重载预设后生效"));
+
+// M-03：当宿主 compaction 配置只读且与已保存设置不一致时，ContextTab 清晰区分「已保存设置」与「宿主当前实际生效值」
+{
+  const prevSnap = mockBundleSnapshot;
+  mockBundleSnapshot = structuredClone(mockBundleSnapshot);
+  mockBundleSnapshot.context.envLocks = { any: false, auto: false, thresholdRatio: false, retainTokens: false, vars: [] };
+  mockBundleSnapshot.context.presets[0].effective = { auto: true, thresholdRatio: 0.65, retainTokens: 40000, mode: "custom" };
+  mockBundleSnapshot.context.presets[0].modified = true;
+  mockBundleSnapshot.context.presets[0].live = {
+    readonly: true, auto: true, thresholdRatio: 0.25, retainTokens: 20000, matchesSaved: false, agents: 1,
+  };
+  mockBundleSnapshot.liveSync = { activeAgents: 1, syncedAgents: 0, readOnlyAgents: 1, readonly: true, presets: { "flash-lean-ptc-v3-5": mockBundleSnapshot.context.presets[0].live } };
+  mockBundleSnapshot.runtime.compactionSync = { readonly: true, activeAgents: 1, readOnlyAgents: 1, presets: mockBundleSnapshot.liveSync.presets };
+  await bundled.__fetchBundleSettings();
+  const smRo = new Map();
+  bundled.__debug.settingsTab = "context";
+  const roTree = mini2.render(bundled.__PlanSettings, smRo).tree;
+  const roText = mini2.textOf(roTree);
+  ok("M-03: 只读宿主配置漂移时展示只读提示条、待重启徽章、已保存设置与宿主当前实际生效值",
+    roText.includes("当前宿主压缩配置只读")
+    && roText.includes("待重启生效")
+    && roText.includes("已保存设置")
+    && roText.includes("宿主当前实际生效值：25%")
+    && roText.includes("重启 DSH 或重载预设后生效"),
+    roText.slice(0, 400));
+  mockBundleSnapshot = prevSnap;
+}
 
 settingsMode = "403";
 const errRes = await bundled.__saveBundleSettings({ context: { resetAll: true } });
@@ -1096,6 +1124,96 @@ ok("dispose 清理组合包设置状态", bundled.__debug.bundleSettings === nul
       && stateGets.length === 1 && stateGets[0] === "/api/plan-mode/state?session=boot-s1",
       { headIds: headEls.map((e) => e.id), stateGets });
     client.dispose();
+  }
+}
+
+// 6. P2-3 [M-03]: lib/settings-route.js & plugins/plan-mode-ui/lib/client.js 支持宿主 retainRatio 保留模式
+{
+  const { createCompactionSynchronizer } = await import(pathToFileURL(join(HERE, "..", "..", "..", "lib", "settings-route.js")).href + "?p23=" + Date.now());
+  const makeSyncCtx = (liveCfg) => {
+    const agent = { session: { header: { agentPreset: "flash-lean-ptc-v3-5" } }, ctx: {} };
+    const compSvc = { config: liveCfg };
+    const registry = {
+      composedPreset: () => "flash-lean-ptc-v3-5",
+      serviceFor: (_ag, name) => (name === "compaction" ? compSvc : undefined),
+    };
+    return {
+      get(name) {
+        if (name === "agents") return { list: () => [agent] };
+        if (name === "agentPresets") return registry;
+        if (name === "compaction") return compSvc;
+        return undefined;
+      },
+    };
+  };
+
+  // 6a. 宿主冻结 retainRatio=0.16（无 retainTokens）对照已保存 retainTokens=20000 -> matchesSaved: false + retainRatio: 0.16
+  const syncRatioVsTokens = createCompactionSynchronizer(
+    makeSyncCtx(Object.freeze({ auto: true, thresholdRatio: 0.25, retainRatio: 0.16 })),
+    { getPresetCompactionById: () => ({ "flash-lean-ptc-v3-5": { auto: true, thresholdRatio: 0.25, retainTokens: 20000 } }) },
+  );
+  const liveInsp = syncRatioVsTokens.inspectLive();
+  const liveAfterSync = syncRatioVsTokens.syncAll();
+  const pInsp = liveInsp.presets["flash-lean-ptc-v3-5"];
+  const pSync = liveAfterSync.presets["flash-lean-ptc-v3-5"];
+  ok("P2-3(settings-route): 宿主冻结 retainRatio=0.16 对照 saved retainTokens=20000 返回 matchesSaved=false 与 retainRatio=0.16",
+    pInsp && pInsp.readonly === true && pInsp.matchesSaved === false && pInsp.retainRatio === 0.16 && pInsp.retainTokens === undefined
+    && pSync && pSync.readonly === true && pSync.matchesSaved === false && pSync.retainRatio === 0.16,
+    { pInsp, pSync });
+
+  // 6b. 两边均为 retainRatio 时按容差比较（相同 -> true，不同 -> false）
+  const syncRatioMatch = createCompactionSynchronizer(
+    makeSyncCtx(Object.freeze({ auto: true, thresholdRatio: 0.25, retainRatio: 0.16 })),
+    { getPresetCompactionById: () => ({ "flash-lean-ptc-v3-5": { auto: true, thresholdRatio: 0.25, retainRatio: 0.16 } }) },
+  );
+  const syncRatioDiff = createCompactionSynchronizer(
+    makeSyncCtx(Object.freeze({ auto: true, thresholdRatio: 0.25, retainRatio: 0.16 })),
+    { getPresetCompactionById: () => ({ "flash-lean-ptc-v3-5": { auto: true, thresholdRatio: 0.25, retainRatio: 0.20 } }) },
+  );
+  ok("P2-3(settings-route): 双边 retainRatio 相同返回 matchesSaved=true，不同返回 matchesSaved=false",
+    syncRatioMatch.inspectLive().presets["flash-lean-ptc-v3-5"]?.matchesSaved === true
+    && syncRatioDiff.inspectLive().presets["flash-lean-ptc-v3-5"]?.matchesSaved === false,
+    { same: syncRatioMatch.inspectLive().presets["flash-lean-ptc-v3-5"], diff: syncRatioDiff.inspectLive().presets["flash-lean-ptc-v3-5"] });
+
+  // 6c. client.js ContextTab 清晰展示宿主 retainRatio 按比例保留模式与待重启提示
+  const miniR = createMiniReact();
+  let modR = null;
+  const prevWinR = globalThis.window;
+  globalThis.window = {
+    __ModuleLoader__: { load: (m) => { modR = m; } },
+    setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
+  };
+  try {
+    await import(pathToFileURL(join(HERE, "..", "lib", "client.js")).href + "?p23ui=" + Date.now());
+    const clientR = modR.factory(() => miniR.React);
+    const ratioSnap = structuredClone(mockBundleSnapshot);
+    ratioSnap.context.envLocks = { any: false, auto: false, thresholdRatio: false, retainTokens: false, vars: [] };
+    ratioSnap.context.presets = [
+      {
+        id: "flash-lean-ptc-v3-5", name: "精简·混合 v3.5", role: "效率优先",
+        defaults: { auto: true, thresholdRatio: 0.25, retainTokens: 20000 },
+        effective: { auto: true, thresholdRatio: 0.25, retainTokens: 20000, mode: "eager" },
+        live: { readonly: true, auto: true, thresholdRatio: 0.25, retainRatio: 0.16, matchesSaved: false, agents: 1 },
+        sources: { auto: "default", thresholdRatio: "default", retainTokens: "default" },
+        override: null, modified: false,
+      },
+    ];
+    ratioSnap.liveSync = { activeAgents: 1, syncedAgents: 0, readOnlyAgents: 1, readonly: true, presets: { "flash-lean-ptc-v3-5": ratioSnap.context.presets[0].live } };
+    clientR.__debug.bundleSettings = ratioSnap;
+    clientR.__debug.bundleSettingsStatus = "ready";
+    clientR.__debug.settingsTab = "context";
+    const ratioTree = miniR.render(clientR.__PlanSettings).tree;
+    const ratioText = miniR.textOf(ratioTree);
+    ok("P2-3(client.js ContextTab): 宿主按比例保留 retainRatio=0.16 时展示按比例保留 16%、与 retainTokens 不一致及待重启提示",
+      ratioText.includes("待重启生效")
+      && ratioText.includes("宿主当前实际生效值：25%")
+      && ratioText.includes("按比例保留 16%")
+      && ratioText.includes("与已保存 retainTokens 不一致")
+      && ratioText.includes("需重启 DSH 或重载预设后生效"),
+      ratioText.slice(0, 450));
+    clientR.dispose();
+  } finally {
+    globalThis.window = prevWinR;
   }
 }
 

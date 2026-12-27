@@ -161,11 +161,12 @@ function runPackageIntegrityCheck() {
     : path.resolve(here, '..');
   const integ = checkPackageIntegrity(pkgRoot);
   if (integ.skipped) {
-    if (backupRequested || integ.skipped !== 'no-manifest') problems.push('无法核实包内校验清单');
-    if (integ.skipped === 'invalid-manifest' || integ.skipped === 'empty-manifest') {
-      warn('包内校验清单异常（' + integ.skipped + '），完整性未验证');
+    if (integ.skipped === 'no-manifest') {
+      warn('缺少包完整性清单 package-checksums.json（no-manifest），完整性未验证 —— 建议重装 dsh-flash-presets');
+      problems.push('包内校验清单缺失（no-manifest）');
     } else {
-      info('当前包目录无校验清单（' + integ.skipped + '），跳过');
+      problems.push('无法核实包内校验清单');
+      warn('包内校验清单异常（' + integ.skipped + '），完整性未验证');
     }
   } else if (integ.ok) {
     ok('核对 ' + integ.checked + ' 个包内文件全部与发行一致（升级不会丢失自定义）');

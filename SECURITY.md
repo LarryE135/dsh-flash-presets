@@ -34,7 +34,9 @@ plainly:
   by the fresh `confinement.argv` + `enforcement`, never reused across modes/sessions or on one-shot
   escalations, and fail-closed retrying through `ctx.sandbox.confine` if a pre-warmed pipe breaks), and only
   sandbox escalations (allowed once, never remembered), writes to code/config paths inside the
-  workspace, and force-push / publish commands prompt. Without a sandbox it falls back to the
+  workspace (including output options and argv path targets of unmodeled external tools such as
+  compilers, key generators, and converters, with head+tail command previews on >2,000-char
+  commands), and force-push / publish commands prompt. Without a sandbox it falls back to the
   per-command classifier: commands then execute **outside DSH's file sandbox** with your
   user privileges, and protection relies on `approval: "sandboxed"` (default: prompts for approval in
   every non-full-access session and fails closed if approval cannot be obtained), per-session
@@ -58,19 +60,21 @@ plainly:
   `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe` for `.ps1`). Under
   `workspace-write`, it mandatorily wraps execution inside `ctx.sandbox.confine()` and fails closed
   (skips the gate) if `sandbox.confine` is unavailable, throws, or returns an invalid confinement
-  result; it runs unconfined (outside DSH's sandbox, with your user privileges and without an
+  result (note: DSH's `workspace-write` sandbox constrains filesystem writes, not outbound network
+  or subprocess creation, so enable `delivery-gate` only in trusted workspaces); it runs unconfined
+  (outside DSH's sandbox, with your user privileges and without an
   approval prompt) only when `sandboxPolicy` is absent or set to `danger-full-access`.
 - `lib/client.js` (the plan-mode / settings / monitor UI) and the 7 local HTTP routes
   (`/api/plan-mode/state`, `/api/plan-mode/progress`, `/api/plan-mode/insights`,
   `/api/flash-presets/core`, `/api/flash-presets/settings`, `/api/flash-presets/monitor`, and
   `/api/flash-presets/monitor/abort`) talk only to the DSH web server and make no third-party
   network requests. Every GET and POST route authenticates the caller against the DSH host identity
-  first (fail-closed): on DSH `0.2.1-rc.5`–`0.2.2-rc.5` via `ctx.connection.admit(req)` (falling
-  back to `requestRejection(req)`), verifying the DSH Host/Origin fence, signed browser/API session
-  credential (`401` if unauthenticated, `403` if untrusted), and owner principal
-  (`peer.principal.kind === "owner"`, `403` otherwise); on DSH `0.2.3+` via route-level
-  `auth: "required"` and owner `peer` verification. Missing, malformed, or failing host
-  authentication fails closed (`503` / `401`) and never falls back to header-only checks.
+  first (fail-closed): on DSH `0.2.1-rc.5`–`0.2.2-rc.5` via `ctx.connection.admit(req)`, verifying
+  the DSH Host/Origin fence, signed browser/API session credential (`401` if unauthenticated, `403`
+  if untrusted), and owner principal (`peer.principal.kind === "owner"`, `403` otherwise); on DSH
+  `0.2.3+` via route-level `auth: "required"` and owner `peer` verification. No fallback to
+  `requestRejection(req)` is used; missing, malformed, or failing host authentication fails closed
+  (`503` / `401`) and never falls back to header-only checks.
   Supplemental browser same-origin checks (`sameOrigin`: `Sec-Fetch-Site`, `Origin === Host`) are
   enforced on every route after host authentication, and the custom header `x-plan-mode-client: 1`
   is enforced on all write (`POST`) routes as well as `GET /api/plan-mode/insights`,
@@ -90,6 +94,12 @@ plainly:
   and a 64-node cap.
 
 Uninstalling restores the profile's previous dependency, bundle and patch layers.
+
+Note on `package-checksums.json` (`lib/package-integrity.js`): the startup checksum check is an
+advisory detector for accidental manual edits inside `node_modules/dsh-flash-presets/` (emitting a
+warning when files differ or when the manifest itself is missing/corrupted); it is not a
+cryptographic tamper-resistance boundary against a local process that already has write access to
+the installed package directory.
 
 Vulnerabilities in DeepSeek Harness itself or in @deepseek-ai/dsh-agent-preset should be
 reported to their maintainers.

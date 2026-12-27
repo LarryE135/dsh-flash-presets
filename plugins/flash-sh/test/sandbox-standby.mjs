@@ -462,11 +462,18 @@ for (const Pool of [mod.StandbyPool, mod.SandboxedStandbyPool]) {
 }
 
 {
-  const unavailable = new mod.StandbyPool(path.join(tmp, "absent-binary"), { isBundled: true, enabled: true });
-  unavailable.warm();
-  unavailable.dispose();
-  await new Promise(resolve => setImmediate(resolve));
-  ok(!unavailable.slot, "启动与立即卸载交错时安全接收延迟的 spawn 错误");
+  // 拦住空句柄上的 kill，回归时也不能向测试进程组发信号。
+  let attempted = 0;
+  for (const sync of [false, true]) {
+    const unavailable = new mod.StandbyPool(path.join(tmp, "absent-binary"), { isBundled: true, enabled: true });
+    unavailable.warm();
+    const child = unavailable.slot?.child;
+    if (child && !child.pid) child.kill = () => { attempted++; return false; };
+    unavailable.dispose(sync);
+    await new Promise(resolve => setImmediate(resolve));
+    if (unavailable.slot) throw Error("failed spawn left a standby slot");
+  }
+  ok(attempted === 0, "启动失败后立即卸载接收延迟的错误，不对空句柄发送信号");
 }
 
 try { fs.rmSync(ws, { recursive: true, force: true }); } catch {}

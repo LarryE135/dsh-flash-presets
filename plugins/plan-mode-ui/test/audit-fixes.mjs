@@ -1,15 +1,18 @@
 // 审计修复回归：D1 off 档只关"自己开的" / D2 原生已在跑不注入 / D3 重启后状态重建 / H1 会话回收
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventEmitter } from "node:events";
 
 let seq = 0;
+const tempHomes = [];
+process.on("exit", () => { for (const d of tempHomes) { try { rmSync(d, { recursive: true, force: true }); } catch {} } });
 
 async function boot(opts) {
   const o = opts || {};
   const tier = o.tier || "light";
   const home = mkdtempSync(join(tmpdir(), "pmui-audit-"));
+  tempHomes.push(home);
   mkdirSync(join(home, "plan-mode-ui"), { recursive: true });
   writeFileSync(join(home, "plan-mode-ui", "state.json"),
     JSON.stringify({ version: 1, default: { tier, scope: "always", max: false }, sessions: {} }));

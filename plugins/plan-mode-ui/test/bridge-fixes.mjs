@@ -1,12 +1,15 @@
 import { approvedReview } from "./helpers/plan-review.mjs";
 // 0.5.0 审计修复 + #56 的回归测试：scope 记账 / 驳回后批准 / full 后续规划仍走评审卡
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 let seq = 0;
+const tempHomes = [];
+process.on("exit", () => { for (const d of tempHomes) { try { rmSync(d, { recursive: true, force: true }); } catch {} } });
 function prepareHome(tier, scope) {
   const home = mkdtempSync(join(tmpdir(), "pmui-"));
+  tempHomes.push(home);
   mkdirSync(join(home, "plan-mode-ui"), { recursive: true });
   writeFileSync(join(home, "plan-mode-ui", "state.json"), JSON.stringify({ version: 1, default: { tier, scope, max: false }, sessions: {} }));
   return home;

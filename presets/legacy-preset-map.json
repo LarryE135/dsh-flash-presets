@@ -13,9 +13,9 @@
     "flash-lean-ptc-v3-7": {
       "target": "flash-lean-ptc-v3-5-balance",
       "fallback": "flash-lean-ptc-v3-5",
-      "since": "v0.5.0-rc.7",
+      "since": "v0.4.3（本地候选 0.5.0-rc.7）",
       "rulesDiffer": true,
-      "note": "0.5.0-rc.5–rc.7 的自适应混合预设（原 13 条规则 / 0.40·20k），现由精简为 4 条底线规则的 v3.5 balance（弱约束均衡，0.35·20k）承接"
+      "note": "本地候选 0.5.0-rc.5–rc.7 的自适应混合预设（未单独公开发布，正式整合于 v0.4.3；原 13 条规则 / 0.40·20k），现由精简为 4 条底线规则的 v3.5 balance（弱约束均衡，0.35·20k）承接"
     },
     "flash-lean-ptc-v3-balance": {
       "target": "flash-lean-ptc-v3-5-balance",
@@ -27,22 +27,22 @@
     "flash-lean-ptc-v3-6": {
       "target": "flash-lean-ptc-v3-5-balance",
       "fallback": "flash-lean-ptc-v3-5",
-      "since": "v0.5.0-rc.5",
+      "since": "v0.4.3（本地候选 0.5.0-rc.5）",
       "rulesDiffer": true,
-      "note": "0.5.0-rc 过渡候选（13 条 / 0.40·20k），已移除，旧测试会话由 v3.5 balance（4 条 / 0.35·20k）承接"
+      "note": "本地候选 0.5.0-rc 过渡版本（未单独公开发布，正式整合于 v0.4.3；原 13 条 / 0.40·20k），已移除，旧测试会话由 v3.5 balance（4 条 / 0.35·20k）承接"
     },
     "flash-lean-ptc-v3-lite": {
-      "since": "v0.2.8",
+      "since": "v0.2.6",
       "rulesDiffer": true,
       "note": "0.2.6–0.2.8 的 lite id。现由 v3.5 承接（首次命中会在启动日志里提示）；打过的 tag 都是 13 条（11-04 main 上那两天是 3 条版，见 CHANGELOG）"
     },
     "flash-lean-ptc-v1": {
-      "since": "v0.2.5",
+      "since": "v0.2.1",
       "rulesDiffer": true,
       "note": "14 条 / 0.3·50k；0.2.8 时期也是映射到 lite，现由 v3.5 承接"
     },
     "flash-lean-ptc-v2": {
-      "since": "v0.2.5",
+      "since": "v0.2.1",
       "rulesDiffer": true,
       "note": "12 条 / 0.25·20k；同上"
     },

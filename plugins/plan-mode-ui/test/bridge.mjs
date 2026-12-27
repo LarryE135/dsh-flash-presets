@@ -1,10 +1,14 @@
 // 0.5.0 桥接冒烟：light/full 走向原生 plan mode；off 不桥接；没有该服务时回退旧行为
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+const tempHomes = [];
+process.on("exit", () => { for (const d of tempHomes) { try { rmSync(d, { recursive: true, force: true }); } catch {} } });
+
 function prepareHome(tier) {
   const home = mkdtempSync(join(tmpdir(), "pmui-"));
+  tempHomes.push(home);
   mkdirSync(join(home, "plan-mode-ui"), { recursive: true });
   writeFileSync(join(home, "plan-mode-ui", "state.json"), JSON.stringify({ version: 1, default: { tier, scope: "always", max: false }, sessions: {} }));
   return home;

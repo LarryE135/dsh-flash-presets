@@ -1,13 +1,16 @@
 // #29：PTC 预设下，run_code 里调 exit_plan_mode / ask_user_question 却没给足 timeoutMs → 派发前拦下
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 let seq = 0, failed = 0;
 const ok = (cond, msg) => { if (cond) console.log("  ✓ " + msg); else { failed += 1; console.log("  ✗ " + msg); } };
+const tempHomes = [];
+process.on("exit", () => { for (const d of tempHomes) { try { rmSync(d, { recursive: true, force: true }); } catch {} } });
 
 async function boot({ autoApprove = false, withGuard = true } = {}) {
   const home = mkdtempSync(join(tmpdir(), "pmui-guard-"));
+  tempHomes.push(home);
   mkdirSync(join(home, "plan-mode-ui"), { recursive: true });
   writeFileSync(join(home, "plan-mode-ui", "state.json"), JSON.stringify({
     version: 1, default: { tier: "light", scope: "auto", max: false, autoApprove }, sessions: {}

@@ -5,6 +5,27 @@ const MARK = Symbol.for("dsh-flash-presets.tool-concurrency");
 const HOOK = Symbol.for("dsh-flash-presets.tool-concurrency.hook");
 const CORDIS_ORIGINAL = Symbol.for("cordis.original");
 const DEFAULT_TARGETS = ["glob", "grep"];
+const UNSAFE_TOOLS = Object.freeze(new Set([
+  "write", "write_file", "edit", "edit_file", "str_replace_editor", "multi_edit",
+  "apply_patch", "patch", "bash", "fl_bash", "flash_sh", "pwsh", "pwsh7", "powershell", "powershell7",
+  "shell", "sh", "cmd", "terminal", "pty", "run_code", "cua_run_code", "cua", "computer_use",
+  "delete", "delete_file", "remove", "rm", "mv", "move", "rename",
+  "notebook_edit", "working_directory", "set_working_directory", "exit_plan_mode",
+  "todo_write", "todowrite", "write_todos", "ask_user_question",
+  "schedule", "create_schedule", "delete_schedule",
+  "schedule_create", "schedule_edit", "schedule_delete", "schedule_remove", "schedule_update",
+  "terminal_open", "terminal_send", "terminal_signal", "terminal_close", "terminal_write", "terminal_kill",
+  "document_convert", "document_recalculate", "document_render",
+  "team_task_create", "team_task_update", "team_task_delete", "team_send_message", "team_create", "team_delete",
+  "compact", "session_send_message", "send_message", "interrupt_agent",
+  "update_goal", "create_goal", "delete_goal",
+  "job_kill", "job_stop", "job_cancel",
+  "enter_worktree", "exit_worktree", "change_host", "load_workspace_dependencies",
+  "plugin_manager", "plugin_market", "timeline", "timeline_pull", "timeline_reply", "timeline_tasks", "timeline_tree",
+  "subagent", "present", "skill",
+]));
+// MCP 工具（mcp_* / mcp__*）及高风险副作用/写前缀默认按非并发安全拒绝，避免误标外部写工具（不误伤 read_* / list_* / get_* / terminal_read / schedule_list）
+const UNSAFE_TOOL_PREFIX_RE = /^(?:mcp__?|browser_|cua_|computer_use(?:_|$)|(?:write|edit|delete|remove|create|update|send|kill)_)/;
 const DEFAULT_SWEEP_MS = 500;
 const MAX_SWEEP_MS = 600000;
 const MARKED_MAX = 500;
@@ -35,8 +56,18 @@ function isOwnMarker(fn) {
   try { return typeof fn === "function" && fn[MARK] === true; } catch (error) { return false; }
 }
 
+export function isUnsafeConcurrencyTool(name) {
+  if (typeof name !== "string") return false;
+  const key = name.trim().toLowerCase();
+  if (!key) return false;
+  return UNSAFE_TOOLS.has(key) || UNSAFE_TOOL_PREFIX_RE.test(key);
+}
+
 function say(level, text) {
-  try { (level === "error" ? console.error : console.info)(text); } catch (error) {}
+  try {
+    const fn = level === "error" ? console.error : (level === "warn" ? console.warn : console.info);
+    fn(text);
+  } catch (error) {}
 }
 function msgOf(error) {
   return String((error && error.message) || error);
@@ -49,21 +80,44 @@ function serviceOf(ctx, name) {
   return undefined;
 }
 function parseTargets(value) {
-  if (Array.isArray(value)) return value.filter((x) => typeof x === "string" && x.length > 0);
-  if (typeof value === "string") return value.split(",").map((x) => x.trim()).filter(Boolean);
-  return DEFAULT_TARGETS.slice();
+  let raw;
+  if (Array.isArray(value)) raw = value.filter((x) => typeof x === "string" && x.trim().length > 0).map((x) => x.trim());
+  else if (typeof value === "string") raw = value.split(",").map((x) => x.trim()).filter(Boolean);
+  else raw = DEFAULT_TARGETS.slice();
+  const allowed = [];
+  const rejected = [];
+  const seenRejected = new Set();
+  for (const name of raw) {
+    if (isUnsafeConcurrencyTool(name)) {
+      const key = name.toLowerCase();
+      if (!seenRejected.has(key)) { seenRejected.add(key); rejected.push(name); }
+      continue;
+    }
+    allowed.push(name);
+  }
+  if (rejected.length > 0) {
+    say("warn", TAG + " 拒绝将已知写/执行类工具标为并发安全（已忽略）：" + rejected.join(", "));
+  }
+  return allowed;
 }
 function getDef(tools, name, scope) {
   try { return scope === undefined ? tools.get(name) : tools.get(name, scope); } catch (error) { return undefined; }
 }
 
 export function markConcurrencySafe(tools, targets, scope) {
-  const result = { marked: [], kept: [], missing: [], failed: [] };
+  const result = { marked: [], kept: [], missing: [], failed: [], rejected: [] };
   if (tools === undefined || tools === null || typeof tools.get !== "function") {
     result.failed.push("tools 服务不可用");
     return result;
   }
+  const rejectedWarn = [];
   for (const name of targets) {
+    if (isUnsafeConcurrencyTool(name)) {
+      result.rejected.push(name);
+      result.failed.push(name + "（拒绝标记已知写/执行类工具）");
+      rejectedWarn.push(name);
+      continue;
+    }
     const def = getDef(tools, name, scope);
     if (def === undefined || def === null) { result.missing.push(name); continue; }
     if (typeof def.isConcurrencySafe === "function") { result.kept.push(name); continue; }
@@ -75,6 +129,9 @@ export function markConcurrencySafe(tools, targets, scope) {
     } catch (error) {
       result.failed.push(name + "（" + msgOf(error) + "）");
     }
+  }
+  if (rejectedWarn.length > 0) {
+    say("warn", TAG + " 拒绝将已知写/执行类工具标为并发安全（已跳过）：" + rejectedWarn.join(", "));
   }
   return result;
 }
@@ -97,10 +154,19 @@ function installExecutableHook(tools, targetSet, onMark) {
   if (previous !== null && previous !== undefined) return null;
   const ownDesc = Object.getOwnPropertyDescriptor(raw, "executable");
   const original = raw.executable;
+  const warnedUnsafe = new Set();
   const wrapped = function (name, scope, toolSet) {
     const def = original.call(this, name, scope, toolSet);
     try {
       if (def !== null && def !== undefined && targetSet.has(name) && typeof def.isConcurrencySafe !== "function") {
+        if (isUnsafeConcurrencyTool(name)) {
+          const key = String(name).trim().toLowerCase();
+          if (!warnedUnsafe.has(key)) {
+            warnedUnsafe.add(key);
+            say("warn", TAG + " 拒绝在 executable 钩子中将已知写/执行类工具标为并发安全：" + name);
+          }
+          return def;
+        }
         def.isConcurrencySafe = makeMarkerFn();
         if (typeof onMark === "function") onMark(def, name);
       }
@@ -374,4 +440,4 @@ export function installToolConcurrency(ctx, options) {
   return { installed: true, targets, sweepMs };
 }
 
-export const __internals = { markConcurrencySafe, unmarkConcurrencySafe, parseTargets, witnessAcross, TAG, PROBE, DEFAULT_TARGETS, DEFAULT_SWEEP_MS };
+export const __internals = { markConcurrencySafe, unmarkConcurrencySafe, installExecutableHook, parseTargets, isUnsafeConcurrencyTool, witnessAcross, TAG, PROBE, DEFAULT_TARGETS, DEFAULT_SWEEP_MS, UNSAFE_TOOLS };

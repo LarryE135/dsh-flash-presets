@@ -1,14 +1,17 @@
 // 自动批准：设置页开关 → 命中「计划评审」时直接回批准，其它一律退回人工
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventEmitter } from "node:events";
 
 let seq = 0;
 const NEXT = Symbol("next");
+const tempHomes = [];
+process.on("exit", () => { for (const d of tempHomes) { try { rmSync(d, { recursive: true, force: true }); } catch {} } });
 
 async function boot(tier, opts = {}) {
   const home = mkdtempSync(join(tmpdir(), "pmui-auto-"));
+  tempHomes.push(home);
   mkdirSync(join(home, "plan-mode-ui"), { recursive: true });
   writeFileSync(join(home, "plan-mode-ui", "state.json"), JSON.stringify({
     version: 1,

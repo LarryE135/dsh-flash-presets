@@ -30,10 +30,23 @@ const results = [];
 const run = (label, cmd, args, env) => {
   process.stdout.write("\n\u001b[36m▶ " + label + "\u001b[0m\n");
   const isWinBatch = IS_WIN && /\.(cmd|bat)$/i.test(cmd);
+  const childEnv = { ...process.env };
+  if (env) {
+    for (const [key, val] of Object.entries(env)) {
+      if (IS_WIN) {
+        const upper = key.toUpperCase();
+        for (const existing of Object.keys(childEnv)) {
+          if (existing.toUpperCase() === upper) delete childEnv[existing];
+        }
+      }
+      if (val === undefined) delete childEnv[key];
+      else childEnv[key] = val;
+    }
+  }
   const opts = {
     cwd: REPO,
     stdio: "inherit",
-    env: { ...process.env, ...(env || {}) },
+    env: childEnv,
   };
   const r = isWinBatch
     ? spawnSync([quoteWin(cmd), ...args.map(quoteWin)].join(" "), { ...opts, shell: true })
@@ -44,7 +57,7 @@ const run = (label, cmd, args, env) => {
 };
 
 // 1) 权威闸门（17 个检查串联：sync-lib / sync-fl-bash / compose-bundle-patch / verify-fl-bash-release --offline / 核心行 / 会话兼容 / 升级回归 / YAML / 结构 / 文本审计 / 基准防泄漏 / 版本 / 兼容闸门 / 办公基准校验 / bash3.2 / ps1 / checksums）
-run("npm run verify", NPM_BIN, ["run", "verify"]);
+run("npm run verify", NPM_BIN, ["run", "verify"], { DSH_PROFILE: "web" });
 
 // 1b) fl-bash 单元测试、安全对抗与沙箱回归（与 CI 对齐）
 run("fl-bash 单元测试（unit.mjs）", "node", ["plugins/flash-sh/test/unit.mjs"]);
@@ -80,10 +93,11 @@ try {
   if (hasBash) {
     // 复刻 CI 的「Prepare a DSH home (0.1.7 layout)」：没有 profiles/web/cordis.patch.yml 时，
     // install.sh 会走 legacy 目录分支并直接拒绝（exit 3），后面的结构校验也无从谈起。
+    // 显式固定 DSH_PROFILE=web，防止从桌面宿主继承 DSH_PROFILE=desktop 导致 verify-presets 读错 profile。
     mkdirSync(join(home, "profiles", "web"), { recursive: true });
     writeFileSync(join(home, "profiles", "web", "cordis.patch.yml"), "# verify:full profile patch\n[]\n");
-    run("安装（bash，全新 DSH_HOME）", BASH_BIN, ["scripts/install.sh"], { DSH_HOME: home });
-    run("全新安装后结构校验", "node", ["scripts/verify-presets.mjs"], { DSH_HOME: home });
+    run("安装（bash，全新 DSH_HOME）", BASH_BIN, ["scripts/install.sh", "--profile", "web"], { DSH_HOME: home, DSH_PROFILE: "web" });
+    run("全新安装后结构校验", "node", ["scripts/verify-presets.mjs"], { DSH_HOME: home, DSH_PROFILE: "web" });
   } else {
     console.log("\n(跳过 bash 安装步骤：当前环境没有可用的 POSIX/Git Bash)");
     results.push({ label: "安装与结构校验（需要 bash）", ok: process.env.CI !== "true", skipped: true });
@@ -93,12 +107,13 @@ try {
 }
 
 // 5) 组合包补丁层与 presets 同步（已在 npm run verify 内校验，单独复核）
-run("组合包补丁层与 presets 同步", "node", ["scripts/compose-bundle-patch.mjs", "--check"]);
+run("组合包补丁层与 presets 同步", "node", ["scripts/compose-bundle-patch.mjs", "--check"], { DSH_PROFILE: "web" });
 
 // 6) 端到端自测（含「README 必须有当前版本小节」这类断言，CI 里挂在 Self-test 步）
+// 显式清除父进程 DSH_HOME 并固定 DSH_PROFILE=web，确保与桌面宿主环境彻底隔离。
 if (hasBash) {
-  run("Self-test（bash 端到端）", BASH_BIN, ["scripts/selftest.sh"]);
-  run("整体组合自测", BASH_BIN, ["scripts/selftest-integration.sh"]);
+  run("Self-test（bash 端到端）", BASH_BIN, ["scripts/selftest.sh"], { DSH_HOME: undefined, DSH_PROFILE: "web" });
+  run("整体组合自测", BASH_BIN, ["scripts/selftest-integration.sh"], { DSH_HOME: undefined, DSH_PROFILE: "web" });
 } else {
   console.log("\n(跳过 bash 自测：当前环境没有可用的 POSIX/Git Bash)");
   results.push({ label: "bash 端到端自测（需要 bash）", ok: process.env.CI !== "true", skipped: true });

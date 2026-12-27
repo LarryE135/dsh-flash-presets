@@ -1,5 +1,5 @@
 // 自动批准「fire」链路：只在真的批准时计数，客户端按 a/b 交替重放冲击帧
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,9 +10,12 @@ import test from "node:test";
 const HERE = dirname(fileURLToPath(import.meta.url));
 let seq = 0;
 const NEXT = Symbol("next");
+const tempHomes = [];
+process.on("exit", () => { for (const d of tempHomes) { try { rmSync(d, { recursive: true, force: true }); } catch {} } });
 
 async function boot(tier = "light") {
   const home = mkdtempSync(join(tmpdir(), "pmui-fire-"));
+  tempHomes.push(home);
   mkdirSync(join(home, "plan-mode-ui"), { recursive: true });
   writeFileSync(join(home, "plan-mode-ui", "state.json"), JSON.stringify({
     version: 1,

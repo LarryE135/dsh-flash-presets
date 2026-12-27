@@ -7,12 +7,20 @@ export const PREVIEW_MAX_CHARS = 2000;
 export const APPROVAL_HEAD_COLS = 72;
 export const APPROVAL_LINE_COLS = 50;
 
-/** 2000 字以内原样（转义不可见/Bidi/ESC 字符）；超出截断并写明还剩多少字没显示（按 Unicode 码点计，不切断代理对）。 */
+/** 2000 字以内原样（转义不可见/Bidi/ESC 字符）；超出时保留首尾两段（默认前 70% + 后 30%），防尾部隐藏追加命令（按 Unicode 码点计，不切断代理对）。 */
 export function commandPreview(command, max = PREVIEW_MAX_CHARS) {
-  const safe = visibleText(String(command).replace(/\r\n/g, "\n"));
+  const safe = visibleText(String(command).replace(/\r\n?/g, "\n"));
   const chars = Array.from(safe);
   if (chars.length <= max) return chars.join("");
-  return chars.slice(0, max).join("") + "\n…[" + (chars.length - max) + " more characters not shown; " + chars.length + " in total]";
+  if (max < 4) {
+    return chars.slice(0, Math.max(0, max)).join("") + "\n…[" + (chars.length - Math.max(0, max)) + " more characters not shown; " + chars.length + " in total]";
+  }
+  const headLen = Math.ceil(max * 0.7);
+  const tailLen = max - headLen;
+  const omitted = chars.length - max;
+  return chars.slice(0, headLen).join("")
+    + "\n…[" + omitted + " middle characters not shown; " + chars.length + " in total — head & tail shown]…\n"
+    + chars.slice(chars.length - tailLen).join("");
 }
 
 const WIDE_CHAR = /[\u1100-\u115F\u2E80-\u303E\u3041-\u33FF\u3400-\u4DBF\u4E00-\u9FFF\uA000-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6\u{1F300}-\u{1F64F}\u{1F900}-\u{1F9FF}\u{20000}-\u{3FFFD}]/u;
@@ -141,7 +149,12 @@ function summarize(reasons, lang) {
  */
 export function approvalText(input) {
   try { return approvalTextUnsafe(input); } catch (error) {
-    return { reason: visibleText(String(input.detail)) + "\nCommand:\n" + commandPreview(input.command) };
+    const safeCmdLen = Array.from(visibleText(String(input.command).replace(/\r\n?/g, "\n"))).length;
+    const omitted = Math.max(0, safeCmdLen - PREVIEW_MAX_CHARS);
+    const label = omitted > 0
+      ? "Note: command is " + safeCmdLen + " chars total; middle " + omitted + " chars omitted — inspect full command before approving.\nCommand preview (truncated, head & tail):\n"
+      : "Command:\n";
+    return { reason: visibleText(String(input.detail)) + "\n" + label + commandPreview(input.command) };
   }
 }
 
@@ -178,11 +191,24 @@ function approvalTextUnsafe({ kind, command, detail, reasons, remember, scope, m
         : (zh ? "在 DSH 沙箱外运行（会话：" + (mode ?? "权限未知") + "）" : "Runs outside the DSH sandbox (" + (mode ?? "mode unknown") + ")");
     }
     const oneLine = (s) => String(s).replace(/[\r\n]+/g, " ");
+    const safeCmdLen = Array.from(visibleText(String(command).replace(/\r\n?/g, "\n"))).length;
+    const omitted = Math.max(0, safeCmdLen - PREVIEW_MAX_CHARS);
+    if (omitted > 0) {
+      line3 += zh
+        ? "（命令已截断，中段 " + omitted + " 字未显示）"
+        : " (command truncated: " + omitted + " middle chars omitted)";
+    }
     line2 = fitCols(visibleText(oneLine(line2.charAt(0).toUpperCase() + line2.slice(1))), APPROVAL_LINE_COLS);
     line3 = visibleText(oneLine(line3));
     const safeDetail = visibleText(String(detail ?? ""));
-    const tail = head.full ? "" : "\n" + (zh ? "完整命令：" : "Command:") + "\n" + commandPreview(command);
-    return head.text + "\n" + line2 + "\n" + line3 + "\n\n" + safeDetail + tail;
+    const truncatedNote = omitted > 0
+      ? (zh ? "\n注意：命令总长 " + safeCmdLen + " 字符，下方仅展示首尾两段（中段 " + omitted + " 字符未显示，批准前请在工具调用详情中展开查看完整命令）。" : "\nNote: command is " + safeCmdLen + " chars total; head and tail are shown below (" + omitted + " middle chars omitted — expand the tool call details to inspect the full command before approving).")
+      : "";
+    const cmdLabel = omitted > 0
+      ? (zh ? "命令预览（已截断，首尾展示）：" : "Command preview (truncated, head & tail):")
+      : (zh ? "完整命令：" : "Command:");
+    const tail = head.full ? "" : "\n" + cmdLabel + "\n" + commandPreview(command);
+    return head.text + "\n" + line2 + "\n" + line3 + "\n\n" + safeDetail + truncatedNote + tail;
   };
   const en = make("en");
   return { reason: en, displayReason: { en, zh: make("zh") } };

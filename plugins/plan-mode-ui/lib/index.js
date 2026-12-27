@@ -4,18 +4,18 @@ import { createUserMessage } from "@deepseek-ai/dsh-llm";
 
 import { deriveProgress, syncLine } from "./progress.js";
 import { createEvidence, resultId } from "./acceptance.js?api=2";
-import { createInsightsHandler } from "./insights-route.js?api=3";
+import { createInsightsHandler } from "./insights-route.js?api=4";
 import { scheduleCompositionCheck } from "./composition-check.js?api=2";
 import { headlessForced, headlessPromptOnly } from "./fs-lock.js";
 import { reviewTimeoutReason, planReviewOf, isInquiryRequest, hasSubstantiveAnswer, isSubstantiveQuestionReply } from "./review-guard.js";
 import { WRITE_TOOL_RE, capSet, createSessionInspector } from "./plan-paths.js?api=2";
-import { resolvePlanProtocolOrder, attachPromptCacheStabilizer, isPromptCacheEnabled, clearPromptCachePolicy } from "./prompt-cache.js?api=2";
+import { resolvePlanProtocolOrder, attachPromptCacheStabilizer, isPromptCacheEnabled, clearPromptCachePolicy } from "./prompt-cache.js?api=3";
 import { REPLAN_RE, ASSESS_RE, STEER_PREFIX_RE, isLongReplanPrompt, yieldsToUser, planNotice, TODO_SYNC, COPY, PHASE_PLAN_MISSING, PHASE_PLAN_FIRST, PHASE2, buildPlanPromptText } from "./plan-copy.js?api=2";
 import { isSafeSessionId, sessionKey, sidOfKey, createPlanStore } from "./plan-store.js?api=2";
-import { readService } from "./host-auth.js?api=2";
+import { readService } from "./host-auth.js?api=3";
 import { defer, createNativeBridge } from "./plan-bridge.js?api=5";
-import { createStateHandler, createProgressHandler } from "./plan-routes.js?api=6";
-import { createMonitorHandler } from "./monitor-route.js?api=2";
+import { createStateHandler, createProgressHandler } from "./plan-routes.js?api=7";
+import { createMonitorHandler } from "./monitor-route.js?api=3";
 
 const { sessionHeader, isSubagent, resolveCwd, hasPlanFile, isPlanArtifactWrite } = createSessionInspector();
 
@@ -214,7 +214,7 @@ function clearTurnState(key) {
 
 function clearSessionState(key, sess, ctx, evidence) {
   if (sess) evidence.forget(sess);
-  if (sess) clearPromptCachePolicy(ctx, sess);
+  if (sess) clearPromptCachePolicy(ctx, sess, { includeStatus: true });
   agents.delete(key);
   tierOrigins.delete(key);
   pendingPlanCmds.delete(key);

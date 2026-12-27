@@ -28,14 +28,14 @@ coreutils / grep / sed / awk / diff / find / xargs 都编在 exe 里，与 GNU �
 
 ### 桌面端（推荐：插件页）
 
-1. 把 `fl-bash-1.1.9.tgz` 放到一个**不会被删的固定位置**，例如 `C:\Users\<你>\dsh-plugins\fl-bash-1.1.9.tgz`。
+1. 把 `fl-bash-1.2.2.tgz` 放到一个**不会被删的固定位置**，例如 `C:\Users\<你>\dsh-plugins\fl-bash-1.2.2.tgz`。
 2. 打开 DSH 桌面端 → 侧边栏 **插件** → **添加插件**，填 tgz 的**绝对路径**（插件管理器只接受绝对路径；
-   `C:\...\fl-bash-1.1.9.tgz` 或 `file:C:\...\fl-bash-1.1.9.tgz` 都行）。
+   `C:\...\fl-bash-1.2.2.tgz` 或 `file:C:\...\fl-bash-1.2.2.tgz` 都行）。
 3. 装好后**完全退出并重启**桌面端（桌面 profile 只在启动时应用补丁层）。
 
 > 命令行 `dsh plugin --profile desktop …` 在 npm 装的 `dsh` 上会被拒绝（"profile "desktop" is managed exclusively by the
 > Electron application"），桌面 profile 只能由桌面端自带的管理器改。web / 自定义 profile 可以用
-> `dsh plugin --profile web add C:\...\fl-bash-1.1.9.tgz`。
+> `dsh plugin --profile web add C:\...\fl-bash-1.2.2.tgz`。
 
 ### 手动安装（插件页不可用时）
 
@@ -128,7 +128,10 @@ fl_bash 每次执行都先用 `ctx.sandbox.confine([flash-sh, --timeout, 秒, -c
      `git remote add` / `set-url`、`git clone`、`git submodule add` / `set-url`、`git --work-tree` / `GIT_WORK_TREE` / `git -C` / `git worktree add` 指向 `.git/`、`.husky/` 等敏感目录（ebf2798 审计）、
      `yarn config set` / `set version` / `plugin import`、`npm` / `pnpm config set --location project`；`git mv` 的源与目标按写目标查（`git mv p.json package.json` 问）。
      `cd sub; echo x > ../package.json`（cd 之后的候选目录里只要有一个落在工作区内就照查敏感路径）、working_directory 工具换到子目录后的 `../` 写目标都按会话的沙箱根判（ebf2798 审计）。
-     程序在运行中自己写的文件（`npm install` 改 `package.json`、`node gen.js`、`bash scripts/x.sh`）看不到，也不问。
+     对未在专用分支建模的外部命令（如 `gcc`/`clang`/`rustc`/`cl`/`link`/`javac`/`dotnet`/`cargo`/`cmake`/`ssh-keygen`/`openssl`/`gpg`/`iconv`/`ffmpeg`/`magick`/`sqlite3`/`esbuild`/`tsc` 以及任意自定义外部二进制），
+     同样解析命令行可见的输出选项（`-o`/`--output`/`--outfile`/`-f`/`-d`/`-out`/`-keyout`/`/OUT:`/`/Fe:`/`-Wl,-o,` 等）并扫描全部位置实参与选项值——凡命中工作区内敏感路径或显式输出选项含变量展开的一律每次确认，且 `ssh-keygen` 与越界/敏感写出永不进退回路线会话记忆。
+     程序在运行中自己写的文件（`npm install` 改 `package.json`、`node gen.js`、`bash scripts/x.sh`）不在命令行参数上，看不到，也不问。
+     超过 2000 字符的超长命令在审批卡预览中保留首尾两段（前 70% + 后 30%）并标注中间省略字数，防止尾部追加命令被截断隐藏。
   2. **不可撤回的推送 / 发布**：`git push --force` / `-f` / `--force-with-lease` / `--force-if-includes` / `--mirror` / `--delete` / `-d` / `--prune`（含唯一前缀缩写）、
      `+refspec`、`:branch`，以及发布类：`npm` / `pnpm` / `yarn` / `bun` 的 `publish` / `unpublish` / `owner` / `access` / `dist-tag` / `deprecate` / `pkg set scripts.*`（含 `pnpm pkg` / `bun pm pkg`）
      （npm 子命令按唯一前缀展开，`npm pub` 也算）、`cargo publish` / `yank`、`twine upload`、`gh release create` / `upload` / `delete` 等；嵌在 `bash -c '…'`、`$(…)` 里，
@@ -197,7 +200,7 @@ DSH 的工具管线默认不为任何工具弹审批（审批只用于沙箱升�
   把代码从管道喂给解释器（`… | python3`）、`awk` 里的 `system()` / 管道 / 写文件、`sed` 的 `e` / `w`；`git push` / `clean` / `reset --hard` / `checkout .` / `restore` / `config`（写）/ `-c …` /
   `-C <工作区外>` 等；`find -delete` / `-exec` / `-fprint`；`chmod` / `chown` / `ln`；函数定义；`curl` / `wget` / `ssh` / `dd` / `kill` / `reg` / `setx` / `patch` / 包管理器等；参数里有 UNC 路径。
   这是一套保守的启发式规则，原则是**看不懂的写法一律每次都问**；规则键用原样的命令名，`/usr/bin/rm`、`RM.exe` 与 `rm` 互不借用批准。
-  对抗用例见 `test/adversarial.mjs`（515 条对抗 + 43 条良性写法 + 94 条只读/记忆绕过 + 165 条跨命令借用/敏感写/解包/git 子命令/点号执行 + 50 条「记忆仍生效」+ 8 条病态通配，另见 `test/sandbox.mjs` 的 1037 项双路线沙箱/分类器回归）。仍然要知道：同一类里的命令参数不同也算同一类（批准过 `rm a.o` 后，工作区内的 `rm b.c` 不再问；
+  对抗用例见 `test/adversarial.mjs`（610 条对抗 + 51 条良性写法 + 96 条只读/记忆绕过 + 165 条跨命令借用/敏感写/解包/git 子命令/点号执行 + 50 条「记忆仍生效」+ 8 条病态通配，另见 `test/sandbox.mjs` 的双路线沙箱/分类器回归（Windows 1,379 项、Linux 1,369 项）与 `test/sandbox-standby.mjs` 的 50 项待命池回归）。仍然要知道：同一类里的命令参数不同也算同一类（批准过 `rm a.o` 后，工作区内的 `rm b.c` 不再问；
   批准过 `python3 x.py` 后，`python3 y.py` 不再问——脚本内容本身不受审查）。
 - **子进程环境脱敏**：名字里含 `KEY` / `PASSWORD` / `PASSWD` / `SECRET` / `TOKEN` / `CREDENTIAL` / `COOKIE` / `JWT`（不分大小写，`db_password` 也算）、
   以 `_PASS` / `_PWD` / `_PAT` / `_AUTH` / `_OAUTH` 为词（`DB_PASS`、`GITHUB_PAT`、`NPM_CONFIG__AUTH`、`SSH_AUTH_SOCK`；不误伤 `NODE_PATH` 这类 `*_PATH` 与 `GIT_AUTHOR_*`）、
@@ -259,7 +262,7 @@ UTF-8 日志随进程写入逐段可读。程序自身缓冲区里的内容需�
 
 ## 内置命令的已知差异
 
-随包版本为 [`flash-sh` 1.1.9](https://github.com/LarryE135/fl-bash/releases/tag/v1.1.9)（Windows x64，3,047,936 字节）。支持按行解析、动态文件描述符（`exec {fd}>file`，1.0.5 起）、`shopt -s expand_aliases`、`-s` 流式标准输入、`grep -P` 后顾断言、`sed` 的 `l [WIDTH]`、内置 `expand`（1.1.8 起）与 GNU `readlink`（1.1.9 起）。
+随包版本为 [`flash-sh` 1.2.2](https://github.com/LarryE135/fl-bash/releases/tag/v1.2.2)（Windows x64，3,271,168 字节 / 3.12 MiB）。支持按行解析、动态文件描述符（`exec {fd}>file`，1.0.5 起）、`shopt -s expand_aliases`、`-s` 流式标准输入、`grep -P` 后顾断言、`sed` 的 `l [WIDTH]`、内置 `expand`（1.1.8 起）、GNU `readlink`（1.1.9 起，1.2.0 补 `-n`）、`printf '%()T'`（1.2.0 起）、`exec` 跨控制流/函数重定向持久化与 `ln`/`cp`/`mv` 同文件/锁保护（1.2.1 起）、静态 `--check=read-only` / `--inspect` 只读 AST 判定接口（1.2.1 起）以及 Windows NTFS 符号链接目标 `/`→`\` 规范化（1.2.2 起）。
 Windows 程序（`git`、`node`、`python`…）按 PATH 调用，不在此列。
 
 **awk**（POSIX 语言 + 常用 gawk 扩展：`length(arr)`、`tolower`、`-v`、正则 FS / RS 与 `RT`（1.0.5 起）、空 `FS=""` 逐字符切分、`printf %c`、`ENVIRON`、`getline` 各种形式、
@@ -291,7 +294,7 @@ PATH 上没有 jq 时用内置版本；设 `FLASH_SH_JQ=builtin` 可以强制使
   `with_entries(.value += 1)`、`.a.b |= . + 1`、`.items[] |= select(.ok)`、`.x //= "默认"` 都能用。左边不是路径（如 `(.a | length) = 1`）
   时报 `Invalid path expression with result …`，与 jq 相同。
 - **选项**：`-r` / `--raw-output`、`-j` / `--join-output`（同 `-r`，且每个结果后不加换行）、`-c`、`-e`、`-n`、`-s`、
-  `--arg`、`--argjson`，自 1.1.5 起支持 `-R` / `--raw-input`、`-S` / `--sort-keys`、`--slurpfile`、`--rawfile`，自 1.1.9 起另支持 `--indent N`、`--tab`、`--args` / `--jsonargs`（`$ARGS`），以及 `foreach`、`try/catch`、`error`、`label`/`break`、解构 `as` 模式、`halt`/`halt_error`、正则族（`test`/`match`/`capture`/`sub`/`gsub`/`scan`/`splits`）、路径族（`paths`/`getpath`/`setpath`/`delpaths`/`walk`/`pick`）、UTC 日期与数学函数族；短选项可合写（`-rc`、`-jc`）。
+  `--arg`、`--argjson`，自 1.1.5 起支持 `-R` / `--raw-input`、`-S` / `--sort-keys`、`--slurpfile`、`--rawfile`，自 1.1.9 起另支持 `--indent N`、`--tab`、`--args` / `--jsonargs`（`$ARGS`），以及 `foreach`、`try/catch`、`error`、`label`/`break`、解构 `as` 模式、`halt`/`halt_error`、正则族（`test`/`match`/`capture`/`sub`/`gsub`/`scan`/`splits`）、路径族（`paths`/`getpath`/`setpath`/`delpaths`/`walk`/`pick`）、UTC 日期与数学函数族，自 1.2.0 起另支持 `-f` / `--from-file`（含紧贴 `-fFILE` 与 `-`/`/dev/stdin`）、`-M`、`--unbuffered`、`--raw-output0`、`-a` / `--ascii-output` 及 `path(expr)`、`@urid`、`trimstr`、`toboolean`；短选项可合写（`-rc`、`-jc`）。
 - **不支持**（报 `jq: error: unsupported` 并返回 3；不认识的选项返回 2）：`--stream`、`--seq`、模块系统（`import` / `include` / `-L`）等高阶选项。需要完整 jq 时装一个真 jq 放进 PATH（内置版只在找不到 jq 时才用）。
 
 ### read 与逐行读取
@@ -340,9 +343,9 @@ Windows x64 的 `test/read-regress.mjs` 用脚本文件和 `-c` 两种方式各�
 
 ### 与 bash / Git Bash 的其他已知差异
 
-以下是从 0.1.2 的实机对照（Windows 11 + DSH 0.2.2-rc.5，对照 Git Bash 5.2.37，108 个用例）延续跟踪的常见差异。1.0.4 另修正了 UTF-8 的 `read -n/-N`、`mapfile` 回调和 `sed` 的零地址范围。其他边界测试和已知限制见[上游发布说明](https://github.com/LarryE135/fl-bash/releases/tag/v1.1.9)。
+以下是从 0.1.2 的实机对照（Windows 11 + DSH 0.2.2-rc.5，对照 Git Bash 5.2.37，108 个用例）延续跟踪的常见差异。1.0.4 另修正了 UTF-8 的 `read -n/-N`、`mapfile` 回调和 `sed` 的零地址范围。其他边界测试和已知限制见[上游发布说明](https://github.com/LarryE135/fl-bash/releases/tag/v1.2.2)。
 
-| 项 | flash-sh 1.1.9 | bash / Git Bash | 说明 |
+| 项 | flash-sh 1.2.2 | bash / Git Bash | 说明 |
 | --- | --- | --- | --- |
 | `sh`、`bash` | **0.1.4 起可用**：`sh -c …`、`sh 脚本`、`bash -c …`、`bash 脚本` 都用 flash-sh 自己执行（Windows 上一律如此，不会调到 PATH 里的 Git Bash 或 System32 的 WSL `bash.exe`） | `/usr/bin/sh` | 行为等同 `bash`（不是 dash / POSIX 模式）。审批上 `sh -c` 与 `bash -c` 同等对待：每次都问 |
 | `cmp`、`nproc` | **0.1.4 起内置**（`cmp -s / -l / -b`；`nproc --all / --ignore`，认 `OMP_NUM_THREADS`） | 有 | |

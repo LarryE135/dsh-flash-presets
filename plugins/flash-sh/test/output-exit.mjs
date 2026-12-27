@@ -16,7 +16,8 @@ const ok = (cond, label, extra = '') => {
   else { failed += 1; console.log('  ✖ ' + label + (extra ? '  ' + String(extra).slice(0, 500) : '')); }
 };
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fl-output-exit-'));
-process.on('exit', () => { try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {} });
+const cleanTmp = () => { try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch {} };
+process.on('exit', cleanTmp);
 let seq = 0;
 const helper = (body) => {
   seq += 1;
@@ -234,7 +235,8 @@ process.exitCode = 7;`;
   ].join(String.fromCharCode(10)) + String.fromCharCode(10));
   const spitter = [
     "import { spawn } from 'node:child_process';",
-    "const c = spawn(process.execPath, [" + JSON.stringify(ticker) + "], { stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true, detached: true });",
+    "import os from 'node:os';",
+    "const c = spawn(process.execPath, [" + JSON.stringify(ticker) + "], { cwd: os.tmpdir(), stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true, detached: true });",
     "c.unref();",
     "process.stdout.write('ROOT_START');",
     "process.exit(0);",
@@ -251,4 +253,5 @@ ok(mod.DEFAULTS.exitDrainGraceMs === 400 && mod.DEFAULTS.exitDrainMaxMs === 2000
 ok(mod.validateConfig({ exitDrainGraceMs: 0 }).value?.exitDrainGraceMs === 0 && mod.validateConfig({ exitDrainMaxMs: 50 }).value?.exitDrainMaxMs === 50 && mod.validateConfig({ exitDrainGraceMs: -1 }).issues?.length === 1 && mod.validateConfig({ exitDrainGraceMs: 1.5 }).issues?.length === 1, 'validateConfig 接受 0/正整数、拒绝负数与小数');
 ok(mod.resolveConfig({ exitDrainGraceMs: 50, exitDrainMaxMs: 500 }, {}).exitDrainGraceMs === 50 && mod.resolveConfig({ exitDrainGraceMs: 50 }, { DSH_FL_BASH_EXIT_DRAIN_GRACE_MS: '120' }).exitDrainGraceMs === 120 && mod.resolveConfig({ exitDrainGraceMs: 50 }, { DSH_FL_BASH_EXIT_DRAIN: '0' }).exitDrainGraceMs === 0, 'resolveConfig 统一配置与环境变量覆盖，热路径不读盘');
 console.log('output-exit：' + passed + ' 通过，' + failed + ' 失败');
+cleanTmp();
 process.exit(failed === 0 ? 0 : 1);

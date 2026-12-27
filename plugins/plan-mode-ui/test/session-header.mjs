@@ -7,6 +7,7 @@ import zlib from "node:zlib";
 
 let seq = 0;
 const home = mkdtempSync(join(tmpdir(), "pmui-hdr-"));
+process.on("exit", () => { try { rmSync(home, { recursive: true, force: true }); } catch {} });
 process.env.DSH_HOME = home;
 
 const uuid = "0f8e8a4e-1c2d-4b3a-9f10-2a7b6c5d4e3f";

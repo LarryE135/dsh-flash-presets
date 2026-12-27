@@ -223,10 +223,10 @@ assert.ok(ruleWarnings.length >= 2, 'rulesDiffer 的别名必须打印过提示'
 assert.equal(warnings.length, 0);
 installPresetAliases(null, {}, map);
 assert.ok(warnings.some(s => s.includes('缺少必需入口')), '缺少实际入口仍应警告');
-// ⑨ 警告措辞不给走不通的「加回那一行」，且动态标明对应版本（v0.2.8 / v0.4.2）
+// ⑨ 警告措辞不给走不通的「加回那一行」，且动态标明对应版本（v0.2.6 / v0.2.1 / v0.4.2 / v0.4.3）
 for (const w of ruleWarnings) {
   assert.ok(!/加回/.test(w), 'rulesDiffer 警告不该再让人「加回那一行」：' + w.slice(0, 80));
-  assert.ok(/v0\.(2\.8|2\.5|1\.0|4\.2)|0\.5\.0-rc/.test(w), 'rulesDiffer 警告要标明可回退的历史版本：' + w.slice(0, 80));
+  assert.ok(/v0\.(2\.8|2\.6|2\.5|2\.1|1\.0|4\.2|4\.3)|0\.5\.0-rc/.test(w), 'rulesDiffer 警告要标明可回退的历史版本：' + w.slice(0, 80));
 }
 
 await new Promise((resolve) => setTimeout(resolve, 30));
