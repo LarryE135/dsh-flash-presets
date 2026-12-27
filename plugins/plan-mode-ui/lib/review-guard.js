@@ -64,6 +64,8 @@ export function maskCodeForReview(code) {
     let propBracketDepth = 0;
     const groupStack = [];
     const parenStack = [];
+    const expressionBodies = [];
+    let asyncExpression = false;
 
     const inPropertyBracket = () => inheritedPropBracket || propBracketDepth > 0;
 
@@ -296,6 +298,11 @@ export function maskCodeForReview(code) {
             lastWord = "";
             sawFor = false;
           } else {
+            // 形参默认值或 extends 表达式内也可能出现花括号。只在回到关键字所在层时消费。
+            const expression = isObjectOpen() || prevTok === "arrow" || (stopOnCloseBrace && !prevTok)
+              || (prevTok === "id" && (lastWord === "extends" || (lastWord === "async" && asyncExpression)));
+            if ((word === "function" || word === "class") && expression) expressionBodies.push(groupStack.length);
+            asyncExpression = word === "async" && expression;
             if (word === "for") sawFor = true;
             else if (!(sawFor && word === "await")) sawFor = false;
             lastWord = word;
@@ -416,7 +423,9 @@ export function maskCodeForReview(code) {
         continue;
       }
       if (c === "{") {
-        const kind = isObjectOpen() ? "obj" : "block";
+        const isBody = expressionBodies.at(-1) === groupStack.length;
+        if (isBody) expressionBodies.pop();
+        const kind = isBody ? "expr_body" : isObjectOpen() ? "obj" : "block";
         braceDepth += 1;
         groupStack.push(kind);
         prevTok = kind === "obj" ? "obj_open" : "block_open";
@@ -428,10 +437,10 @@ export function maskCodeForReview(code) {
       if (c === "}") {
         if (braceDepth > 0) braceDepth -= 1;
         let kind = "block";
-        if (groupStack.length > 0 && (groupStack[groupStack.length - 1] === "obj" || groupStack[groupStack.length - 1] === "block")) {
+        if (["obj", "block", "expr_body"].includes(groupStack.at(-1))) {
           kind = groupStack.pop();
         }
-        prevTok = kind === "obj" ? "obj_close" : "block_close";
+        prevTok = kind === "block" ? "block_close" : "obj_close";
         lastWord = "";
         sawFor = false;
         out += c; i++;

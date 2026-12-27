@@ -176,6 +176,7 @@ async function verifyHotUpgrade() {
     'insights.js': 'export const __staleInsights = true;',
     'acceptance.js': 'export const __staleAcceptance = true;',
     'plan-paths.js': 'export const __stalePlanPaths = true;',
+    'review-guard.js': 'export const __staleReviewGuard = true;',
     'plan-store.js': 'export const __stalePlanStore = true;',
     'composition-check.js': 'export const __staleCompositionCheck = true;',
     'prompt-cache.js': 'export const __stalePromptCache = true;',
@@ -188,20 +189,22 @@ async function verifyHotUpgrade() {
     'fl-bash/runtime-bin.js': [2],
     'fl-bash/spill.js': [2, 3],
     'fl-bash/standby.js': [2, 3, 4],
-    'alias-plugin.js': [2],
-    'core.js': [2, 3],
-    'index.js': [2, 3, 4, 5, 6, 7],
-    'delivery-gate.js': [2, 3, 4],
+    'alias-plugin.js': [2, 3],
+    'core.js': [2, 3, 4],
+    'index.js': [2, 3, 4, 5, 6, 7, 8],
+    'delivery-gate.js': [2, 3, 4, 5],
     'package-integrity.js': [2],
-    'settings-route.js': [2, 3],
+    'settings-route.js': [2, 3, 4],
     'settings-store.js': [2],
-    'preset-alias.js': [2],
+    'preset-alias.js': [2, 3],
+    'row-overrides.js': [2],
     'host-auth.js': [2],
-    'tool-concurrency.js': [2],
+    'tool-concurrency.js': [2, 3],
     'monitor-route.js': [2],
-    'plan-bridge.js': [2, 3],
-    'plan-routes.js': [2, 3, 4, 5, 6],
-    'insights-route.js': [2, 3],
+    'plan-paths.js': [2],
+    'plan-bridge.js': [2, 3, 4, 5],
+    'plan-routes.js': [2, 3, 4, 5, 6, 7],
+    'insights-route.js': [2, 3, 4],
     'insights.js': [2],
     'prompt-cache.js': [2],
   };
@@ -211,11 +214,9 @@ async function verifyHotUpgrade() {
     const url = pathToFileURL(path.join(lib, file)).href;
     for (const ver of legacyApis[file] || []) await import(url + '?api=' + ver);
   }
-  // 单独预热 guidance.js?api=2/?api=3/?api=4（不污染裸 guidance.js，校验 bundle 升级至新版本而不命中旧缓存）
+  // 单独预热 guidance 的旧版本，避免污染裸模块。
   fs.writeFileSync(path.join(lib, 'guidance.js'), 'export const isHybridGuidanceEnabled = () => false; export default { name: "old-guidance", apply() {} };');
-  await import(pathToFileURL(path.join(lib, 'guidance.js')).href + '?api=2');
-  await import(pathToFileURL(path.join(lib, 'guidance.js')).href + '?api=3');
-  await import(pathToFileURL(path.join(lib, 'guidance.js')).href + '?api=4');
+  for (const ver of [2, 3, 4, 5]) await load('guidance.js', '?api=' + ver);
   fs.cpSync(path.join(repo, 'lib'), lib, { recursive: true });
   fs.mkdirSync(path.join(dir, 'plan-mode-ui'));
   fs.writeFileSync(path.join(dir, 'plan-mode-ui/state.json'), '{"default":{"tier":"assess"}}');
@@ -565,6 +566,13 @@ try {
   fs.writeFileSync(patch, disabled);
   assert.match(run('tune-runtime', 1, '--apply', '--profile', 'web'), /disabled/);
   assert.equal(fs.readFileSync(patch, 'utf8'), disabled);
+  for (const deleted of ['- delete: ptc-runtime\n', '- id: ptc-runtime\n  delete: true\n']) {
+    fs.writeFileSync(patch, deleted);
+    const before = fs.readdirSync(profile);
+    assert.match(run('tune-runtime', 1, '--apply', '--profile', 'web'), /ptc-runtime.*无法生效/);
+    assert.equal(fs.readFileSync(patch, 'utf8'), deleted);
+    assert.deepEqual(fs.readdirSync(profile), before);
+  }
   const homePatch = path.join(home, 'cordis.patch.yml');
   fs.writeFileSync(patch, literal);
   fs.writeFileSync(homePatch, '- id: ptc-runtime\n  disabled: true\n');
@@ -652,6 +660,15 @@ try {
   fs.mkdirSync(bin);
   const win = process.platform === 'win32';
   const cli = path.join(bin, win ? 'dsh.cmd' : 'dsh');
+  // 第一次 dump 成功但复核时宿主不可用，不能把未经验证的修改当作成功。
+  fs.writeFileSync(cli, win
+    ? '@echo off\r\nif exist dump-once exit /b 1\r\necho ok>dump-once\r\necho - id: ptc-runtime\r\n'
+    : '#!/bin/sh\nif [ -f dump-once ]; then exit 1; fi\necho ok > dump-once\necho "- id: ptc-runtime"\n', { mode: 0o755 });
+  env.PATH = bin;
+  fs.writeFileSync(patch, '[]\n');
+  assert.match(run('tune-runtime', 1, '--apply', '--no-backup', '--profile', 'web'), /无法再次调用 dump-config.*已回滚/);
+  assert.equal(fs.readFileSync(patch, 'utf8'), '[]\n');
+  env.PATH = '';
   const installFor = version => {
     fs.writeFileSync(cli, win ? '@echo ' + version + '\r\n' : '#!/bin/sh\necho ' + version + '\n', { mode: 0o755 });
     env.PATH = bin;

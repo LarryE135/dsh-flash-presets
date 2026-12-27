@@ -238,6 +238,32 @@ await check("install：工具/会话晚到 → 定时扫描补上", async () => 
   });
 });
 
+await check("大量作用域和惰性定义淘汰时撤回自己的标记，保留宿主替换的声明", async () => {
+  await quiet(async () => {
+    const agents = Array.from({ length: 501 }, (_, id) => ({ id, def: { name: "glob" } }));
+    const global = { name: "glob" };
+    const tools = {
+      get(name, scope) { if (name === "glob") return scope?.def ?? global; },
+      executable(name) { return { name }; },
+    };
+    let dispose;
+    const handlers = {};
+    const child = { tools, agents: { list: () => agents }, on(name, fn) { handlers[name] = fn; } };
+    installToolConcurrency({ inject(_n, fn) { fn(child); }, effect(fn) { dispose = fn(); } }, { tools: ["glob"] });
+    const lazy = Array.from({ length: 513 }, () => tools.executable("glob"));
+    const native = () => false;
+    lazy[1].isConcurrencySafe = native;
+    assert.equal(lazy.at(-1).isConcurrencySafe({}), true);
+    assert.equal(agents.at(-1).def.isConcurrencySafe({}), true);
+    handlers["agent/disposed"]({ agent: agents.at(-1) });
+    dispose();
+    assert.equal(lazy[1].isConcurrencySafe, native);
+    for (const def of [global, ...agents.map(a => a.def), ...lazy.filter(d => d !== lazy[1])]) {
+      assert.equal(def.isConcurrencySafe, undefined);
+    }
+  });
+});
+
 await check("executable 钩子：决策点即时标记（不依赖扫描）", async () => {
   const defs = { grep: { name: "grep" }, read: { name: "read" } };
   const tools = {

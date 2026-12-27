@@ -64,6 +64,18 @@ assert.deepEqual(empty.runtime.tools, { glob: "native", grep: "patched", runCode
 assert.equal(empty.runtime.compaction.sources.retainTokens, "compaction-basic");
 assert.equal(empty.runtime.compaction.sources.thresholdRatio, "host");
 assert.equal(empty.runtime.compaction.thresholdRatio, 0.4);
+const originalLive = scoped.compaction.config;
+scoped.compaction.config = Object.freeze({ auto: true, thresholdRatio: 0.25, retainRatio: 0.16 });
+const ratioOnly = (await read()).runtime.compaction;
+assert.equal(ratioOnly.retainRatio, 0.16);
+assert.equal(ratioOnly.sources.retainRatio, "host");
+assert.equal(ratioOnly.retainTokens, undefined);
+scoped.compaction.config = { auto: false };
+const partial = (await read()).runtime.compaction;
+assert.equal(partial.auto, false);
+assert.equal(partial.retainTokens, 12000);
+assert.equal(partial.sources.retainTokens, "compaction-basic");
+scoped.compaction.config = originalLive;
 services.agentPresets = {
   presetForSession: () => "flash-lean-ptc-v3-balance",
   serviceFor: (a, key) => a === agent && key === "compaction" ? { config: presetCompaction } : undefined,

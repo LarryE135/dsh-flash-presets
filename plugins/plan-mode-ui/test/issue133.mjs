@@ -62,10 +62,15 @@ const emit = (h, type, data) => h.fire("session/event", h.session, { type, data 
   h.fire("tools/result", { agent: { session: h.session }, name: "exit_plan_mode" },
     { isError: true, value: { code: "PLAN_NOT_ACTIVE" } });
   emit(h, "turn/end", { turn: 1 });
-  // 第 2 回合开始并提交延迟的 plan/mode{active:false}
-  emit(h, "turn/start", { turn: 2 });
-  active = false;
-  emit(h, "plan/mode", { turn: 2, active: false });
+  // 用户离开超过 5 分钟，期间面板轮询和新回合都可能触发 pruneStale。
+  const now = Date.now;
+  try {
+    Date.now = () => now() + 6 * 60_000;
+    await state(h);
+    emit(h, "turn/start", { turn: 2 });
+    active = false;
+    emit(h, "plan/mode", { turn: 2, active: false });
+  } finally { Date.now = now; }
   assert.equal((await state(h)).indicator, "executing", "延迟提交的批准仍应进入 executing 而非被误判取消");
   assert.equal((await progress(h)).approved, true);
   assert.equal((await progress(h)).planned, true);
@@ -231,6 +236,38 @@ for (const global of [false, true]) {
   assert.ok(cmds.includes("/plan off") && cmds.filter((c) => c === "/plan").length >= 2,
     "P1-9 /plan off 后未收到 active:false 前切回 light 应补发 /plan 撤销退出: " + JSON.stringify(cmds));
   console.log("PASS #133-8 P1-9 /plan off 回退排队后切回 light 撤销退出");
+}
+
+// 命令通道没有原生投影。延迟 /plan 期间切档不能留下假的 active，也不能让退出先完成。
+for (const [tier, entered, left] of [
+  ["assess", false, false],
+  ["off", true, true],
+  ["off", false, false],
+  ["off", true, false],
+]) {
+  const lines = [];
+  let resolveEnter;
+  const commands = { execute(_agent, line) {
+    lines.push(line);
+    if (line === "/plan") return new Promise(resolve => { resolveEnter = resolve; });
+    if (!left) return { result: { kind: "error" } };
+    emit(h, "plan/mode", { turn: 1, active: false });
+    return { result: { kind: "success" } };
+  } };
+  const h = await boot("light", { services: { commands }, scope: "first" });
+  emit(h, "turn/start", { turn: 1 });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(lines, ["/plan"]);
+  await h.call("POST", "/api/plan-mode/state", { tier }, h.session.id);
+  await h.preStep({ step: 2, messages: [] });
+  assert.deepEqual(lines, ["/plan"]);
+  if (entered && left) emit(h, "plan/mode", { turn: 1, active: true });
+  resolveEnter({ result: { kind: entered ? "success" : "error" } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(lines, tier === "off" ? ["/plan", "/plan off"] : ["/plan"]);
+  emit(h, "turn/end", { turn: 1 });
+  assert.equal((await state(h)).native, entered && !left, "命令成败必须分别结算 " + JSON.stringify({ tier, entered, left }));
+  if (!entered) assert.equal((await progress(h)).planned, false);
 }
 
 // ── P2-12：service 路径 svc.set(agent, false) 已提交（active=false）时清理 cancelIntent ──

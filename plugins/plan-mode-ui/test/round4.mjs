@@ -72,6 +72,7 @@ const boot = (id, startedAtEvents) => {
   await STOP({ agent, turn: 1, signal: { aborted: false } });
   await tick();
   check("1b 已在执行 → 收尾不再追加 PHASE 2", steers.length === 0, steers.join(" | "));
+  emit({ type: "turn/end", turn: 1 }, session);
 }
 
 /* 1c. 同一窗口内（1 秒探测节流期间）连着动手也要算「已在执行」 */
@@ -91,6 +92,7 @@ const boot = (id, startedAtEvents) => {
   await STOP({ agent, turn: 1, signal: { aborted: false } });
   await tick();
   check("1c 节流窗口内的连续动手也算已在执行", steers.length === 0, steers.join(" | "));
+  emit({ type: "turn/end", turn: 1 }, session);
 }
 
 /* 2. 规划期先动手：只认开始事件，且只纠偏一次 */

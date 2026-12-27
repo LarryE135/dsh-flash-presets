@@ -4,27 +4,26 @@ import { createUserMessage } from "@deepseek-ai/dsh-llm";
 
 import { deriveProgress, syncLine } from "./progress.js";
 import { createEvidence, resultId } from "./acceptance.js?api=2";
-import { createInsightsHandler } from "./insights-route.js?api=4";
+import { createInsightsHandler } from "./insights-route.js?api=5";
 import { scheduleCompositionCheck } from "./composition-check.js?api=2";
 import { headlessForced, headlessPromptOnly } from "./fs-lock.js";
-import { reviewTimeoutReason, planReviewOf, isInquiryRequest, hasSubstantiveAnswer, isSubstantiveQuestionReply } from "./review-guard.js";
-import { WRITE_TOOL_RE, capSet, createSessionInspector } from "./plan-paths.js?api=2";
+import { reviewTimeoutReason, planReviewOf, isInquiryRequest, hasSubstantiveAnswer, isSubstantiveQuestionReply } from "./review-guard.js?api=2";
+import { WRITE_TOOL_RE, capSet, createSessionInspector } from "./plan-paths.js?api=3";
 import { resolvePlanProtocolOrder, attachPromptCacheStabilizer, isPromptCacheEnabled, clearPromptCachePolicy } from "./prompt-cache.js?api=3";
 import { REPLAN_RE, ASSESS_RE, STEER_PREFIX_RE, isLongReplanPrompt, yieldsToUser, planNotice, TODO_SYNC, COPY, PHASE_PLAN_MISSING, PHASE_PLAN_FIRST, PHASE2, buildPlanPromptText } from "./plan-copy.js?api=2";
 import { isSafeSessionId, sessionKey, sidOfKey, createPlanStore } from "./plan-store.js?api=2";
 import { readService } from "./host-auth.js?api=3";
-import { defer, createNativeBridge } from "./plan-bridge.js?api=5";
-import { createStateHandler, createProgressHandler } from "./plan-routes.js?api=7";
+import { defer, createNativeBridge } from "./plan-bridge.js?api=6";
+import { createStateHandler, createProgressHandler } from "./plan-routes.js?api=8";
 import { createMonitorHandler } from "./monitor-route.js?api=3";
 
-const { sessionHeader, isSubagent, resolveCwd, hasPlanFile, isPlanArtifactWrite } = createSessionInspector();
+const { sessionHeader, isSubagent, resolveCwd, workspaceOf, createPlanProbe, isPlanArtifactWrite } = createSessionInspector();
 
 const API = "/api/plan-mode";
 const STATE_MAP_CAP = 500;
 const PLAN_PROBE_MS = 1000;                    // 计划落地后仍在调工具的探测节流
 const ALREADY_EXECUTING_CALLS = 2;             // 计划交付后还调了这么多次工具 → 已在执行，收尾不再催
 const PLANNING_TTL_MS = 15 * 60 * 1000;
-const PENDING_APPROVAL_TTL_MS = 5 * 60 * 1000;
 const PLANNED_ICON_TTL_MS = 30 * 60 * 1000;
 const ACTIVE_TURN_MAX_MS = 6 * 60 * 60 * 1000; // 回合进行中的兜底时限（崩溃未发 turn/end 时自动失效）
 
@@ -38,14 +37,15 @@ function capAdd(set, k, max = STATE_MAP_CAP) {
 const store = createPlanStore();
 const phaseRecords = new Map();       // sessionKey → { phase, steeredTurn, planningAt, ... }
 const planningProduced = new Set();   // 助手发过言仅用于研判交互判定，不作为计划获批证据
-const pendingApproval = new Map();    // sessionKey → 批准时间戳（等待宿主在下次 pre-step 提交 plan/mode）
+// 下个 pre-step 可能在很久以后。批准由原生模式事件消费，取消、重新进入或会话释放时清除。
+const pendingApproval = new Set();
 const inFlightReviews = new Map();    // sessionKey → { exec, token, callId, at, signal, detach }（同一步 exit_plan_mode 互斥）
 const plannedAt = new Map();          // sessionKey → 计划批准时间戳（受 PLANNED_ICON_TTL_MS 约束）
 const assessEngaged = new Map();      // sessionKey → 本轮研判周期内已发生真实用户交互
 const autoFires = new Map();          // sessionKey → 自动批准累计命中次数
 const agents = new Map();             // sessionKey → Agent（用于中途纠正与桥接）
 const userPrompts = new Map();        // sessionKey → { at, chars, head, used }
-const activeTurns = new Map();        // sessionKey → 回合开始时间
+const activeTurns = new Map();        // sessionKey → { at, cwd, shared }
 const turnOpening = new Map();        // sessionKey → 本回合尚未见到用户输入/助手输出
 const decidedTurn = new Map();        // sessionKey → 已决策过的回合号（异步桥接幂等）
 const pendingTools = new Map();       // sessionKey → 飞行中的工具调用数
@@ -180,14 +180,14 @@ function applyTier(ctx, key, inEvent) {
       if (scope === "first") store.rememberPlanned(key);
     } else if (bridged && tier === "assess") {
       const live = phaseRecords.get(key);
-      if (live?.phase !== "planning") recordPlanning(key, turnTrack.get(key), bridged);
+      if (live?.phase !== "planning") recordPlanning(agent.session, key, turnTrack.get(key), bridged);
     }
     return bridged;
   }
   // 命令结算可能晚于本次装配。与自动规划共用阶段记录，失败回滚只需撤销 bridged。
   const live = phaseRecords.get(key);
   if (live?.phase === "planning") live.bridged = bridged;
-  else recordPlanning(key, turnTrack.get(key), bridged);
+  else recordPlanning(agent.session, key, turnTrack.get(key), bridged);
   return true;
 }
 
@@ -228,22 +228,11 @@ function clearSessionState(key, sess, ctx, evidence) {
   decidedTurn.delete(key);
 }
 
-function hasFreshPendingApproval(key) {
-  if (key === undefined) return false;
-  const at = pendingApproval.get(key);
-  if (at === undefined) return false;
-  if (Date.now() - at > PENDING_APPROVAL_TTL_MS) {
-    pendingApproval.delete(key);
-    return false;
-  }
-  return true;
-}
-
 function isPlanExitPending(ctx, key, ns = undefined) {
   if (key === undefined) return false;
   const pending = ctx !== undefined ? bridge.nativePending(ctx, key) : undefined;
   if (pending === true) return false;
-  if (hasFreshPendingApproval(key)) return true;
+  if (pendingApproval.has(key)) return true;
   if (pending === false) {
     const active = ns !== undefined ? ns.active : (ctx !== undefined && bridge.nativeState(ctx, agentFor(ctx, key)?.session, key).active);
     if (active) return true;
@@ -336,7 +325,7 @@ function guardExitPlanMode(ctx, exec) {
   const ns = bridge.nativeState(ctx, sess, key);
   if (ns.available && !ns.active) return undefined;
   const pending = bridge.nativePending(ctx, key);
-  if (pending !== true && hasFreshPendingApproval(key)) {
+  if (pending !== true && pendingApproval.has(key)) {
     reviewGuardStats.deduped += 1;
     return "Plan review was already approved in this step and plan mode is exiting on the next step. Do not call exit_plan_mode again; finish this step and carry out the approved plan in the next step.";
   }
@@ -405,13 +394,6 @@ function hasNodePtcRunCode(ctx, agent, context) {
   return false;
 }
 
-function consumePendingApproval(key) {
-  if (key === undefined) return false;
-  const at = pendingApproval.get(key);
-  pendingApproval.delete(key);
-  return at !== undefined && Date.now() - at <= PENDING_APPROVAL_TTL_MS;
-}
-
 function recordFor(session) {
   const key = sessionKey(session);
   return key === undefined ? undefined : phaseRecords.get(key);
@@ -470,9 +452,8 @@ function pruneStaleThrottled() {
 
 function pruneStale() {
   const now = Date.now();
-  // H2：「已计划」与「待提交批准」标记定期清理，避免长期挂条目
+  // 仅清理「已计划」图标，轮询不能使尚待宿主提交的批准失效。
   for (const [k, at] of plannedAt) { if (now - at > PLANNED_ICON_TTL_MS) plannedAt.delete(k); }
-  for (const [k, at] of pendingApproval) { if (now - at > PENDING_APPROVAL_TTL_MS) pendingApproval.delete(k); }
   for (const [k, entry] of inFlightReviews) {
     if (entry.signal?.aborted === true || now - entry.at > ACTIVE_TURN_MAX_MS) {
       detachInFlightEntry(entry);
@@ -488,7 +469,7 @@ function pruneStale() {
     if (inflight) clearFlight(key);
     phaseRecords.delete(key);
   }
-  for (const [key, at] of activeTurns) {
+  for (const [key, { at }] of activeTurns) {
     if (now - at > ACTIVE_TURN_MAX_MS) activeTurns.delete(key);
   }
 }
@@ -605,12 +586,28 @@ function decidePlanning(ctx, session, key, evTurn, prompt) {
   }
   if (!bridged && !bridge.nativeOpen.has(key)) assessEngaged.delete(key);
   tierOrigins.delete(key);
-  recordPlanning(key, evTurn, bridged, prompt);
+  recordPlanning(session, key, evTurn, bridged, prompt);
 }
 
-function recordPlanning(key, turn, bridged, prompt) {
+function beginTurn(session, key) {
+  const cwd = workspaceOf(session);
+  const entry = { at: Date.now(), cwd, shared: false };
+  // 同目录的另一回合即使先结束，也不能把其写入的文件认作本轮产物。
+  if (cwd) for (const [other, running] of activeTurns) {
+    if (other !== key && running.cwd === cwd && turnRunning(other)) {
+      running.shared = entry.shared = true;
+    }
+  }
+  capSet(activeTurns, key, entry, STATE_MAP_CAP);
+  return entry;
+}
+
+function recordPlanning(session, key, turn, bridged, prompt) {
+  const startedAt = Date.now();
+  const running = activeTurns.get(key) ?? beginTurn(session, key);
   capSet(phaseRecords, key, {
-    phase: "planning", steeredTurn: null, planningAt: Date.now(), startedAt: Date.now(), turn,
+    phase: "planning", steeredTurn: null, planningAt: startedAt, startedAt, turn,
+    planProbe: createPlanProbe(session, running, startedAt),
     promptChars: prompt === undefined ? null : prompt.chars,
     bridged,
   }, STATE_MAP_CAP);
@@ -626,7 +623,7 @@ function canAutoApprovePlan(key, st, ctx = undefined) {
 }
 
 function turnRunning(key) {
-  const at = activeTurns.get(key);
+  const at = activeTurns.get(key)?.at;
   return at !== undefined && Date.now() - at <= ACTIVE_TURN_MAX_MS;
 }
 
@@ -665,17 +662,17 @@ function indicatorOf(ctx, id) {
   return "off";
 }
 
-function probePlanSeen(live, session) {
-  if (live.planSeen === true) return true;
+function probePlanSeen(live) {
   const now = Date.now();
   // 三态：true=已落地 / false=未落地 / undefined=节流跳过
-  if (live.planProbeAt !== undefined && now - live.planProbeAt < PLAN_PROBE_MS) return undefined;
+  if (live.planProbeAt !== undefined && now - live.planProbeAt < PLAN_PROBE_MS) return live.planSeen || undefined;
   live.planProbeAt = now;
-  if (hasPlanFile(session, live.startedAt) === true) {
+  if (live.planProbe.seen() === true) {
     live.planSeen = true;
     if (live.planSeenAt === undefined) live.planSeenAt = now;
     return true;
   }
+  live.planSeen = false;
   return false;
 }
 
@@ -725,18 +722,19 @@ function onToolStart(ctx, live, session, key, turn, name, countFlight = true, ar
     };
   }
   if (isPlanArtifactWrite(name, args, session)) {
+    if (callId != null) live.planProbe.start((countFlight ? "direct:" : "ptc:") + callId, name, args);
     if (!countFlight && live.ptcOuterSnap !== undefined) live.ptcOuterSnap.hadPlanWrite = true;
     return;
   }
   if (!countFlight && live.ptcOuterSnap !== undefined) live.ptcOuterSnap.hadOtherCall = true;
   live.lastToolStartAt = Date.now();
-  const seen = probePlanSeen(live, session);
+  const seen = probePlanSeen(live);
   if (seen === true) live.callsAfterPlan = (live.callsAfterPlan ?? 0) + 1;
   if (!WRITE_TOOL_RE.test(toolName)) return;
   live.wroteDuringPlan = true;
   if (key !== undefined && bridge.bridgeTier.has(key)) return;
   if (live.nudged || live.nudgePending || live.corrected) return;
-  const planned = seen === true ? true : hasPlanFile(session, live.startedAt);
+  const planned = seen === true ? true : live.planProbe.seen();
   if (planned === true) {
     live.planSeen = true;
     if (live.planSeenAt === undefined) live.planSeenAt = Date.now();
@@ -946,7 +944,7 @@ export default {
         if (key === undefined || isSubagent(session)) return;
         releaseInFlightReview(key, exec);
         // 同时覆盖直调和 PTC 子调用。空 stdout、助手文字、超时及取消均不能替代结构化批准。
-        if (result?.isError === false && result.value?.approved === true) capSet(pendingApproval, key, Date.now(), STATE_MAP_CAP);
+        if (result?.isError === false && result.value?.approved === true) capAdd(pendingApproval, key);
         // 同一步重复调用可能得到 PLAN_NOT_ACTIVE，不能抹掉尚待 pre-step 提交的批准。
         else if (result?.isError === false && result.value?.approved === false) pendingApproval.delete(key);
       }, { global: true }), "plan-mode-ui: tools/result");
@@ -1060,8 +1058,7 @@ export default {
                 capSet(assessEngaged, key, Date.now());
               }
               if (userPrompts.size > 200) userPrompts.delete(userPrompts.keys().next().value);
-              const activeAt = activeTurns.get(key);
-              const midTurn = activeAt !== undefined && Date.now() - activeAt <= ACTIVE_TURN_MAX_MS;
+              const midTurn = turnRunning(key);
               userPrompts.set(key, { at: Date.now(), chars: text.length, head: text.slice(0, 400), used: midTurn || opening });
               if (opening) {
                 decidePlanning(ctx, session, key, evTurn, { at: Date.now(), chars: text.length, head: text.slice(0, 400), used: true });
@@ -1087,7 +1084,7 @@ export default {
               clearAssessCycle(key);
             }
           }
-          capSet(activeTurns, key, Date.now(), STATE_MAP_CAP);
+          if (newTurn || !activeTurns.has(key)) beginTurn(session, key);
           capSet(turnOpening, key, true, STATE_MAP_CAP);
           plannedAt.delete(key);
           const prompt = userPrompts.get(key);
@@ -1136,14 +1133,18 @@ export default {
           const ptcArgs = pd?.arguments !== undefined ? pd.arguments
             : event?.arguments !== undefined ? event.arguments
             : pd?.args !== undefined ? pd.args : event?.args;
-          onToolStart(ctx, live, session, key, evTurn, pd?.name !== undefined ? pd.name : event?.name, false, ptcArgs);
+          onToolStart(ctx, live, session, key, evTurn, pd?.name !== undefined ? pd.name : event?.name, false, ptcArgs, subId);
         } else if (type === "tool/ptc-dispatch") {
           const subId = pd?.subCallId !== undefined ? pd.subCallId : event?.subCallId;
           if (!isSubagent(session)) notePtcEnd(key, subId);
+          if (subId != null) live?.planProbe?.finish("ptc:" + subId, (pd ?? event).isError === false);
         } else if (type === "tool/result") {
           if (event?.surfaceOp?.op === "replace") return;
           if (!isSubagent(session)) noteToolFlight(key, -1, evTurn);
-          rollbackPlanOnlyPtc(live, resultId(event));
+          const id = resultId(event);
+          const result = pd ?? event;
+          if (id != null) live?.planProbe?.finish("direct:" + id, (result.message?.isError ?? result.isError) === false);
+          rollbackPlanOnlyPtc(live, id);
         } else if (type === "plan/mode") {
           const active = pd?.active ?? event?.active;
           if (typeof active !== "boolean") return;
@@ -1152,7 +1153,7 @@ export default {
           const explicitCancel = pd?.approved === false || event?.approved === false
             || exitReason === "cancel" || exitReason === "manual" || exitReason === "off" || exitReason === "command";
           const bridgedTier = key === undefined ? undefined : bridge.bridgeTier.get(key);
-          const approved = !active && key !== undefined && consumePendingApproval(key);
+          const approved = !active && key !== undefined && pendingApproval.delete(key);
           if (key !== undefined) {
             releaseInFlightReview(key);
             if (active) {
@@ -1267,7 +1268,7 @@ export default {
         touchSession(agent.session);
         rec.planningAt = Date.now();
         if (shouldYieldPlan(key, rec)) return;
-        const planSeen = hasPlanFile(agent.session, rec.startedAt);
+        const planSeen = rec.planProbe.seen();
         const check = {
           at: new Date().toISOString(),
           cwd: resolveCwd(agent.session),

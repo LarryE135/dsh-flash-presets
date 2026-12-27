@@ -46,6 +46,13 @@ console.log("review-guard");
   ok(f({ name: "exit_plan_mode", arguments: { plan: "# x" } }) === undefined, "非 run_code 直接放行");
   ok(f(runCode(PLAN), () => true) === undefined, "skip 回调为真时放行");
   ok(/timeoutMs: 600000/.test(f(runCode(PLAN))), "拒绝理由里带上可照抄的 timeoutMs");
+  for (const expr of ["function() {}", "function named(a = {}) {}", "async function* g() {}", "class {}", "class C extends mixin({}) {}"]) {
+    const code = "const f = " + expr + " / 2; " + PLAN + " const x = 1 / 2;";
+    ok(/timeoutMs: 600000/.test(f(runCode(code, 120000))), expr + " 后的除号不得吞掉评审调用");
+  }
+  for (const block of ["if (ready) {}", "function named() {}", "class C {}"]) {
+    ok(!f(runCode(block + " /exit_plan_mode/.test(s); exit_plan_mode_helper()")), block + " 后的正则内容不误拦");
+  }
 }
 {
   const { guards, agent } = await boot();

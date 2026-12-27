@@ -72,6 +72,57 @@ function makeService({ defs = ['flash-lean-ptc-v3-5', 'flash-lean-ptc-v3-5-balan
 }
 
 const notices = [];
+// 重载时新旧模块可短暂共用同一服务。最后一个持有者卸载时才恢复原方法。
+for (const newestFirst of [false, true]) {
+  const registry = makeService().service;
+  const orig = registry.resolve;
+  const cleanups = [];
+  const ctx = () => ({ effect: fn => cleanups.push(fn()) });
+  const old = 'legacy-reload';
+  const mapping = target => ({ aliases: { [old]: { target } } });
+  const base = 'flash-lean-ptc-v3-5';
+  const next = base + '-balance';
+  installPresetAliases(ctx(), registry, mapping(base), { verbose: false });
+  const reloaded = await import('../lib/preset-alias.js?reload');
+  reloaded.installPresetAliases(ctx(), registry, mapping(next), { verbose: false });
+  assert.equal(registry.resolve(old).id, next);
+  assert.equal(cleanups.length, 2);
+  const [first, last] = newestFirst ? cleanups.reverse() : cleanups;
+  first();
+  first();
+  const active = newestFirst ? base : next;
+  assert.equal(registry.resolve(old).id, active);
+  assert.equal(registry.retain(old).id, active);
+  assert.equal(registry.mount({}, old).id, active);
+  last();
+  assert.equal(registry.resolve, orig);
+  assert.equal(registry[Symbol.for('dsh-flash-presets.preset-alias')], undefined);
+}
+// 已发布的旧版只有布尔标记。新版先挂载时，等旧版恢复方法再接管，先卸载则取消接管。
+for (const cancelled of [false, true]) {
+  const registry = makeService().service;
+  const orig = registry.resolve;
+  const mark = Symbol.for('dsh-flash-presets.preset-alias');
+  const status = Symbol.for('dsh-flash-presets.alias-status');
+  const legacy = registry.resolve = (...args) => orig.apply(registry, args);
+  legacy[mark] = registry[mark] = true;
+  registry[status] = { installed: true };
+  const cleanups = [];
+  const ctx = { effect: fn => cleanups.push(fn()) };
+  installPresetAliases(ctx, registry, { aliases: { legacy: { target: map.canonical } } }, { verbose: false });
+  assert.equal(registry.resolve, legacy);
+  if (cancelled) cleanups.forEach(fn => fn());
+  registry.resolve = orig;
+  delete registry[mark];
+  delete registry[status];
+  await Promise.resolve();
+  if (!cancelled) {
+    assert.equal(registry.resolve('legacy').id, map.canonical);
+    cleanups.forEach(fn => fn());
+  }
+  assert.equal(registry.resolve, orig);
+  assert.equal(registry[mark], undefined);
+}
 const warnings = [];
 const realWarn = console.warn;
 const realInfo = console.info;

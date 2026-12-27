@@ -59,19 +59,20 @@ const ok = (cond, msg, detail = "") => {
 // ── 1. P1-9: ?api= 缓存破坏一致性 ──
 {
   const expected = new Map([
+    ["review-guard.js", "./review-guard.js?api=2"],
     ["host-auth.js", "./host-auth.js?api=3"],
-    ["plan-paths.js", "./plan-paths.js?api=2"],
+    ["plan-paths.js", "./plan-paths.js?api=3"],
     ["plan-store.js", "./plan-store.js?api=2"],
     ["composition-check.js", "./composition-check.js?api=2"],
     ["acceptance.js", "./acceptance.js?api=2"],
     ["insights.js", "./insights.js?api=3"],
-    ["preset-alias.js", "./preset-alias.js?api=3"],
+    ["preset-alias.js", "./preset-alias.js?api=4"],
     ["monitor-route.js", "./monitor-route.js?api=3"],
     ["plan-copy.js", "./plan-copy.js?api=2"],
-    ["plan-bridge.js", "./plan-bridge.js?api=5"],
-    ["plan-routes.js", "./plan-routes.js?api=7"],
-    ["insights-route.js", "./insights-route.js?api=4"],
-    ["tool-concurrency.js", "./tool-concurrency.js?api=3"],
+    ["plan-bridge.js", "./plan-bridge.js?api=6"],
+    ["plan-routes.js", "./plan-routes.js?api=8"],
+    ["insights-route.js", "./insights-route.js?api=5"],
+    ["tool-concurrency.js", "./tool-concurrency.js?api=4"],
   ]);
   const mismatches = [];
   for (const file of readdirSync(libDir).filter((f) => f.endsWith(".js"))) {
@@ -89,7 +90,7 @@ const ok = (cond, msg, detail = "") => {
 
 // ── 2. P1-10: zstd bomb maxOutputLength + ZSTD_MAGIC 碰撞重试上限 ──
 {
-  const { firstFrameText, createSessionInspector } = await import("../lib/plan-paths.js?api=2");
+  const { firstFrameText, createSessionInspector } = await import("../lib/plan-paths.js?api=3");
   const { headerPresetOf } = await import("../lib/composition-check.js?api=2");
   const home = mkdtempSync(join(tmpdir(), "pmui-a13-zstd-"));
   const oldHome = process.env.DSH_HOME;
@@ -140,7 +141,7 @@ const ok = (cond, msg, detail = "") => {
 
 // ── 3. P1-11: isSubagent 正向指标优先 ──
 {
-  const { createSessionInspector } = await import("../lib/plan-paths.js?api=2");
+  const { createSessionInspector } = await import("../lib/plan-paths.js?api=3");
   const { isSubagent } = createSessionInspector();
   ok(isSubagent({ delegationDepth: 0, origin: "subagent" }) === true,
     "P1-11: delegationDepth=0 + origin=subagent 识别为子代理");
@@ -352,7 +353,7 @@ const ok = (cond, msg, detail = "") => {
 
 // ── 7. P3-11: preset-alias 自检识别 result.broken ──
 {
-  const { installPresetAliases } = await import("../lib/preset-alias.js?api=3");
+  const { installPresetAliases } = await import("../lib/preset-alias.js?api=4");
   const brokenOnly = {
     definitions: new Map([["target-only", { id: "target-only", broken: "missing plugin" }]]),
     resolve(id) {

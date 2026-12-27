@@ -123,6 +123,7 @@ function clearPlan() { rmSync(join(tmpCwd, ".plan-mode"), { recursive: true, for
   steers.length = 0;
   await STOP({ agent: mkAgent(qa), turn: 1, signal: { aborted: false } });
   check("C1 纯问答不硬续执行", steers.length === 0, steers.length);
+  emit({ type: "turn/end", turn: 1 }, qa);
 
   // 模型在提问（末句是问号）
   const ask = mk("ask-1");
@@ -133,6 +134,7 @@ function clearPlan() { rmSync(join(tmpCwd, ".plan-mode"), { recursive: true, for
   steers.length = 0;
   await STOP({ agent: mkAgent(ask), turn: 1, signal: { aborted: false } });
   check("C2 末句是问号时不续跑", steers.length === 0, steers.length);
+  emit({ type: "turn/end", turn: 1 }, ask);
 
   // 用户取消
   const ab = mk("abort-1");
@@ -144,6 +146,7 @@ function clearPlan() { rmSync(join(tmpCwd, ".plan-mode"), { recursive: true, for
   steers.length = 0;
   await STOP({ agent: mkAgent(ab), turn: 1, signal: { aborted: true } });
   check("C3 signal.aborted 时不续跑", steers.length === 0, steers.length);
+  emit({ type: "turn/end", turn: 1 }, ab);
 
   // 规划期动了手、但没有计划文件，且没有中途纠偏的机会 → 收尾时先要计划
   const missing = mkSession("miss-1");
@@ -155,6 +158,7 @@ function clearPlan() { rmSync(join(tmpCwd, ".plan-mode"), { recursive: true, for
   steers.length = 0;
   await STOP({ agent: mkAgent(missing), turn: 1, signal: { aborted: false } });
   check("C4 缺计划时先索要计划（PLAN NOT FOUND）", steers.length === 1 && steers[0].indexOf("PLAN NOT FOUND") === 0, steers[0] && steers[0].slice(0, 20));
+  emit({ type: "turn/end", turn: 1 }, missing);
 }
 
 /* ---------- C2. 计划交付后没有停步 → 收尾不再催（v0.4.1） ---------- */
@@ -174,6 +178,7 @@ function clearPlan() { rmSync(join(tmpCwd, ".plan-mode"), { recursive: true, for
   const st = await state("busy-1");
   check("C5 计划后仍在干活 → 不再注入 PHASE 2", steers.length === 0, steers.length);
   check("C6 但阶段照常切到 executing", st && st.phase === "executing", st && st.phase);
+  emit({ type: "turn/end", turn: 1 }, busy);
 
   // 计划交付后只调了 1 次工具就停 → 仍然要续跑（别把正常流程也掐掉）
   const light = mkSession("busy-2");
@@ -186,6 +191,7 @@ function clearPlan() { rmSync(join(tmpCwd, ".plan-mode"), { recursive: true, for
   steers.length = 0;
   await STOP({ agent: mkAgent(light), turn: 1, signal: { aborted: false } });
   check("C7 计划后只做一步 → 仍然注入 PHASE 2", steers.length === 1 && steers[0].indexOf("PHASE 2") === 0, steers.length);
+  emit({ type: "turn/end", turn: 1 }, light);
 }
 
 /* ---------- #109：非桥接收尾不能把提问、交付或单纯查资料当成执行许可 ---------- */
@@ -314,6 +320,7 @@ function clearPlan() { rmSync(join(tmpCwd, ".plan-mode"), { recursive: true, for
   const executing = text();
   check("D5 executing 段含 PHASE 2", executing.indexOf("PHASE 2") >= 0);
   check("D6 executing 段要求回报实测值", /report the measured numbers/i.test(executing));
+  emit({ type: "turn/end", turn: 1 }, session);
 
   // tier=off → 不注入
   const offSid = "prompt-off";
@@ -338,6 +345,7 @@ function clearPlan() { rmSync(join(tmpCwd, ".plan-mode"), { recursive: true, for
     emit({ type: "user/message", source: { kind: "user" }, content: [{ type: "text", text: msg }], turn: turn }, s);
     emit({ type: "turn/start", turn: turn }, s);
     const st = await state(sid);
+    emit({ type: "turn/end", turn }, s);
     return st && st.phase;
   };
   check("E1 scope=always 第 2 回合仍规划", (await run("sc-1", "always", 2, "继续")) === "planning");
@@ -374,15 +382,17 @@ function clearPlan() { rmSync(join(tmpCwd, ".plan-mode"), { recursive: true, for
   emit({ type: "tool/call", name: "write", turn: 1 }, s2);
   await flush();
   check("F2 根目录 P0-EXEC.yml 不算计划 → 仍纠偏", steers.length === 1);
+  emit({ type: "turn/end", turn: 1 }, s);
+  emit({ type: "turn/end", turn: 1 }, s2);
   // .plan-mode/ 下任意 md/yml 算计划
   clearPlan();
   mkdirSync(join(tmpCwd, ".plan-mode"), { recursive: true });
-  writeFileSync(join(tmpCwd, ".plan-mode", "EVIDENCE.md"), "facts\n");
   steers.length = 0;
   const s3 = mkSession("plan-3");
   handlers.get("agent/created")({ agent: mkAgent(s3) });
   emit({ type: "user/message", source: { kind: "user" }, content: [{ type: "text", text: "实现导出" }], turn: 1 }, s3);
   emit({ type: "turn/start", turn: 1 }, s3);
+  writeFileSync(join(tmpCwd, ".plan-mode", "EVIDENCE.md"), "facts\n");
   emit({ type: "tool/call", name: "write", turn: 1 }, s3);
   await flush();
   check("F3 .plan-mode/EVIDENCE.md 也算计划 → 不纠偏", steers.length === 0, steers.length);

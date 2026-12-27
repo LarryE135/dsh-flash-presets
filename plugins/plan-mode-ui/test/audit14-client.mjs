@@ -1304,6 +1304,15 @@ function makeBundleSnap({ planMode = true, presets = null } = {}) {
     { threw, snippet: renderedText.slice(renderedText.indexOf("自动压缩")) });
   rep.unmount();
 
+  reportPayload.runtime.compaction = { live: true, retainRatio: 0.16, sources: { retainRatio: "host" } };
+  const byRatio = h.react.mount(h.client.__SessionReport, { sid: "rep-nosrc", page: "efficiency" });
+  byRatio.render();
+  byRatio.runEffects();
+  await flushMicrotasks();
+  const ratioText = h.react.textOf(byRatio.render());
+  ok("效率页按宿主实际比例显示保留策略", ratioText.includes("16% · 宿主") && !ratioText.includes("保留 tokens"));
+  byRatio.unmount();
+
   // 含未知 source 键时同样安全兜底
   reportPayload = {
     ...reportPayload,

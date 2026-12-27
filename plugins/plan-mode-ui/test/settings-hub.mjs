@@ -865,6 +865,27 @@ ok("dispose 清理组合包设置状态", bundled.__debug.bundleSettings === nul
       ok("P1-10: commit 15s 超时后回滚回 off 并写入 commitError",
         S4.tier === "off" && S4.commitError === "请求超时", { tier: S4.tier, err: S4.commitError });
 
+      // 响应头到达后读取正文挂起，同一超时仍须中止请求并让下一笔保存继续。
+      const beforeBody = fakeTimers.length;
+      let bodySignal;
+      let writes = 0;
+      globalThis.fetch = async (_url, init) => {
+        if (++writes === 1) {
+          bodySignal = init.signal;
+          return { ok: true, json: () => new Promise(() => {}) };
+        }
+        return { ok: true, json: async () => ({ ok: true, capabilities: {} }) };
+      };
+      const slow = m4.__saveBundleSettings({ context: { resetAll: true } });
+      const next = m4.__saveBundleSettings({ context: { resetAll: true } });
+      await new Promise(resolve => setImmediate(resolve));
+      const bodyTimer = fakeTimers.slice(beforeBody).find(t => !t.cleared && t.ms === 15000);
+      ok("响应体未读完时保存超时仍有效", !!bodyTimer);
+      if (bodyTimer) {
+        bodyTimer.fn();
+        ok("正文超时中止后释放保存队列", !(await slow).ok && bodySignal.aborted && (await next).ok && writes === 2);
+      }
+
       // dispose 中止活跃控制器
       let disposeSig = null;
       globalThis.fetch = (_url, init = {}) => { disposeSig = init.signal; return new Promise(() => {}); };

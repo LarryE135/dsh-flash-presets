@@ -2,7 +2,7 @@
 // 零模块级可变状态：调用 createNativeBridge(deps) 获取独立实例，保证按 query 隔离测试。
 
 import { headlessForced, headlessPromptOnly } from "./fs-lock.js";
-import { capSet } from "./plan-paths.js?api=2";
+import { capSet } from "./plan-paths.js?api=3";
 import { sessionKey } from "./plan-store.js?api=2";
 
 // 跳出 session/event append 重入栈再执行 commands.execute（第 4 参数 AbortSignal 必需）
@@ -38,6 +38,7 @@ export function createNativeBridge(deps) {
   const cancelIntent = new Set();
   // 记录本插件通过命令通道发出的 /plan / /plan off，供 session/event 区分用户手动命令
   const ownCommands = new Map(); // sessionKey → Set<{ line }>
+  const commandFlights = new Map();
 
   function markOwnCommand(key, line) {
     if (key === undefined) return () => {};
@@ -45,7 +46,7 @@ export function createNativeBridge(deps) {
     if (!set) { set = new Set(); capSet(ownCommands, key, set, stateMapCap); }
     const tok = { line };
     set.add(tok);
-    return () => { set.delete(tok); if (set.size === 0) ownCommands.delete(key); };
+    return () => { set.delete(tok); if (set.size === 0 && ownCommands.get(key) === set) ownCommands.delete(key); };
   }
 
   function takeOwnCommand(key, line) {
@@ -232,6 +233,31 @@ export function createNativeBridge(deps) {
     }
   }
 
+  // 同一会话的命令按顺序提交，避免 /plan off 先于在途 /plan 生效。
+  // 只允许最新意图更新簿记。会话释放或换代后，排队的命令也不再派发。
+  function scheduleCommand(ctx, agent, key, immediate, dispatch, rollbackEnter) {
+    const alive = guardAlive();
+    const previous = commandFlights.get(key);
+    const prior = previous?.agent === agent ? previous : null;
+    // 排队的退出沿用本次进入的回滚凭据。新的进入尝试或换代则使旧凭据失效。
+    const token = { agent, rollback: rollbackEnter ?? prior?.rollback };
+    capSet(commandFlights, key, token, stateMapCap);
+    const current = () => alive() && commandFlights.get(key) === token && resolveAgent(ctx, key) === agent;
+    const undo = () => {
+      if (rollbackEnter && alive() && commandFlights.get(key)?.rollback === rollbackEnter) rollbackEnter();
+    };
+    const start = () => {
+      if (current()) return dispatch(current, undo);
+      undo();
+      return "unavailable";
+    };
+    const wait = immediate ? prior?.done : Promise.all([prior?.done, new Promise(defer)]);
+    token.done = Promise.resolve(wait ? wait.then(start) : start()).finally(() => {
+      if (commandFlights.get(key) === token) commandFlights.delete(key);
+    });
+    return token.done;
+  }
+
   function nativeEnter(ctx, agent, key, tier, immediate = false) {
     if (!checkAlive()) return false;
     if (headlessForced() || headlessPromptOnly()) return false; // 无头没有审批通道：进去就出不来
@@ -266,42 +292,35 @@ export function createNativeBridge(deps) {
     capSet(bridgeTier, key, tier, stateMapCap);
     store.markOwned(key);
     bridgeStats.command += 1;
-    const stillAlive = guardAlive();
-    const dispatch = () => {
-      const rollbackEnter = (dropPlanned) => {
-        bridgeTier.delete(key);
-        store.unmarkOwned(key);
-        const recNow = phaseRecords.get(key);
-        if (recNow && recNow.bridged === true) recNow.bridged = false;
-        if (dropPlanned) store.forgetPlanned(key);
-      };
-      if (!stillAlive()) return;
-      // 延迟执行前再次核对当前档位与 agent 存活状态：
+    const rollbackEnter = () => {
+      if (!bridgeTier.has(key) || nativeOpen.has(key)) return;
+      bridgeTier.delete(key);
+      store.unmarkOwned(key);
+      const recNow = phaseRecords.get(key);
+      if (recNow?.bridged === true) recNow.bridged = false;
+      store.forgetPlanned(key);
+    };
+    scheduleCommand(ctx, agent, key, immediate, (current, undo) => {
+      // 延迟执行前再次核对当前档位：
       // - 切回 off 或无头模式时中止并清理簿记；
       // - 从 light 切到 assess（或反向）时仍继续执行 /plan，保留已更新的 bridgeTier，避免 bridgeTier 滞留 active 却从未发 /plan
       const curTier = store.settingsFor(key).tier;
-      if (curTier === "off" || headlessForced() || headlessPromptOnly() || resolveAgent(ctx, key) !== agent) {
-        rollbackEnter(true);
+      if (curTier === "off" || headlessForced() || headlessPromptOnly()) {
+        undo();
         return;
       }
       const pending = runPlanCommand(ctx, agent, "/plan");
-      if (pending === null) { bridgeStats.unavailable += 1; rollbackEnter(true); return; }
-      pending.then((outcome) => {
-        if (!stillAlive()) return;
+      if (pending === null) { bridgeStats.unavailable += 1; undo(); return; }
+      return pending.then((outcome) => {
+        if (outcome !== "ok") undo();
+        if (!current()) return;
         bridgeStats.lastCommand = "/plan:" + outcome;
         if (outcome === "ok") return;
         bridgeStats.command = Math.max(0, bridgeStats.command - 1);
         bridgeStats.commandError = (bridgeStats.commandError || 0) + 1;
-        if (bridgeTier.get(key) === curTier || bridgeTier.get(key) === tier) bridgeTier.delete(key);
-        store.unmarkOwned(key); // /plan 没生效：不是本插件开的，之后用户自己 /plan 开的不能被「关闭」档收走
-        const recNow = phaseRecords.get(key);
-        if (recNow && recNow.bridged === true) recNow.bridged = false;
-        store.forgetPlanned(key);
         console.error("[plan-mode-ui] /plan bridge not effective:", outcome);
       });
-    };
-    if (immediate) dispatch();
-    else defer(dispatch);
+    }, rollbackEnter);
     return true;
   }
 
@@ -333,13 +352,12 @@ export function createNativeBridge(deps) {
         return res === "cancelled" ? "committed" : res ?? "committed";
       } catch (error) { console.error("[plan-mode-ui] native plan-mode leave failed:", error); }
     }
-    const stillAlive = guardAlive();
-    const dispatch = () => {
-      if (!stillAlive()) return "unavailable";
+    return scheduleCommand(ctx, agent, key, immediate, (current) => {
+      capAdd(cancelIntent, key, stateMapCap);
       const pending = runPlanCommand(ctx, agent, "/plan off");
       if (pending === null) { cancelIntent.delete(key); return "unavailable"; }
       return pending.then((outcome) => {
-        if (!stillAlive()) return "unavailable";
+        if (!current()) return "unavailable";
         bridgeStats.lastCommand = "/plan off:" + outcome;
         if (outcome !== "ok") { cancelIntent.delete(key); return "unavailable"; }
         // 若原生计划仍处于开启态（/plan off 仅排队等待下一 pre-step 提交），保留 bridgeTier 等 plan/mode{active:false} 统一清理
@@ -351,9 +369,7 @@ export function createNativeBridge(deps) {
         }
         return "ok";
       });
-    };
-    if (immediate) return dispatch();
-    defer(dispatch);
+    });
   }
 
   // #45：档位为「关闭」时，退出本插件开过的原生计划模式（含重启前开的）。用户自己 /plan 开的不动。
@@ -365,7 +381,7 @@ export function createNativeBridge(deps) {
     const agent = resolveAgent(ctx, key);
     if (agent === undefined) { bridgeTier.delete(key); return false; }
     const proj = planProjection(ctx, agent.session);
-    if (proj.available && !proj.active) { bridgeTier.delete(key); store.unmarkOwned(key); return false; } // 早已退出：只清簿记
+    if (proj.available && !proj.active && !commandFlights.has(key)) { bridgeTier.delete(key); store.unmarkOwned(key); return false; } // 早已退出：只清簿记
     gateStats.released = (gateStats.released || 0) + 1;
     capAdd(cancelIntent, key, stateMapCap);
     nativeLeave(ctx, agent, key);
@@ -373,6 +389,7 @@ export function createNativeBridge(deps) {
   }
 
   function clearSession(key) {
+    commandFlights.delete(key);
     bridgeTier.delete(key);
     nativeOpen.delete(key);
     cancelIntent.delete(key);
@@ -383,6 +400,7 @@ export function createNativeBridge(deps) {
     for (const k of Object.keys(bridgeStats)) delete bridgeStats[k];
     Object.assign(bridgeStats, { service: 0, command: 0, unavailable: 0 });
     ownCommands.clear();
+    commandFlights.clear();
   }
 
   return {
