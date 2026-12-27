@@ -86,6 +86,11 @@ const cases = [
   expOut('1.2.0 jq --raw-output0 内建', "printf '\"ok\"\\n' | jq --raw-output0 .", 'ok\0', 0),
   expOut('1.2.1 #27/#28 ln -f 同文件不丢内容', "printf 'keep\\n' > same.txt; ln -f same.txt same.txt 2>/dev/null || true; cat same.txt", 'keep\n', 0),
   expOut('1.2.1 #27/#28 exec 重定向在 if 内持久化', "if true; then exec 3>exec-if.txt; fi; echo persisted >&3; exec 3>&-; cat exec-if.txt", 'persisted\n', 0),
+  // #30：用只读目录判断复现空路径解析，不在旧版引擎上执行危险的删除命令。
+  expOut('1.2.3 #30 空路径不指向当前目录', 'test -d . && ! test -d "" && ! test -e ""', '', 0),
+  expOut('1.2.3 #30 cp -b 保留非空备份目录和原目标', 'mkdir dst~ && echo keep >dst~/marker && echo old >dst && echo new >src && ! cp -b src dst 2>/dev/null && cat dst~/marker dst', 'keep\nold\n', 0),
+  expOut('1.2.3 #30 mv -S 备份旧目标', 'echo before >old && echo after >new && mv -S .bak new old && cat old.bak old', 'before\nafter\n', 0),
+  expOut('1.2.3 #30 command exec 重定向持续有效', 'command exec 4>cmd-exec && echo line >&4 && exec 4>&- && cat cmd-exec', 'line\n', 0),
   {
     title: '1.2.1 #25 --check=read-only 静态只读校验（零执行）',
     cmd: '--check=read-only',

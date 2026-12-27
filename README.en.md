@@ -19,7 +19,7 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/LarryE135/dsh-flash-presets?style=flat-square&color=5d6762"></a>
 </p>
 
-<p><sub>Current version: 0.4.5-alpha2 (published to npm; main bundles fl-bash 1.2.2 &amp; audit fixes) · Plan Mode 1.0.0 · Requires DSH &gt;=0.2.1-rc.5</sub></p>
+<p><sub>Current version: 0.4.5-alpha2 (published to npm; development build bundles fl-bash 1.2.3 &amp; audit fixes) · Plan Mode 1.0.0 · Requires DSH &gt;=0.2.1-rc.5</sub></p>
 
 <p>
   <a href="#whats-included">What's Included</a> ·
@@ -37,7 +37,7 @@
 | DSH-Bench Total Tokens | DSH-Bench Est. Cost | DSH-Bench Wall Time | Windows Sandboxed Shell |
 | :---: | :---: | :---: | :---: |
 | **−42.5%** | **−31.1%** | **−39.8% (0.60×)** | **141 ms → 11–13 ms (10.8×)** |
-| `lean-v3.5` vs Standard (294 runs) | ¥30.66 → ¥21.11 (¥0.0718 / run) | 8.4 h → 5.1 h · no sig. accuracy diff | `fl-bash 1.0.10` archive (`1.2.2`: 180 → 18 ms) |
+| `lean-v3.5` vs Standard (294 runs) | ¥30.66 → ¥21.11 (¥0.0718 / run) | 8.4 h → 5.1 h · no sig. accuracy diff | `fl-bash 1.0.10` archive (`1.2.3` local test, 169 → 13 ms) |
 
 ```console
 # Run in the directory containing the downloaded release archive and keep the file after installation
@@ -57,7 +57,7 @@ One plugin card adds 4 ready-to-use modules to DSH, keeping the preset picker cl
 | **`lean-v3.5`** (Default preset) | Enabled | Default efficiency preset (13 rules, `25%` compaction): lowest tokens and fastest turnaround for everyday coding and batch work; switches automatically to hybrid tools with Computer Use on, pure PTC otherwise |
 | **`lean-v3.5 balance`** | Enabled | Looser-constraint preset (4 baseline rules, `35%` / ~350K compaction): drops early-stop and turn-cap limits for complex debugging, refactors, and long-context work |
 | **Flash Lean Presets** (`flash-presets`) | Enabled | "Settings → Flash Presets" workbench with per-preset context sliders, assess plan mode, zero-token efficiency/acceptance panels, prefix-cache protection, `glob`/`grep` concurrency, Windows `pwsh` isolation & opt-in delivery gate |
-| **`fl-bash`** (Windows Bash) | Win x64 on | Bundled 3.12 MiB single-binary native Bash (`1.2.2`, no Git Bash/WSL required), running inside the DSH sandbox with a standby pool; skipped gracefully on other platforms |
+| **`fl-bash`** (Windows Bash) | Win x64 on | Bundled 3.12 MiB single-binary native Bash (`1.2.3`, no Git Bash/WSL required), running inside the DSH sandbox with a standby pool; skipped gracefully on other platforms |
 
 > **Profile-wide scope**: read-only `glob`/`grep` concurrency (`DSH_FLASH_PRESETS_CONCURRENCY=0` disables) and the in-memory legacy preset-ID alias layer (`DSH_FLASH_PRESETS_ALIAS=0` disables) apply across the target profile, alongside lightweight input trimming (`tool-skill.catalogDescriptionMaxLength: 60`).
 
@@ -84,7 +84,7 @@ Same task suite and model (`deepseek-v4.1-flash`, high effort; historical extern
 
 ### 2. Windows Shell Performance — `fl-bash 1.0.10` Historical Benchmark vs Git Bash vs `pwsh`
 
-In the historical [`fl-bash 1.0.10`](https://github.com/LarryE135/fl-bash) benchmark, the standby pool reduced single-call latency inside the DSH OS sandbox from **141 ms down to 11–13 ms (10.8×, 15/15 standby hits)** without loosening sandbox boundaries; current `fl-bash 1.2.2` on real DSH `0.4.0-rc.1` Windows ACL sandbox measures **180 ms → 18 ms median (10.0×, 15/15 hits)**.
+In the historical [`fl-bash 1.0.10`](https://github.com/LarryE135/fl-bash) benchmark, the standby pool reduced single-call latency inside the DSH OS sandbox from **141 ms down to 11–13 ms (10.8×, 15/15 standby hits)** without loosening sandbox boundaries. In a separate local test of `fl-bash 1.2.3` in the DSH `0.4.0-rc.1` Windows ACL sandbox, median call latency fell from **169 ms to 13 ms** over 15 calls per configuration. All 15 standby calls hit the pool.
 
 ![fl-bash 1.0.10 sandbox speedup and Windows shell benchmark](https://raw.githubusercontent.com/LarryE135/dsh-flash-presets/main/docs/images/bench-v043-fl-bash-en.webp)
 
@@ -207,9 +207,9 @@ Click the plan icon next to the composer to open a 4-way adaptive popover (compa
 - **Conditional auto-approve & timeout guard**: `autoApprove` affects only plan review cards, never inquiry prompts; in `assess` mode, activates only after the user answers an inquiry or confirms direction in a follow-up. Also includes a PTC 10-minute review timeout guard (`DSH_FLASH_PRESETS_REVIEW_GUARD=0` disables).
 - **Host-identity auth**: all `/api/plan-mode/*` and `/api/flash-presets/*` routes enforce fail-closed DSH `owner` authentication (`401` / `403` / `503`) plus same-origin and header checks; set `DSH_PLAN_MODE_UI_HEADLESS=off` to disable silently in headless environments.
 
-### 4. `fl-bash 1.2.2` (Built-In Windows x64 Native Bash, On by Default)
+### 4. `fl-bash 1.2.3` (Built-In Windows x64 Native Bash, On by Default)
 
-- **Bundled shell**. The repository main branch includes [fl-bash 1.2.2](https://github.com/LarryE135/fl-bash/releases/tag/v1.2.2) (3.12 MiB; published npm `0.4.5-alpha2` bundles `1.1.7`), adding built-in `readlink`/`expand`, expanded `jq 1.7` (`-f`/`--raw-output0`/`path()`), `awk isarray`, persistent `exec` redirections across control flow/functions, `ln`/`cp`/`mv` file-loss & Windows NTFS symlink fixes, and static `--check=read-only` AST inspection. Command substitution preserves non-UTF-8 bytes. The built-in `grep` accepts byte patterns on the command line and in pattern files. On CP936 systems, `test -f` and `cat` can use Chinese filenames from `cmd.exe /d /c dir /b` directly. The shell runs from a read-only copy under `LOCALAPPDATA` to avoid locking the installed file during upgrades.
+- **Bundled shell**. The development build includes [fl-bash 1.2.3](https://github.com/LarryE135/fl-bash/releases/tag/v1.2.3) (3.12 MiB; published npm `0.4.5-alpha2` bundles `1.1.7`), which fixes accidental deletion on empty paths, loss of backup directories and self-appending output loops. It includes built-in `readlink`/`expand`, expanded `jq 1.7` (`-f`/`--raw-output0`/`path()`), `awk isarray`, persistent `exec` redirections across control flow/functions, `ln`/`cp`/`mv` file-loss & Windows NTFS symlink fixes, and static `--check=read-only` AST inspection. Command substitution preserves non-UTF-8 bytes. The built-in `grep` accepts byte patterns on the command line and in pattern files. On CP936 systems, `test -f` and `cat` can use Chinese filenames from `cmd.exe /d /c dir /b` directly. The shell runs from a read-only copy under `LOCALAPPDATA` to avoid locking the installed file during upgrades.
 - **Background jobs and monitoring**. With DSH jobs available, pass `run_in_background: true` to get a `jobId`. Use `job_list` for status, `job_output` for logs and exit codes, or `job_kill` to stop a job. Foreground execution remains the default. Both modes share the same approval, sandbox and timeout settings (120 seconds by default). Active foreground or background `fl_bash` tasks running over 10 seconds appear in the conditional 4th **Monitor** tab for that session (requires both `planMode` and Web UI enabled). [Usage example](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md#dsh-后台任务)
 - **Python and Node paths**. The tool description shows how to pass `"/tmp/a b.txt"` as a separate argument and read it with Python’s `sys.argv[1]`. `flash-sh` converts path arguments and leaves `/tmp/` and `/c/` paths embedded in source code unchanged.
 - **Default `pwsh` isolation**: once `fl_bash` registers on Windows x64, Flash presets hide inherited `pwsh` bindings and reject direct calls; set `DSH_FLASH_PRESETS_PREFER_FL_BASH=0` and restart to restore both shells.

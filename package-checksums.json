@@ -80,7 +80,7 @@
     "scripts/verify-presets.mjs": "d4696015318eba0faaf9a9b4d533a04f356f270e25be3f67f3f981d319637290",
     "scripts/verify-runtime.mjs": "a0719718d8e89ae159fac4d05d7fab4b40a0eba9b9431d1372e59b0ab5b54ae7",
     "scripts/verify-yaml.mjs": "c1311eba60307c3be508676be07ec7aa4cdbc1225c604e3842bfa824f727ecf9",
-    "vendor/win32-x64/flash-sh.exe": "34099dec58bd4591045fd0d1506b9b084bbe9ac77796dc91d41db075bfea359c",
-    "vendor/win32-x64/flash-sh.exe.sha256": "63d0447b8f3e099102cdbfe842c07437dc075b6a8e07602c250ab5f86949f762"
+    "vendor/win32-x64/flash-sh.exe": "13aa7bfd90e2f5c25567abcd6f8551caf0a350bfcda29f73a4ddab45795fad10",
+    "vendor/win32-x64/flash-sh.exe.sha256": "3bf6a389123eae616df8d17c83fae3a451e22e89828962acf0d22e72376a6c5e"
   }
 }

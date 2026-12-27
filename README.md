@@ -19,7 +19,7 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/LarryE135/dsh-flash-presets?style=flat-square&color=5d6762"></a>
 </p>
 
-<p><sub>当前版本：v0.4.5-alpha2（npm 已发布；主干内置 fl-bash 1.2.2 与审计修复） · 计划模式 1.0.0 · 要求 DSH &gt;=0.2.1-rc.5</sub></p>
+<p><sub>当前版本：v0.4.5-alpha2（npm 已发布；开发版内置 fl-bash 1.2.3 与审计修复） · 计划模式 1.0.0 · 要求 DSH &gt;=0.2.1-rc.5</sub></p>
 
 <p>
   <a href="#包含内容">包含内容</a> ·
@@ -37,7 +37,7 @@
 | DSH-Bench 总 Token | DSH-Bench 估算费用 | DSH-Bench 总耗时 | Windows 沙箱 Shell 延迟 |
 | :---: | :---: | :---: | :---: |
 | **−42.5%** | **−31.1%** | **−39.8%（0.60×）** | **141 ms → 11–13 ms（10.8×）** |
-| `lean-v3.5` vs 标准（294 次） | ¥30.66 → ¥21.11（单答 ¥0.0718） | 8.4 h → 5.1 h · 正确率未检出显著差异 | `fl-bash 1.0.10` 历史实测（`1.2.2` 本机 180 → 18 ms） |
+| `lean-v3.5` vs 标准（294 次） | ¥30.66 → ¥21.11（单答 ¥0.0718） | 8.4 h → 5.1 h · 正确率未检出显著差异 | `fl-bash 1.0.10` 历史实测（`1.2.3` 本机 169 → 13 ms） |
 
 ```console
 # 在下载的 Release 附件所在目录运行，安装后请保留该文件
@@ -57,7 +57,7 @@ dsh plugin --profile web add ./dsh-flash-presets-0.4.5-alpha2.tgz
 | **`lean-v3.5`**（默认预设） | 开启 | 默认效率预设（13 条强纪律、默认 `25%` 压缩）：日常开发与批量任务最省最快；启用桌面控制时自动切换混合工具，纯编程自动退回纯 PTC |
 | **`lean-v3.5 balance`** | 开启 | 弱约束均衡预设（4 条底线规则、默认 `35%` / ≈ 350K 压缩）：去除早停与轮次限制，适合复杂排障、重构与长上下文任务 |
 | **Flash 精简预设**（`flash-presets`） | 开启 | 「设置 → Flash 预设」工作台与按预设上下文滑块、研判计划模式、零 Token 效率/验收面板、前缀缓存保护、`glob`/`grep` 只读并发、Windows `pwsh` 隔离与可选交付门 |
-| **`fl-bash`**（Windows Bash） | Win x64 开启 | 内置 3.12 MiB 单文件原生 Bash（`1.2.2`，免装 Git Bash / WSL），接入 DSH 系统沙箱与待命池；非 Win x64 自动跳过 |
+| **`fl-bash`**（Windows Bash） | Win x64 开启 | 内置 3.12 MiB 单文件原生 Bash（`1.2.3`，免装 Git Bash / WSL），接入 DSH 系统沙箱与待命池；非 Win x64 自动跳过 |
 
 > **Profile 级增强**：`glob`/`grep` 只读并发（`DSH_FLASH_PRESETS_CONCURRENCY=0` 可关）与旧预设 ID 内存兼容层（`DSH_FLASH_PRESETS_ALIAS=0` 可关）对目标 profile 全局生效，并附带 `tool-skill.catalogDescriptionMaxLength: 60` 等轻量上下文瘦身。
 
@@ -84,7 +84,7 @@ dsh plugin --profile web add ./dsh-flash-presets-0.4.5-alpha2.tgz
 
 ### 2. Windows Shell 实测：`fl-bash 1.0.10` 历史横评 vs Git Bash vs `pwsh`
 
-以下数据为 [`fl-bash 1.0.10`](https://github.com/LarryE135/fl-bash) 时期本机历史横评（非 1.2.2 实测）。启用待命池后，DSH 沙箱内单次调用延迟在 `1.0.10` 历史测试中从 **141 ms 降至 11–13 ms（10.8×，15/15 命中）**；当前主干 `fl-bash 1.2.2` 在真实 DSH `0.4.0-rc.1` Windows ACL 沙箱中实测中位延迟由 **180 ms 降至 18 ms（10.0×，15/15 命中）**。
+以下数据为 [`fl-bash 1.0.10`](https://github.com/LarryE135/fl-bash) 时期本机历史横评（非 1.2.3 实测）。启用待命池后，DSH 沙箱内单次调用延迟在 `1.0.10` 历史测试中从 **141 ms 降至 11–13 ms（10.8×，15/15 命中）**。本机使用 `fl-bash 1.2.3` 和 DSH `0.4.0-rc.1` 的 Windows ACL 沙箱复测，每组 15 次，单次调用的中位延迟从 **169 ms 降至 13 ms**，待命进程命中 15/15。
 
 ![fl-bash 1.0.10 沙箱加速与 Windows Shell 横向实测](https://raw.githubusercontent.com/LarryE135/dsh-flash-presets/main/docs/images/bench-v043-fl-bash.webp)
 
@@ -207,9 +207,9 @@ bash scripts/install.sh --uninstall --profile web
 - **条件自动批准与超时守卫**：`autoApprove` 只作用于计划评审卡，不影响提问卡；研判模式下仅在本轮回答提问或跟进确认后生效，首轮跳过提问直接提交仍弹评审卡。同步内置 PTC 10 分钟评审超时守卫（`DSH_FLASH_PRESETS_REVIEW_GUARD=0` 可关）。
 - **宿主身份鉴权**：所有 `/api/plan-mode/*` 与 `/api/flash-presets/*` 路由均先经 DSH 宿主 `owner` 鉴权（fail-closed：`401` / `403` / `503`）叠加同源与请求头校验；无头环境可用 `DSH_PLAN_MODE_UI_HEADLESS=off` 静默禁用。
 
-### 4. `fl-bash 1.2.2`（Windows x64 原生 Bash，默认开启）
+### 4. `fl-bash 1.2.3`（Windows x64 原生 Bash，默认开启）
 
-- **随包引擎**。组合包主干内置 [fl-bash 1.2.2](https://github.com/LarryE135/fl-bash/releases/tag/v1.2.2)（3.12 MiB；已发布的 npm `0.4.5-alpha2` 内置 `1.1.7`）。内置 `readlink`/`expand`、`jq 1.7`（含 `-f`/`--raw-output0`/`path()` 等）、`awk isarray`、`exec` 跨控制流/函数重定向持久化、`ln`/`cp`/`mv` 同文件与 NTFS 符号链接保护及静态 `--check=read-only` AST 检查。命令替换 `$(...)` 保留非 UTF-8 字节，内建 `grep` 可从参数或模式文件读取这些字节。在 CP936 环境中，`cmd.exe /d /c dir /b` 返回的中文文件名可直接用于 `test -f` 和 `cat`。运行时从 `LOCALAPPDATA` 下的只读副本启动，避免升级时占用包内文件。
+- **随包引擎**。开发版内置 [fl-bash 1.2.3](https://github.com/LarryE135/fl-bash/releases/tag/v1.2.3)（3.12 MiB；已发布的 npm `0.4.5-alpha2` 内置 `1.1.7`）。新版修复空路径误删、备份目录丢失和文件自追加问题。内置 `readlink`/`expand`、`jq 1.7`（含 `-f`/`--raw-output0`/`path()` 等）、`awk isarray`、`exec` 跨控制流/函数重定向持久化、`ln`/`cp`/`mv` 同文件与 NTFS 符号链接保护及静态 `--check=read-only` AST 检查。命令替换 `$(...)` 保留非 UTF-8 字节，内建 `grep` 可从参数或模式文件读取这些字节。在 CP936 环境中，`cmd.exe /d /c dir /b` 返回的中文文件名可直接用于 `test -f` 和 `cat`。运行时从 `LOCALAPPDATA` 下的只读副本启动，避免升级时占用包内文件。
 - **后台任务与监控**。宿主提供任务服务时，传入 `run_in_background: true` 会返回 DSH 的 `jobId`。用 `job_list` 查看状态、`job_output` 读取日志及退出码、`job_kill` 停止任务。默认仍在前台执行。前后台均受审批、沙箱和超时设置约束，默认超时 120 秒。当前会话中运行满 10 秒的 `fl_bash` 前后台任务可在浮层第 4 个「监控」页查看日志、进程树与中止（需同时启用 `planMode` 与 Web UI）。[调用示例](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md#dsh-后台任务)
 - **Python 和 Node 路径**。工具说明演示如何将 `"/tmp/a b.txt"` 作为独立参数传入 Python，再用 `sys.argv[1]` 打开。`flash-sh` 会转换命令行路径参数，写进程序源码的 `/tmp/`、`/c/` 路径则保持原样。
 - **默认隔离 `pwsh`**：Windows x64 的 Flash 预设在 `fl_bash` 注册后自动隐藏 `pwsh` 并拦截同名调用；需要双 Shell 时设 `DSH_FLASH_PRESETS_PREFER_FL_BASH=0` 并重启。

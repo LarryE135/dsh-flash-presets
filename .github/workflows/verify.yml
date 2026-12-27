@@ -939,7 +939,7 @@ jobs:
         run: |
           set -euo pipefail
           git clone -q https://github.com/LarryE135/fl-bash.git "$T/fl-bash-real"
-          git -C "$T/fl-bash-real" checkout -q c659d8a43f0378939821fbbdc8b52cbcd0d04d7c
+          git -C "$T/fl-bash-real" checkout -q b8b79968162468755edfdb3023231b24febc2f8c
           (cd "$T/fl-bash-real" && cargo build --release --locked -q)
           DSH_REAL_NM="$DSH_NM" FLASH_SH_TEST_BIN="$T/fl-bash-real/target/release/flash-sh" bash plugins/flash-sh/test/real-dsh.sh
 
@@ -987,7 +987,7 @@ jobs:
           node -e 'console.log("dsh-sandbox-local", require(process.argv[1] + "/@deepseek-ai/dsh-sandbox-local/package.json").version)' "$T/dsh-host/node_modules"
           git --version; npm --version; node --version
 
-      - name: Linux：安装 bubblewrap，使用 fl-bash v1.2.2 源码构建 flash-sh
+      - name: Linux：安装 bubblewrap，使用 fl-bash v1.2.3 源码构建 flash-sh
         if: runner.os == 'Linux'
         timeout-minutes: 10
         run: |
@@ -995,7 +995,7 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --ro-bind / / --dev /dev true && echo "bwrap ok"
           git clone -q https://github.com/LarryE135/fl-bash.git "$T/fl-bash"
-          git -C "$T/fl-bash" checkout -q c659d8a43f0378939821fbbdc8b52cbcd0d04d7c
+          git -C "$T/fl-bash" checkout -q b8b79968162468755edfdb3023231b24febc2f8c
           (cd "$T/fl-bash" && cargo build --release --locked -q)
           echo "FLB_BIN=$T/fl-bash/target/release/flash-sh" >> "$GITHUB_ENV"
 

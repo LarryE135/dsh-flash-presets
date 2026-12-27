@@ -28,14 +28,14 @@ coreutils / grep / sed / awk / diff / find / xargs 都编在 exe 里，与 GNU �
 
 ### 桌面端（推荐：插件页）
 
-1. 把 `fl-bash-1.2.2.tgz` 放到一个**不会被删的固定位置**，例如 `C:\Users\<你>\dsh-plugins\fl-bash-1.2.2.tgz`。
+1. 把 `fl-bash-1.2.3.tgz` 放到一个**不会被删的固定位置**，例如 `C:\Users\<你>\dsh-plugins\fl-bash-1.2.3.tgz`。
 2. 打开 DSH 桌面端 → 侧边栏 **插件** → **添加插件**，填 tgz 的**绝对路径**（插件管理器只接受绝对路径；
-   `C:\...\fl-bash-1.2.2.tgz` 或 `file:C:\...\fl-bash-1.2.2.tgz` 都行）。
+   `C:\...\fl-bash-1.2.3.tgz` 或 `file:C:\...\fl-bash-1.2.3.tgz` 都行）。
 3. 装好后**完全退出并重启**桌面端（桌面 profile 只在启动时应用补丁层）。
 
 > 命令行 `dsh plugin --profile desktop …` 在 npm 装的 `dsh` 上会被拒绝（"profile "desktop" is managed exclusively by the
 > Electron application"），桌面 profile 只能由桌面端自带的管理器改。web / 自定义 profile 可以用
-> `dsh plugin --profile web add C:\...\fl-bash-1.2.2.tgz`。
+> `dsh plugin --profile web add C:\...\fl-bash-1.2.3.tgz`。
 
 ### 手动安装（插件页不可用时）
 
@@ -262,7 +262,7 @@ UTF-8 日志随进程写入逐段可读。程序自身缓冲区里的内容需�
 
 ## 内置命令的已知差异
 
-随包版本为 [`flash-sh` 1.2.2](https://github.com/LarryE135/fl-bash/releases/tag/v1.2.2)（Windows x64，3,271,168 字节 / 3.12 MiB）。支持按行解析、动态文件描述符（`exec {fd}>file`，1.0.5 起）、`shopt -s expand_aliases`、`-s` 流式标准输入、`grep -P` 后顾断言、`sed` 的 `l [WIDTH]`、内置 `expand`（1.1.8 起）、GNU `readlink`（1.1.9 起，1.2.0 补 `-n`）、`printf '%()T'`（1.2.0 起）、`exec` 跨控制流/函数重定向持久化与 `ln`/`cp`/`mv` 同文件/锁保护（1.2.1 起）、静态 `--check=read-only` / `--inspect` 只读 AST 判定接口（1.2.1 起）以及 Windows NTFS 符号链接目标 `/`→`\` 规范化（1.2.2 起）。
+随包版本为 [`flash-sh` 1.2.3](https://github.com/LarryE135/fl-bash/releases/tag/v1.2.3)（Windows x64，3,276,800 字节 / 3.12 MiB）。支持按行解析、动态文件描述符（`exec {fd}>file`，1.0.5 起）、`shopt -s expand_aliases`、`-s` 流式标准输入、`grep -P` 后顾断言、`sed` 的 `l [WIDTH]`、内置 `expand`（1.1.8 起）、GNU `readlink`（1.1.9 起，1.2.0 补 `-n`）、`printf '%()T'`（1.2.0 起）、`exec` 跨控制流/函数重定向持久化与 `ln`/`cp`/`mv` 同文件/锁保护（1.2.1 起）、静态 `--check=read-only` / `--inspect` 只读 AST 判定接口（1.2.1 起）以及 Windows NTFS 符号链接目标 `/`→`\` 规范化（1.2.2 起）。1.2.3 修复空路径误指向当前目录、备份目录可能被删除和输入输出指向同一文件时持续追加的问题（[上游 #30](https://github.com/LarryE135/fl-bash/issues/30)）。
 Windows 程序（`git`、`node`、`python`…）按 PATH 调用，不在此列。
 
 **awk**（POSIX 语言 + 常用 gawk 扩展：`length(arr)`、`tolower`、`-v`、正则 FS / RS 与 `RT`（1.0.5 起）、空 `FS=""` 逐字符切分、`printf %c`、`ENVIRON`、`getline` 各种形式、
@@ -343,9 +343,9 @@ Windows x64 的 `test/read-regress.mjs` 用脚本文件和 `-c` 两种方式各�
 
 ### 与 bash / Git Bash 的其他已知差异
 
-以下是从 0.1.2 的实机对照（Windows 11 + DSH 0.2.2-rc.5，对照 Git Bash 5.2.37，108 个用例）延续跟踪的常见差异。1.0.4 另修正了 UTF-8 的 `read -n/-N`、`mapfile` 回调和 `sed` 的零地址范围。其他边界测试和已知限制见[上游发布说明](https://github.com/LarryE135/fl-bash/releases/tag/v1.2.2)。
+以下是从 0.1.2 的实机对照（Windows 11 + DSH 0.2.2-rc.5，对照 Git Bash 5.2.37，108 个用例）延续跟踪的常见差异。1.0.4 另修正了 UTF-8 的 `read -n/-N`、`mapfile` 回调和 `sed` 的零地址范围。其他边界测试和已知限制见[上游发布说明](https://github.com/LarryE135/fl-bash/releases/tag/v1.2.3)。
 
-| 项 | flash-sh 1.2.2 | bash / Git Bash | 说明 |
+| 项 | flash-sh 1.2.3 | bash / Git Bash | 说明 |
 | --- | --- | --- | --- |
 | `sh`、`bash` | **0.1.4 起可用**：`sh -c …`、`sh 脚本`、`bash -c …`、`bash 脚本` 都用 flash-sh 自己执行（Windows 上一律如此，不会调到 PATH 里的 Git Bash 或 System32 的 WSL `bash.exe`） | `/usr/bin/sh` | 行为等同 `bash`（不是 dash / POSIX 模式）。审批上 `sh -c` 与 `bash -c` 同等对待：每次都问 |
 | `cmp`、`nproc` | **0.1.4 起内置**（`cmp -s / -l / -b`；`nproc --all / --ignore`，认 `OMP_NUM_THREADS`） | 有 | |

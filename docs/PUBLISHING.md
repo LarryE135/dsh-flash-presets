@@ -222,11 +222,11 @@ git push origin "$TAG"
 RELEASE_NOTES=/tmp/notes.md bash scripts/publish.sh
 ```
 
-脚本随同一个 Release 上传 `git archive` 生成的 `dsh-flash-presets-vX.Y.Z.zip` 和 `npm pack --ignore-scripts` 生成的 `dsh-flash-presets-X.Y.Z.tgz`。
+脚本随同一个 Release 上传 `git archive` 生成的 `dsh-flash-presets-vX.Y.Z.zip`、`npm pack --ignore-scripts` 生成的 `dsh-flash-presets-X.Y.Z.tgz` 和这两个文件的 `SHA256SUMS.txt`。下载三份附件后，在同一目录运行 `sha256sum -c SHA256SUMS.txt` 可核对内容。校验清单不提供发布者身份认证。
 
 ### 插件（`dsh-plan-mode-ui`）不单独建 Release
 
-插件版本号（`dsh-plan-mode-ui` 当前 `1.0.0`，见 `plugins/plan-mode-ui/package.json`；与 fl-bash 插件 `plugins/flash-sh` 的 1.2.2 无关）独立演进，但**发布面跟着主版本走**：
+插件版本号（`dsh-plan-mode-ui` 当前 `1.0.0`，见 `plugins/plan-mode-ui/package.json`；与 fl-bash 插件 `plugins/flash-sh` 的 1.2.3 无关）独立演进，但**发布面跟着主版本走**：
 
 - **不打 `plan-mode-ui-*` tag**，也不单独建 Release。一旦打了，Releases 页会多出一条，
   而且按提交时间排序时它常常变成 `Latest`，把主版本顶下去（2026-10-31 实测踩过，已撤销）。
@@ -329,4 +329,4 @@ README 是**发布那一刻的快照**：仓库改完不重新发布，npm 页�
    - 在 npmjs.com 的 `dsh-flash-presets` → Settings → Trusted Publisher 绑定：Organization/User=`LarryE135`、Repository=`dsh-flash-presets`、Workflow=`release.yml`（或暂配置仓库 Secret `NPM_TOKEN` 作为回退）。
 3. **发版操作**：
    - 先把带新版本号的提交经 PR 合并进 `main`、等 `verify.yml` 全绿，并推送 annotated tag `vX.Y.Z`；
-   - 在 GitHub Actions 运行 **release** 工作流：先以 `dry_run=true` 演练全部门禁与上游 exe 下载核对；确认无误后再以 `dry_run=false` 签发带 SLSA provenance 证明的 npm 包并自动复核 `gitHead` 与 `dist.attestations`。
+   - 在 GitHub Actions 运行 **release** 工作流。先以 `dry_run=true` 演练门禁与上游 exe 下载核对。确认无误后再以 `dry_run=false` 签发带 SLSA provenance 证明的 npm 包。实发后自动复核版本、dist-tag、`gitHead` 和 `dist.attestations`，并从 npm 下载该版本与标签提交的打包结果逐文件比对。若复核失败，先调查 registry 上的内容，勿重复发布。
