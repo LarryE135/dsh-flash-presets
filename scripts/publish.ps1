@@ -69,6 +69,7 @@ function Invoke-NativeCapture {
 
 $repoDir = Split-Path -Parent $PSScriptRoot
 Push-Location $repoDir
+$temporaryNotes = $null
 try {
   $remote = "https://github.com/$GhUser/$Repo.git"
   if (-not $Tag) {
@@ -78,7 +79,7 @@ try {
   if (-not $Tag) { throw '无法从 README 解析当前版本，请显式传 -Tag' }
   $null = Invoke-NativeQuiet { git rev-parse -q --verify "refs/tags/$Tag" }
   if ($LASTEXITCODE -ne 0) {
-    throw "本地没有标签 $Tag —— 请先提交并打标签：git tag -a $Tag -m '…'"
+    throw "本地没有标签 $Tag —— 请先提交并打标签：git tag -s $Tag -m '…'"
   }
   Write-Host "目标：$GhUser/$Repo（$Visibility），标签 $Tag"
 
@@ -193,7 +194,7 @@ try {
     throw "标签 $Tag（$($tagCommit.Substring(0,7))）指向的提交不在远端 main 上：请勿发孤儿提交"
   }
 
-  # ④b 与 publish.sh 对齐：远端已有的同名 tag 指向同一提交允许继续（publish-npm.sh 已推），指向别的提交一律拒绝
+  # ④b 与 publish.sh 对齐：远端已有的同名 tag 指向同一提交允许继续，指向别的提交一律拒绝
   $remoteLines = @(Invoke-NativeQuiet { git ls-remote --tags origin "refs/tags/$Tag" "refs/tags/$Tag^{}" })
   if ($LASTEXITCODE -ne 0) {
     throw "无法查询远端标签 $Tag（网络或权限问题）—— 查不到就不敢发"
@@ -204,7 +205,7 @@ try {
     $pick = if ($peeled) { $peeled } else { $nonEmpty[0] }
     $remoteCommit = ($pick -split '\s+')[0]
     if ($remoteCommit -eq $tagCommit) {
-      Write-Host "✓ 远端标签 $Tag 已存在且指向本地同一提交（publish-npm.sh 推的），继续建 Release。"
+      Write-Host "✓ 远端标签 $Tag 已存在且指向本地同一提交，继续建 Release。"
     } else {
       throw "远端标签 $Tag 指向别的提交（$remoteCommit ≠ $tagCommit）—— 已发布的版本号不得复用，请升版本号后重新打标签"
     }
@@ -215,11 +216,11 @@ try {
     if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
       throw '找不到 node，无法复核 npm 上是否已生效（确实不发 npm 请传 -AllowMissingNpm）'
     }
-    $verifyArgs = @('scripts/verify-published.mjs', '--version', $pkgVer, '--timeout', '8', '--quiet')
+    $verifyArgs = @('scripts/verify-published.mjs', '--version', $pkgVer, '--timeout', '30', '--quiet')
     if ($DistTag) { $verifyArgs += @('--tag', $DistTag) }
     $null = Invoke-NativeQuiet { & node @verifyArgs }
     if ($LASTEXITCODE -ne 0) {
-      throw "npm 上查不到 $pkgVer（Release 会给出装不到的版本）：先跑 bash scripts/publish-npm.sh，或传 -AllowMissingNpm"
+      throw "npm 版本 $pkgVer 的上线状态或来源复核未通过，请勿重复发布。核实 release.yml、gitHead 和来源证明。仅发 GitHub 时可传 -AllowMissingNpm"
     }
     Write-Host "npm 侧已确认 $pkgVer 生效"
   }
@@ -274,6 +275,7 @@ try {
         $parityArgs = if ($isWin) { @('--no-exec-check') } else { @() }
         $parityRes = Invoke-NativeCapture { & node scripts/tar-parity.mjs @parityArgs $npmTgz $tgz }
         if ($parityRes.Code -ne 0) { throw "本地打包 $tgz 与 npm 已上架 tarball 不一致：$($parityRes.Output.Trim())" }
+        Copy-Item -LiteralPath $npmTgz -Destination $tgz -Force
         Write-Host "✓ 待上传 $tgz 与 npm 已上架 tarball 逐文件一致（$($parityRes.Output.Trim()) 个文件）"
       } finally {
         Remove-Item -LiteralPath $parityTmp -Recurse -Force -ErrorAction SilentlyContinue
@@ -290,11 +292,23 @@ try {
 
     $releaseTitle = if ($Title) { $Title } else { $Tag }
     $preArgs = if ($Tag -like '*-*') { @('--prerelease') } else { @() }
+    $overrides = @(
+      if ($AllowMissingNpm) { 'ALLOW_MISSING_NPM=1' }
+      if ($AllowUnknownCi) { 'ALLOW_UNKNOWN_CI=1' }
+      if ($AllowReleaseDiff) { 'ALLOW_RELEASE_DIFF=1' }
+    )
+    if ($overrides.Count) {
+      $temporaryNotes = [System.IO.Path]::GetTempFileName()
+      $body = if ($NotesFile) { Get-Content -Raw -LiteralPath $NotesFile -Encoding UTF8 } else { '' }
+      $body += "`n`n> 本次 GitHub Release 启用了以下发布例外 $($overrides -join ' ')。`n"
+      [System.IO.File]::WriteAllText($temporaryNotes, $body, [System.Text.UTF8Encoding]::new($false))
+      $NotesFile = $temporaryNotes
+    }
     if ($NotesFile) {
-      Invoke-Gh release create $Tag $zip $tgz $checksums -R "$GhUser/$Repo" --title $releaseTitle --notes-file $NotesFile @preArgs
+      Invoke-Gh release create $Tag $zip $tgz $checksums -R "$GhUser/$Repo" --verify-tag --title $releaseTitle --notes-file $NotesFile @preArgs
     } else {
       Write-Host '⚠ 没给 -NotesFile，Release 正文只写「见 README 版本历史」；发版后可在网页上补'
-      Invoke-Gh release create $Tag $zip $tgz $checksums -R "$GhUser/$Repo" --title $releaseTitle --notes '见 README 版本历史' @preArgs
+      Invoke-Gh release create $Tag $zip $tgz $checksums -R "$GhUser/$Repo" --verify-tag --title $releaseTitle --notes '见 README 版本历史' @preArgs
     }
     if ($LASTEXITCODE -ne 0) { throw 'gh release create 失败' }
     Write-Host "完成：https://github.com/$GhUser/$Repo"
@@ -304,6 +318,7 @@ try {
   }
 }
 finally {
+  if ($temporaryNotes) { Remove-Item -LiteralPath $temporaryNotes -Force -ErrorAction SilentlyContinue }
   if ($null -ne $priorConsoleEncoding) {
     try { [Console]::OutputEncoding = $priorConsoleEncoding } catch {}
   }

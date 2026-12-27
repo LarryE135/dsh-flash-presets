@@ -1,8 +1,5 @@
 #!/usr/bin/env bash
-# 发布 npm，并在发布后复核 registry 是否真的生效。
-# 为什么单独成脚本：npm 报成功不等于上线（2026-11-12 实测 0.3.1 就卡在这里），
-# 而 scripts/publish.sh 只管 git（main + tag + Release），两条路必须串起来走。
-#
+# 本地仅试打包。真正上传由 release.yml 的 tag 作业通过 OIDC 执行。
 # 本机凭据隔离：
 #   - 设置 NPM_TOKEN 或 NPM_TOKEN_FILE（指向 0600 密钥文件）时，脚本写入仅本次有效的
 #     0600 临时 userconfig（trap EXIT 自动删除），不改写 ~/.npmrc，也不回显密钥。
@@ -21,14 +18,13 @@ fail() { echo "✖ $1" >&2; shift; for l; do echo "  $l" >&2; done; exit 1; }
 
 usage() {
   cat <<'EOF'
-用法：bash scripts/publish-npm.sh [--dry-run] [--help]
+用法：bash scripts/publish-npm.sh --dry-run | --help（上传请从版本标签运行 release.yml）
 
 环境变量：
-  NPM_TOKEN           一次性 npm Granular Access Token（需开启 Bypass 2FA）；写入 0600 临时 userconfig，不改 ~/.npmrc
+  NPM_TOKEN           可选的本机试打包令牌；写入 0600 临时 userconfig，不改 ~/.npmrc
   NPM_TOKEN_FILE      存放上述 token 的只读文件路径（优先级高于 NPM_TOKEN）
   NPM_DIST_TAG        显式指定 dist-tag（默认：预发布走 next，正式版走 latest）
   DRY_RUN=1           同 --dry-run：执行全部守卫与 npm publish --dry-run，不实际上传
-  ALLOW_MANUAL_PUBLISH=1  紧急本地实发时显式启用，仍须通过发布检查
   GH_PROXY            gh 代理地址（默认 http://127.0.0.1:10808，仅端口可达时生效）
   ALLOW_UNKNOWN_CI=1  放行无 CI 记录或运行中的 verify.yml（红 run 永不放行）
   ALLOW_RELEASE_DIFF=1 跳过 GitHub Release .tgz 查询、下载与逐文件比对（输出警告）
@@ -44,10 +40,9 @@ for arg; do
   esac
 done
 
-# 最后的 npm publish --ignore-scripts 不会触发生命周期钩子。
-# 在读取凭据前单独执行发布检查，SKIP_PREPUBLISH 只能跳过后续重复自测。
+# 在读取任何本地凭据之前拒绝实发。
 if [ "$DRY_RUN" != "1" ]; then
-  node scripts/verify-release-hygiene.mjs --publish || fail "发布检查未通过，请优先使用 release.yml"
+  fail "本地只支持 --dry-run，正式发布请从签名标签运行 release.yml"
 fi
 
 to_native_path() {
@@ -143,7 +138,7 @@ done
 BADCMD="$(grep -hoE 'dsh-flash-presets[@#](v)?[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?' scripts/install.sh scripts/install.ps1 marketplace/plugin.json | sort -u | grep -vxF "dsh-flash-presets@${VER}" | grep -vxF "dsh-flash-presets#v${VER}" || true)"
 [ -z "$BADCMD" ] || fail "安装器/市场清单里还留着旧版本引用：${BADCMD}" "只允许 @${VER} 与 #v${VER}"
 
-# 登录态快速前置校验：在耗时 prepublishOnly / 上传前先验证凭据有效，避免 401 白跑一轮
+# 本地试打包允许匿名运行。
 NPM_USER="$(npm_ whoami 2>/dev/null || true)"
 if [ -n "$NPM_USER" ]; then
   if [ -n "$TMP_NPMRC" ]; then
@@ -151,11 +146,8 @@ if [ -n "$NPM_USER" ]; then
   else
     echo "npm 认证通过（本机凭据）：${NPM_USER}"
   fi
-elif [ "$DRY_RUN" = "1" ]; then
-  echo "⚠ 当前未登录 npm（--dry-run 仅作本地试打包校验）"
 else
-  fail "npm 身份验证失败（npm whoami 未通过）" \
-    "请传入临时 NPM_TOKEN / NPM_TOKEN_FILE（Granular Access Token 且启用 Bypass 2FA），或更新本机 ~/.npmrc"
+  echo "⚠ 当前未登录 npm（--dry-run 仅作本地试打包校验）"
 fi
 
 DIST_TAG="${NPM_DIST_TAG:-}"
@@ -193,12 +185,11 @@ gh_() {
   fi
 }
 
-HAS_GH_RELEASE=0
 RAW_WORK="$(mktemp -d "${TMPDIR:-/tmp}/dsh-npm-verify.XXXXXX")"
 TMP_WORK="$(to_native_path "$RAW_WORK")"
 mkdir -p "$RAW_WORK/gh" "$RAW_WORK/local"
 REL_ASSET="dsh-flash-presets-${VER}.tgz"
-# npm publish <tgz> 不会执行源码目录的生命周期脚本。试发布和实发共用检查，校验进程不需要发布用的临时凭据。
+# npm publish --dry-run 使用 --ignore-scripts，预先独立执行校验。
 if [ "${SKIP_PREPUBLISH:-0}" != "1" ]; then
   npm run prepublishOnly || fail "发版前门禁 prepublishOnly 未通过"
   [ -z "$(git status --porcelain)" ] || fail "prepublishOnly 执行后工作区变脏" "请先同步提交再发布"
@@ -247,7 +238,6 @@ if command -v gh >/dev/null 2>&1; then
         fail "查询 GitHub Release ${TAG} 失败（非 404 错误）：${REL_VIEW_OUT}" "检查网络/gh 登录状态，或设 ALLOW_RELEASE_DIFF=1 跳过比对"
       fi
     elif printf '%s\n' "$REL_VIEW_OUT" | tr -d '\r' | grep -qxF "$REL_ASSET"; then
-      HAS_GH_RELEASE=1
       gh_ release download "$TAG" -R "$GH_USER/$REPO" -p "$REL_ASSET" -D "$TMP_WORK/gh" --clobber \
         || fail "无法下载 GitHub Release ${TAG} 的 ${REL_ASSET}" "检查网络后重试，或设 ALLOW_RELEASE_DIFF=1 跳过比对"
       PARITY_ARGS=()
@@ -274,35 +264,6 @@ fi
 TAG_SHA="$(git rev-parse "$TAG^{commit}")"
 [ "$(git rev-parse HEAD)" = "$TAG_SHA" ] || fail "发布前检测到 HEAD 已偏离标签 ${TAG}" "请切回标签提交后再发布"
 
-if [ "$DRY_RUN" = "1" ]; then
-  echo "试发布 ${PKG_VER} 到 npm（--dry-run，dist-tag=${DIST_TAG}）…"
-  npm_ publish . --dry-run --ignore-scripts --access public --tag "$DIST_TAG"
-  echo "✓ --dry-run 完成（未上传到 npm）"
-  exit 0
-fi
-
-echo "发布 ${PKG_VER} 到 npm（dist-tag=${DIST_TAG}，工作区已与 ${REL_ASSET} 核验一致）…"
-npm_ publish . --ignore-scripts --access public --tag "$DIST_TAG"
-echo "复核 registry…"
-node scripts/verify-published.mjs --version "$VER" --tag "$DIST_TAG" --tarball "$TMP_WORK/local/$REL_ASSET"
-# gitHead 复核（发版清单 §3.4）：registry 记录的提交必须就是 tag 指向的提交（fail-closed + 最多 6 次重试）。
-GOT_HEAD=""
-for attempt in 1 2 3 4 5 6; do
-  GOT_HEAD="$(npm_ view "dsh-flash-presets@$VER" gitHead --prefer-online --fetch-retries=0 2>/dev/null | tr -d '\r\n' || true)"
-  if [ "$GOT_HEAD" = "$TAG_SHA" ]; then
-    break
-  fi
-  [ "$attempt" -lt 6 ] && sleep 5
-done
-if [ "$GOT_HEAD" = "$TAG_SHA" ]; then
-  echo "gitHead 复核：${GOT_HEAD} = ${TAG}"
-else
-  fail "npm 上 ${VER} 的 gitHead（${GOT_HEAD:-缺失}）≠ ${TAG}（${TAG_SHA}）" "包已经发出，改不了：记进 Release 说明，下个版本从 tag 提交发"
-fi
-echo
-if [ "$HAS_GH_RELEASE" = "1" ]; then
-  echo "完成：GitHub Release ${TAG} 与 npm ${VER}（dist-tag=${DIST_TAG}）均已上线并通过一致性核验。"
-else
-  echo "完成。若尚未建 GitHub Release，可继续执行："
-  echo "  RELEASE_NOTES=<说明.md> bash scripts/publish.sh     # 核对 tag 在 origin/main 上 + 推 tag + 建 GitHub Release"
-fi
+echo "本机试打包 ${PKG_VER}（dist-tag=${DIST_TAG}）…"
+npm_ publish . --dry-run --ignore-scripts --access public --tag "$DIST_TAG"
+echo "✓ --dry-run 完成（未上传到 npm，未验证 GitHub OIDC）"
