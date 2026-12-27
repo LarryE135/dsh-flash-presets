@@ -52,10 +52,12 @@ if (inRepo) {
   ok(!presetIds.includes("fl-bash-standalone") && !presetIds.includes("flash-sh") && !presetIds.includes("flash-sh-standalone"), "dsh-flash-presets 补丁里没有独立包的行 id（不会与单独安装的 fl-bash 撞 id）");
   ok(/- id: fl-bash\n\s+name: 'dsh-flash-presets\/fl-bash'\n\s+config:\n\s+enabled: true/.test(presetsPatch), "dsh-flash-presets 补丁有单独的组件行 id: fl-bash（name dsh-flash-presets/fl-bash，组合包里默认 enabled: true；单独安装仍默认关）");
   ok(!/flashSh:/.test(presetsPatch), "flash-presets 行下不再有 flashSh 子功能");
-  for (const lang of ["zh", "en"]) {
+  for (const lang of ["zh", "en", "ru"]) {
     const a = JSON.parse(fs.readFileSync(path.join(pluginDir, "locale", lang + ".json"), "utf8"));
     const b = JSON.parse(fs.readFileSync(path.join(repoRoot, "locale", "fl-bash", lang + ".json"), "utf8"));
-    ok(a.meta.title === "fl-bash" && b.meta.title === "fl-bash" && /默认关|[Oo]ff by default/.test(a.meta.description) && /默认开启|[Oo]n by default/.test(b.meta.description), "插件页标题 fl-bash；单独安装的简介写默认关，组合包的写默认开（locale/" + lang + ".json）");
+    const off = /默认关|[Oo]ff by default|по умолчанию выключен/i;
+    const on = /默认开启|[Oo]n by default|включ[её]н по умолчанию/i;
+    ok(a.meta.title === "fl-bash" && b.meta.title === "fl-bash" && off.test(a.meta.description) && on.test(b.meta.description), "插件页标题 fl-bash；单独安装的简介写默认关，组合包的写默认开（locale/" + lang + ".json）");
   }
   const presetsPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"));
   ok(!presetsPkg.optionalDependencies?.["fl-bash"] && presetsPkg.files.includes("vendor/"), "dsh-flash-presets 随包带 fl-bash（files 含 vendor/，不依赖单独的 fl-bash 包）");
@@ -184,6 +186,9 @@ ok(/^[0-9a-f]{64}$/.test(mod.sha256File(exe)) && mod.sha256File(exe) === digest,
   const emoji = "😀".repeat(2001);
   const pe = mod.commandPreview(emoji);
   ok(pe.startsWith("😀".repeat(1400)) && pe.endsWith("😀".repeat(600)) && /1 middle characters/.test(pe) && !/\uD83D(?![\uDE00-\uDFFF])/.test(pe), "按码点截断，不切断代理对");
+  const pz = mod.commandPreview(long, mod.PREVIEW_MAX_CHARS, "zh");
+  const pr = mod.commandPreview(long, mod.PREVIEW_MAX_CHARS, "ru");
+  ok(pz.startsWith("x".repeat(1400)) && pz.endsWith("x".repeat(600)) && /中段 500 字未显示；共 2500 字 — 显示开头和结尾/.test(pz) && pr.endsWith("x".repeat(600)) && /не показано 500 симв\. в середине; всего 2500 — показаны начало и конец/.test(pr), "本地化的截断说明（中文 / 俄文）", pz.slice(1395, 1525) + " | " + pr.slice(1395, 1525));
 }
 
 // ── 审批判定：失败即关闭 ─────────────────────────────────────────────────
@@ -1368,7 +1373,7 @@ if (process.platform === "win32" && fs.existsSync(mod.DEFAULT_BIN)) {
   fs.rmSync(root, { recursive: true, force: true });
 }
 
-// ── 审批卡文案（DSH Go 等手机客户端只显示原因前 3 行）：命令在第 1 行、短原因第 2 行、displayReason {en, zh} ──
+// ── 审批卡文案（DSH Go 等手机客户端只显示原因前 3 行）：命令在第 1 行、短原因第 2 行、displayReason {en, ru, zh} ──
 {
   // 按 50 列折行（宽字符算 2 列）估算手机卡片上的行，取前 3 行
   const cols = (ch) => (/[\u1100-\u115F\u2E80-\u9FFF\uAC00-\uD7A3\uF900-\uFAFF\uFF00-\uFF60\uFFE0-\uFFE6]/u.test(ch) ? 2 : 1);
@@ -1386,6 +1391,8 @@ if (process.platform === "win32" && fs.existsSync(mod.DEFAULT_BIN)) {
   const hidden = Number(/\+(\d+) chars/.exec(h2.text)[1]);
   ok(hidden > 0 && long.slice(0, long.length - hidden).trimEnd() === h2.text.slice(2).replace(/… \(\+\d+ chars\)$/, ""), "截断标注的余量与原命令长度对得上", h2.text);
   ok(/…（另有 \d+ 字）$/.test(h2z.text), "中文截断标注", h2z.text);
+  const h2ru = mod.commandHead(long, "ru");
+  ok(/… \(\+ещё \d+ симв\.\)$/.test(h2ru.text), "俄文截断标注", h2ru.text);
   const h3 = mod.commandHead("cat <<'EOF' > a.txt\nhello\nEOF");
   ok(h3.full === false && h3.text === "$ cat <<'EOF' > a.txt … (+2 more lines)", "多行命令：只显示第一行并写明另有几行", h3.text);
   ok(mod.commandHead("\n\necho hi").text === "$ echo hi", "开头的空行跳过");
@@ -1411,8 +1418,12 @@ if (process.platform === "win32" && fs.existsSync(mod.DEFAULT_BIN)) {
   ok(sum("npm pkg set changes package.json scripts / bin") === "改 package.json 的 scripts / bin" && sum("sed program can run commands or write files (e/w)") === "sed 可能运行命令或写文件" && sum("sort --compress-program runs an arbitrary command") === "会运行无法事先检查的代码" && sum("git -c / --config-env can make git run arbitrary commands") === "会运行无法事先检查的代码" && sum("declare -n creates a nameref (can alias PATH or other sensitive variables)") === "改 PATH 或命令查找方式", "常见原因有中文短句（不再落到兜底）");
   const rk = mod.approvalText({ kind: "fallback", command: "x", detail: "d", reasons: ["writes outside the workspace (../publish.txt)", "recursive/forced delete (rm -rf)"], remember: false, mode: "workspace-write" });
   ok(rk.displayReason.zh.split("\n")[1] === "每次都问：写工作区以外的文件 等 2 项", "路径含 publish 不会被排到第一位当成发布", rk.displayReason.zh.split("\n")[1]);
+  ok(rk.displayReason.ru.split("\n")[1] === "Каждый раз: запись вне рабочей области (+1)", "俄文：路径含 publish 也不会被排到第一位", rk.displayReason.ru.split("\n")[1]);
+  const ruDup = mod.approvalText({ kind: "fallback", command: "x", detail: "d", reasons: ["custom reason one", "custom reason two"], remember: false, mode: "workspace-write" });
+  ok(ruDup.displayReason.ru.split("\n")[1] === "Каждый раз: требует подтверждения (см. ниже) (+1)", "俄文：不同原因翻译相同时仍保留 +N 计数", ruDup.displayReason.ru.split("\n")[1]);
   const em = mod.approvalText({ kind: "fallback", command: "x", detail: "d", reasons: [], remember: true, scope: { names: [], features: [] }, mode: "workspace-write" });
   ok(em.displayReason.zh.split("\n")[1] === "批准后本会话不再问同类命令", "可记忆但范围为空时写兜底句，不留空冒号", em.displayReason.zh.split("\n")[1]);
+  ok(em.displayReason.ru.split("\n")[1] === "Похожие команды — без вопросов в этом сеансе", "俄文：可记忆但范围为空时也有兜底句", em.displayReason.ru.split("\n")[1]);
 
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), "flb-card-"));
   fs.mkdirSync(path.join(ws, ".git", "hooks"), { recursive: true });
@@ -1429,7 +1440,7 @@ if (process.platform === "win32" && fs.existsSync(mod.DEFAULT_BIN)) {
     const reasons = mod.sandboxAskReasons(cmd, W);
     const t = mod.approvalText({ kind: "sandbox", command: cmd, detail: "fl_bash runs inside the DSH sandbox (session mode: workspace-write), but this command is confirmed every time: " + reasons.join("; ") + ".", reasons, mode: "workspace-write", standingMode: "workspace-write" });
     const en3 = visual(t.displayReason.en).slice(0, 3), zh3 = visual(t.displayReason.zh).slice(0, 3);
-    ok(reasons.length > 0 && t.reason === t.displayReason.en && Object.keys(t.displayReason).join() === "en,zh" && Object.values(t.displayReason).every((v) => typeof v === "string"), "reason 与 displayReason.en 相同，displayReason 只有 en/zh 字符串：" + cmd);
+    ok(reasons.length > 0 && t.reason === t.displayReason.en && Object.keys(t.displayReason).join() === "en,ru,zh" && Object.values(t.displayReason).every((v) => typeof v === "string"), "reason 与 displayReason.en 相同，displayReason 为 en/ru/zh 字符串：" + cmd);
     ok(en3[0] === "$ " + cmd && enRe.test(en3[1]) && /^Always asked: /.test(en3[1]) && /inside the DSH sandbox/.test(en3[2]), "英文前 3 行：命令 / 每次都问的原因 / 沙箱内：" + cmd, JSON.stringify(en3));
     ok(zh3[0] === "$ " + cmd && zhRe.test(zh3[1]) && /^每次都问：/.test(zh3[1]) && !/原因见下方/.test(zh3[1]) && /沙箱内/.test(zh3[2]), "中文前 3 行：命令 / 每次都问的原因 / 沙箱内：" + cmd, JSON.stringify(zh3));
     ok(t.reason.includes("confirmed every time: " + reasons.join("; ")) && t.reason.includes(cmd), "完整英文说明与命令仍在 reason 里（审计日志、网页版）：" + cmd);
@@ -1441,21 +1452,27 @@ if (process.platform === "win32" && fs.existsSync(mod.DEFAULT_BIN)) {
     const zh3 = visual(t.displayReason.zh).slice(0, 3), en3 = visual(t.displayReason.en).slice(0, 3);
     const zh = t.displayReason.zh;
     ok(reasons.length > 0 && zh3.join("\n").includes(mod.commandHead(cmd, "zh").text.slice(0, 40)) && zh3.some((l) => /^每次都问：/.test(l)) && en3.some((l) => /^Always asked: /.test(l)), "长 / 多行命令：命令开头与原因都在前 3 行：" + JSON.stringify(cmd.slice(0, 30)), JSON.stringify(zh3));
-    ok(zh.endsWith("完整命令：\n" + mod.commandPreview(cmd)) && t.reason.endsWith("Command:\n" + mod.commandPreview(cmd)), "第一行放不全时，最后附完整命令（commandPreview）");
+    ok(zh.endsWith("完整命令：\n" + mod.commandPreview(cmd, mod.PREVIEW_MAX_CHARS, "zh")) && t.reason.endsWith("Command:\n" + mod.commandPreview(cmd)), "第一行放不全时，最后附完整命令（commandPreview）");
   }
   // 回退路线：可记忆时第 2 行写批准后不再问哪些；每次都问时写原因；沙箱外
   const fb = mod.approvalText({ kind: "fallback", command: "npm test | node-fmt", detail: "fl_bash runs outside the DSH sandbox (session mode: workspace-write). Approving also stops asking …", reasons: [], remember: true, scope: { names: ["npm", "node-fmt"], features: ["|"] }, mode: "workspace-write" });
   ok(visual(fb.displayReason.zh)[1] === "批准后本会话不再问：npm、node-fmt、管道" && /沙箱外.*workspace-write/.test(visual(fb.displayReason.zh)[2]), "回退路线可记忆：中文第 2 行写明会话内不再问的范围，第 3 行沙箱外", fb.displayReason.zh);
+  ok(visual(fb.displayReason.ru)[1] === "Также разрешить: npm, node-fmt, каналы" && /Запуск вне песочницы DSH.*workspace-write/.test(visual(fb.displayReason.ru)[2]), "回退路线可记忆：俄文第 2 行写明会话内不再问的范围，第 3 行沙箱外", fb.displayReason.ru);
   ok(/^Also allows this session: npm, node-fmt, pipes$/.test(visual(fb.reason)[1]), "回退路线可记忆：英文第 2 行", visual(fb.reason)[1]);
+  const fbBound = mod.approvalText({ kind: "fallback", command: "echo hi > out.txt", detail: "x", reasons: [], remember: true, scope: { names: ["echo"], features: [">@echo"] }, mode: "workspace-write" });
+  ok(fbBound.displayReason.zh.split("\n")[1] === "批准后本会话不再问：echo、echo 写文件" && fbBound.displayReason.en.split("\n")[1] === "Also allows this session: echo, echo >" && fbBound.displayReason.ru.split("\n")[1] === "Также разрешить: echo, echo запись файлов", "绑定到命令头的 > / & 在中文与俄文里用本地化特征名，英文保持原样", fbBound.displayReason.ru.split("\n")[1]);
   const fb2 = mod.approvalText({ kind: "fallback", command: "rm -rf build", detail: "x", reasons: ["recursive/forced delete (rm -rf)"], remember: false, mode: undefined });
   ok(visual(fb2.displayReason.zh)[1] === "每次都问：递归或强制删除" && /权限未知/.test(visual(fb2.displayReason.zh)[2]) && /sandbox \(mode unknown\)/.test(visual(fb2.reason)[2]), "回退路线每次都问：写原因；拿不到会话模式写「权限未知」", fb2.displayReason.zh);
+  ok(visual(fb2.displayReason.ru)[1] === "Каждый раз: рекурсивное/принудительное удаление" && /режим неизвестен/.test(visual(fb2.displayReason.ru)[2]), "俄文：回退路线每次都问；拿不到会话模式写「режим неизвестен」", fb2.displayReason.ru);
   const fb3 = mod.approvalText({ kind: "fallback", command: "cat > package.json <<'EOF'\n{}\nEOF", detail: "x", reasons: ["here-document", "writes to a path other tools run as code or config (package.json)"], remember: false, mode: "workspace-write" });
   ok(fb3.displayReason.zh.split("\n")[1] === "每次都问：写代码/配置文件：package.json 等 2 项" && fb3.reason.split("\n")[1].startsWith("Always asked: writes code/config: package.json"), "多个原因时最要紧的放第 2 行（写代码/配置文件先于 here-document）", fb3.displayReason.zh);
+  ok(fb3.displayReason.ru.split("\n")[1] === "Каждый раз: запись кода/конфига: package.json (+1)", "俄文：多个原因时最要紧的放第 2 行", fb3.displayReason.ru);
   // 升级审批
   const es = mod.approvalText({ kind: "escalation", command: "npm install -g pnpm", detail: "escalate sandbox to danger-full-access: needs to write the global npm prefix", requestedMode: "danger-full-access", standingMode: "workspace-write", justification: "needs to write the global npm prefix" });
   ok(visual(es.displayReason.zh)[0] === "$ npm install -g pnpm" && /^以 danger-full-access 权限运行：needs/.test(visual(es.displayReason.zh)[1]) && /单次沙箱升级/.test(visual(es.displayReason.zh)[2]) && es.reason.includes("escalate sandbox to danger-full-access: needs to write the global npm prefix"), "升级审批：命令 / 升级到的模式与理由 / 单次不记忆", es.displayReason.zh);
+  ok(visual(es.displayReason.ru)[0] === "$ npm install -g pnpm" && /^Права danger-full-access: needs/.test(visual(es.displayReason.ru)[1]) && /Разовое повышение прав песочницы/.test(visual(es.displayReason.ru)[2]) && /Повышение прав песочницы до danger-full-access: needs/.test(es.displayReason.ru), "俄文升级审批：命令 / 升级到的模式与理由 / 单次不记忆", es.displayReason.ru);
   // 每条第 2 行不超过 50 列（手机一行）；第 1 行不超过 72 列（最多两行）
-  for (const t of [fb, fb2, es]) for (const lang of ["en", "zh"]) {
+  for (const t of [fb, fb2, es]) for (const lang of ["en", "ru", "zh"]) {
     const lines = t.displayReason[lang].split("\n");
     ok(Array.from(lines[1]).reduce((s, c) => s + cols(c), 0) <= mod.APPROVAL_LINE_COLS && Array.from(lines[0]).reduce((s, c) => s + cols(c), 0) <= mod.APPROVAL_HEAD_COLS + 2, "第 1 行 ≤ 72 列、第 2 行 ≤ 50 列（" + lang + "）", lines.slice(0, 2).join(" ⏎ "));
   }

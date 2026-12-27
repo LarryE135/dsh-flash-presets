@@ -56,6 +56,7 @@
     "vendor/",
     "docs/plugin-detail.zh.md",
     "docs/plugin-detail.en.md",
+    "docs/plugin-detail.ru.md",
     "cordis.patch.yml",
     "package-checksums.json",
     "presets/flash-lean-ptc-v3-5.patch.yml",
