@@ -850,14 +850,17 @@ function makeBundleSnap({ planMode = true, presets = null } = {}) {
   ];
   const missingDark = requiredSelectors.filter((s) => !css.includes("[data-theme='dark'] " + s));
   const missingDotDark = requiredSelectors.filter((s) => !css.includes(".dark " + s));
+  const missingDsDark = requiredSelectors.filter((s) => !css.includes("body[data-ds-dark-theme] " + s));
   const missingLight = requiredSelectors.filter((s) => !css.includes("[data-theme='light'] " + s));
+  const hasRemovedTokens = /--dsw-alias-(?:bg-elevated|bg-primary|border-primary)\b/.test(css);
   const lastMediaDarkIdx = css.lastIndexOf("@media (prefers-color-scheme:dark)");
   const firstExplicitDarkIdx = css.indexOf("[data-theme='dark'] .pmo-panel");
   const firstExplicitLightIdx = css.indexOf("[data-theme='light'] .pmo-panel");
-  ok("P2-14: [data-theme='dark'] / .dark / [data-theme='light'] 完整镜像全部 11 个核心控件选择器且位于 @media(dark) 之后",
-    missingDark.length === 0 && missingDotDark.length === 0 && missingLight.length === 0
+  ok("P2-14 / M-02: [data-theme='dark'] / .dark / body[data-ds-dark-theme] / [data-theme='light'] 完整镜像全部 11 个核心控件选择器且无废弃 token",
+    missingDark.length === 0 && missingDotDark.length === 0 && missingDsDark.length === 0 && missingLight.length === 0
+    && !hasRemovedTokens
     && firstExplicitDarkIdx > lastMediaDarkIdx && firstExplicitLightIdx > lastMediaDarkIdx,
-    { missingDark, missingDotDark, missingLight, lastMediaDarkIdx, firstExplicitDarkIdx, firstExplicitLightIdx });
+    { missingDark, missingDotDark, missingDsDark, missingLight, hasRemovedTokens, lastMediaDarkIdx, firstExplicitDarkIdx, firstExplicitLightIdx });
   h.client.dispose();
 }
 
@@ -1046,17 +1049,126 @@ function makeBundleSnap({ planMode = true, presets = null } = {}) {
   panel.runEffects();
 
   let stopped = 0;
-  hEsc.doc.activeElement = { tagName: "SELECT" };
-  hEsc.emitDoc("keydown", { key: "Escape", target: { tagName: "SELECT" }, stopPropagation: () => { stopped += 1; } });
-  ok("P3-16(Escape): 焦点在 <select> 时按 Escape 不关闭 Panel 且不截断事件",
+  const selectEl = { tagName: "SELECT" };
+  hEsc.doc.activeElement = selectEl;
+  hEsc.emitDoc("keydown", { key: "Escape", target: selectEl, stopPropagation: () => { stopped += 1; } });
+  ok("P3-16(Escape): 焦点在 <select> 时首次按 Escape 不关闭 Panel 且不截断事件（留给原生下拉关闭）",
     hEsc.S.closing === false && hEsc.S.open === true && stopped === 0);
 
+  // I-02: 非 Escape 键或 pointerdown 重置后，仍先放行首次 Escape；连续第二次 Escape 关闭面板（不再永被忽略）
+  hEsc.emitDoc("keydown", { key: "ArrowDown", target: selectEl, stopPropagation: () => { stopped += 1; } });
+  hEsc.emitDoc("keydown", { key: "Escape", target: selectEl, stopPropagation: () => { stopped += 1; } });
+  ok("I-02(Escape select): 操作后再次按首次 Escape 仍保护原生下拉",
+    hEsc.S.closing === false && hEsc.S.open === true && stopped === 0);
+  hEsc.emitDoc("keydown", { key: "Escape", target: selectEl, stopPropagation: () => { stopped += 1; } });
+  ok("I-02(Escape select): 焦点在 <select> 时连续第二次按 Escape 正常关闭面板并 stopPropagation",
+    hEsc.S.closing === true && stopped === 1);
+  // 重开面板验证普通控件首次 Escape 即关闭
+  hEsc.S.closing = false;
+  hEsc.S.open = true;
+  stopped = 0;
   hEsc.doc.activeElement = { tagName: "BUTTON" };
   hEsc.emitDoc("keydown", { key: "Escape", target: { tagName: "BUTTON" }, stopPropagation: () => { stopped += 1; } });
   ok("P3-16(Escape): 焦点在普通控件时按 Escape 触发关闭并调用 stopPropagation",
     hEsc.S.closing === true && stopped === 1);
   panel.unmount();
   hEsc.client.dispose();
+
+  // 10a-2. L-04: 外部 pointerdown 关闭绝不在 120ms 后把焦点抢回触发按钮；Escape 关闭保留焦点恢复
+  {
+    const hFoc = createHarness({ bundled: false });
+    hFoc.apply();
+    let triggerFocusCount = 0;
+    const insideNode = { tagName: "DIV" };
+    const panelDom = { contains: (n) => n === insideNode };
+    hFoc.S.el = { isConnected: true, focus: () => { triggerFocusCount += 1; } };
+    hFoc.S.open = true;
+    hFoc.S.panelSid = "s-foc";
+    const pFoc = hFoc.react.mount(hFoc.client.__Panel);
+    const tFoc = pFoc.render();
+    if (tFoc && tFoc.props.ref && typeof tFoc.props.ref === "object") tFoc.props.ref.current = panelDom;
+    pFoc.runEffects();
+
+    // 焦点仍在面板内部时，点击外部输入框触发 pointerdown
+    hFoc.doc.activeElement = insideNode;
+    const tBeforeOutside = hFoc.timers.length;
+    hFoc.emitDoc("pointerdown", {
+      target: { closest: () => null },
+      composedPath: () => [{ classList: { contains: () => false } }],
+    });
+    const closeTimer1 = hFoc.timers.slice(tBeforeOutside).find((t) => !t.cleared && t.ms === 120);
+    if (closeTimer1) closeTimer1.fn();
+    ok("L-04(外部 pointerdown): 点击面板外部关闭 120ms 后不抢回触发按钮焦点",
+      hFoc.S.open === false && triggerFocusCount === 0,
+      { open: hFoc.S.open, triggerFocusCount });
+
+    // 重新打开，改由 Escape 关闭：120ms 后应将焦点恢复到触发按钮
+    hFoc.S.open = true;
+    hFoc.S.panelSid = "s-foc";
+    const tFoc2 = pFoc.render();
+    if (tFoc2 && tFoc2.props.ref && typeof tFoc2.props.ref === "object") tFoc2.props.ref.current = panelDom;
+    pFoc.runEffects();
+    hFoc.doc.activeElement = insideNode;
+    const tBeforeEsc = hFoc.timers.length;
+    hFoc.emitDoc("keydown", { key: "Escape", target: insideNode, stopPropagation: () => {} });
+    const closeTimer2 = hFoc.timers.slice(tBeforeEsc).find((t) => !t.cleared && t.ms === 120);
+    if (closeTimer2) closeTimer2.fn();
+    ok("L-04(Escape 关闭): Escape 关闭 120ms 后正确将焦点恢复至触发按钮",
+      hFoc.S.open === false && triggerFocusCount === 1,
+      { open: hFoc.S.open, triggerFocusCount });
+    pFoc.unmount();
+    hFoc.client.dispose();
+  }
+
+  // 10a-3. I-02: sanitizeMonitorText 剥离零宽/软连字符/Unicode Tags/\r；state 回包校验 session 匹配；off/idle 对齐
+  {
+    const hI2 = createHarness({
+      bundled: false,
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          session: "sess-wrong",
+          tier: "assess",
+          scope: "always",
+          max: true,
+          autoApprove: true,
+          phase: "planning",
+          native: true,
+          indicator: "planning",
+          settings: { source: "session", default: { tier: "off", scope: "auto", max: false, autoApprove: false } },
+        }),
+      }),
+    });
+    hI2.apply();
+    const san = hI2.client.__sanitizeMonitorText;
+    const tagPayload = "a" + "\u200B\u200C\u200D\u200E\u200F\u2060\uFEFF\u00AD" + String.fromCodePoint(0xE0001, 0xE0041, 0xE007F) + "b\rc\r\nd";
+    ok("I-02(sanitizeMonitorText): 剥离零宽字符、软连字符、Unicode Tags 与 \\r（保留 \\n）",
+      san(tagPayload) === "abc\nd",
+      JSON.stringify(san(tagPayload)));
+
+    // /api/plan-mode/state 回包 session !== sid 时忽略，绝不串台
+    hI2.S.sid = "sess-right";
+    hI2.S.panelSid = "sess-right";
+    hI2.S.open = true;
+    await hI2.client.__pull("sess-right");
+    ok("I-02(session校验): /api/plan-mode/state 回包 session 与请求 sid 不匹配时忽略不串台",
+      hI2.S.tier === "off" && hI2.S.phase === "idle" && !hI2.S.by["sess-right"],
+      { tier: hI2.S.tier, phase: hI2.S.phase, cached: hI2.S.by["sess-right"] });
+
+    // indicator off 与 idle 对齐（CSS 与 why() 均识别 off）
+    const prevQsa = hI2.doc.querySelectorAll;
+    hI2.doc.querySelectorAll = (sel) => (sel === ".pmo-glyph"
+      ? [{ getAttribute: () => "off", getAnimations: () => [], getBoundingClientRect: () => ({ width: 15 }) }]
+      : prevQsa(sel));
+    const whyOff = hI2.client.__pmoDebug.why();
+    ok("I-02(off/idle对齐): indicator='off' 时 why() 正确识别且 CSS 匹配 [data-phase='off']",
+      whyOff.includes("计划模式未开启") && !whyOff.includes("未知 phase")
+      && hI2.client.__css.includes(".pmo-glyph[data-phase='off'] .pmo-pen"),
+      { whyOff });
+    hI2.client.dispose();
+  }
 
   // 10b. commit() 在 disposed 或 planMode===false 时提前返回不发请求
   let commitFetches = 0;

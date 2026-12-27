@@ -114,9 +114,9 @@ if (retainTokens >= thresholdTokens) throw 配置错误
 Prompt caching 采用严格前缀匹配（顺序：`tools -> system -> messages`）。进入或退出计划模式时，如果 `system` 或工具目录前段发生哪怕 1 字节变化，整段长会话 `messages` 缓存都会失效。
 
 `lib/prompt-cache.js` 在运行期自动完成三件事（可通过 `flash-presets.config.promptCache.enabled: false` 或 `DSH_FLASH_PRESETS_PROMPT_CACHE=0` 关闭）：
-1. 将 DSH 原生 `plan:policy` 从 `assembly.sections` 迁出到追加式 `assembly.contexts`（状态切换时以 `<system-reminder>` 追加至消息尾，保持 `system` 0 字节变动）；
+1. 将 DSH 原生 `plan:policy`（order 500）与 0.4 动态 `plan:status`（order 501）从 `assembly.sections` 迁出到追加式 `assembly.contexts`（分别为 order 900/901，`required: true`，状态切换时以 `<system-reminder>` 追加至消息尾；无 `contexts` 宿主自动置尾）；
 2. 将 `plan-mode:protocol` 置于所有稳定段之后，并采用恒定版 `TODO_SYNC` / `ASSESS_PROTOCOL`（todo 滞后提醒改走 `agent/pre-step` 追加投递）；
-3. 将按需注册的 `exit_plan_mode` 移至 PTC `tools:sdk` 的 `ToolArgsMap` / `ToolOutputMap` 末尾，避免破坏工具目录前段缓存。
+3. 对 DSH 0.4 分段式 `tools:sdk` 将按需注册的 `exit_plan_mode` 剥离为独立尾部节 `tools:sdk:tail`（排在 9000–10211 与 `plan-mode:protocol` 之后，实现 OFF→ON 100% 保留整个 OFF `system` 前缀、ON→EXIT 0 字节变动）；0.2/0.3 接口式 `tools:sdk` 仍将其排至 `ToolArgsMap` / `ToolOutputMap` 末尾。
 
 ---
 
@@ -136,7 +136,7 @@ Prompt caching 采用严格前缀匹配（顺序：`tools -> system -> messages`
 
 ## 实测与自检命令
 
-DSH-Bench 110×6 四臂对照中，历史预设 `lean-v3` 在正确率持平的前提下实现总 token −34.9%、费用 −21.2%、净耗时 −19.7%（Windows 组，历史数据见 [研究与实验归档](https://github.com/LarryE135/dsh-flash-presets/blob/main/docs/%E7%A0%94%E7%A9%B6%E4%B8%8E%E5%AE%9E%E9%AA%8C%E5%BD%92%E6%A1%A3.md)，最新 `v3.5` 评测见 [实测证据](实测证据.md)）。本地核对生效配置：
+DSH-Bench 110×6 四臂对照中，历史预设 `lean-v3` 在正确率无明显下降的前提下实现总 token −34.9%、费用 −21.2%、净耗时 −19.7%（Windows 组，历史数据见 [研究与实验归档](https://github.com/LarryE135/dsh-flash-presets/blob/main/docs/%E7%A0%94%E7%A9%B6%E4%B8%8E%E5%AE%9E%E9%AA%8C%E5%BD%92%E6%A1%A3.md)，`v3.5` 长上下文与自主开发配对试验见 [lean-v3.5.md](lean-v3.5.md)，早期小样本记录见 [实测证据](实测证据.md)）。本地核对生效配置：
 
 ```bash
 # 1. 查看预设里的裁剪、压缩与禁用项

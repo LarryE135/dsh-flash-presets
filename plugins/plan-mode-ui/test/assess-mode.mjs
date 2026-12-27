@@ -27,8 +27,16 @@ function ok(name, cond, extra) {
 }
 
 let seq = 0;
+const tempHomes = new Set();
+process.on("exit", () => {
+  for (const dir of tempHomes) {
+    try { rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+  tempHomes.clear();
+});
 async function boot({ tier = "assess", scope = "auto", autoApprove = false, planActive = false, withProjection = true } = {}) {
   const home = mkdtempSync(join(tmpdir(), "pmui-assess-"));
+  tempHomes.add(home);
   mkdirSync(join(home, "plan-mode-ui"), { recursive: true });
   writeFileSync(join(home, "plan-mode-ui", "state.json"), JSON.stringify({
     version: 1,
@@ -111,7 +119,7 @@ async function boot({ tier = "assess", scope = "auto", autoApprove = false, plan
     prompt: () => String(sectionSpec?.text({ agent }) ?? ""),
     callState,
     guard: (exec) => (typeof guardFn === "function" ? guardFn(exec) : undefined),
-    cleanup: () => { try { rmSync(home, { recursive: true, force: true }); } catch {} },
+    cleanup: () => { tempHomes.delete(home); try { rmSync(home, { recursive: true, force: true }); } catch {} },
   };
 }
 

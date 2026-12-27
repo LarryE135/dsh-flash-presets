@@ -1,13 +1,21 @@
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventEmitter } from "node:events";
 
 let seq = 0;
+const tempHomes = new Set();
+process.on("exit", () => {
+  for (const dir of tempHomes) {
+    try { rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+  tempHomes.clear();
+});
 
 export async function boot(tier, opts) {
   const o = opts || {};
   const home = mkdtempSync(join(tmpdir(), "pmui-prog-"));
+  tempHomes.add(home);
   mkdirSync(join(home, "plan-mode-ui"), { recursive: true });
   writeFileSync(join(home, "plan-mode-ui", "state.json"),
     JSON.stringify({ version: 1, default: { tier: tier || "full", scope: o.scope || "always", max: false }, sessions: {} }));

@@ -89,7 +89,7 @@ function checkB(dir, profile) {
 
 function applyB(dir, st, profile) {
   if (st.ok) return 'already';
-  if (st.error) return 'failed (' + st.error + ')';
+  if (st.error !== undefined) return 'failed (' + st.error + ')';
   if (st.disabled) return 'failed (ptc-runtime 已被 disabled 禁用，保留原配置)';
   const original = st.text ?? '';
   let cleaned = original;
@@ -114,15 +114,25 @@ function applyB(dir, st, profile) {
   }
   const nextLf = body + (body && !body.endsWith('\n') ? '\n' : '') + BLOCK.trim() + '\n';
   const next = eol === '\r\n' ? nextLf.replace(/\n/g, '\r\n') : nextLf;
-  if (st.homePatch && !runtimeState({ patches: [next, st.homePatch] }).persistent)
-    return 'failed (主目录 cordis.patch.yml 覆盖了 ptc-runtime，保留原配置)';
+  // 离线也要验证完整的候选补丁。profile 删除了内建行时，后续按 id 覆盖不会重新创建该行。
+  if (st.homePatch !== undefined) {
+    try {
+      if (!runtimeState({ patches: [next, st.homePatch] }).persistent)
+        return 'failed (profile 或主目录补丁使 ptc-runtime 覆盖无法生效，保留原配置)';
+    } catch (error) {
+      return 'failed (' + error.message + ')';
+    }
+  }
   if (!NO_BACKUP) backupPatch(st.file, st.text, 'tune-');
   replacePatch(st.file, st.text, next);
   // 写完立刻用 dump-config 验一遍；配置坏了（含 dump-config 非 0 报错）一律回滚，不留半成品。
   const checkNow = dumpSaysPersistent(profile);
-  if (checkNow.status === 'error' || (checkNow.status === 'ok' && !checkNow.persistent)) {
+  const lostHost = checkNow.status === 'unavailable' && st.homePatch === undefined;
+  if (lostHost || checkNow.status === 'error' || (checkNow.status === 'ok' && !checkNow.persistent)) {
     replacePatch(st.file, next, st.text);
-    return 'failed (' + (checkNow.status === 'error' ? 'dump-config 报错: ' + checkNow.detail : 'dump-config 未生效') + '，已回滚)';
+    const reason = lostHost ? '无法再次调用 dump-config'
+      : checkNow.status === 'error' ? 'dump-config 报错: ' + checkNow.detail : 'dump-config 未生效';
+    return 'failed (' + reason + '，已回滚)';
   }
   return 'patched';
 }

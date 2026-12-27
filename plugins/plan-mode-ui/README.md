@@ -137,7 +137,7 @@ checks:
 ```
 
 执行后每一行都要回填 `measured` 与 `result`（不只是失败项），并让 `summary` 与之一致。
-交互式兜底规划建议写入 `.plan-mode/plan.md`；仅根目录的 `P0-EXEC.yml` 不算本轮计划。
+交互式兜底规划建议写入 `.plan-mode/plan.md`。仅根目录的 `P0-EXEC.yml` 不算本轮计划。多个会话同时使用同一工作目录时，建议在 `.plan-mode/` 下分别取名。请用本会话的写入或编辑工具生成计划，直接调用或通过 PTC 调用都可以。插件会核对工具结果和落盘文件。文件被其他会话覆盖或无法确认归属时，原会话不会据此自动续跑。
 
 ## 设置存在哪
 
@@ -163,7 +163,7 @@ checks:
 - `POST /api/flash-presets/monitor/abort?session=<id>` 需提供 `x-plan-mode-client: 1` 与 `application/json` body `{taskId}`，停止所选长任务并返回 `202 {ok: true, session}`。参数非法返回 400，非 JSON 返回 415，超大返回 413，会话或任务不可用返回 404。
 - `/state.native` 和 `/progress.plan.native` 都优先读取宿主投影，再读原生服务，两者均不可用时才根据会话事件判断。`planned` 记录是否已规划过，`approved` 表示本轮收到成功的 `exit_plan_mode` 批准回执且宿主已提交退出。超时、空输出、口头同意和手动关闭均不能替代这份回执。
 
-所有 GET/POST 路由均先验证 DSH 宿主 `owner` 身份（DSH `0.2.1-rc.5`–`0.2.2-rc.5` 走 `ctx.connection.admit` / `requestRejection`，DSH `0.2.3+` 走路由 `auth: "required"` + `owner` peer；未登录 401、非 owner 或不可信来源 403、缺少认证服务 503 fail-closed，绝不退回仅靠 Host/Origin/固定头放行）。
+所有 GET/POST 路由均先验证 DSH 宿主 `owner` 身份（DSH `0.2.1-rc.5`–`0.2.2-rc.5` 走 `ctx.connection.admit`，DSH `0.2.3+` 走路由 `auth: "required"` + `owner` peer，不再提供不校 owner 的 `requestRejection` 回退；未登录 401、非 owner 或不可信来源 403、缺少认证服务 503 fail-closed，绝不退回仅靠 Host/Origin/固定头放行）。
 
 通过宿主身份验证后再执行浏览器同源与 `application/json` 补充检查：非法值 400，非 JSON 415，超大 413（按字节计上限 8192），跨站 403。写操作（POST）继续保留自定义头 `x-plan-mode-client: 1` 作补充防 CSRF（浏览器跨站页面会触发预检而被拒）。
 写文件走临时锁（`state.json.lock`）+ 写前以磁盘为准重载，多个实例（桌面端 + CLI）同时改不会互相覆盖。
@@ -237,7 +237,7 @@ dsh plugin --profile web remove dsh-plan-mode-ui
 
 ## 兼容性
 
-- DSH `>= 0.2.1-rc`，web profile（`dsh.client.platform = web`）。
+- DSH `>= 0.2.1-rc.5`，web profile（`dsh.client.platform = web`）。
 - 宿主半端只用 `node:fs` / `node:zlib` / `@deepseek-ai/dsh-llm`；客户端半端只 require `react`。
 - 与内置 `/plan` 共存：内置 plan 生效时本插件让路，不抢流程。
 - 桌面端 profile 若在 `compatibility.json` 里给 `dsh-git-bash-shell` 之类留了版本豁免，与本插件无关；
@@ -261,6 +261,10 @@ dsh plugin --profile web remove dsh-plan-mode-ui
 | 7 | ≥3 个独立调用折进一个 `run_code` | 这就是 PTC 的来源，也是上面第 2 条判据必须绕开工具名的原因 |
 
 完整规则原文和组件清单在 主仓库的 `presets/flash-lean-ptc-v3-5.patch.yml` 和 `presets/flash-lean-ptc-v3-5-balance.patch.yml`（分别含 13 条 / 4 条人设规则 + 工具/压缩/委派配置）。**换预设不需要改插件**，但如果新预设改了呈现模式（比如从 PTC 切回原生工具），第 2 条判据要重新验一遍。
+
+## v1.0.0（当前包版本）与历史演进
+
+> 当前组件包版本为 **`1.0.0`**（自 `dsh-flash-presets 0.4.0` 起稳定演进：含 `assess` 研判模式、零 Token 效率/验收/长任务监控面板、DSH `0.4.0-rc.1` 主题与前缀缓存适配、`getProjections()` 兼容及同一步 `exit_plan_mode` 重复评审互斥，完整逐版记录见仓库根目录 [docs/CHANGELOG.md](../../docs/CHANGELOG.md)）。下方保留早期 v0.4.0–v0.7.0 架构设计笔记供回溯。
 
 ## v0.7.0（2026-11-01）：`DSH_PLAN_MODE_UI_HEADLESS=prompt` —— 只注入、不桥接
 

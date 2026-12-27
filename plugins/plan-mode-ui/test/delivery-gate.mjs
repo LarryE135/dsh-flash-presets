@@ -686,6 +686,14 @@ if (process.platform === "win32") {
     // 再验证延迟的旧 agent/disposed 不误删新 agent 的只读 turnActivity
     handlers["session/event"](agent2.session, { type: "turn/start", turn: 3 });
     handlers["session/event"](agent2.session, { type: "tool/call", turn: 3, data: { name: "read" } });
+    for (let i = 0; i < 205; i++) {
+      const session = { id: "child-" + i, cwd: ws, ...(i % 2 ? { delegationDepth: 1 } : { header: { origin: "subagent" } }) };
+      const child = { session, steer: m => steers2.push(m) };
+      handlers["agent/created"]({ agent: child });
+      handlers["session/event"](session, { type: "turn/start", turn: 1 });
+      handlers["session/event"](session, { type: "tool/call", turn: 1, data: { name: "edit" } });
+      if (i < 2) await handlers["agent/turn-stopping"]({ agent: child, turn: 1 });
+    }
     handlers["agent/disposed"]({ agent: agent1 });
     await handlers["agent/turn-stopping"]({ agent: agent2, turn: 3 });
     ok("P2-4 延迟的旧 agent/disposed 不误删新 agent 的 turnActivity（只读回合仍跳过）",

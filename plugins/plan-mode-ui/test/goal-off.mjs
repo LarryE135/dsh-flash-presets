@@ -1,10 +1,11 @@
 // #45：档位为 off 时，目标模式的自动回合（非用户输入）也要退出本插件开过的原生计划模式；重启后同样成立
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 let seq = 0;
 const home = mkdtempSync(join(tmpdir(), "pmui-goal-"));
+process.on("exit", () => { try { rmSync(home, { recursive: true, force: true }); } catch {} });
 mkdirSync(join(home, "plan-mode-ui"), { recursive: true });
 const setTier = (tier) => writeFileSync(join(home, "plan-mode-ui", "state.json"), JSON.stringify({ version: 1, default: { tier, scope: "always", max: false }, sessions: {} }));
 

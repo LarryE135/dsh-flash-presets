@@ -1,6 +1,6 @@
 import { approvedReview } from "./helpers/plan-review.mjs";
 // 四态指示器：off / armed / planning / executing —— 动画的唯一依据
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,9 +8,12 @@ import { EventEmitter } from "node:events";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 let seq = 0;
+const tempHomes = [];
+process.on("exit", () => { for (const d of tempHomes) { try { rmSync(d, { recursive: true, force: true }); } catch {} } });
 
 async function boot(tier, opts = {}) {
   const home = mkdtempSync(join(tmpdir(), "pmui-ind-"));
+  tempHomes.push(home);
   mkdirSync(join(home, "plan-mode-ui"), { recursive: true });
   writeFileSync(join(home, "plan-mode-ui", "state.json"), JSON.stringify({ version: 1, default: { tier, scope: "always", max: false }, sessions: {} }));
   process.env.DSH_HOME = home;

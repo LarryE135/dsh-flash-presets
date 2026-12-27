@@ -82,6 +82,65 @@ if (!existsSync(pub) || !/插件（\x60dsh-plan-mode-ui\x60）不单独建 Relea
   console.log("  ✓ PUBLISHING.md 记录了该约定");
 }
 
+// ⑤ 发布链路与版本漂移守卫（H-01 / H-02 / P1-2 / P2-5）：
+//   - 在发布态（显式 --publish 或 npm_command=publish）时 fail-closed：
+//     1. 默认拒绝非 GitHub Actions 的手工直发（防绕过 OIDC provenance；注意 npm --ignore-scripts / tarball 发布不触发 prepublishOnly，权威边界在 release.yml 显式调用 --publish）；
+//     2. 必须能读取 git HEAD 且工作树完全干净（git status --porcelain 为空）；
+//     3. 远端必须存在 v<version> tag 并指向 HEAD；浅克隆可能没有本地 tag，有则必须一致。
+const pkg = JSON.parse(readFileSync(join(REPO, "package.json"), "utf8"));
+const targetTag = "v" + pkg.version;
+const headSha = run("git", ["rev-parse", "HEAD"]);
+const localTagSha = run("git", ["rev-parse", targetTag + "^{commit}"]);
+const statusOut = run("git", ["status", "--porcelain"]);
+let remoteTagSha = null;
+if (tagOut !== null) {
+  let light = null;
+  let peeled = null;
+  for (const line of tagOut.split(/\r?\n/)) {
+    const [sha, ref] = line.trim().split(/\s+/);
+    if (!sha || !ref) continue;
+    if (ref === "refs/tags/" + targetTag) light = sha;
+    else if (ref === "refs/tags/" + targetTag + "^{}") peeled = sha;
+  }
+  remoteTagSha = peeled || light;
+}
+const isDryRun = process.env.npm_config_dry_run === "true";
+const isPublishMode = process.argv.includes("--publish") || (process.env.npm_command === "publish" && !isDryRun);
+if (isPublishMode && process.env.GITHUB_ACTIONS !== "true" && process.env.ALLOW_MANUAL_PUBLISH !== "1") {
+  problems.push("禁止未经 CI OIDC provenance 链路手工 npm publish（请改走 .github/workflows/release.yml；紧急兜底须显式设 ALLOW_MANUAL_PUBLISH=1）");
+}
+if (isPublishMode) {
+  if (headSha === null) {
+    problems.push("发布态无法读取 git HEAD（git 不可用或被沙箱拒绝），已 fail-closed 阻断");
+  }
+  if (statusOut === null) {
+    problems.push("发布态无法检查 git 工作树状态（git status 失败），已 fail-closed 阻断");
+  } else if (statusOut.length > 0) {
+    problems.push("发布态工作树存在未提交改动，禁止发布漂移内容");
+  }
+  if (tagOut === null) {
+    problems.push("发布态无法校验远端 tag（git ls-remote 失败），已 fail-closed 阻断");
+  }
+  if (headSha !== null) {
+    if (localTagSha && localTagSha !== headSha) {
+      problems.push("本地 tag " + targetTag + " 已指向历史提交 " + localTagSha.slice(0, 7) + "（当前 HEAD 为 " + headSha.slice(0, 7) + "），禁止复用该版本号发布漂移内容");
+    }
+    if (remoteTagSha && remoteTagSha !== headSha) {
+      problems.push("远端 tag " + targetTag + " 已指向历史提交 " + remoteTagSha.slice(0, 7) + "（当前 HEAD 为 " + headSha.slice(0, 7) + "），禁止复用该版本号发布漂移内容");
+    }
+    if (tagOut !== null && !remoteTagSha) {
+      problems.push("远端缺少版本 tag " + targetTag + "，请先核对并推送 tag 后再发布");
+    }
+  }
+} else {
+  const driftSha = (remoteTagSha && headSha && remoteTagSha !== headSha)
+    ? remoteTagSha
+    : ((localTagSha && headSha && localTagSha !== headSha) ? localTagSha : null);
+  if (driftSha) {
+    console.log("  · 提示：tag " + targetTag + " 已指向 " + driftSha.slice(0, 7) + "，当前 HEAD (" + headSha.slice(0, 7) + ") 含未发布改动（发版前须先升版本号）");
+  }
+}
+
 for (const u of unverified) console.log("  ! 未验证：" + u);
 // CI 里默认 fail-closed：任何未验证项（含缺 GH_TOKEN）一律失败；
 // 只有显式传 ALLOW_UNVERIFIED_HYGIENE=1（如无网络/无 token 的本地打包演练）才允许放行。

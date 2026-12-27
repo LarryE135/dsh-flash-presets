@@ -1,7 +1,7 @@
 flash-sh 第三方组件许可全文（THIRD_PARTY_LICENSES.md 的附件）
 Third-party license texts for flash-sh (Windows x64 + Unix Cargo.lock dependencies)
 
-共 19 个 crate（Windows x64 构建图 18 个 + Unix 专用 `libc` 1 个）；按许可全文去重为 13 份。多许可 crate 按 MIT（有时）> Apache-2.0 的顺序选用。
+共 18 个 crate（Windows x64 构建图 17 个 + Unix 专用 `libc` 1 个）；按许可全文去重为 13 份。多许可 crate 按 MIT（有时）> Apache-2.0 的顺序选用。
 
 ==============================================================================
 Used by: aho-corasick 1.1.5, memchr 2.8.3

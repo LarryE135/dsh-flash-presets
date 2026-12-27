@@ -137,7 +137,7 @@ jobs:
           npm run verify
           node scripts/compose-bundle-patch.mjs --check
           node scripts/bench-release-checklist.mjs
-          node scripts/verify-release-hygiene.mjs
+          node scripts/verify-release-hygiene.mjs --publish
           bash scripts/selftest.sh
 
       - name: 核对随包 flash-sh.exe 与 LarryE135/fl-bash Release 逐字节一致
@@ -193,11 +193,12 @@ jobs:
         with:
           node-version: "24"
 
-      - name: 复核锁定 SHA、工作区干净与 npm >= 11.5.1
+      - name: 复核锁定 SHA、工作区干净、发布卫生守卫与 npm >= 11.5.1
         shell: bash
         env:
           EXPECTED_TAG_SHA: ${{ needs.verify.outputs.tag_sha }}
           EXPECTED_PKG_VER: ${{ needs.verify.outputs.pkg_ver }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           HEAD_SHA="$(git rev-parse HEAD)"
@@ -205,6 +206,8 @@ jobs:
           [ -z "$(git status --porcelain)" ] || { echo "✖ 发布前工作区不干净" >&2; exit 1; }
           PKG_VER="$(node -p "require('./package.json').version")"
           [ "$PKG_VER" = "$EXPECTED_PKG_VER" ] || { echo "✖ package.json version ($PKG_VER) != verified pkg_ver ($EXPECTED_PKG_VER)" >&2; exit 1; }
+          # 下方 npm publish 使用 --ignore-scripts，不会触发 prepublishOnly，因此在发布作业中显式执行发布态卫生与 tag 漂移守卫
+          node scripts/verify-release-hygiene.mjs --publish
           NPM_VER="$(npm --version | tr -d '\r\n')"
           echo "node $(node -v) / npm ${NPM_VER} / commit ${HEAD_SHA}"
           node -e '
@@ -265,6 +268,12 @@ jobs:
               exit 1
             }
             echo "✓ npm whoami 验证通过：${WHOAMI}"
+          else
+            if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
+              echo "✖ OIDC 模式缺少 ACTIONS_ID_TOKEN_REQUEST_URL/TOKEN（请确认 job 已授予 id-token: write 且在 npmjs.com 配置了 Trusted Publisher，或配置 secrets.NPM_TOKEN）" >&2
+              exit 1
+            fi
+            echo "✓ GitHub Actions OIDC 运行时令牌端点可用（注：npm publish --dry-run 不实际向 registry 交换 OIDC 令牌，须先在 npmjs.com 确认 Trusted Publisher 已绑定本仓库与 release.yml）"
           fi
 
           redact_log() {
@@ -311,7 +320,7 @@ jobs:
           fi
           redact_log "$TMP_LOG" | grep -vE '^(npm verbose|npm http)' || true
 
-      - name: 发布后复核 registry 生效、gitHead 与 attestations
+      - name: 发布后复核 registry 生效、包内容、gitHead 与 attestations
         if: ${{ !inputs.dry_run }}
         shell: bash
         env:
@@ -320,7 +329,9 @@ jobs:
           NPM_DIST_TAG: ${{ needs.verify.outputs.dist_tag }}
         run: |
           set -euo pipefail
-          node scripts/verify-published.mjs --version "$PKG_VER" --tag "${NPM_DIST_TAG:-latest}"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP" >/dev/null
+          node scripts/verify-published.mjs --version "$PKG_VER" --tag "${NPM_DIST_TAG:-latest}" \
+            --tarball "$RUNNER_TEMP/dsh-flash-presets-$PKG_VER.tgz"
           PUB_HEAD=""
           ATT_OK=0
           for attempt in 1 2 3 4 5 6; do

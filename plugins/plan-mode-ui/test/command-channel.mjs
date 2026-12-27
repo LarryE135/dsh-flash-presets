@@ -1,12 +1,15 @@
 // 命令通道：commands.execute(agent, line, attachments, signal) 的第 4 个参数是必需的 AbortSignal，
 // 缺失时 async 函数体内 signal.aborted 直接抛错 → 桥接"成功"但从未生效（0.5.0 的真实故障）。
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 let n = 0;
+const tempHomes = [];
+process.on("exit", () => { for (const d of tempHomes) { try { rmSync(d, { recursive: true, force: true }); } catch {} } });
 function boot() {
   const home = mkdtempSync(join(tmpdir(), "pmui-cmd-"));
+  tempHomes.push(home);
   mkdirSync(join(home, "plan-mode-ui"), { recursive: true });
   writeFileSync(join(home, "plan-mode-ui", "state.json"), JSON.stringify({ version: 1, default: { tier: "light", scope: "always", max: false }, sessions: {} }));
   process.env.DSH_HOME = home;

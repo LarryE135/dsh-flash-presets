@@ -28,6 +28,7 @@ usage() {
   NPM_TOKEN_FILE      存放上述 token 的只读文件路径（优先级高于 NPM_TOKEN）
   NPM_DIST_TAG        显式指定 dist-tag（默认：预发布走 next，正式版走 latest）
   DRY_RUN=1           同 --dry-run：执行全部守卫与 npm publish --dry-run，不实际上传
+  ALLOW_MANUAL_PUBLISH=1  紧急本地实发时显式启用，仍须通过发布检查
   GH_PROXY            gh 代理地址（默认 http://127.0.0.1:10808，仅端口可达时生效）
   ALLOW_UNKNOWN_CI=1  放行无 CI 记录或运行中的 verify.yml（红 run 永不放行）
   ALLOW_RELEASE_DIFF=1 跳过 GitHub Release .tgz 查询、下载与逐文件比对（输出警告）
@@ -42,6 +43,12 @@ for arg; do
     *) fail "未知参数：${arg}" "运行 bash scripts/publish-npm.sh --help 查看用法" ;;
   esac
 done
+
+# 最后的 npm publish --ignore-scripts 不会触发生命周期钩子。
+# 在读取凭据前单独执行发布检查，SKIP_PREPUBLISH 只能跳过后续重复自测。
+if [ "$DRY_RUN" != "1" ]; then
+  node scripts/verify-release-hygiene.mjs --publish || fail "发布检查未通过，请优先使用 release.yml"
+fi
 
 to_native_path() {
   if command -v cygpath >/dev/null 2>&1; then
@@ -277,7 +284,7 @@ fi
 echo "发布 ${PKG_VER} 到 npm（dist-tag=${DIST_TAG}，工作区已与 ${REL_ASSET} 核验一致）…"
 npm_ publish . --ignore-scripts --access public --tag "$DIST_TAG"
 echo "复核 registry…"
-node scripts/verify-published.mjs --version "$VER" --tag "$DIST_TAG"
+node scripts/verify-published.mjs --version "$VER" --tag "$DIST_TAG" --tarball "$TMP_WORK/local/$REL_ASSET"
 # gitHead 复核（发版清单 §3.4）：registry 记录的提交必须就是 tag 指向的提交（fail-closed + 最多 6 次重试）。
 GOT_HEAD=""
 for attempt in 1 2 3 4 5 6; do

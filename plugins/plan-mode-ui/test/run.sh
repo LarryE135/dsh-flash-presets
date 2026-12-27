@@ -17,6 +17,19 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# 显式指定宿主时，已有依赖目录或 junction 不能悄悄覆盖本次选定的版本。
+if [ -n "${DSH_NODE_MODULES:-}" ] && [ -e node_modules ]; then
+  node -e '
+    const { realpathSync } = require("node:fs");
+    const actual = realpathSync("node_modules");
+    const expected = realpathSync(process.argv[1]);
+    if (require("node:path").relative(actual, expected)) {
+      console.error("插件 node_modules 指向 " + actual + "，与 DSH_NODE_MODULES 指定的 " + expected + " 不一致");
+      process.exit(2);
+    }
+  ' "$DSH_NODE_MODULES" || exit 2
+fi
+
 if [ ! -e node_modules ] && [ ! -L node_modules ]; then
   for cand in "${DSH_NODE_MODULES:-}" "$(npm root -g 2>/dev/null)/@deepseek-ai/dsh/node_modules" /usr/lib/node_modules/@deepseek-ai/dsh/node_modules; do
     if [ -n "$cand" ] && [ -d "$cand" ]; then

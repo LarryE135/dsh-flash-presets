@@ -407,7 +407,8 @@ const ok = (cond, msg, detail = "") => {
   ok(/document\.addEventListener\("keydown", onKey, true\)/.test(src)
     && /document\.removeEventListener\("keydown", onKey, true\)/.test(src),
     "P3-15: Panel keydown 监听绑定与移除均在捕获阶段");
-  ok(!/background:\s*isDark\(\)/.test(src) && src.includes(".pmo-tasks select option{background:#ffffff;color:#111827}")
+  ok(!/background:\s*isDark\(\)/.test(src)
+    && /\.pmo-tasks select option\{background:var\(--dsw-alias-bg-layer-2,[^}]*#ffffff[^}]*\);color:var\(--dsw-alias-label-primary,#111827\)\}/.test(src)
     && src.includes("color-scheme:light dark"),
     "P3-14: .pmo-panel 主题色已迁移至 CSS 变量且显式声明 select option 亮暗对比色");
   ok(/function mountedSessionIds\(\)\s*\{\s*var out = \[\];\s*var seen = Object\.create\(null\);/.test(src),

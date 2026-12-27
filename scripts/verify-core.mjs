@@ -129,6 +129,16 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
   check(js.found.length === 1 && /无法换算/.test(js.found[0].note || ""), "!!js 形式的 disabled 不静默吞掉，带说明");
   // D-P1-1 回归：旧行 disabled: false 不得把默认关闭的 delivery-gate 打开，也不得压过先前的 config.enabled: false
   const dgFalse = ro.effectiveConfig({}, ro.collectRowOverrides([{ id: "delivery-gate", disabled: false }]));
+  const replaced = ro.collectRowOverrides([
+    { id: "delivery-gate", disabled: true, config: { enabled: true, scripts: ["old.sh"], maxRounds: 5 } },
+    { id: "delivery-gate", config: { enabled: true, scripts: ["new.sh"] } },
+    { id: "delivery-gate", disabled: false },
+    { id: "flash-presets-core", config: { toolConcurrency: { enabled: false } } },
+    { id: "flash-presets-core", config: {} },
+  ]);
+  assert.deepEqual(replaced.legacy.deliveryGate, { enabled: true, scripts: ["new.sh"] });
+  assert.equal(ro.effectiveConfig({}, replaced).toolConcurrency.enabled, true);
+  assert.equal(ro.effectiveConfig({}, replaced).deliveryGate.maxRounds, 2);
   check(dgFalse.deliveryGate.enabled === false, "delivery-gate 旧行 disabled:false 不静默启用默认关闭的交付门", JSON.stringify(dgFalse.deliveryGate));
   const fsOffThenFalse = ro.collectRowOverrides([{ id: "flash-sh", config: { enabled: false } }, { id: "flash-sh", disabled: false }]);
   check(fsOffThenFalse.legacy.flashSh?.enabled === false, "flash-sh 先 config.enabled:false 再 disabled:false 保持关闭", JSON.stringify(fsOffThenFalse.legacy.flashSh));
@@ -1166,6 +1176,10 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
         for (const agent of [a35, a35b]) assert.equal(short(agent, provider), ht.shortNote);
       }
       assert.equal(short(a35b, "other", "deepseek/deepseek-v4-flash"), ht.shortNote);
+      for (const provider of ["deepseek-official", "deepseek-account"]) {
+        assert.equal(short(a35, provider, "deepseek-flash"), ht.shortNote);
+        assert.equal(short(a35b, provider, "deepseek-pro"), "");
+      }
       assert.equal(short(a35b, "other", "deepseek-v4.1-pro"), "");
       assert.equal(short(a35b, "other", "unrelated-flash"), "");
       assert.equal(short(a35b, "other", undefined, step), "");
@@ -1336,6 +1350,31 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
     } finally {
       for (const d of lockedDirs) { try { fs.chmodSync(d, 0o700); } catch {} }
       fs.rmSync(tmpUnreadable, { recursive: true, force: true });
+    }
+    // L-02: 缺失 package-checksums.json (no-manifest) 时 doctor 必须明确告警并计入 problems；bundle.js 必须输出 warn（不再静默忽略）
+    {
+      const { spawnSync } = await import("node:child_process");
+      const tmpNoManifest = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-l02-nomani-"));
+      try {
+        const prof = path.join(tmpNoManifest, "profiles", "web");
+        const pkgDir = path.join(prof, "node_modules", "dsh-flash-presets");
+        fs.mkdirSync(pkgDir, { recursive: true });
+        fs.writeFileSync(path.join(prof, "cordis.patch.yml"), "[]\n");
+        fs.writeFileSync(path.join(pkgDir, "package.json"), JSON.stringify({ name: "dsh-flash-presets", version: "0.0.0-test" }));
+        const docRes = spawnSync(process.execPath, [path.join(root, "scripts", "doctor.mjs"), "--profile", "web"], {
+          encoding: "utf8",
+          env: { ...process.env, DSH_HOME: tmpNoManifest },
+        });
+        const docOut = String(docRes.stdout || "") + String(docRes.stderr || "");
+        check(docRes.status === 1 && docOut.includes("no-manifest") && docOut.includes("包内校验清单缺失"),
+          "L-02 doctor：缺失 package-checksums.json 时输出明确告警并计入 problems",
+          docOut.slice(-240));
+        const bundleSrc = fs.readFileSync(path.join(root, "lib", "bundle.js"), "utf8");
+        check(bundleSrc.includes("integrity.skipped === 'no-manifest'") && /no-manifest[\s\S]{0,160}say\('warn'/.test(bundleSrc),
+          "L-02 bundle.js：integrity.skipped === 'no-manifest' 时显式输出 warn");
+      } finally {
+        fs.rmSync(tmpNoManifest, { recursive: true, force: true });
+      }
     }
   }
   // 第十轮审计 Module C 核心库回归：run-dsh quoteWin / zstd-frames 截断抛错 / platform-tags BOM+流式+块标量 / desktop-crash
@@ -1810,6 +1849,7 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
           }
           return opts.sync ? syncer.syncAll() : null;
         },
+        getLiveCompaction: (targetCtx) => syncer.inspectLive(targetCtx),
         getRuntimeInfo: () => ({ features: { planMode: "mounted", core: "mounted", promptCache: "mounted", alias: "mounted" }, deliveryGateEnabled: false, preferFlBash: true, flBashPlatform: true, modifiedFilesCount: 0, legacyOverridesCount: 0 }),
       });
 
@@ -1908,9 +1948,22 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
       check(rPost.status === 200 && rPost.body?.ok === true
         && liveCfgV35.thresholdRatio === 0.52 && liveCfgV35.auto === false
         && otherCfg.thresholdRatio === 0.90
-        && rPost.body?.liveSync?.syncedAgents === 1 && rPost.body?.liveSync?.readOnlyAgents === 1,
+        && rPost.body?.liveSync?.syncedAgents === 1 && rPost.body?.liveSync?.readOnlyAgents === 1
+        && rPost.body?.liveSync?.readonly === true,
         "settings-route：POST 原子保存并热同步活跃 Flash 会话（含历史别名），不影响原生预设且安全识别只读配置",
         JSON.stringify({ liveCfgV35, otherCfg, liveSync: rPost.body?.liveSync }));
+
+      // M-03：当只读宿主（frozenCfgBal=0.35/20000）的已保存配置被修改为 0.68/40000 时，POST 与 GET 均如实暴露宿主实际生效值与 readonly/matchesSaved=false
+      const rPostBal = await callRoute("POST", { context: { presets: { "flash-lean-ptc-v3-5-balance": { thresholdRatio: 0.68, retainTokens: 40000 } } } }, { peer: { principal: { kind: "owner" } } });
+      const balPost = rPostBal.body?.context?.presets?.find((p) => p.id === "flash-lean-ptc-v3-5-balance");
+      const rGetBal = await callRoute("GET", undefined, { peer: { principal: { kind: "owner" } } });
+      const balGet = rGetBal.body?.context?.presets?.find((p) => p.id === "flash-lean-ptc-v3-5-balance");
+      check(balPost?.effective?.thresholdRatio === 0.68
+        && balPost?.live?.readonly === true && balPost?.live?.thresholdRatio === 0.35 && balPost?.live?.retainTokens === 20000 && balPost?.live?.matchesSaved === false
+        && balGet?.live?.readonly === true && balGet?.live?.thresholdRatio === 0.35 && balGet?.live?.matchesSaved === false
+        && rGetBal.body?.runtime?.compactionSync?.readonly === true && rGetBal.body?.runtime?.compactionSync?.readOnlyAgents === 1,
+        "M-03 settings-route：只读宿主（deepFreeze）在 POST/GET 均如实暴露当前实际生效值与只读状态",
+        JSON.stringify({ balPostLive: balPost?.live, balGetLive: balGet?.live, compactionSync: rGetBal.body?.runtime?.compactionSync }));
 
       const rReset = await callRoute("POST", { context: { resetAll: true } }, { peer: { principal: { kind: "owner" } } });
       check(rReset.status === 200 && liveCfgV35.thresholdRatio === 0.25 && liveCfgV35.auto === true

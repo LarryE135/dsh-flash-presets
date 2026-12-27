@@ -4,7 +4,8 @@
 // 2. 路径穿越（.plan-mode/../src/app.js）、子目录同名（src/.plan-mode/plan.md）、删除计划、混合 apply_patch
 //    及业务文件写入仍必须触发 PLAN FIRST，且纠偏文案要求结束本步（不再写 "then carry on with the task"）；
 // 3. full + scope=auto/always 在第 2 回合需要重规划时仍桥接原生计划评审卡，不得静默退回自动执行跳过用户审批。
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, utimesSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, utimesSync, symlinkSync } from "node:fs";
+import { createSessionInspector } from "../lib/plan-paths.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -54,7 +55,7 @@ async function boot({ tier = "full", scope = "always", withPlanService = false }
   handlers.get("agent/created")({ agent });
   const emit = (ev) => handlers.get("session/event")(session, ev);
   const stop = (turn) => handlers.get("agent/turn-stopping")({ agent, turn, signal: { aborted: false } });
-  return { session, agent, emit, stop, steers, sets };
+  return { session, agent, emit, stop, steers, sets, handlers };
 }
 
 const clearPlan = () => rmSync(join(tmpCwd, ".plan-mode"), { recursive: true, force: true });
@@ -191,6 +192,65 @@ for (const withPlanService of [true, false]) {
   check("5 " + (withPlanService ? "原生桥接" : "本地规划") + "纯文字停步不自动续跑或退出",
     c.steers.length === 0 && (withPlanService ? c.sets.length === 1 && c.sets[0] === true : c.sets.length === 0),
     JSON.stringify({ steers: c.steers, sets: c.sets }));
+}
+
+/* 6. 同目录并行规划，只接受本会话成功写入且未被替换的文件。 */
+const workspaceLink = join(root, "linked");
+symlinkSync(tmpCwd, workspaceLink, process.platform === "win32" ? "junction" : "dir");
+for (const ptc of [false, true]) {
+  clearPlan();
+  mkdirSync(join(tmpCwd, ".plan-mode"));
+  const file = join(tmpCwd, ".plan-mode", "plan.md");
+  writeFileSync(file, "recent previous plan");
+  const a = await boot();
+  const b = { session: { ...a.session, id: "other" }, steers: [] };
+  b.agent = { session: b.session, steer: msg => b.steers.push(msg.content[0].text) };
+  b.emit = ev => a.handlers.get("session/event")(b.session, ev);
+  const stopB = () => a.handlers.get("agent/turn-stopping")({ agent: b.agent, turn: 1 });
+  const label = ptc ? "PTC" : "直调";
+  b.emit({ type: "turn/start", turn: 1 });
+  await stopB();
+  check("6a " + label + " 前一轮刚写入的文件不触发续跑", b.steers.length === 0);
+  a.emit({ type: "turn/start", turn: 1 });
+  const target = ptc ? join(workspaceLink, ".plan-mode", "plan.md")
+    : process.platform === "win32" ? file.toUpperCase() : file;
+  const args = { name: "write_file", turn: 1, arguments: { path: target } };
+  a.emit(ptc ? { type: "tool/ptc-dispatch-start", data: { ...args, subCallId: "a" } }
+    : { type: "tool/call", data: { ...args, callId: "a" } });
+  writeFileSync(file, "plan written by A");
+  a.emit(ptc ? { type: "tool/ptc-dispatch", data: { subCallId: "a", isError: false } }
+    : { type: "tool/result", data: { message: { source: { callId: "a" }, isError: false } } });
+  b.emit({ type: "tool/call", data: { ...args, callId: "b" } });
+  b.emit({ type: "tool/result", data: { message: { source: { callId: "b" }, isError: true } } });
+  await a.stop(1);
+  check("6b " + label + " A 的成功写入触发本会话 PHASE 2", a.steers.length === 1 && a.steers[0].startsWith("PHASE 2"));
+  a.emit({ type: "turn/end", turn: 1 });
+  b.emit({ type: "tool/call", data: { name: "edit", arguments: { path: "src/app.js" }, turn: 1 } });
+  await stopB();
+  check("6c " + label + " A 回合已结束，B 的写入失败仍不能认领 A 的文件",
+    b.steers.length === 1 && b.steers[0].startsWith("PLAN NOT FOUND"), b.steers);
+}
+
+{
+  clearPlan();
+  mkdirSync(join(tmpCwd, ".plan-mode"));
+  const file = join(tmpCwd, ".plan-mode", "plan.md");
+  const { createPlanProbe } = createSessionInspector();
+  const [a, b] = ["a", "b"].map(id => createPlanProbe({ cwd: tmpCwd, id }, { shared: true }, Date.now()));
+  a.start(1, "write_file", { path: file });
+  writeFileSync(file, "plan A");
+  a.finish(1, true);
+  check("6d 共享目录写入后可认领自己的文件", a.seen() && !b.seen());
+  b.start(1, "write_file", { path: file });
+  writeFileSync(file, "different plan B");
+  b.finish(1, true);
+  check("6e 同名计划被替换后只允许持有当前版本的会话续跑", !a.seen() && b.seen());
+  a.start(2, "write_file", { path: file });
+  b.start(2, "write_file", { path: file });
+  writeFileSync(file, "overlapping writes to one plan");
+  a.finish(2, true);
+  b.finish(2, true);
+  check("6f 两次重叠调用都报告同一版本时无法确认归属", !a.seen() && !b.seen());
 }
 
 const pass = rows.filter((r) => r.pass).length;

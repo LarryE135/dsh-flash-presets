@@ -33,10 +33,13 @@ fs.writeFileSync(path.join(root, 'valid-target.txt'), Buffer.from('alpha\n\u5408
 fs.writeFileSync(path.join(root, 'valid-pattern.txt'), Buffer.from('\u5408\u5e76\n', 'utf8'));
 fs.writeFileSync(path.join(root, 'replacement-target.txt'), Buffer.from('x \ufffd y\n', 'utf8'));
 fs.writeFileSync(path.join(root, 'replacement-pattern.txt'), Buffer.from('\ufffd\n', 'utf8'));
+fs.writeFileSync(path.join(root, 'path.jq'), 'path(.a.b)\n');
 
+// jq 默认优先使用 PATH 上的外部程序。这里要逐字节检查随包实现，避免 Windows 外部 jq 的 CRLF 干扰。
+const engineEnv = { ...process.env, FLASH_SH_JQ: 'builtin' };
 const run = (cmd, cwd = root) => {
   const r = spawnSync(bin, ['--timeout', '10', '-c', cmd], {
-    cwd, env: process.env, windowsHide: true, encoding: null, timeout: 15000,
+    cwd, env: engineEnv, windowsHide: true, encoding: null, timeout: 15000,
   });
   return { status: r.status, signal: r.signal, stdout: r.stdout || Buffer.alloc(0), stderr: r.stderr || Buffer.alloc(0), error: r.error };
 };
@@ -76,10 +79,42 @@ const cases = [
   expOut('#165 内建 ls 输出 UTF-8 文件名并可用于 test -f', 'f=$(ls -1); printf \'%s\' "$f" | base64 -w0; printf \'\\n\'; test -f "$f"; printf \'TESTF=%s\\n\' "$?"', '5ZCI5bm2LnR4dA==\nTESTF=0\n', 0, gbkDir),
   expOut('#165 CP936 文件名字节在命令替换中保持原样', "f=$(printf '\\272\\317\\262\\242.txt'); printf '%s' \"$f\" | base64 -w0", 'us+yoi50eHQ=', 0, gbkDir),
   expOut('#165 内建 ls 返回的中文路径可直接读取', 'f=$(ls -1); test -f "$f" && cat "$f"', 'x\n', 0, gbkDir),
+  // #165 已知 CP936 时显式转码后可用于 test -f
   expOut('#165 已知 CP936 时显式转码后可用于 test -f', "f=$(printf '\\272\\317\\262\\242.txt' | node -e \"process.stdout.write(new TextDecoder('gbk').decode(require('node:fs').readFileSync(0)))\"); test -f \"$f\"", '', 0, gbkDir),
+  // fl-bash 1.2.0~1.2.2 回归：jq -f / --raw-output0、#27/#28 文件保护与 exec 控制流重定向、#25 静态 --check=read-only
+  expOut('1.2.0 jq -f 与 path() 内建', "printf '{\"a\":{\"b\":1}}\\n' | jq -c -f path.jq", '["a","b"]\n', 0),
+  expOut('1.2.0 jq --raw-output0 内建', "printf '\"ok\"\\n' | jq --raw-output0 .", 'ok\0', 0),
+  expOut('1.2.1 #27/#28 ln -f 同文件不丢内容', "printf 'keep\\n' > same.txt; ln -f same.txt same.txt 2>/dev/null || true; cat same.txt", 'keep\n', 0),
+  expOut('1.2.1 #27/#28 exec 重定向在 if 内持久化', "if true; then exec 3>exec-if.txt; fi; echo persisted >&3; exec 3>&-; cat exec-if.txt", 'persisted\n', 0),
+  // #30：用只读目录判断复现空路径解析，不在旧版引擎上执行危险的删除命令。
+  expOut('1.2.3 #30 空路径不指向当前目录', 'test -d . && ! test -d "" && ! test -e ""', '', 0),
+  expOut('1.2.3 #30 cp -b 保留非空备份目录和原目标', 'mkdir dst~ && echo keep >dst~/marker && echo old >dst && echo new >src && ! cp -b src dst 2>/dev/null && cat dst~/marker dst', 'keep\nold\n', 0),
+  expOut('1.2.3 #30 mv -S 备份旧目标', 'echo before >old && echo after >new && mv -S .bak new old && cat old.bak old', 'before\nafter\n', 0),
+  expOut('1.2.3 #30 command exec 重定向持续有效', 'command exec 4>cmd-exec && echo line >&4 && exec 4>&- && cat cmd-exec', 'line\n', 0),
+  {
+    title: '1.2.1 #25 --check=read-only 静态只读校验（零执行）',
+    cmd: '--check=read-only',
+    check() {
+      const rRo = spawnSync(bin, ['--check=read-only', '--json', '-c', 'echo hi | wc -c'], { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 10000 });
+      const rDeny = spawnSync(bin, ['--check=read-only', '--json', '-c', 'echo pwn > should-not-exist.txt'], { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 10000 });
+      const exists = fs.existsSync(path.join(root, 'should-not-exist.txt'));
+      const ok = rRo.status === 0 && rDeny.status === 1 && !exists && JSON.parse(rRo.stdout).safe === true && JSON.parse(rDeny.stdout).safe === false;
+      return { ok, detail: 'ro=' + rRo.status + ' deny=' + rDeny.status + ' exists=' + exists };
+    },
+  },
 ];
 const skipped = [];
 if (process.platform === 'win32') {
+  // fl-bash 1.2.2 #29：Windows NTFS 符号链接目标正斜杠规范化（需管理员或 Developer Mode；无权限时跳过）
+  const symDir = path.join(root, 'sym29');
+  fs.mkdirSync(symDir);
+  fs.writeFileSync(path.join(symDir, 'target.txt'), 'sym-ok\n');
+  let canSymlink = false;
+  try { fs.symlinkSync('target.txt', path.join(symDir, 'probe-link')); fs.rmSync(path.join(symDir, 'probe-link')); canSymlink = true; } catch {}
+  if (canSymlink) {
+    cases.push(expOut('1.2.2 #29 ln -s ./target.txt 在 Windows NTFS 可读', 'ln -s ./target.txt rel-link && cat rel-link', 'sym-ok\n', 0, symDir));
+    cases.push(expOut('1.2.2 #29 ln -sr 跨子目录相对符号链接可读', 'mkdir -p sub && ln -sr target.txt sub/link && cat sub/link', 'sym-ok\n', 0, symDir));
+  } else skipped.push('本机无 Windows 符号链接创建权限，跳过 1.2.2 #29 NTFS symlink 回归');
   const native = spawnSync('cmd.exe', ['/d', '/c', 'dir /b'], { cwd: gbkDir, windowsHide: true, timeout: 10000 });
   if (native.status !== 0 || !native.stdout?.length) throw new Error('cmd.exe dir /b 读取对照文件失败');
   const raw = Buffer.from(native.stdout.toString('latin1').replace(/[\r\n]+$/, ''), 'latin1');

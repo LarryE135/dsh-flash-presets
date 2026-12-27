@@ -15,8 +15,11 @@ import {
   resolvePlanProtocolOrder,
   isPromptCacheEnabled,
   moveSdkToolsToTail,
+  extractSdkTailSections,
   stabilizePlanPromptAssembly,
   attachPromptCacheStabilizer,
+  clearPromptCachePolicy,
+  SDK_TAIL_SECTION,
 } from "../lib/prompt-cache.js";
 
 let failed = 0;
@@ -217,15 +220,103 @@ function buildSampleSdk(includeExitPlanMode) {
     "无 contexts 时保守退回将 plan:policy 置稳定段尾（绝不丢弃）", noCtxNames.join(", "));
   ok(stabilizePlanPromptAssembly(noCtxStab) === noCtxStab, "无 contexts 降级路径同样幂等");
 
-  // DSH 0.3 在首次进入后保留 plan:policy，用单独的 plan:status 切换状态。
-  const inactive = { name: "plan:status", text: "Plan mode is inactive. The plan-mode instructions no longer apply." };
+  // DSH 0.3/0.4 在首次进入后保留 plan:policy，用单独的 plan:status 切换状态。
+  // M-01：有 contexts 时 plan:status 也一并迁入追加式 contexts，彻底消除 system prompt 501 处的前缀抖动。
+  const inactive = { name: "plan:status", order: 501, text: "Plan mode is inactive. The plan-mode instructions no longer apply." };
   const retained = { sections: [...planRaw.sections, inactive], contexts: planStab.contexts };
   const after = stabilizePlanPromptAssembly(retained);
-  ok(after.sections.includes(inactive) && !after.sections.some(s => s.name === "plan:policy")
-    && after.contexts.length === 1 && after.contexts[0] === retained.contexts[0] && retained.contexts.length === 2,
-    "#122 明确退出时保留原生状态，移除本次和上次的规则，不修改输入");
-  const unknown = stabilizePlanPromptAssembly({ ...retained, sections: [...planRaw.sections, { name: "plan:status", text: "Unknown" }] });
-  ok(unknown.contexts.some(c => c.name === "plan:policy"), "未知状态不丢弃计划规则");
+  ok(!after.sections.some((s) => s.name === "plan:status") && !after.sections.some(s => s.name === "plan:policy")
+    && after.contexts.length === 2
+    && after.contexts[0] === retained.contexts[0]
+    && after.contexts[1].name === "plan:status"
+    && after.contexts[1].text === inactive.text
+    && after.contexts[1].required === true
+    && retained.contexts.length === 2,
+    "#122 / M-01 明确退出时将原生 plan:status 迁入 contexts，移除本次和上次的 plan:policy，且不修改输入");
+  const unknown = stabilizePlanPromptAssembly({ ...retained, sections: [...planRaw.sections, { name: "plan:status", order: 501, text: "Unknown" }] });
+  ok(unknown.contexts.some(c => c.name === "plan:policy") && unknown.contexts.some(c => c.name === "plan:status" && c.text === "Unknown"),
+    "未知状态不丢弃计划规则，同时迁入 contexts");
+  // 无 contexts 时 plan:status 同样置尾到稳定段之后（不留在 501）
+  const noCtxStatus = stabilizePlanPromptAssembly({
+    sections: [
+      { name: "harness:identity", order: -1000, text: "ID" },
+      { name: "plan:policy", order: 500, text: planPolicyText },
+      { name: "plan:status", order: 501, text: "Plan mode is active. Follow the plan-mode instructions." },
+      { name: "deliverable:file-references", order: 9000, text: "DELIV" },
+      { name: "deployment:persona-suffix", order: 10200, text: personaSuffix },
+      { name: "plan-mode:protocol", order: 10211, text: unifiedProtocol },
+    ],
+  });
+  const noCtxStatusOrder = noCtxStatus.sections.find((s) => s.name === "plan:status")?.order ?? 0;
+  ok(noCtxStatusOrder > 10200 && noCtxStatus.sections.at(-1)?.name === "plan-mode:protocol",
+    "M-01 无 contexts 时 plan:status 置尾到 maxStableOrder 之后", JSON.stringify(noCtxStatus.sections.map((s) => [s.name, s.order])));
+  ok(stabilizePlanPromptAssembly(noCtxStatus) === noCtxStatus, "M-01 无 contexts plan:status 置尾路径幂等");
+
+  // 3b. M-01 真实 DSH 0.4.0-rc.1 section 顺序（-1000/0/500/501/800/5000/9000/10000/10100/10200/10211）
+  //     OFF → ON → EXIT：plan:policy & plan:status 迁出 sections，exit_plan_mode 剥离至 tools:sdk:tail（> 10211）
+  {
+    const build04Sdk = (includeExit) => {
+      const blocks = [
+        "```ts\ntype JsonValue = null | boolean | number | string\n```",
+        "Available `run_code` tool `edit`:\n\nEdit a file.\n```ts\ntools.edit: (args: { path: string }) => Promise<{ ok: boolean }>\n```",
+        ...(includeExit ? [
+          "Available `run_code` tool `exit_plan_mode`:\n\nPresent the plan for review.\n```ts\ntools.exit_plan_mode: (args: { plan: string }) => Promise<{ approved: boolean }>\n```",
+        ] : []),
+        "Available `run_code` tool `fl_bash`:\n\nRun bash.\n```ts\ntools.fl_bash: (args: { command: string }) => Promise<{ exitCode: number }>\n```",
+        "Available `run_code` tool `write`:\n\nWrite a file.\n```ts\ntools.write: (args: { path: string; content: string }) => Promise<{ ok: boolean }>\n```",
+      ];
+      return "## Writing code for run_code\n\nProgram-only SDK bindings:\n\n" + blocks.join("\n\n");
+    };
+    const split = extractSdkTailSections(build04Sdk(true));
+    ok(split !== null && split.head === build04Sdk(false) && split.tail.startsWith("Available `run_code` tool `exit_plan_mode`:"),
+      "M-01 extractSdkTailSections 剥离 exit_plan_mode 后 head 与未进入态 tools:sdk 逐字节一致");
+    ok(extractSdkTailSections(build04Sdk(false)) === null && extractSdkTailSections(buildSampleSdk(true)) === null,
+      "M-01 extractSdkTailSections 对无目标工具或 0.2/0.3 接口式 SDK 返回 null（fail-closed）");
+
+    const make04Assembly = (mode) => ({
+      sections: [
+        { name: "harness:identity", order: -1000, text: "You are an AI agent powered by DeepSeek Harness." },
+        { name: "deployment:persona-prefix", order: 0, text: "You are a coding agent." },
+        { name: "plan:policy", order: 500, text: mode === "off" ? "" : planPolicyText },
+        { name: "plan:status", order: 501, text: mode === "off" ? "" : (mode === "on" ? "Plan mode is active. Follow the plan-mode instructions." : "Plan mode is inactive. The plan-mode instructions no longer apply.") },
+        { name: "tools:ptc-only", order: 800, text: "`run_code` is the only tool you can call directly." },
+        { name: "tools:sdk", order: 5000, text: build04Sdk(mode !== "off"), interpolate: false },
+        { name: "deliverable:file-references", order: 9000, text: "Deliverables guidance." },
+        { name: "harness:source", order: 10000, text: "Harness source info." },
+        { name: "web:surface", order: 10100, text: "Web surface info." },
+        { name: "deployment:persona-suffix", order: 10200, text: personaSuffix },
+        { name: "plan-mode:protocol", order: 10211, text: unifiedProtocol },
+      ],
+      contexts: [{ name: "working-directory", text: "/repo" }],
+      variables: { model: "flash" },
+    });
+
+    const off04 = stabilizePlanPromptAssembly(make04Assembly("off"));
+    const on04 = stabilizePlanPromptAssembly(make04Assembly("on"));
+    const exit04 = stabilizePlanPromptAssembly(make04Assembly("exit"));
+    const offText = renderSections(off04);
+    const onText = renderSections(on04);
+    const exitText = renderSections(exit04);
+    const tailSec = on04.sections.find((s) => s.name === SDK_TAIL_SECTION);
+
+    ok(tailSec && tailSec.order > 10211 && tailSec.interpolate === false && on04.sections.at(-1) === tailSec,
+      "M-01 0.4.0-rc.1：exit_plan_mode 剥离至 tools:sdk:tail 且 order > 10211（位于 9000–10211 之后）",
+      JSON.stringify(on04.sections.map((s) => [s.name, s.order])));
+    ok(!on04.sections.some((s) => s.name === "plan:policy" || s.name === "plan:status")
+      && !exit04.sections.some((s) => s.name === "plan:policy" || s.name === "plan:status"),
+      "M-01 0.4.0-rc.1：ON/EXIT 的 system sections 均不含动态 plan:policy / plan:status");
+    ok(commonPrefixLen(offText, onText) === offText.length && onText.startsWith(offText + "\n\nAvailable `run_code` tool `exit_plan_mode`:"),
+      "M-01 0.4.0-rc.1：OFF→ON 公共前缀命中整个 OFF system prompt 100%（仅末尾追加 exit_plan_mode）",
+      `prefix=${commonPrefixLen(offText, onText)}/${offText.length}`);
+    ok(onText === exitText, "M-01 0.4.0-rc.1：ON→EXIT system prompt 全量 0 字节变动", `len ${onText.length} vs ${exitText.length}`);
+    ok(on04.contexts.some((c) => c.name === "plan:policy" && c.text === planPolicyText)
+      && on04.contexts.some((c) => c.name === "plan:status" && c.text.startsWith("Plan mode is active."))
+      && !exit04.contexts.some((c) => c.name === "plan:policy")
+      && exit04.contexts.some((c) => c.name === "plan:status" && c.text.startsWith("Plan mode is inactive.")),
+      "M-01 0.4.0-rc.1：contexts 在 ON 包含 plan:policy+active status，在 EXIT 移除 plan:policy 并保留 inactive status");
+    ok(stabilizePlanPromptAssembly(on04) === on04 && stabilizePlanPromptAssembly(exit04) === exit04,
+      "M-01 0.4.0-rc.1：stabilizePlanPromptAssembly 对 ON/EXIT 均严格幂等");
+  }
 }
 
 // 4. 真实 plan-mode-ui 插件：验证注册的 plan-mode:protocol order >= 10200 且挂载 system-prompt/assemble 钩子
@@ -421,8 +512,13 @@ function buildSampleSdk(includeExitPlanMode) {
         await sp.assemble({ agent: agentA });
         active = false;
         const exited = await sp.assemble({ agent: agentA });
-        ok(renderPrompt(exited).includes("Plan mode is inactive.") && !exited.contexts.some(c => c.name === "plan:policy")
-          && !refresh(exited), "#122 退出后的装配和 refreshContext 都不重新注入规划规则");
+        const exitedCtx = renderContextSections(sp.refreshContext(exited, { agent: agentA }));
+        ok(!renderPrompt(exited).includes("Plan mode is inactive.")
+          && exited.contexts.some((c) => c.name === "plan:status" && c.text.includes("Plan mode is inactive."))
+          && !exited.contexts.some((c) => c.name === "plan:policy")
+          && !refresh(exited)
+          && exitedCtx.some((c) => c.name === "plan:status" && c.text.includes("Plan mode is inactive.")),
+          "#122 / M-01 退出后的装配和 refreshContext 都不重新注入规划规则，且 plan:status 经 contexts 投递");
         active = true;
         ok(refresh(await sp.assemble({ agent: agentA })), "#122 用户重新进入计划模式后恢复规则");
 
@@ -454,6 +550,322 @@ function buildSampleSdk(includeExitPlanMode) {
         && !suppressed.cExit.some((c) => c.name === "plan:policy"),
         "真实 SystemPrompt（includeRuntimeContext=false）：required:true 保证 plan:policy 仍完整投递并可清除",
         JSON.stringify({ on: suppressed.cOn.map((c) => c.name), exit: suppressed.cExit.map((c) => c.name) }));
+
+      // 5b. 真实宿主 OFF→ON→EXIT。0.3 和 0.4 都提供会话投影与 renderToolsSdk，
+      //     但只有分段式 SDK 能将 exit_plan_mode 从 tools:sdk 分离为独立尾节。
+      let renderToolsSdk = null;
+      try {
+        ({ renderToolsSdk } = await import("@deepseek-ai/dsh-tool-registry-ptc"));
+      } catch (error) {
+        if (error.code !== "ERR_MODULE_NOT_FOUND" || process.env.DSH_TEST_PTC_REGISTRY === "1") throw error;
+      }
+      if (process.env.DSH_TEST_PTC_REGISTRY === "1") {
+        ok(typeof renderToolsSdk === "function", "真实 PTC 注册表提供 renderToolsSdk");
+      }
+      if (typeof renderToolsSdk === "function") {
+        const ctx04 = new Context();
+        const projected04 = SystemPrompt.inject?.includes("sessionProjections");
+        if (projected04) {
+          await ctx04.plugin((await import("@deepseek-ai/dsh-session-data-persisted")).default);
+          await ctx04.plugin((await import("@deepseek-ai/dsh-session-projection")).default);
+        }
+        await ctx04.plugin(SystemPrompt, { includeRuntimeContext: false, personaPrefix: "PRE", personaSuffix: "SUF" });
+        ctx04.plugin(promptCachePlugin, { enabled: true });
+        await new Promise((r) => setTimeout(r, 30));
+        const sp04 = ctx04.get("systemPrompt");
+        let entered04 = false;
+        let active04 = false;
+        const baseSchemas = [
+          { name: "edit", description: "Edit a file.", parameters: { type: "object", properties: { path: { type: "string" } } }, output: { type: "object", properties: { ok: { type: "boolean" } } } },
+          { name: "fl_bash", description: "Run bash.", parameters: { type: "object", properties: { command: { type: "string" } } }, output: { type: "object", properties: { exitCode: { type: "number" } } } },
+          { name: "write", description: "Write a file.", parameters: { type: "object", properties: { path: { type: "string" } } }, output: { type: "object", properties: { ok: { type: "boolean" } } } },
+        ];
+        const exitSchema = { name: "exit_plan_mode", description: "Present plan for review.", parameters: { type: "object", properties: { plan: { type: "string" } } }, output: { type: "object", properties: { approved: { type: "boolean" } } } };
+        const sdkEmpty = renderToolsSdk([]);
+        const sdkOnlyExit = renderToolsSdk([exitSchema]);
+        const interfaceSdk = sdkEmpty.includes("interface ToolArgsMap {") && sdkEmpty.includes("interface ToolOutputMap {");
+        const sdkBase = renderToolsSdk(baseSchemas);
+        const sdkWithExit = renderToolsSdk([...baseSchemas, exitSchema]);
+
+        sp04.section({
+          name: "plan:policy",
+          order: sp04.getSectionOrder("PLAN_POLICY"),
+          text: () => (entered04 || active04 ? POLICY : ""),
+        });
+        sp04.section({
+          name: "plan:status",
+          order: sp04.getSectionOrder("PLAN_POLICY") + 1,
+          text: () => (!entered04 && !active04 ? "" : (active04
+            ? "Plan mode is active. Follow the plan-mode instructions."
+            : "Plan mode is inactive. The plan-mode instructions no longer apply.")),
+        });
+        sp04.section({
+          name: "tools:sdk",
+          order: sp04.getSectionOrder("TOOLS_SDK"),
+          interpolate: false,
+          text: () => entered04 || active04 ? sdkWithExit : sdkBase,
+        });
+        sp04.section({ name: "deliverable:file-references", order: 9000, text: "DELIV" });
+        sp04.section({ name: "harness:source", order: 10000, text: "SRC" });
+        sp04.section({ name: "web:surface", order: 10100, text: "WEB" });
+        sp04.section({ name: "plan-mode:protocol", order: resolvePlanProtocolOrder(sp04), text: "ASSESSMENT MODE\nTODO SYNC" });
+        sp04.context({ name: "working-directory", order: 100, text: "/repo" });
+
+        const sess04 = { id: "real-04-e2e" };
+        const agent04 = { session: sess04 };
+
+        const a04Off = await sp04.assemble({ agent: agent04 });
+        const p04Off = renderPrompt(a04Off);
+        const c04Off = renderContextSections(sp04.refreshContext(a04Off, { agent: agent04 }));
+
+        entered04 = true;
+        active04 = true;
+        const a04On = await sp04.assemble({ agent: agent04 });
+        const p04On = renderPrompt(a04On);
+        const c04On = renderContextSections(sp04.refreshContext(a04On, { agent: agent04 }));
+
+        active04 = false;
+        const a04Exit = await sp04.assemble({ agent: agent04 });
+        const p04Exit = renderPrompt(a04Exit);
+        const c04Exit = renderContextSections(sp04.refreshContext(a04Exit, { agent: agent04 }));
+
+        if (interfaceSdk) {
+          const onSdk = a04On.sections.find((s) => s.name === "tools:sdk")?.text ?? "";
+          const maps = [...onSdk.matchAll(/^interface Tool(?:Args|Output)Map \{([\s\S]*?)^\}/gm)];
+          const members = maps.map(([, body]) => [...body.matchAll(/^  (\w+):/gm)].map((m) => m[1]));
+          const expectedOrder = [...baseSchemas, exitSchema].map((s) => s.name).join();
+          ok(members.length === 2 && members.every((keys) => keys.join() === expectedOrder)
+            && onSdk.length === sdkWithExit.length && p04Off.includes(sdkBase)
+            && p04On === p04Off.replace(sdkBase, () => onSdk)
+            && !a04On.sections.some((s) => s.name === SDK_TAIL_SECTION),
+            "M-01 接口式 SDK 只在两个接口内将 exit_plan_mode 置尾，保持其余提示不变", JSON.stringify(members));
+        } else {
+          ok(commonPrefixLen(p04Off, p04On) === p04Off.length && p04On.startsWith(p04Off + "\n\nAvailable `run_code` tool `exit_plan_mode`:"),
+            "M-01 分段式 SDK 的 OFF→ON 仅在系统提示末尾追加 exit_plan_mode",
+            `prefix=${commonPrefixLen(p04Off, p04On)}/${p04Off.length}`);
+        }
+        ok(p04On === p04Exit,
+          "M-01 真实宿主 ON→EXIT system prompt 全量 0 字节变动",
+          `len ${p04On.length} vs ${p04Exit.length}`);
+        ok(c04Off.length === 0
+          && c04On.some((c) => c.name === "plan:policy" && c.text === POLICY)
+          && c04On.some((c) => c.name === "plan:status" && c.text.startsWith("Plan mode is active."))
+          && !c04Exit.some((c) => c.name === "plan:policy")
+          && c04Exit.some((c) => c.name === "plan:status" && c.text.startsWith("Plan mode is inactive.")),
+          "M-01 真实宿主（includeRuntimeContext=false）：plan:policy 与 plan:status 均经 required contexts 正确投递与切换",
+          JSON.stringify({ off: c04Off.map((c) => c.name), on: c04On.map((c) => c.name), exit: c04Exit.map((c) => c.name) }));
+
+        await ctx04.stop?.();
+
+        // 5c. P1-1 / P1-2 / P2-4 端到端回归：
+        //   (a) P1-1: 旧会话已提交 plan:status / plan:policy 后升级，systemUpdates() 必须发出 retire 更新并从 systemSections 彻底清除，
+        //       且 renderPrompt() 不含退休占位文本；新会话 OFF->ON->EXIT 不产生多余退休噪音；
+        //       tools:sdk:tail 先提交、下一步消失时，systemUpdates() 正确退休并从 systemSections 清除；
+        //   (b) P1-2: 退出当步 assemble() -> session/event(plan/mode active=false) + clearPromptCachePolicy -> refreshContext()
+        //       仍保留 inactive plan:status 且不含 plan:policy；agent/disposed 清空两项；
+        //   (c) P2-4: 单工具仅在分段式 SDK 中拆分，接口式 SDK 整体替换。
+        if (projected04) {
+          const { ArraySessionData } = await import("@deepseek-ai/dsh-session-data");
+          const { createMessage } = await import("@deepseek-ai/dsh-llm");
+          const ctxRetire = new Context();
+          await ctxRetire.plugin((await import("@deepseek-ai/dsh-session-data-persisted")).default);
+          await ctxRetire.plugin((await import("@deepseek-ai/dsh-session-projection")).default);
+          await ctxRetire.plugin(SystemPrompt, { includeRuntimeContext: false, personaPrefix: "PRE", personaSuffix: "SUF" });
+          ctxRetire.plugin(promptCachePlugin, { enabled: true });
+          await new Promise((r) => setTimeout(r, 30));
+          const spR = ctxRetire.get("systemPrompt");
+          const sessionDataSvc = ctxRetire.get("sessionData");
+          const readCommittedNames = (sess) => {
+            const entry = sess.readonlyView().getState("systemSections");
+            return (entry?.value?.sections || []).map((s) => s.name);
+          };
+          const makeProjSession = (id, initialEvents = []) => {
+            const data = new ArraySessionData({ header: { id }, events: initialEvents.slice(), inheritedEventCount: 0 }, sessionDataSvc);
+            const surfaceNodes = initialEvents.map((ev, i) => ({ seq: i, isEmpty: false }));
+            const sess = {
+              id,
+              readonlyView: () => data.readonlyView(),
+              get seq() { return data.seq; },
+              surface: { nodes: surfaceNodes, systemNodes: surfaceNodes.slice() },
+              commitUpdates(updates) {
+                for (const u of updates) {
+                  const seq = data.seq;
+                  data.append([{ seq, type: "system/message", data: { turn: 1, step: 1, message: u.message } }]);
+                  surfaceNodes.push({ seq, isEmpty: u.message.content.length === 0 });
+                  sess.surface.systemNodes.push({ seq, isEmpty: u.message.content.length === 0 });
+                }
+              },
+              appendEvent(type, evData) {
+                const ev = { seq: data.seq, type, data: evData };
+                data.append([ev]);
+                return ev;
+              },
+            };
+            return sess;
+          };
+
+          let enteredR = true;
+          let activeR = true;
+          let includeExitTool = true;
+          let singleToolMode = false;
+          spR.section({
+            name: "plan:policy",
+            order: spR.getSectionOrder("PLAN_POLICY"),
+            text: () => (enteredR || activeR ? POLICY : ""),
+          });
+          spR.section({
+            name: "plan:status",
+            order: spR.getSectionOrder("PLAN_POLICY") + 1,
+            text: () => (!enteredR && !activeR ? "" : (activeR
+              ? "Plan mode is active. Follow the plan-mode instructions."
+              : "Plan mode is inactive. The plan-mode instructions no longer apply.")),
+          });
+          spR.section({
+            name: "tools:sdk",
+            order: spR.getSectionOrder("TOOLS_SDK"),
+            interpolate: false,
+            text: () => {
+              if (singleToolMode) return includeExitTool ? sdkOnlyExit : sdkEmpty;
+              return includeExitTool ? sdkWithExit : sdkBase;
+            },
+          });
+          spR.section({ name: "plan-mode:protocol", order: resolvePlanProtocolOrder(spR), text: "ASSESSMENT MODE\nTODO SYNC" });
+
+          // (a1) P1-1: 旧会话曾直接提交 plan:policy 与 plan:status
+          const legacyMsg = createMessage({
+            role: "system",
+            content: [
+              { type: "text", text: "You are an AI agent powered by DeepSeek Harness." },
+              { type: "text", text: POLICY },
+              { type: "text", text: "Plan mode is active. Follow the plan-mode instructions." },
+            ],
+            source: {
+              kind: "system-prompt",
+              sections: [
+                { name: "harness:identity", order: -1000, state: "active", contentIndex: 0 },
+                { name: "plan:policy", order: 500, state: "active", contentIndex: 1 },
+                { name: "plan:status", order: 501, state: "active", contentIndex: 2 },
+              ],
+            },
+          });
+          const legacySess = makeProjSession("legacy-upgraded", [
+            { seq: 0, type: "system/message", data: { turn: 1, step: 1, message: legacyMsg } },
+          ]);
+          const legacyAgent = { session: legacySess };
+          ok(readCommittedNames(legacySess).includes("plan:status") && readCommittedNames(legacySess).includes("plan:policy"),
+            "P1-1 准备：旧会话 systemSections 初始含已提交的 plan:policy 与 plan:status");
+          const aUp = await spR.assemble({ session: legacySess, agent: legacyAgent });
+          const pUp = renderPrompt(aUp);
+          const uUp = aUp.systemUpdates(false);
+          const retiredNames = uUp.flatMap((u) => (u.message.source?.sections || []).filter((s) => s.state === "retired").map((s) => s.name));
+          legacySess.commitUpdates(uUp);
+          const committedAfterUp = readCommittedNames(legacySess);
+          const aUpNext = await spR.assemble({ session: legacySess, agent: legacyAgent });
+          const uUpNext = aUpNext.systemUpdates(false);
+          ok(retiredNames.includes("plan:status") && retiredNames.includes("plan:policy")
+            && !committedAfterUp.includes("plan:status") && !committedAfterUp.includes("plan:policy")
+            && !pUp.includes("no longer apply.")
+            && uUpNext.length === 0,
+            "P1-1: 旧会话升级后 systemUpdates() 退休并从 systemSections 彻底清除 plan:policy/plan:status，renderPrompt 不含退休占位文本且后续步无多余更新",
+            JSON.stringify({ retiredNames, committedAfterUp, nextUpdates: uUpNext.length }));
+
+          // (a2) P1-1: 只有确实提交了独立尾节的宿主，才应在工具消失时发出对应的退休更新。
+          ok(committedAfterUp.includes("tools:sdk") && committedAfterUp.includes(SDK_TAIL_SECTION) === !interfaceSdk,
+            "P1-1 准备：只为分段式 SDK 提交 tools:sdk:tail", JSON.stringify(committedAfterUp));
+          includeExitTool = false;
+          const aTailGone = await spR.assemble({ session: legacySess, agent: legacyAgent });
+          const uTailGone = aTailGone.systemUpdates(false);
+          const retiredTail = uTailGone.flatMap((u) => (u.message.source?.sections || []).filter((s) => s.state === "retired").map((s) => s.name));
+          legacySess.commitUpdates(uTailGone);
+          const committedAfterTailGone = readCommittedNames(legacySess);
+          const aTailGone2 = await spR.assemble({ session: legacySess, agent: legacyAgent });
+          ok(retiredTail.includes(SDK_TAIL_SECTION) === !interfaceSdk
+            && !committedAfterTailGone.includes(SDK_TAIL_SECTION)
+            && aTailGone.sections.find((s) => s.name === "tools:sdk")?.text === sdkBase
+            && !renderPrompt(aTailGone).includes("The earlier instructions from tools:sdk:tail no longer apply.")
+            && aTailGone2.systemUpdates(false).length === 0,
+            "P1-1: 移除工具后恢复基础 SDK，按需退休 tools:sdk:tail 且不重复更新",
+            JSON.stringify({ retiredTail, committedAfterTailGone }));
+
+          // (a3) P1-1: 全新会话 OFF -> ON -> EXIT 不产生任何 plan:policy / plan:status 退休噪音
+          enteredR = false; activeR = false; includeExitTool = false;
+          const freshSess = makeProjSession("fresh-04");
+          const freshAgent = { session: freshSess };
+          const fOff = await spR.assemble({ session: freshSess, agent: freshAgent });
+          const uFOff = fOff.systemUpdates(false);
+          freshSess.commitUpdates(uFOff);
+          enteredR = true; activeR = true; includeExitTool = true;
+          const fOn = await spR.assemble({ session: freshSess, agent: freshAgent });
+          const uFOn = fOn.systemUpdates(false);
+          freshSess.commitUpdates(uFOn);
+          activeR = false;
+          const fExit = await spR.assemble({ session: freshSess, agent: freshAgent });
+          const uFExit = fExit.systemUpdates(false);
+          const freshRetired = [...uFOff, ...uFOn, ...uFExit].flatMap((u) => (u.message.source?.sections || []).filter((s) => s.state === "retired").map((s) => s.name));
+          ok(freshRetired.length === 0 && uFExit.length === 0,
+            "P1-1: 新会话 OFF->ON->EXIT 不产生多余退休噪音，且 ON->EXIT systemUpdates 为空",
+            JSON.stringify({ freshRetired, uFExitLen: uFExit.length }));
+
+          // (b) P1-2: 退出当步时序 assemble() -> session/event(plan/mode active=false) + clearPromptCachePolicy -> refreshContext()
+          //     必须仍保留 inactive plan:status，同时清空 plan:policy；agent/disposed 才清空两项
+          enteredR = true; activeR = true; includeExitTool = true;
+          const exitStepSess = makeProjSession("exit-step-p12");
+          const exitStepAgent = { session: exitStepSess };
+          await spR.assemble({ session: exitStepSess, agent: exitStepAgent });
+          // 退出当步：先 assemble()（产出 inactive status），随后 pre-step 触发 session/event(plan/mode active=false) 与 clearPromptCachePolicy
+          activeR = false;
+          const aExitStep = await spR.assemble({ session: exitStepSess, agent: exitStepAgent });
+          const exitEv = exitStepSess.appendEvent("plan/mode", { active: false });
+          ctxRetire.emit?.("session/event", exitStepSess, exitEv);
+          clearPromptCachePolicy(ctxRetire, exitStepSess);
+          const refreshedExit = renderContextSections(spR.refreshContext(aExitStep, { session: exitStepSess, agent: exitStepAgent }));
+          ok(refreshedExit.some((c) => c.name === "plan:status" && c.text.includes("Plan mode is inactive. The plan-mode instructions no longer apply."))
+            && !refreshedExit.some((c) => c.name === "plan:policy"),
+            "P1-2: 退出当步 assemble() -> session/event(active=false) + clearPromptCachePolicy -> refreshContext() 保留 inactive plan:status 且不含 plan:policy",
+            JSON.stringify(refreshedExit));
+          // agent/disposed 时同时清空 policy 与 status
+          ctxRetire.emit?.("agent/disposed", { agent: exitStepAgent });
+          const afterDisposed = renderContextSections(spR.refreshContext(aExitStep, { session: exitStepSess, agent: exitStepAgent }));
+          ok(!afterDisposed.some((c) => c.name === "plan:status") && !afterDisposed.some((c) => c.name === "plan:policy"),
+            "P1-2: agent/disposed 清空 policy 与 status 两项缓存", JSON.stringify(afterDisposed));
+
+          // (c) P2-4: 单工具不会触发段内重排，分段式 SDK 可拆出独立尾节。
+          const singleSplit = extractSdkTailSections(sdkOnlyExit);
+          ok(moveSdkToolsToTail(sdkOnlyExit) === sdkOnlyExit, "P2-4: 单工具不做段内重排");
+          if (interfaceSdk) {
+            ok(singleSplit === null, "P2-4: 接口式单工具 SDK 保持完整");
+          } else {
+            ok(singleSplit?.head === sdkEmpty && singleSplit.tail.startsWith("Available `run_code` tool `exit_plan_mode`:")
+              && singleSplit.head + "\n\n" + singleSplit.tail === sdkOnlyExit,
+              "P2-4: 分段式单工具 SDK 可无损分离空 SDK 导语与工具尾节", JSON.stringify(singleSplit));
+            const bareTool = sdkOnlyExit.slice(sdkEmpty.length + 2);
+            ok(extractSdkTailSections(bareTool) === null, "P2-4: 无导语的纯单工具段返回 null");
+          }
+
+          // 端到端验证：0 工具(OFF) -> 仅 exit_plan_mode(ON)
+          singleToolMode = true;
+          enteredR = false; activeR = false; includeExitTool = false;
+          const singleSess = makeProjSession("single-tool-p24");
+          const singleAgent = { session: singleSess };
+          const s0Off = await spR.assemble({ session: singleSess, agent: singleAgent });
+          const p0Off = renderPrompt(s0Off);
+          enteredR = true; activeR = true; includeExitTool = true;
+          const s1On = await spR.assemble({ session: singleSess, agent: singleAgent });
+          const p1On = renderPrompt(s1On);
+          if (interfaceSdk) {
+            ok(p0Off.includes(sdkEmpty) && p1On === p0Off.replace(sdkEmpty, () => sdkOnlyExit)
+              && !s1On.sections.some((s) => s.name === SDK_TAIL_SECTION),
+              "P2-4 端到端：单工具仅更新接口式 SDK，不创建独立尾节");
+          } else {
+            ok(p1On.startsWith(p0Off + "\n\nAvailable `run_code` tool `exit_plan_mode`:")
+              && s1On.sections.some((s) => s.name === SDK_TAIL_SECTION && s.order > 10211),
+              "P2-4 端到端：分段式 SDK 从零到单工具时完整保留前缀且 tools:sdk:tail 置尾",
+              `prefix=${commonPrefixLen(p0Off, p1On)}/${p0Off.length}`);
+          }
+
+          await ctxRetire.stop?.();
+        }
+      }
     } finally {
       if (prevEnv === undefined) delete process.env.DSH_FLASH_PRESETS_PROMPT_CACHE; else process.env.DSH_FLASH_PRESETS_PROMPT_CACHE = prevEnv;
     }

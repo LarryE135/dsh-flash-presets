@@ -68,35 +68,35 @@ const ok = (cond, msg, detail = "") => {
   const indexSrc = readFileSync(join(libDir, "index.js"), "utf8");
   const insightsSrc = readFileSync(join(libDir, "insights-route.js"), "utf8");
   ok(
-    indexSrc.includes('from "./prompt-cache.js?api=2"'),
-    "P1-05: index.js 使用 ./prompt-cache.js?api=2",
+    indexSrc.includes('from "./prompt-cache.js?api=3"'),
+    "P1-05: index.js 使用 ./prompt-cache.js?api=3",
   );
   ok(
-    insightsSrc.includes('from "./tool-concurrency.js?api=2"') && insightsSrc.includes('from "./prompt-cache.js?api=2"'),
-    "P1-05: insights-route.js 使用 ./tool-concurrency.js?api=2 与 ./prompt-cache.js?api=2",
+    insightsSrc.includes('from "./tool-concurrency.js?api=4"') && insightsSrc.includes('from "./prompt-cache.js?api=3"'),
+    "P1-05: insights-route.js 使用 ./tool-concurrency.js?api=4 与 ./prompt-cache.js?api=3",
   );
 
-  // 裸导入标记 + ?api=2 读取共享 Symbol.for 状态
+  // 裸导入标记 + ?api=4 读取共享 Symbol.for 状态
   const tcBare = await import("../lib/tool-concurrency.js");
-  const tcApi2 = await import("../lib/tool-concurrency.js?api=2");
+  const tcApi4 = await import("../lib/tool-concurrency.js?api=4");
   const defs = [{ name: "glob", isConcurrencySafe: () => true }, { name: "grep" }];
   tcBare.markConcurrencySafe({ get: (n) => defs.find((d) => d.name === n) }, ["grep"]);
-  const toolsView = tcApi2.sessionTools({ get: (n) => defs.find((d) => d.name === n) }, { id: "ag-1" });
+  const toolsView = tcApi4.sessionTools({ get: (n) => defs.find((d) => d.name === n) }, { id: "ag-1" });
   ok(
     toolsView.glob === "native" && toolsView.grep === "patched",
-    "P1-05: tool-concurrency 裸导入与 ?api=2 导入共享 Symbol.for 标记",
+    "P1-05: tool-concurrency 裸导入与 ?api=4 导入共享 Symbol.for 标记",
     JSON.stringify(toolsView),
   );
 
   const pcBare = await import("../lib/prompt-cache.js");
-  const pcApi2 = await import("../lib/prompt-cache.js?api=2");
+  const pcApi3 = await import("../lib/prompt-cache.js?api=3");
   const fakeSp = { layers: {}, context: () => () => {} };
   const fakeCtx = { systemPrompt: fakeSp, on: () => () => {} };
   const detach = pcBare.attachPromptCacheStabilizer(fakeCtx, {});
   try {
     ok(
-      pcApi2.promptCacheAttached(fakeSp) === true,
-      "P1-05: prompt-cache 裸导入与 ?api=2 导入共享 globalThis WeakMap",
+      pcApi3.promptCacheAttached(fakeSp) === true,
+      "P1-05: prompt-cache 裸导入与 ?api=3 导入共享 globalThis WeakMap",
     );
   } finally {
     if (typeof detach === "function") detach();
@@ -427,7 +427,7 @@ const ok = (cond, msg, detail = "") => {
 
 // ── 3. P1-08 & P2-09: disk origin=subagent + NaN delegationDepth + 损坏 .zstd 回退 .jsonl ──
 {
-  const { createSessionInspector } = await import("../lib/plan-paths.js?api=2");
+  const { createSessionInspector } = await import("../lib/plan-paths.js?api=3");
   const { headerPresetOf } = await import("../lib/composition-check.js?api=2");
   const home = mkdtempSync(join(tmpdir(), "pmui-a14-hdr-"));
   const oldHome = process.env.DSH_HOME;
@@ -565,7 +565,7 @@ const ok = (cond, msg, detail = "") => {
 
 // ── 5. P2-08 & P3-7: monitor-route abort 失效缓存 + PowerShell CIM 命令与 4MiB maxBuffer ──
 {
-  const { createMonitorHandler } = await import("../lib/monitor-route.js?api=2");
+  const { createMonitorHandler } = await import("../lib/monitor-route.js?api=3");
   const monSrc = readFileSync(join(libDir, "monitor-route.js"), "utf8");
   const prefIdx = monSrc.indexOf("$ProgressPreference='SilentlyContinue';");
   const cimIdx = monSrc.indexOf("Get-CimInstance Win32_Process");
@@ -736,7 +736,7 @@ const ok = (cond, msg, detail = "") => {
 
 // ── 7. P3-6: host-auth sameOrigin 要求规范 Origin (parsed.origin === origin) ──
 {
-  const { sameOrigin } = await import("../lib/host-auth.js?api=2");
+  const { sameOrigin } = await import("../lib/host-auth.js?api=3");
   const mkReq = (headers, encrypted = false) => ({ headers, socket: { encrypted } });
   const badOrigins = [
     "http://127.0.0.1:3000/",
@@ -767,7 +767,7 @@ const ok = (cond, msg, detail = "") => {
 
 // ── 8. P3-8: preset-alias broken 判定对齐 + DSH_FLASH_PRESETS_ALIAS_EXTRA 多跳链式与环路检测 ──
 {
-  const { loadAliasMap, aliasCandidates, installPresetAliases } = await import("../lib/preset-alias.js?api=3");
+  const { loadAliasMap, aliasCandidates, installPresetAliases } = await import("../lib/preset-alias.js?api=4");
   const dir = mkdtempSync(join(tmpdir(), "pmui-a14-alias-"));
   try {
     const extraFile = join(dir, "extra-aliases.json");

@@ -1,11 +1,14 @@
 // DSH 0.2.x 真实事件顺序：turn/start → user/message（此前假设反了，导致除首回合外从不规划）
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 let seq = 0;
+const tempHomes = [];
+process.on("exit", () => { for (const d of tempHomes) { try { rmSync(d, { recursive: true, force: true }); } catch {} } });
 function boot(tier, scope) {
   const home = mkdtempSync(join(tmpdir(), "pmui-order-"));
+  tempHomes.push(home);
   mkdirSync(join(home, "plan-mode-ui"), { recursive: true });
   writeFileSync(join(home, "plan-mode-ui", "state.json"), JSON.stringify({ version: 1, default: { tier, scope, max: false }, sessions: {} }));
   process.env.DSH_HOME = home;

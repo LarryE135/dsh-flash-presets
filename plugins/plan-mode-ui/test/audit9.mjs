@@ -106,10 +106,13 @@ const ok = (cond, msg, detail = "") => {
   const ctx2 = { get: (n) => (n === "systemPrompt" ? sp : undefined), on: () => { h2Count += 1; return () => { h2Count -= 1; }; } };
   const d1 = pc.attachPromptCacheStabilizer(ctx1, { enabled: true });
   const d2 = pc.attachPromptCacheStabilizer(ctx2, { enabled: true });
-  ok(h1Count === 1 && h2Count === 0 && registeredContexts.length === 1 && registeredContexts[0].interpolate === false,
-    "prompt-cache: 首次挂载在 ctx1 且 sp.context 设置 interpolate:false");
+  ok(h1Count === 1 && h2Count === 0 && registeredContexts.length === 2
+    && registeredContexts.some((c) => c.name === "plan:policy")
+    && registeredContexts.some((c) => c.name === "plan:status")
+    && registeredContexts.every((c) => c.interpolate === false && c.required === true),
+    "prompt-cache: 首次挂载在 ctx1 且 sp.context 为 plan:policy 与 plan:status 设置 interpolate:false / required:true");
   d1();
-  ok(h1Count === 0 && h2Count === 1 && pc.promptCacheAttached(sp) === true && registeredContexts.length === 1,
+  ok(h1Count === 0 && h2Count === 1 && pc.promptCacheAttached(sp) === true && registeredContexts.length === 2,
     "prompt-cache: ctx1 销毁后监听所有权无缝移交至 ctx2（无僵尸条目）");
   d2();
   ok(h2Count === 0 && pc.promptCacheAttached(sp) === false && registeredContexts.length === 0,
