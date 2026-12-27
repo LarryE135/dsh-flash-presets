@@ -107,6 +107,28 @@ runtime_roundtrip standard '# 注释头\n[]\n'
 runtime_roundtrip emptyarr '[]\n'
 runtime_roundtrip comments '# 只有注释\n'
 
+step "HOME 与 USERPROFILE 分离时只操作安装器选定的目录"
+home_a="$TMP/home-a"
+home_b="$TMP/home-b"
+for base in "$home_a" "$home_b"; do
+  mkdir -p "$base/.dsh/profiles/web"
+  printf '[]\n' > "$base/.dsh/profiles/web/cordis.patch.yml"
+done
+patch_a="$home_a/.dsh/profiles/web/cordis.patch.yml"
+patch_b="$home_b/.dsh/profiles/web/cordis.patch.yml"
+if (
+  unset DSH_HOME
+  export HOME="$home_a" USERPROFILE="$home_b"
+  bash scripts/install.sh --with-runtime --profile web &&
+    grep -q 'persistent-in-memory' "$patch_a" && cmp -s "$patch_b" <(printf '[]\n') &&
+    bash scripts/install.sh --uninstall --profile web &&
+    ! grep -q 'tune-runtime' "$patch_a" && cmp -s "$patch_b" <(printf '[]\n')
+) >"$TMP/split-home.log" 2>&1; then
+  ok "安装和卸载共用 HOME，USERPROFILE 未被修改"
+else
+  bad "安装目录与运行时目录不一致"; tail -5 "$TMP/split-home.log"
+fi
+
 step "缺 profile 补丁层时的行为（按设计应当明确报错）"
 mkdir -p "$TMP/absent/profiles/web"
 if DSH_HOME="$TMP/absent" bash scripts/install.sh --profile web >"$TMP/absent.log" 2>&1; then

@@ -416,7 +416,7 @@ ok(mod.needsApproval("read-only", "read-only") === true && mod.needsApproval("re
     const r = c(cmd);
     ok(r.cacheable === false && r.reasons.some((x) => /run as code or config/.test(x)), "写可执行路径不可记忆：" + JSON.stringify(cmd), JSON.stringify(r));
   }
-  for (const cmd of ["echo x > packages.json.bak", "echo x > src/app.js", "echo x > notes.txt", "echo x > .gitignore", "echo x > docs/env.md", "echo x > .github/README.md", "cp *.txt out/", "echo x > shell.txt", "echo x > 'a.sh.txt'"]) {
+  for (const cmd of ["echo x > packages.json.bak", "echo x > src/app.js", "echo x > notes.txt", "echo x > .gitignore", "echo x > docs/env.md", "echo x > .github/README.md", "cp *.log out/", "echo x > shell.txt", "echo x > 'a.sh.txt'"]) {
     const r = c(cmd);
     ok(r.cacheable === true, "普通写文件仍可记忆：" + JSON.stringify(cmd), JSON.stringify(r));
   }
@@ -1671,6 +1671,7 @@ console.log(m.spillUsage().dir);`;
       GIT_DIR: "/tmp/g",
       MAKEFLAGS: "--eval=evil",
       GOFLAGS: "-toolexec=evil",
+      RUSTFLAGS: "x", RustDocFlags: "x", CARGO_ENCODED_RUSTFLAGS: "x", GOBIN: "x", GOPATH: "x", NUGET_PACKAGES: "x",
       CARGO_BUILD_RUSTC_WRAPPER: "evil",
       GIT_CONFIG_COUNT: "5",
       GIT_CONFIG_KEY_0: "include.path", GIT_CONFIG_VALUE_0: "/tmp/evil",
@@ -1679,7 +1680,7 @@ console.log(m.spillUsage().dir);`;
       GIT_CONFIG_KEY_3: "protocol.file.allow", GIT_CONFIG_VALUE_3: "always",
       GIT_CONFIG_KEY_4: "user.name", GIT_CONFIG_VALUE_4: "Alice",
     });
-    for (const k of ["GIT_CONFIG_GLOBAL", "GIT_EDITOR", "GIT_PROXY_COMMAND", "GIT_DIR", "MAKEFLAGS", "GOFLAGS", "CARGO_BUILD_RUSTC_WRAPPER"]) {
+    for (const k of ["GIT_CONFIG_GLOBAL", "GIT_EDITOR", "GIT_PROXY_COMMAND", "GIT_DIR", "MAKEFLAGS", "GOFLAGS", "CARGO_BUILD_RUSTC_WRAPPER", "RUSTFLAGS", "RustDocFlags", "CARGO_ENCODED_RUSTFLAGS", "GOBIN", "GOPATH", "NUGET_PACKAGES"]) {
       ok(!(k in e10), "第十轮：childEnv 剥离 " + k);
     }
     ok(e10.GIT_CONFIG_COUNT === "2" && e10.GIT_CONFIG_KEY_0 === "user.name" && e10.GIT_CONFIG_KEY_1 === "safe.bareRepository", "第十轮：GIT_CONFIG_EXEC 过滤 include.path/textconv/gpg/protocol.*.allow 并保留 user.name", JSON.stringify(e10));

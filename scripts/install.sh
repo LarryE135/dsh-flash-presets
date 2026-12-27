@@ -67,6 +67,8 @@ if [ -z "$DSH_DIR" ]; then
   exit 2
 fi
 
+# Git Bash 的 HOME 与 Windows Node 的 USERPROFILE 可能不同。所有子进程沿用本次解析结果。
+export DSH_HOME="$DSH_DIR"
 PATCH="$DSH_DIR/profiles/$PROFILE/cordis.patch.yml"
 LEGACY_DIR="$DSH_DIR/.agent-presets"
 

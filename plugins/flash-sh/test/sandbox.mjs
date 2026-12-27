@@ -7,6 +7,7 @@
 //   · 沙箱模式下不用待命进程
 // 用一个假的 exe（node 脚本，记下每次调用）和一个假的 runner（node 脚本：pass / deny / fail 三种行为）。
 import fs from "node:fs";
+import { protectedCommands } from "./approval-cases.mjs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -195,10 +196,10 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   const free = [
     "git status", "git add -A && git commit -m wip", "git log --oneline | head -5", "git diff", "git checkout -b feat", "git pull", "git push", "git push -u origin main", "git push origin main 2>&1 | tail -5", "rm -f x && git push",
     "rm -rf dist", "mkdir -p out && cp src/a.js out/", "cat > notes.md <<'EOF'\nhello\nEOF", "sed -i 's/a/b/' src/a.js", "echo x > src/b.ts",
-    "npm install", "npm test 2>&1 | tail", "npm run build", "node -e \"console.log(1)\"", "npx tsc --noEmit", "python -c 'print(1)'", "cargo build", "make",
+    "npm install", "npm test 2>&1 | tail", "npm run build", "node -e \"console.log(1)\"", "npx tsc --noEmit", "python -c 'print(1)'", "cargo build", "make --version",
     "curl -sS https://example.com", "cat /etc/hosts", "ls ..", "cd src && ls", "echo $(date) > src/when.txt", "bash -c 'echo hi > src/c.txt'", "git clean -fdx", "git reset --hard HEAD~1",
     // [P1-1] cacheable=false 但写目标能展开判定的常见写法：仍然 0 审批（不把 #69 的 18→0 打回去）
-    "timeout 60 npm test", "env NODE_ENV=test npm test", "nice -n 5 make", "time npm run build", "nohup npm run dev > dev.log 2>&1 &", "sh -c 'npm test && npm run lint'",
+    "timeout 60 npm test", "env NODE_ENV=test npm test", "nice -n 5 make --help", "time npm run build", "nohup npm run dev > dev.log 2>&1 &", "sh -c 'npm test && npm run lint'",
     "echo \"build at $(date)\"", "echo `date` > src/when.txt", "git commit -m \"$(cat src/a.js)\"", "diff <(sort a) <(sort b)", "find . -name '*.js' -exec grep -l foo {} +", "find . -name '*.log' -delete",
     "git ls-files | xargs wc -l", "ls | xargs -n1 echo", "node -p \"require('./package.json').version\"", "node -e \"console.log(process.version)\"", "python3 -c 'import sys; print(sys.version)'",
     "curl -sSLo vendor/a.js https://example.com/a.js", "curl -s https://example.com | jq .", "wget -qO- https://example.com", "ln -s ../shared src/shared", "chmod 644 README.md", "dd if=/dev/zero of=big.bin bs=1k count=1",
@@ -1873,9 +1874,16 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
     const sb = mod.sandboxAskReasons(cmd, where);
     ok(cls.readOnly === false && cls.cacheable === false && sb.length > 0, label, JSON.stringify({ ro: cls.readOnly, cacheable: cls.cacheable, reasons: cls.reasons, sb }));
   }
+  for (const command of protectedCommands) {
+    const cls = mod.classifyCommand(command, where);
+    const ask = mod.sandboxAskReasons(command, where);
+    ok(!cls.readOnly && !cls.cacheable && ask.length > 0, "敏感或不透明写入每次确认 " + command, JSON.stringify({ cls, ask }));
+  }
   // H-03 良性放行（Route A 不误伤正常构建/开发命令）
   for (const cmd of [
     "gcc -O2 -Wall -fPIC -c src/a.c -o build/a.o",
+    "gcc -MD -MF build/main.d -c main.c -o build/main.o",
+    "npm view @scope/pkg version",
     "ffmpeg -i a.mp4 out.mp4",
     "magick a.png out.png",
     "openssl rand -out tmp.bin 32",
@@ -1886,7 +1894,7 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
     "dotnet test --results-directory=artifacts/results",
     "dotnet vstest a.dll /Diag:logs/test.log",
     "cargo build --target-dir target2",
-    "cmake -B build",
+    "cmake --version",
     "rg foo package.json",
     'rg -- "$PAT" package.json',
     "fd foo",
@@ -1912,7 +1920,7 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
     "ssh-keygen -lf package.json",
     "ssh-keygen -yf package.json",
     "ssh-keygen -vlf package.json",
-    "cmake -S . -B build -DCMAKE_BUILD_TYPE=Release",
+    "cmake --help",
     "jq . package.json",
     "stat package.json",
     "eslint src/",
@@ -1944,6 +1952,12 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
     await mod.gate({}, cfg, { agent, callId: "b1" }, 'ssh-keygen -f safe.key -t ed25519 -N ""', bWhere, mem);
     await mod.gate({}, cfg, { agent, callId: "b2" }, 'ssh-keygen -f other.key -t ed25519 -N ""', bWhere, mem);
     ok(asked === 2, "H-03 Route B：ssh-keygen 永不记忆（二次调用仍弹审批）", "asked=" + asked);
+    for (const prefix of ["gh release download v1 -O ", "csc -out:", "gcc -c test.c -MF", "npm pack --pack-destination "]) {
+      await mod.gate({}, cfg, { agent, callId: "normal" }, prefix + "build", bWhere, mem);
+      const before = asked;
+      for (let i = 0; i < 2; i++) await mod.gate({}, cfg, { agent, callId: "protected" + i }, prefix + ".github/workflows", bWhere, mem);
+      ok(asked === before + 2, "回退路线不复用普通输出的授权 " + prefix);
+    }
     asked = 0;
     await mod.gate({}, cfg, { agent, callId: "b3" }, "gcc -c src/a.c -o build/a.o", bWhere, mem);
     await mod.gate({}, cfg, { agent, callId: "b4" }, "gcc -c src/a.c -o ../outside.o", bWhere, mem);

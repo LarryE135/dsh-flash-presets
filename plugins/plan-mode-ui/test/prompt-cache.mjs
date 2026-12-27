@@ -2,7 +2,7 @@
 // 验证：
 //   1. plan-mode:protocol 默认注册在 DEPLOYMENT_PERSONA_SUFFIX 之后（>= 10200），不再插在 501；
 //   2. system-prompt/assemble 钩子在 assembly.contexts 可用时将原生 plan:policy 迁出 system sections
-//      移至追加式 contexts（无 contexts 时保守退回稳定段尾），使进出计划模式 system 提示词 0 字节变动，
+//      移至追加式 contexts（无 contexts 时保守退回稳定段尾），使 0.4 保留原前缀，退出时 system 提示词保持不变，
 //      彻底保住长会话 messages 前缀缓存（Issue #104）；
 //   3. tools:sdk 中的 exit_plan_mode 移至 ToolArgsMap / ToolOutputMap 末尾，且 fail-closed 自检保证零损；
 //   4. 真实 @deepseek-ai/cordis + @deepseek-ai/dsh-system-prompt 端到端验证 assemble / refreshContext /
@@ -671,7 +671,7 @@ function buildSampleSdk(includeExitPlanMode) {
           await ctxRetire.plugin((await import("@deepseek-ai/dsh-session-data-persisted")).default);
           await ctxRetire.plugin((await import("@deepseek-ai/dsh-session-projection")).default);
           await ctxRetire.plugin(SystemPrompt, { includeRuntimeContext: false, personaPrefix: "PRE", personaSuffix: "SUF" });
-          ctxRetire.plugin(promptCachePlugin, { enabled: true });
+          const cacheScope = ctxRetire.plugin(promptCachePlugin, { enabled: true });
           await new Promise((r) => setTimeout(r, 30));
           const spR = ctxRetire.get("systemPrompt");
           const sessionDataSvc = ctxRetire.get("sessionData");
@@ -863,6 +863,36 @@ function buildSampleSdk(includeExitPlanMode) {
               `prefix=${commonPrefixLen(p0Off, p1On)}/${p0Off.length}`);
           }
 
+          if (!interfaceSdk) {
+            const onUpdates = s1On.systemUpdates(false);
+            singleSess.commitUpdates(onUpdates);
+            ok(readCommittedNames(singleSess).includes(SDK_TAIL_SECTION), "卸载前 SDK 尾节已提交");
+            const saved = onUpdates.map((u, seq) => ({ seq, type: "system/message", data: { turn: 1, step: 1, message: u.message } }));
+            enteredR = activeR = includeExitTool = false;
+            await cacheScope.dispose();
+            const assertRetired = async (session, label) => {
+              const out = await spR.assemble({ session, agent: { session } });
+              const updates = out.systemUpdates(false);
+              session.commitUpdates(updates);
+              ok(updates.some(u => u.message.source?.sections?.some(s => s.name === SDK_TAIL_SECTION && s.state === "retired"))
+                && !readCommittedNames(session).includes(SDK_TAIL_SECTION) && !renderPrompt(out).includes("exit_plan_mode"),
+                label);
+              const next = await spR.assemble({ session, agent: { session } });
+              ok(next.systemUpdates(false).length === 0, label + " 后续步骤不重复退休");
+            };
+            await assertRetired(singleSess, "卸载后宿主退休工具尾节");
+            const envBefore = process.env.DSH_FLASH_PRESETS_PROMPT_CACHE;
+            try {
+              process.env.DSH_FLASH_PRESETS_PROMPT_CACHE = "0";
+              await ctxRetire.plugin(promptCachePlugin, { enabled: false });
+              const restored = makeProjSession("restored-without-cache", saved);
+              ok(readCommittedNames(restored).includes(SDK_TAIL_SECTION), "重新载入旧会话时投影仍含工具尾节");
+              await assertRetired(restored, "禁用缓存后恢复旧会话只清理遗留尾节");
+            } finally {
+              if (envBefore === undefined) delete process.env.DSH_FLASH_PRESETS_PROMPT_CACHE;
+              else process.env.DSH_FLASH_PRESETS_PROMPT_CACHE = envBefore;
+            }
+          }
           await ctxRetire.stop?.();
         }
       }

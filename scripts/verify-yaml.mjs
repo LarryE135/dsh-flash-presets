@@ -27,6 +27,7 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { resolvePlatformTags } from './platform-tags.mjs';
+import { collectRowOverrides, effectiveConfig } from '../lib/row-overrides.js';
 import { compactionExpression, resolveCompactionConfig } from '../lib/compaction-config.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -114,6 +115,27 @@ const jsTagSchema = yaml.DEFAULT_SCHEMA.extend([
   new yaml.Type('tag:yaml.org,2002:js', { kind: 'scalar', construct: () => '__JS__' }),
 ]);
 const parseYaml = text => yaml.load(text, { schema: jsTagSchema });
+// YAML 空字段解析为 null。新行、旧行与独立压缩设置都要遵守 Cordis 整段替换语义。
+if (process.argv.length === 2) {
+  const reset = collectRowOverrides(parseYaml(`
+- id: flash-presets-core
+  disabled: true
+  config: {toolConcurrency: {enabled: false}}
+- id: flash-presets
+  config: {toolConcurrency: {enabled: false}}
+- id: compaction-basic
+  config: {thresholdRatio: 0.5}
+- id: flash-presets-core
+  config:
+  disabled:
+- id: flash-presets
+  config:
+- id: compaction-basic
+  config:
+`));
+  check(effectiveConfig({}, reset).toolConcurrency.enabled === true && reset.compactionBasic === null,
+    'YAML 空 config 和 disabled 清除早先的覆盖');
+}
 const evalJsTag = (expr, ctx, env, procExtra) => new Function('ctx', 'process', 'return (' + expr + ')')(ctx, { env, ...(procExtra || {}) });
 const makeLoaderCtx = (compaction, basicCfg = undefined, opts = {}) => {
   const { disabled = false, useStore = true, subtreeBasic = { thresholdRatio: 0.11, retainTokens: 9999, auto: false } } = opts;
