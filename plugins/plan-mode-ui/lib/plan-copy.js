@@ -54,6 +54,11 @@ export const TODO_SYNC = [
   "Never leave all status updates to the end; a list that only fills in at the finish line is stale."
 ].join("\n");
 
+// 非 Flash 预设（如 DSH 自带 ptc）在 Node PTC（discardCompletion=true）下裸调 await tools.exit_plan_mode(...)
+// 外层只返回 (run_code completed with no output)，导致模型看不到批准/拒绝回执（Issue #182）。
+// 恒定单行，不随 planning/executing 变化以保持 system 前缀缓存零抖动。
+export const PTC_PLAN_VISIBILITY = "PTC PLAN CALLS: Under run_code, always wrap exit_plan_mode and ask_user_question with inspect(await tools.exit_plan_mode({ plan })) / inspect(await tools.ask_user_question(...)) so the approval or user reply is visible in the tool output; never call exit_plan_mode twice in one step.";
+
 // 研判模式（tier=assess）恒定协议（避免随状态切换打碎前缀缓存）
 export const ASSESS_PROTOCOL = [
   "ASSESSMENT MODE (tier=assess):",
@@ -141,10 +146,11 @@ export const PHASE2 = [
   "When the work is done, write the measured values back into the acceptance artifacts (P0-EXEC.yml rows get their measured result) so the plan does not go stale."
 ].join("\n");
 
-export function buildPlanPromptText({ tier, scope, max, phase, pcOn, headlessPrompt, todoBlock, syncText, nativeGoverning, rec, bridgedTier }) {
+export function buildPlanPromptText({ tier, scope, max, phase, pcOn, headlessPrompt, todoBlock, syncText, nativeGoverning, rec, bridgedTier, ptcVisibility = false }) {
   const body = COPY[tier];
   const maxLine = max === true ? MAX_LINE : "";
-  const merge = (s) => [s, todoBlock, syncText].filter(Boolean).join("\n");
+  const ptcLine = ptcVisibility === true && tier !== "off" && !headlessPrompt ? PTC_PLAN_VISIBILITY : "";
+  const merge = (s) => [s, ptcLine, todoBlock, syncText].filter(Boolean).join("\n");
   const head = "ACCEPTANCE (plan-mode tier=" + tier + ", scope=" + scope + ", phase=" + phase + ")";
   const scopeLine = scope === "first"
     ? "scope=first — produce the planning artifacts only on the first turn of this conversation; later turns implement directly without regenerating them."

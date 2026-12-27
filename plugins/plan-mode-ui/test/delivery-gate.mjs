@@ -104,6 +104,13 @@ function ok(name, cond, extra) {
       (await runSkip({ planMode: { get: agent => ({ active: !!agent }) } })) === 0);
     ok("Plan Mode (loggedActive=true) 跳过交付门",
       (await runSkip({ planMode: { loggedActive: () => true } })) === 0);
+    ok("Plan Mode (sessionProjections.getProjections active=true) 跳过交付门",
+      (await runSkip({
+        sessionProjections: {
+          getProjections: () => ({ values: { plan: { active: true } } }),
+          snapshot: () => { throw new Error("should prefer getProjections over deprecated snapshot"); },
+        },
+      })) === 0);
     ok("Plan Mode (sessionProjections.snapshot active=true) 跳过交付门",
       (await runSkip({ sessionProjections: { snapshot: () => ({ values: { plan: { active: true } } }) } })) === 0);
     ok("Plan Mode (sessionProjections.stateOf active=true) 跳过交付门",
