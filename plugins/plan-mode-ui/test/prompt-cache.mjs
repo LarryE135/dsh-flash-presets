@@ -551,12 +551,17 @@ function buildSampleSdk(includeExitPlanMode) {
         "真实 SystemPrompt（includeRuntimeContext=false）：required:true 保证 plan:policy 仍完整投递并可清除",
         JSON.stringify({ on: suppressed.cOn.map((c) => c.name), exit: suppressed.cExit.map((c) => c.name) }));
 
-      // 5b. M-01 真实 DSH 0.4.0-rc.1 完整 section 顺序（500/501/5000/9000/10000/10100/10200/10211）
-      //     + 动态 plan:status + 真实 renderToolsSdk（0.4 分段格式）OFF→ON→EXIT 端到端验证
+      // 5b. 真实宿主 OFF→ON→EXIT。0.3 和 0.4 都提供会话投影与 renderToolsSdk，
+      //     但只有分段式 SDK 能将 exit_plan_mode 从 tools:sdk 分离为独立尾节。
       let renderToolsSdk = null;
       try {
         ({ renderToolsSdk } = await import("@deepseek-ai/dsh-tool-registry-ptc"));
-      } catch {}
+      } catch (error) {
+        if (error.code !== "ERR_MODULE_NOT_FOUND" || process.env.DSH_TEST_PTC_REGISTRY === "1") throw error;
+      }
+      if (process.env.DSH_TEST_PTC_REGISTRY === "1") {
+        ok(typeof renderToolsSdk === "function", "真实 PTC 注册表提供 renderToolsSdk");
+      }
       if (typeof renderToolsSdk === "function") {
         const ctx04 = new Context();
         const projected04 = SystemPrompt.inject?.includes("sessionProjections");
@@ -576,6 +581,11 @@ function buildSampleSdk(includeExitPlanMode) {
           { name: "write", description: "Write a file.", parameters: { type: "object", properties: { path: { type: "string" } } }, output: { type: "object", properties: { ok: { type: "boolean" } } } },
         ];
         const exitSchema = { name: "exit_plan_mode", description: "Present plan for review.", parameters: { type: "object", properties: { plan: { type: "string" } } }, output: { type: "object", properties: { approved: { type: "boolean" } } } };
+        const sdkEmpty = renderToolsSdk([]);
+        const sdkOnlyExit = renderToolsSdk([exitSchema]);
+        const interfaceSdk = sdkEmpty.includes("interface ToolArgsMap {") && sdkEmpty.includes("interface ToolOutputMap {");
+        const sdkBase = renderToolsSdk(baseSchemas);
+        const sdkWithExit = renderToolsSdk([...baseSchemas, exitSchema]);
 
         sp04.section({
           name: "plan:policy",
@@ -593,7 +603,7 @@ function buildSampleSdk(includeExitPlanMode) {
           name: "tools:sdk",
           order: sp04.getSectionOrder("TOOLS_SDK"),
           interpolate: false,
-          text: () => renderToolsSdk(entered04 || active04 ? [...baseSchemas, exitSchema] : baseSchemas),
+          text: () => entered04 || active04 ? sdkWithExit : sdkBase,
         });
         sp04.section({ name: "deliverable:file-references", order: 9000, text: "DELIV" });
         sp04.section({ name: "harness:source", order: 10000, text: "SRC" });
@@ -619,18 +629,30 @@ function buildSampleSdk(includeExitPlanMode) {
         const p04Exit = renderPrompt(a04Exit);
         const c04Exit = renderContextSections(sp04.refreshContext(a04Exit, { agent: agent04 }));
 
-        ok(commonPrefixLen(p04Off, p04On) === p04Off.length && p04On.startsWith(p04Off + "\n\nAvailable `run_code` tool `exit_plan_mode`:"),
-          "M-01 真实 DSH 0.4.0-rc.1：OFF→ON 公共前缀覆盖整个 system prompt（仅尾部追加 exit_plan_mode）",
-          `prefix=${commonPrefixLen(p04Off, p04On)}/${p04Off.length}`);
+        if (interfaceSdk) {
+          const onSdk = a04On.sections.find((s) => s.name === "tools:sdk")?.text ?? "";
+          const maps = [...onSdk.matchAll(/^interface Tool(?:Args|Output)Map \{([\s\S]*?)^\}/gm)];
+          const members = maps.map(([, body]) => [...body.matchAll(/^  (\w+):/gm)].map((m) => m[1]));
+          const expectedOrder = [...baseSchemas, exitSchema].map((s) => s.name).join();
+          ok(members.length === 2 && members.every((keys) => keys.join() === expectedOrder)
+            && onSdk.length === sdkWithExit.length && p04Off.includes(sdkBase)
+            && p04On === p04Off.replace(sdkBase, () => onSdk)
+            && !a04On.sections.some((s) => s.name === SDK_TAIL_SECTION),
+            "M-01 接口式 SDK 只在两个接口内将 exit_plan_mode 置尾，保持其余提示不变", JSON.stringify(members));
+        } else {
+          ok(commonPrefixLen(p04Off, p04On) === p04Off.length && p04On.startsWith(p04Off + "\n\nAvailable `run_code` tool `exit_plan_mode`:"),
+            "M-01 分段式 SDK 的 OFF→ON 仅在系统提示末尾追加 exit_plan_mode",
+            `prefix=${commonPrefixLen(p04Off, p04On)}/${p04Off.length}`);
+        }
         ok(p04On === p04Exit,
-          "M-01 真实 DSH 0.4.0-rc.1：ON→EXIT system prompt 全量 0 字节变动",
+          "M-01 真实宿主 ON→EXIT system prompt 全量 0 字节变动",
           `len ${p04On.length} vs ${p04Exit.length}`);
         ok(c04Off.length === 0
           && c04On.some((c) => c.name === "plan:policy" && c.text === POLICY)
           && c04On.some((c) => c.name === "plan:status" && c.text.startsWith("Plan mode is active."))
           && !c04Exit.some((c) => c.name === "plan:policy")
           && c04Exit.some((c) => c.name === "plan:status" && c.text.startsWith("Plan mode is inactive.")),
-          "M-01 真实 DSH 0.4.0-rc.1（includeRuntimeContext=false）：plan:policy 与 plan:status 均经 required contexts 正确投递与切换",
+          "M-01 真实宿主（includeRuntimeContext=false）：plan:policy 与 plan:status 均经 required contexts 正确投递与切换",
           JSON.stringify({ off: c04Off.map((c) => c.name), on: c04On.map((c) => c.name), exit: c04Exit.map((c) => c.name) }));
 
         await ctx04.stop?.();
@@ -641,7 +663,7 @@ function buildSampleSdk(includeExitPlanMode) {
         //       tools:sdk:tail 先提交、下一步消失时，systemUpdates() 正确退休并从 systemSections 清除；
         //   (b) P1-2: 退出当步 assemble() -> session/event(plan/mode active=false) + clearPromptCachePolicy -> refreshContext()
         //       仍保留 inactive plan:status 且不含 plan:policy；agent/disposed 清空两项；
-        //   (c) P2-4: 单工具 renderToolsSdk([exitPlanMode]) 尾部分离保持 OFF(0 工具) -> ON(1 工具) 前缀 100% 稳定。
+        //   (c) P2-4: 单工具仅在分段式 SDK 中拆分，接口式 SDK 整体替换。
         if (projected04) {
           const { ArraySessionData } = await import("@deepseek-ai/dsh-session-data");
           const { createMessage } = await import("@deepseek-ai/dsh-llm");
@@ -703,8 +725,8 @@ function buildSampleSdk(includeExitPlanMode) {
             order: spR.getSectionOrder("TOOLS_SDK"),
             interpolate: false,
             text: () => {
-              if (singleToolMode) return renderToolsSdk(includeExitTool ? [exitSchema] : []);
-              return renderToolsSdk(includeExitTool ? [...baseSchemas, exitSchema] : baseSchemas);
+              if (singleToolMode) return includeExitTool ? sdkOnlyExit : sdkEmpty;
+              return includeExitTool ? sdkWithExit : sdkBase;
             },
           });
           spR.section({ name: "plan-mode:protocol", order: resolvePlanProtocolOrder(spR), text: "ASSESSMENT MODE\nTODO SYNC" });
@@ -747,9 +769,9 @@ function buildSampleSdk(includeExitPlanMode) {
             "P1-1: 旧会话升级后 systemUpdates() 退休并从 systemSections 彻底清除 plan:policy/plan:status，renderPrompt 不含退休占位文本且后续步无多余更新",
             JSON.stringify({ retiredNames, committedAfterUp, nextUpdates: uUpNext.length }));
 
-          // (a2) P1-1: tools:sdk:tail 先被提交，下一步 exit_plan_mode 不再在 tools:sdk 中 -> 退休并清除 tools:sdk:tail
-          ok(committedAfterUp.includes(SDK_TAIL_SECTION),
-            "P1-1 准备：tools:sdk:tail 已被提交至 systemSections", JSON.stringify(committedAfterUp));
+          // (a2) P1-1: 只有确实提交了独立尾节的宿主，才应在工具消失时发出对应的退休更新。
+          ok(committedAfterUp.includes("tools:sdk") && committedAfterUp.includes(SDK_TAIL_SECTION) === !interfaceSdk,
+            "P1-1 准备：只为分段式 SDK 提交 tools:sdk:tail", JSON.stringify(committedAfterUp));
           includeExitTool = false;
           const aTailGone = await spR.assemble({ session: legacySess, agent: legacyAgent });
           const uTailGone = aTailGone.systemUpdates(false);
@@ -757,11 +779,12 @@ function buildSampleSdk(includeExitPlanMode) {
           legacySess.commitUpdates(uTailGone);
           const committedAfterTailGone = readCommittedNames(legacySess);
           const aTailGone2 = await spR.assemble({ session: legacySess, agent: legacyAgent });
-          ok(retiredTail.includes(SDK_TAIL_SECTION)
+          ok(retiredTail.includes(SDK_TAIL_SECTION) === !interfaceSdk
             && !committedAfterTailGone.includes(SDK_TAIL_SECTION)
+            && aTailGone.sections.find((s) => s.name === "tools:sdk")?.text === sdkBase
             && !renderPrompt(aTailGone).includes("The earlier instructions from tools:sdk:tail no longer apply.")
             && aTailGone2.systemUpdates(false).length === 0,
-            "P1-1: tools:sdk:tail 消失时 systemUpdates() 正确退休并从 systemSections 彻底清除",
+            "P1-1: 移除工具后恢复基础 SDK，按需退休 tools:sdk:tail 且不重复更新",
             JSON.stringify({ retiredTail, committedAfterTailGone }));
 
           // (a3) P1-1: 全新会话 OFF -> ON -> EXIT 不产生任何 plan:policy / plan:status 退休噪音
@@ -806,21 +829,20 @@ function buildSampleSdk(includeExitPlanMode) {
           ok(!afterDisposed.some((c) => c.name === "plan:status") && !afterDisposed.some((c) => c.name === "plan:policy"),
             "P1-2: agent/disposed 清空 policy 与 status 两项缓存", JSON.stringify(afterDisposed));
 
-          // (c) P2-4: 单工具 renderToolsSdk([exitPlanMode]) 尾部分离支持
-          const sdkEmpty = renderToolsSdk([]);
-          const sdkOnlyExit = renderToolsSdk([exitSchema]);
+          // (c) P2-4: 单工具不会触发段内重排，分段式 SDK 可拆出独立尾节。
           const singleSplit = extractSdkTailSections(sdkOnlyExit);
-          ok(singleSplit !== null
-            && singleSplit.head === sdkEmpty
-            && singleSplit.tail.startsWith("Available `run_code` tool `exit_plan_mode`:")
-            && moveSdkToolsToTail(sdkOnlyExit) === sdkOnlyExit,
-            "P2-4: 单工具 renderToolsSdk([exitPlanMode]) 可正确分离 head(===renderToolsSdk([])) 与 tail，且 moveSdkToolsToTail 仍要求 >=2 工具",
-            singleSplit ? `headLen=${singleSplit.head.length} vs emptyLen=${sdkEmpty.length}` : "null");
-          // 无前缀的纯单工具文本仍 fail-closed 返回 null
-          ok(extractSdkTailSections(singleSplit.tail) === null,
-            "P2-4: 无 preamble 前缀的纯单工具段仍 fail-closed 返回 null");
+          ok(moveSdkToolsToTail(sdkOnlyExit) === sdkOnlyExit, "P2-4: 单工具不做段内重排");
+          if (interfaceSdk) {
+            ok(singleSplit === null, "P2-4: 接口式单工具 SDK 保持完整");
+          } else {
+            ok(singleSplit?.head === sdkEmpty && singleSplit.tail.startsWith("Available `run_code` tool `exit_plan_mode`:")
+              && singleSplit.head + "\n\n" + singleSplit.tail === sdkOnlyExit,
+              "P2-4: 分段式单工具 SDK 可无损分离空 SDK 导语与工具尾节", JSON.stringify(singleSplit));
+            const bareTool = sdkOnlyExit.slice(sdkEmpty.length + 2);
+            ok(extractSdkTailSections(bareTool) === null, "P2-4: 无导语的纯单工具段返回 null");
+          }
 
-          // 端到端验证：0 工具(OFF) -> 仅 exit_plan_mode(ON) 系统提示前缀 100% 保持
+          // 端到端验证：0 工具(OFF) -> 仅 exit_plan_mode(ON)
           singleToolMode = true;
           enteredR = false; activeR = false; includeExitTool = false;
           const singleSess = makeProjSession("single-tool-p24");
@@ -830,11 +852,16 @@ function buildSampleSdk(includeExitPlanMode) {
           enteredR = true; activeR = true; includeExitTool = true;
           const s1On = await spR.assemble({ session: singleSess, agent: singleAgent });
           const p1On = renderPrompt(s1On);
-          ok(commonPrefixLen(p0Off, p1On) === p0Off.length
-            && p1On.startsWith(p0Off + "\n\nAvailable `run_code` tool `exit_plan_mode`:")
-            && s1On.sections.some((s) => s.name === SDK_TAIL_SECTION && s.order > 10211),
-            "P2-4 端到端：0 工具 OFF -> 仅 exit_plan_mode ON 前缀 100% 保持且 tools:sdk:tail 置尾",
-            `prefix=${commonPrefixLen(p0Off, p1On)}/${p0Off.length}`);
+          if (interfaceSdk) {
+            ok(p0Off.includes(sdkEmpty) && p1On === p0Off.replace(sdkEmpty, () => sdkOnlyExit)
+              && !s1On.sections.some((s) => s.name === SDK_TAIL_SECTION),
+              "P2-4 端到端：单工具仅更新接口式 SDK，不创建独立尾节");
+          } else {
+            ok(p1On.startsWith(p0Off + "\n\nAvailable `run_code` tool `exit_plan_mode`:")
+              && s1On.sections.some((s) => s.name === SDK_TAIL_SECTION && s.order > 10211),
+              "P2-4 端到端：分段式 SDK 从零到单工具时完整保留前缀且 tools:sdk:tail 置尾",
+              `prefix=${commonPrefixLen(p0Off, p1On)}/${p0Off.length}`);
+          }
 
           await ctxRetire.stop?.();
         }

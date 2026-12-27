@@ -33,10 +33,13 @@ fs.writeFileSync(path.join(root, 'valid-target.txt'), Buffer.from('alpha\n\u5408
 fs.writeFileSync(path.join(root, 'valid-pattern.txt'), Buffer.from('\u5408\u5e76\n', 'utf8'));
 fs.writeFileSync(path.join(root, 'replacement-target.txt'), Buffer.from('x \ufffd y\n', 'utf8'));
 fs.writeFileSync(path.join(root, 'replacement-pattern.txt'), Buffer.from('\ufffd\n', 'utf8'));
+fs.writeFileSync(path.join(root, 'path.jq'), 'path(.a.b)\n');
 
+// jq 默认优先使用 PATH 上的外部程序。这里要逐字节检查随包实现，避免 Windows 外部 jq 的 CRLF 干扰。
+const engineEnv = { ...process.env, FLASH_SH_JQ: 'builtin' };
 const run = (cmd, cwd = root) => {
   const r = spawnSync(bin, ['--timeout', '10', '-c', cmd], {
-    cwd, env: process.env, windowsHide: true, encoding: null, timeout: 15000,
+    cwd, env: engineEnv, windowsHide: true, encoding: null, timeout: 15000,
   });
   return { status: r.status, signal: r.signal, stdout: r.stdout || Buffer.alloc(0), stderr: r.stderr || Buffer.alloc(0), error: r.error };
 };
@@ -79,7 +82,8 @@ const cases = [
   // #165 已知 CP936 时显式转码后可用于 test -f
   expOut('#165 已知 CP936 时显式转码后可用于 test -f', "f=$(printf '\\272\\317\\262\\242.txt' | node -e \"process.stdout.write(new TextDecoder('gbk').decode(require('node:fs').readFileSync(0)))\"); test -f \"$f\"", '', 0, gbkDir),
   // fl-bash 1.2.0~1.2.2 回归：jq -f / --raw-output0、#27/#28 文件保护与 exec 控制流重定向、#25 静态 --check=read-only
-  expOut('1.2.0 jq -f 与 path() 内建', "printf '{\"a\":{\"b\":1}}\\n' | jq -c 'path(.a.b)'", '["a","b"]\n', 0),
+  expOut('1.2.0 jq -f 与 path() 内建', "printf '{\"a\":{\"b\":1}}\\n' | jq -c -f path.jq", '["a","b"]\n', 0),
+  expOut('1.2.0 jq --raw-output0 内建', "printf '\"ok\"\\n' | jq --raw-output0 .", 'ok\0', 0),
   expOut('1.2.1 #27/#28 ln -f 同文件不丢内容', "printf 'keep\\n' > same.txt; ln -f same.txt same.txt 2>/dev/null || true; cat same.txt", 'keep\n', 0),
   expOut('1.2.1 #27/#28 exec 重定向在 if 内持久化', "if true; then exec 3>exec-if.txt; fi; echo persisted >&3; exec 3>&-; cat exec-if.txt", 'persisted\n', 0),
   {
