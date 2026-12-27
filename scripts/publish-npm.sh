@@ -284,7 +284,7 @@ fi
 echo "发布 ${PKG_VER} 到 npm（dist-tag=${DIST_TAG}，工作区已与 ${REL_ASSET} 核验一致）…"
 npm_ publish . --ignore-scripts --access public --tag "$DIST_TAG"
 echo "复核 registry…"
-node scripts/verify-published.mjs --version "$VER" --tag "$DIST_TAG"
+node scripts/verify-published.mjs --version "$VER" --tag "$DIST_TAG" --tarball "$TMP_WORK/local/$REL_ASSET"
 # gitHead 复核（发版清单 §3.4）：registry 记录的提交必须就是 tag 指向的提交（fail-closed + 最多 6 次重试）。
 GOT_HEAD=""
 for attempt in 1 2 3 4 5 6; do

@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/scripts" "$work/marketplace" "$work/package" "$work/temp dir"
-cp scripts/{publish.sh,publish-npm.sh,check-release-ci.mjs,check-publish-version.mjs,tar-parity.mjs} "$work/scripts/"
+cp scripts/{publish.sh,publish-npm.sh,check-release-ci.mjs,check-publish-version.mjs,tar-parity.mjs,release-checksums.mjs} "$work/scripts/"
 echo '{"name":"dsh-flash-presets","version":"1.2.3","publishedVersion":"1.2.3"}' > "$work/package.json"
 echo '当前版本：v1.2.3 dsh-flash-presets@1.2.3' > "$work/README.md"
 touch "$work/scripts/install.sh" "$work/scripts/install.ps1" "$work/marketplace/plugin.json"
@@ -43,6 +43,7 @@ gh() {
       cp "$work/fixture.tgz" "$9/$asset" ;;
     "release create")
       [ -s "$4" ] && [ -s "$5" ] && [ "$5" = "dist/$asset" ] && [[ "$*" != *--prerelease* ]] || return 82
+      [ "$6" = dist/SHA256SUMS.txt ] && [ -s "$6" ] || return 83
       echo release >> "$work/steps" ;;
     *) return 83 ;;
   esac
@@ -126,8 +127,18 @@ for script in publish-npm publish; do
 done
 runs="$green"
 script=publish
+mkdir -p "$work/dist"
+echo stale > "$work/dist/previous-release.zip"
 exercise pass
 test "$(cat "$work/steps")" = $'push\nrelease'
+node -e '
+  const fs = require("node:fs"), crypto = require("node:crypto");
+  const dir = process.argv[1] + "/";
+  const expected = ["dsh-flash-presets-v1.2.3.zip", "dsh-flash-presets-1.2.3.tgz"].map(file =>
+    crypto.createHash("sha256").update(fs.readFileSync(dir + file)).digest("hex") + "  " + file + "\n"
+  ).join("");
+  require("node:assert/strict").equal(fs.readFileSync(dir + "SHA256SUMS.txt", "utf8"), expected);
+' "$work/dist"
 printf '{"workflow_runs":[{"status":"completed","event":"workflow_dispatch","conclusion":"success"}]}' |
   node scripts/check-release-ci.mjs | grep -qx 1
 # 第十一轮 P1-15：分页 slurp 通过、total_count 截断与触顶 --limit 均 fail-closed
@@ -150,12 +161,27 @@ cp.execFileSync = (file, args) => {
   const cmd = Array.isArray(args) ? args.join(' ') : file;
   if (!cmd.includes('--registry=https://registry.npmjs.org/')) throw Error('registry');
   if (cmd.includes('dist-tags.latest') && ++polls === 1) return '"1.0.0"';
+  if (cmd.includes('dist.tarball')) return '"https://registry.npmjs.org/dsh-flash-presets/-/fixture.tgz"';
   return '"1.2.3"';
+};
+globalThis.fetch = async (url, opts) => {
+  if (url !== "https://registry.npmjs.org/dsh-flash-presets/-/fixture.tgz" || opts.redirect !== "error")
+    throw Error("unexpected tarball request");
+  return new Response(require("node:fs").readFileSync(require("node:path").join(__dirname, "fixture.tgz")));
 };
 require('node:module').syncBuiltinESMExports();
 process.on('exit', () => { if (polls !== 2) process.exitCode = 1; });
 EOF
-node -r "$work/registry.cjs" scripts/verify-published.mjs --version 1.2.3 --tag latest --timeout 2 --quiet
+verify_fixture() {
+  node -r "$work/registry.cjs" scripts/verify-published.mjs --version 1.2.3 --tag latest --timeout 3 --tarball "$1"
+}
+verify_fixture "$work/fixture.tgz" > "$work/registry.log"
+grep -q '逐文件一致' "$work/registry.log"
+if verify_fixture "$work/dist/$asset" > "$work/registry.log" 2>&1; then
+  echo "unexpected registry parity success with a different local package" >&2; exit 1
+fi
+grep -q 'extra-local:package/extra' "$work/registry.log"
+test -z "$(ls -A "$TMPDIR")"
 
 # 发布态检查直接调用 git / gh。隔离子进程，覆盖轻量与附注标签、浅克隆以及本地试打包。
 cat > "$work/hygiene.cjs" <<'EOF'

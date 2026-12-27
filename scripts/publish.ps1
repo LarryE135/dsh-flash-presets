@@ -279,6 +279,9 @@ try {
         Remove-Item -LiteralPath $parityTmp -Recurse -Force -ErrorAction SilentlyContinue
       }
     }
+    $checksumRes = Invoke-NativeCapture { & node scripts/release-checksums.mjs dist }
+    if ($checksumRes.Code -ne 0) { throw "生成发布附件校验清单失败（$($checksumRes.Output.Trim())）" }
+    $checksums = 'dist\SHA256SUMS.txt'
     $pushRes = Invoke-NativeCapture { git push origin $Tag }
     if ($pushRes.Code -ne 0) {
       $pushDetail = if ($pushRes.Output.Trim()) { "（$($pushRes.Output.Trim())）" } else { '' }
@@ -288,10 +291,10 @@ try {
     $releaseTitle = if ($Title) { $Title } else { $Tag }
     $preArgs = if ($Tag -like '*-*') { @('--prerelease') } else { @() }
     if ($NotesFile) {
-      Invoke-Gh release create $Tag $zip $tgz -R "$GhUser/$Repo" --title $releaseTitle --notes-file $NotesFile @preArgs
+      Invoke-Gh release create $Tag $zip $tgz $checksums -R "$GhUser/$Repo" --title $releaseTitle --notes-file $NotesFile @preArgs
     } else {
       Write-Host '⚠ 没给 -NotesFile，Release 正文只写「见 README 版本历史」；发版后可在网页上补'
-      Invoke-Gh release create $Tag $zip $tgz -R "$GhUser/$Repo" --title $releaseTitle --notes '见 README 版本历史' @preArgs
+      Invoke-Gh release create $Tag $zip $tgz $checksums -R "$GhUser/$Repo" --title $releaseTitle --notes '见 README 版本历史' @preArgs
     }
     if ($LASTEXITCODE -ne 0) { throw 'gh release create 失败' }
     Write-Host "完成：https://github.com/$GhUser/$Repo"

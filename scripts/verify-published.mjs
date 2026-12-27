@@ -9,16 +9,18 @@
 //   3) （第二轮审计 P2-2）Windows 上 npm 是 npm.cmd、也没有 sleep 这个可执行文件，
 //      所以调用要走 shell 包装，等待用 Atomics.wait 而不是 fork 一个 sleep。
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { quoteWin } from "./lib/run-dsh.mjs";
 import { readOptions } from "./lib/cli-options.mjs";
+import { compareTgz, downloadNpmTarball } from "./tar-parity.mjs";
 
 const IS_WIN = process.platform === "win32";
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 const pkg = JSON.parse(readFileSync(join(REPO, "package.json"), "utf8"));
-const opts = readOptions(["version", "tag", "timeout"], ["quiet"]);
+const opts = readOptions(["version", "tag", "timeout", "tarball"], ["quiet"]);
 const want = opts.version ?? pkg.version;
 const wantTag = opts.tag ?? (want.includes("-") ? "next" : "latest");
 if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(String(want))) {
@@ -69,11 +71,34 @@ let last = null;
 let tagVal = null;
 const requireTag = want === pkg.version || opts.tag !== undefined;
 
+// npm 可见后立即比对已上传的内容，不依赖后续是否创建 GitHub Release。
+async function verifyTarball(localFile) {
+  const url = view(pkg.name + "@" + want, "dist.tarball");
+  if (typeof url !== "string" || !url) throw new Error("未查到已发布版本的 dist.tarball");
+  const dir = mkdtempSync(join(tmpdir(), "dsh-published-"));
+  try {
+    const remoteFile = join(dir, "registry.tgz");
+    await downloadNpmTarball(url, remoteFile);
+    const result = compareTgz(remoteFile, localFile, "registry", "local", { checkExec: !IS_WIN });
+    if (!result.ok) throw new Error(result.diffs.slice(0, 10).join(", "));
+    say("✓ registry 与本地打包内容逐文件一致（" + result.count + " 个文件）");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 while (true) {
   last = view(pkg.name + "@" + want, "version");
   if (last === want) {
     tagVal = view(pkg.name, "dist-tags." + wantTag);
     if (!requireTag || tagVal === want) {
+      if (opts.tarball) {
+        try { await verifyTarball(opts.tarball); }
+        catch (error) {
+          console.error("✖ 已发布版本的包内容复核失败，请勿重复发布。" + error.message);
+          process.exit(1);
+        }
+      }
       say("✓ registry 已生效：" + pkg.name + "@" + want + "（" + wantTag + " = " + String(tagVal) + "）");
       process.exit(0);
     }

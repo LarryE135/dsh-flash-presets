@@ -177,7 +177,7 @@ export async function downloadNpmTarball(rawUrl, destPath) {
   if (!destPath || typeof destPath !== 'string') {
     throw new Error('missing download destination');
   }
-  const res = await fetch(u.href, { signal: AbortSignal.timeout(60000) });
+  const res = await fetch(u.href, { signal: AbortSignal.timeout(60000), redirect: 'error' });
   if (!res.ok) throw new Error('HTTP ' + res.status);
   const ab = await res.arrayBuffer();
   fs.writeFileSync(destPath, Buffer.from(ab));

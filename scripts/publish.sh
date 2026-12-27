@@ -194,19 +194,7 @@ if command -v gh >/dev/null 2>&1 && gh_ auth status >/dev/null 2>&1; then
     NPM_TARBALL_URL="$(npm view "dsh-flash-presets@$PKG_VERSION" dist.tarball --prefer-online --registry=https://registry.npmjs.org/ 2>/dev/null | tr -d '\r\n' || true)"
     [ -n "$NPM_TARBALL_URL" ] || fail "无法获取 npm 上 dsh-flash-presets@${PKG_VERSION} 的 tarball 下载地址" "确要跳过请设 ALLOW_RELEASE_DIFF=1"
     NPM_VERIFY_DIR="$(mktemp -d "${TMPDIR:-/tmp}/dsh-gh-parity.XXXXXX")"
-    if node -e '
-      const fs = require("node:fs");
-      let u;
-      try { u = new URL(process.argv[1]); } catch { console.error("invalid tarball URL"); process.exit(1); }
-      if (u.protocol !== "https:" || u.hostname !== "registry.npmjs.org") {
-        console.error("disallowed tarball URL origin: " + u.origin);
-        process.exit(1);
-      }
-      fetch(u.href, { signal: AbortSignal.timeout(60000) })
-        .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer(); })
-        .then(ab => fs.writeFileSync(process.argv[2], Buffer.from(ab)))
-        .catch(e => { console.error(e.message || e); process.exit(1); });
-    ' "$NPM_TARBALL_URL" "$NPM_VERIFY_DIR/npm.tgz"; then
+    if node scripts/tar-parity.mjs --download "$NPM_TARBALL_URL" "$NPM_VERIFY_DIR/npm.tgz"; then
       PARITY_ARGS=()
       case "${OSTYPE:-}:$(uname -s 2>/dev/null || true):${OS:-}" in
         *msys*|*cygwin*|*MSYS*|*MINGW*|*CYGWIN*|*Windows_NT*) PARITY_ARGS=(--no-exec-check) ;;
@@ -220,6 +208,7 @@ if command -v gh >/dev/null 2>&1 && gh_ auth status >/dev/null 2>&1; then
       fail "下载 npm tarball 失败（${NPM_TARBALL_URL}）" "检查网络后重试，或设 ALLOW_RELEASE_DIFF=1 跳过"
     fi
   fi
+  node scripts/release-checksums.mjs dist || fail "生成发布附件校验清单失败"
   git push origin "$TAG"
   # Release 正文：RELEASE_NOTES=<文件> 或第一个参数给出说明文件（建议写 pnpm 24 小时冷却、行为变化、已知遗留）；
   # 不给时退回固定一句。标题可用 RELEASE_TITLE 覆盖（默认就是 tag 名）；预发布 tag 自动带 --prerelease。
@@ -231,10 +220,10 @@ if command -v gh >/dev/null 2>&1 && gh_ auth status >/dev/null 2>&1; then
   esac
   if [ -n "$NOTES_FILE" ]; then
     [ -s "$NOTES_FILE" ] || fail "Release 说明文件不存在或为空：$NOTES_FILE" "RELEASE_NOTES=<非空的 markdown 文件> bash scripts/publish.sh"
-    gh_ release create "$TAG" "dist/dsh-flash-presets-$TAG.zip" "$TGZ" -R "$GH_USER/$REPO" --title "$TITLE" --notes-file "$NOTES_FILE" ${PRE_ARGS[@]+"${PRE_ARGS[@]}"}
+    gh_ release create "$TAG" "dist/dsh-flash-presets-$TAG.zip" "$TGZ" dist/SHA256SUMS.txt -R "$GH_USER/$REPO" --title "$TITLE" --notes-file "$NOTES_FILE" ${PRE_ARGS[@]+"${PRE_ARGS[@]}"}
   else
     echo "⚠ 没给 RELEASE_NOTES，Release 正文只写「见 README 版本历史」；发版后可在网页上补"
-    gh_ release create "$TAG" "dist/dsh-flash-presets-$TAG.zip" "$TGZ" -R "$GH_USER/$REPO" --title "$TITLE" --notes "见 README 版本历史" ${PRE_ARGS[@]+"${PRE_ARGS[@]}"}
+    gh_ release create "$TAG" "dist/dsh-flash-presets-$TAG.zip" "$TGZ" dist/SHA256SUMS.txt -R "$GH_USER/$REPO" --title "$TITLE" --notes "见 README 版本历史" ${PRE_ARGS[@]+"${PRE_ARGS[@]}"}
   fi
   echo "完成：https://github.com/$GH_USER/$REPO"
 else
