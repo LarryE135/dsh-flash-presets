@@ -910,6 +910,141 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
     assert.deepEqual(bindings({ mode: "direct" }), []);
     assert.equal(baseRoot.get("zotero_search", { mode: "direct" }), undefined);
     check(true, "hybrid：未声明本根的步骤不注入提示，register / include 可撤销");
+
+    // #186：profile 局部 @deepseek-ai/dsh-tool-registry-ptc / dsh-tools 遮蔽时，
+    // 必须按宿主 installation 作用域解析同源实例，且 apply 不得为构造函数（防 Cordis 4 走 new apply() 丢弃 Promise）。
+    assert.equal(apply.prototype, undefined, "#186: apply 必须为非构造函数以便 Cordis 4 等待异步宿主解析");
+    const installRoot = path.join(dir, "dsh-install");
+    const installPtcDir = path.join(installRoot, "node_modules", "@deepseek-ai", "dsh-tool-registry-ptc");
+    const installToolsDir = path.join(installRoot, "node_modules", "@deepseek-ai", "dsh-tools");
+    const installDshDir = path.join(installRoot, "node_modules", "@deepseek-ai", "dsh");
+    fs.mkdirSync(path.join(installPtcDir, "lib"), { recursive: true });
+    fs.mkdirSync(path.join(installToolsDir, "lib"), { recursive: true });
+    fs.mkdirSync(installDshDir, { recursive: true });
+    fs.writeFileSync(path.join(installDshDir, "package.json"), JSON.stringify({ name: "@deepseek-ai/dsh", version: "0.3.0-rc.5" }));
+    fs.writeFileSync(path.join(installPtcDir, "package.json"), JSON.stringify({
+      name: "@deepseek-ai/dsh-tool-registry-ptc",
+      type: "module",
+      exports: { ".": { default: "./lib/index.js" } },
+    }));
+    fs.writeFileSync(path.join(installToolsDir, "package.json"), JSON.stringify({
+      name: "@deepseek-ai/dsh-tools",
+      type: "module",
+      exports: { "./pipeline": { default: "./lib/pipeline.js" } },
+    }));
+    fs.writeFileSync(path.join(installPtcDir, "lib", "index.js"), `
+      export class PtcToolRegistry {
+        constructor(ctx, { name }) { this.ctx = ctx; this.tag = { name, fromInstall: true }; }
+        get(name) { return name === this.tag.name ? this.tag : undefined; }
+        getAll() { return [this.tag]; }
+        include(view) { this.view = view; }
+        declaredBy(step) { return step?.declarations?.includes(this.tag) === true; }
+        bindings(scope) { return this.view?.getAll(scope) ?? []; }
+        renderSdk() { return "install-sdk"; }
+      }
+    `);
+    fs.writeFileSync(path.join(installToolsDir, "lib", "pipeline.js"), `
+      export class NativeToolRegistry {
+        #tools = new Set();
+        #sources = new Set();
+        register(tool) { this.#tools.add(tool); return () => this.#tools.delete(tool); }
+        include(source) { this.#sources.add(source); return () => this.#sources.delete(source); }
+        get(name, scope) { return this.getAll(scope).find(t => t.name === name); }
+        getAll(scope) { return [...this.#tools, ...[...this.#sources].flatMap(s => s.getAll(scope))]; }
+      }
+    `);
+    const { PtcToolRegistry: InstallPtc } = await import(pathToFileURL(path.join(installPtcDir, "lib", "index.js")));
+    const fakeProfileDir = path.join(dir, "profiles", "desktop");
+    fs.mkdirSync(fakeProfileDir, { recursive: true });
+    const makeHostCtx = (services, fiber = { uid: 1, state: 1 }) => {
+      let mounted = null;
+      const warns = [];
+      const hostCtx = {
+        fiber,
+        logger: { warn(m) { warns.push(String(m)); } },
+        get(k) { return services[k]; },
+        tools: { setRoot(r) { mounted = r; } },
+        systemPrompt: { getSectionOrder: () => 0, section() {} },
+        effect(factory) { Array.from(factory()); },
+      };
+      return { hostCtx, getMounted: () => mounted, warns };
+    };
+
+    // 路径 1：pluginPackages.resolution.entries（scope === 'installation'）优先，且二次挂载走同步缓存
+    const c1 = makeHostCtx({
+      profileContext: { dir: fakeProfileDir },
+      pluginPackages: {
+        resolution: {
+          profileDir: fakeProfileDir,
+          profilesDir: path.join(dir, "profiles"),
+          entries: [
+            { name: "@deepseek-ai/dsh-tool-registry-ptc", scope: "installation", packageDir: installPtcDir },
+            { name: "@deepseek-ai/dsh-tools", scope: "installation", packageDir: installToolsDir },
+          ],
+        },
+      },
+    });
+    const p1 = apply(c1.hostCtx, {});
+    assert.equal(typeof p1?.then, "function", "#186: 首次切换宿主实例应返回 Promise 供 Cordis await");
+    await p1;
+    assert.equal(c1.getMounted() instanceof InstallPtc, true, "#186: 应加载宿主 installation 的 PtcToolRegistry");
+    assert.equal(c1.getMounted() instanceof PtcToolRegistry, false, "#186: 不得继续使用被 profile 遮蔽的副本");
+    assert.equal(c1.getMounted().get("run_code").fromInstall, true);
+    assert.ok(c1.warns.some(w => w.includes("遮蔽")), "#186: 检测到遮蔽切换时应记录一次性告警");
+    const c1Cached = makeHostCtx({
+      profileContext: { dir: fakeProfileDir },
+      pluginPackages: {
+        resolution: {
+          profileDir: fakeProfileDir,
+          profilesDir: path.join(dir, "profiles"),
+          entries: [
+            { name: "@deepseek-ai/dsh-tool-registry-ptc", scope: "installation", packageDir: installPtcDir },
+            { name: "@deepseek-ai/dsh-tools", scope: "installation", packageDir: installToolsDir },
+          ],
+        },
+      },
+    });
+    assert.equal(apply(c1Cached.hostCtx, {}), undefined, "#186: 命中缓存后二次挂载应同步完成");
+    assert.equal(c1Cached.getMounted() instanceof InstallPtc, true);
+
+    // 路径 2：packageOf 兜底（拒绝落入 profileDir 内的局部副本，接受宿主目录）
+    const c2Shadow = makeHostCtx({
+      profileContext: { dir: fakeProfileDir },
+      pluginPackages: { packageOf: () => ({ dir: path.join(fakeProfileDir, "node_modules", "@deepseek-ai", "dsh-tool-registry-ptc") }) },
+    });
+    await apply(c2Shadow.hostCtx, {});
+    assert.equal(c2Shadow.getMounted() instanceof PtcToolRegistry, true, "#186: packageOf 落入 profileDir 内时应拒绝并安全回退");
+
+    const c2Host = makeHostCtx({
+      profileContext: { dir: fakeProfileDir },
+      pluginPackages: {
+        packageOf: (n) => ({ dir: n === "@deepseek-ai/dsh-tool-registry-ptc" ? installPtcDir : installToolsDir }),
+      },
+    });
+    await apply(c2Host.hostCtx, {});
+    assert.equal(c2Host.getMounted() instanceof InstallPtc, true, "#186: packageOf 返回宿主目录时应正确切换");
+
+    // 路径 3：无 pluginPackages 时通过 profileContext.installAnchor 解析
+    const c3 = makeHostCtx({
+      profileContext: { dir: fakeProfileDir, installAnchor: path.join(installDshDir, "package.json") },
+    });
+    await apply(c3.hostCtx, {});
+    assert.equal(c3.getMounted() instanceof InstallPtc, true, "#186: installAnchor 兜底应解析到宿主实例");
+
+    // 路径 4：异步导入期间 fiber 已释放时，不得在失效作用域上调用 setRoot
+    const installPtcDir2 = path.join(dir, "dsh-install-disposed", "node_modules", "@deepseek-ai", "dsh-tool-registry-ptc");
+    fs.mkdirSync(path.join(installPtcDir2, "lib"), { recursive: true });
+    fs.writeFileSync(path.join(installPtcDir2, "package.json"), JSON.stringify({ name: "@deepseek-ai/dsh-tool-registry-ptc", type: "module", main: "./lib/index.js" }));
+    fs.writeFileSync(path.join(installPtcDir2, "lib", "index.js"), fs.readFileSync(path.join(installPtcDir, "lib", "index.js"), "utf8"));
+    const c4 = makeHostCtx({
+      profileContext: { dir: fakeProfileDir },
+      pluginPackages: { resolution: { entries: [{ name: "@deepseek-ai/dsh-tool-registry-ptc", scope: "installation", packageDir: installPtcDir2 }] } },
+    }, { uid: 9, state: 1 });
+    const p4 = apply(c4.hostCtx, {});
+    c4.hostCtx.fiber.state = 5;
+    await p4;
+    assert.equal(c4.getMounted(), null, "#186: 异步加载期间 fiber 已释放时不得再挂载 setRoot");
+    check(true, "hybrid：#186 宿主 installation 作用域解析（entries / packageOf / installAnchor / 缓存 / 释放守卫）");
   } catch (error) {
     check(false, "hybrid 混合根契约（#138）", error.stack);
   } finally {
