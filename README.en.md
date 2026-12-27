@@ -131,7 +131,7 @@ dsh plugin --profile web add ./dsh-flash-presets-0.4.5.tgz
 > [!TIP]
 > - **Web** users can run the commands above and reload the page.
 > - **Desktop** users can paste `github:LarryE135/dsh-flash-presets#v0.4.5` or the absolute path to the downloaded `.tgz` file into **Plugins → Add plugin**. **Quit and restart** the app after installation. The npm CLI for DSH `0.3.0-rc.4` rejects `--profile desktop`.
-> - Always pin exact versions; to upgrade later, re-run `add` with the new version. CI pins 5 DSH versions (3 daily blocking anchors `0.2.1-rc.5` / `0.3.0-rc.4` / `0.4.0-rc.1`, 2 weekly/dispatch extended `0.2.2-rc.5` / `0.3.0-rc.5`, plus non-blocking `latest` canary; `0.3.0+` requires Node `^24.22.3` or `>=26.13.1`).
+> - Always pin exact versions; to upgrade later, re-run `add` with the new version. CI pins 5 DSH versions (`0.2.1-rc.5`, `0.3.0-rc.4`, `0.3.0-rc.5` on Linux and `0.4.0-rc.1` on PRs and main, with `0.2.2-rc.5` on Linux and `0.3.0-rc.5` on Windows in weekly and manual runs, plus non-blocking `latest` canary; `0.3.0+` requires Node `^24.22.3` or `>=26.13.1`).
 
 > [!WARNING]
 > DSH `0.4.0-alpha.1` rejects a compaction setting in Flash `0.4.4`. If both presets are disabled or existing sessions fail to open, keep the session files, install `0.4.5`, then fully quit and restart Desktop. See [compatibility notes](docs/版本与兼容性.md).
@@ -213,11 +213,11 @@ Click the plan icon next to the composer to open a 4-way adaptive popover (compa
 - **Background jobs and monitoring**. With DSH jobs available, pass `run_in_background: true` to get a `jobId`. Use `job_list` for status, `job_output` for logs and exit codes, or `job_kill` to stop a job. Foreground execution remains the default. Both modes share the same approval, sandbox and timeout settings (120 seconds by default). Active foreground or background `fl_bash` tasks running over 10 seconds appear in the conditional 4th **Monitor** tab for that session (requires both `planMode` and Web UI enabled). [Usage example](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md#dsh-后台任务)
 - **Python and Node paths**. The tool description shows how to pass `"/tmp/a b.txt"` as a separate argument and read it with Python’s `sys.argv[1]`. `flash-sh` converts path arguments and leaves `/tmp/` and `/c/` paths embedded in source code unchanged.
 - **Default `pwsh` isolation**: once `fl_bash` registers on Windows x64, Flash presets hide inherited `pwsh` bindings and reject direct calls; set `DSH_FLASH_PRESETS_PREFER_FL_BASH=0` and restart to restore both shells.
-- **Security & approval boundaries** (610 adversarial cases, 1,379 Windows and 1,369 Linux sandbox checks, and 50 standby checks). Coverage includes output paths for compilers, databases, key generators and converters, plus previews of both ends of long commands. See [`plugins/flash-sh/README.md`](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md) & [SECURITY.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/SECURITY.md).
+- **Security & approval boundaries** (610 adversarial cases, sandbox checks on Windows and Linux, and 50 standby checks). Coverage includes output paths for compilers, databases, key generators and converters, plus previews of both ends of long commands. See [`plugins/flash-sh/README.md`](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md) & [SECURITY.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/SECURITY.md).
 
 | Execution Mode | Default Behavior | Always Prompts |
 |---|---|---|
-| **DSH System Sandbox (default `sandbox: auto`)** | Wrapped with `ctx.sandbox.confine` matching native sandbox semantics with zero prompts for normal workspace edits; `SandboxedStandbyPool` measured on 1.0.10 at **11–13 ms (10.8×)** | `sandbox_permissions` escalation retries (once, never remembered); writes to code-executed paths (`.git/`, `package.json`, `.npmrc`, `.env*`, `*.ps1`/`*.sh`, …, including obfuscated `sh -c`/inline-interpreter/`env`/`xargs` writes); force-push / remote-branch deletion / publish commands (`npm publish`, `cargo publish`, `gh release create`, …) |
+| **DSH System Sandbox (default `sandbox: auto`)** | Wrapped with `ctx.sandbox.confine` matching native sandbox semantics with zero prompts for normal workspace edits; `SandboxedStandbyPool` measured on 1.0.10 at **11–13 ms (10.8×)** | `sandbox_permissions` escalation retries (once, never remembered); writes to code-executed paths (`.git/`, `package.json`, `.npmrc`, `.env*`, `*.ps1`/`*.sh`, …, including obfuscated `sh -c`/inline-interpreter/`env`/`xargs` writes), build runners such as `make` and `cmake`, compiler response files, sensitive toolchain variables, and force-push / remote-branch deletion / publish commands (`npm publish`, `cargo publish`, `gh release create`, …) |
 | **Fallback without Sandbox (`approval: sandboxed`)** | Fail-closed per-command approval: workspace-contained pure read-only commands skip prompts; safe commands are remembered per session by command name & feature without cross-command borrowing | All sensitive writes above, archive extraction (`tar -x`/`unzip`/`7z x`), `rm -rf`, out-of-workspace/symlink escapes, `eval`/`source`/`. script`, `PATH`/`NODE_OPTIONS` edits, and unparseable syntax |
 
 - **Environment** Each call reads managed variables such as `DSH_HOME`, `DSH_SHELL` and `DSH_SESSION_ID` from the host's `shellEnv` for the current session. The shell filters inherited `DSH_*`, `AWS_*`, `GITHUB_*`, `NPM_CONFIG_*`, keys, passwords, tokens and URLs containing credentials.
@@ -240,7 +240,7 @@ Adjust plan mode and per-preset compaction sliders directly in **"Settings → F
     toolConcurrency: { enabled: true }   # glob/grep concurrency (DSH_FLASH_PRESETS_CONCURRENCY=0)
     alias:           { enabled: true }   # legacy preset-ID routing (DSH_FLASH_PRESETS_ALIAS=0)
     planMode:        { enabled: true }   # plan mode & Settings Workbench
-    promptCache:     { enabled: true }   # zero-mutation prefix caching (DSH_FLASH_PRESETS_PROMPT_CACHE=0)
+    promptCache:     { enabled: true }   # prompt prefix stabilization (DSH_FLASH_PRESETS_PROMPT_CACHE=0)
     preferFlBash:    { enabled: true }   # Win x64 pwsh isolation (DSH_FLASH_PRESETS_PREFER_FL_BASH=0/1)
     hybridGuidance:  { enabled: true }   # CUA tips and desktop/shell error hints (DSH_FLASH_PRESETS_HYBRID_GUIDANCE=0)
     compaction: {}                       # empty respects panel & top-level config; mode: eager|late|off, thresholdRatio, retainTokens, auto
@@ -253,6 +253,8 @@ Adjust plan mode and per-preset compaction sliders directly in **"Settings → F
     approvalMemory: session              # session | off
     sandbox: auto                        # auto | off (DSH_FL_BASH_SANDBOX=0/1)
 ```
+
+On the development branch, `toolConcurrency` defaults to marking only `glob` and `grep` as safe for concurrent use. The `tools` option accepts known read-only tools. After checking a third-party tool for side effects, you can add its exact name with `toolConcurrency: { readOnlyTools: [mcp_github_get_file_contents] }`. The plugin cannot verify the remote implementation. Known write and execution tools remain blocked.
 
 > [!IMPORTANT]
 > **Never hand-edit `node_modules/dsh-flash-presets/`**: upgrades overwrite the package directory. Use the Settings panel, `cordis.patch.yml`, or env vars (`doctor.mjs --backup-local-edits` backs up local edits). To disable only plan mode, set `planMode: { enabled: false }` instead of disabling the entire `flash-presets` row.
@@ -319,6 +321,8 @@ bash scripts/selftest.sh                   # Installer / uninstall / publish-gua
 ## Version History
 
 ### v0.4.5 (2026-12-27)
+
+This version was published manually to npm without provenance. `0.0.0-stage` is a historical placeholder and `0.3.3` is deprecated.
 
 - Adds support for DSH `0.4.0-rc.1` and keeps tool descriptions stable for prompt caching. Fixes `binding resolution must be lossless JSON` errors in `run_code` when multiple copies of PTC are installed.
 - Plan Mode applies the last selection before the next model request. Fixes duplicate reviews within a step, delayed approvals being mistaken for cancellations, and sessions picking up each other's plans in a shared workspace.
