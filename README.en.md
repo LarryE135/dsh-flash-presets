@@ -19,7 +19,7 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/LarryE135/dsh-flash-presets?style=flat-square&color=5d6762"></a>
 </p>
 
-<p><sub>Current version: 0.4.5-alpha2 (published to npm; development build bundles fl-bash 1.2.3 &amp; audit fixes) · Plan Mode 1.0.0 · Requires DSH &gt;=0.2.1-rc.5</sub></p>
+<p><sub>Current version: 0.4.5 · Plan Mode 1.0.0 · fl-bash 1.2.3 · Requires DSH &gt;=0.2.1-rc.5</sub></p>
 
 <p>
   <a href="#whats-included">What's Included</a> ·
@@ -41,7 +41,7 @@
 
 ```console
 # Run in the directory containing the downloaded release archive and keep the file after installation
-dsh plugin --profile web add ./dsh-flash-presets-0.4.5-alpha2.tgz
+dsh plugin --profile web add ./dsh-flash-presets-0.4.5.tgz
 ```
 
 > Does not raise the model's reasoning ceiling — focuses on finishing tasks inside the model's capability with far lower token, cost, and latency overhead.
@@ -119,22 +119,22 @@ In the historical [`fl-bash 1.0.10`](https://github.com/LarryE135/fl-bash) bench
 
 ```console
 # 1) Install from the GitHub tag
-dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.5-alpha2
+dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.5
 
 # 2) Install the exact version from npm
-dsh plugin --profile web add dsh-flash-presets@0.4.5-alpha2
+dsh plugin --profile web add dsh-flash-presets@0.4.5
 
 # 3) Offline: download the release .tgz, run in its folder and keep the file
-dsh plugin --profile web add ./dsh-flash-presets-0.4.5-alpha2.tgz
+dsh plugin --profile web add ./dsh-flash-presets-0.4.5.tgz
 ```
 
 > [!TIP]
 > - **Web** users can run the commands above and reload the page.
-> - **Desktop** users can paste `github:LarryE135/dsh-flash-presets#v0.4.5-alpha2` or the absolute path to the downloaded `.tgz` file into **Plugins → Add plugin**. **Quit and restart** the app after installation. The npm CLI for DSH `0.3.0-rc.4` rejects `--profile desktop`.
+> - **Desktop** users can paste `github:LarryE135/dsh-flash-presets#v0.4.5` or the absolute path to the downloaded `.tgz` file into **Plugins → Add plugin**. **Quit and restart** the app after installation. The npm CLI for DSH `0.3.0-rc.4` rejects `--profile desktop`.
 > - Always pin exact versions; to upgrade later, re-run `add` with the new version. CI pins 5 DSH versions (3 daily blocking anchors `0.2.1-rc.5` / `0.3.0-rc.4` / `0.4.0-rc.1`, 2 weekly/dispatch extended `0.2.2-rc.5` / `0.3.0-rc.5`, plus non-blocking `latest` canary; `0.3.0+` requires Node `^24.22.3` or `>=26.13.1`).
 
 > [!WARNING]
-> DSH `0.4.0-alpha.1` rejects a compaction setting in Flash `0.4.4`. If both presets are disabled or existing sessions fail to open, keep the session files, install `0.4.5-alpha2`, then fully quit and restart Desktop. See [compatibility notes](docs/版本与兼容性.md).
+> DSH `0.4.0-alpha.1` rejects a compaction setting in Flash `0.4.4`. If both presets are disabled or existing sessions fail to open, keep the session files, install `0.4.5`, then fully quit and restart Desktop. See [compatibility notes](docs/版本与兼容性.md).
 >
 > **Keep separate data directories when switching DSH versions.** DSH `0.3.0-rc.4` and `0.3.0-rc.5` cannot read workspace data written by `0.4.0-alpha.1`. Back up your data before trying the alpha or use a separate `DSH_HOME` for the alpha on Web.
 
@@ -154,7 +154,7 @@ dsh plugin --profile web remove dsh-flash-presets
 If you only need static YAML presets (without Settings Workbench, plan mode, concurrency speed-ups, or `fl-bash`), use the DSH `0.1.7`+ plugin-row install script (do not stack with the plugin card):
 
 ```bash
-git clone --depth 1 -b v0.4.5-alpha2 https://github.com/LarryE135/dsh-flash-presets.git
+git clone --depth 1 -b v0.4.5 https://github.com/LarryE135/dsh-flash-presets.git
 cd dsh-flash-presets
 bash scripts/install.sh --profile web            # Windows: scripts\install.ps1 -Profile web
 bash scripts/install.sh --uninstall --profile web
@@ -209,7 +209,7 @@ Click the plan icon next to the composer to open a 4-way adaptive popover (compa
 
 ### 4. `fl-bash 1.2.3` (Built-In Windows x64 Native Bash, On by Default)
 
-- **Bundled shell**. The development build includes [fl-bash 1.2.3](https://github.com/LarryE135/fl-bash/releases/tag/v1.2.3) (3.12 MiB; published npm `0.4.5-alpha2` bundles `1.1.7`), which fixes accidental deletion on empty paths, loss of backup directories and self-appending output loops. It includes built-in `readlink`/`expand`, expanded `jq 1.7` (`-f`/`--raw-output0`/`path()`), `awk isarray`, persistent `exec` redirections across control flow/functions, `ln`/`cp`/`mv` file-loss & Windows NTFS symlink fixes, and static `--check=read-only` AST inspection. Command substitution preserves non-UTF-8 bytes. The built-in `grep` accepts byte patterns on the command line and in pattern files. On CP936 systems, `test -f` and `cat` can use Chinese filenames from `cmd.exe /d /c dir /b` directly. The shell runs from a read-only copy under `LOCALAPPDATA` to avoid locking the installed file during upgrades.
+- **Bundled shell**. This release includes [fl-bash 1.2.3](https://github.com/LarryE135/fl-bash/releases/tag/v1.2.3) (3.12 MiB), which fixes accidental deletion on empty paths, loss of backup directories and self-appending output loops. It includes built-in `readlink`/`expand`, expanded `jq 1.7` (`-f`/`--raw-output0`/`path()`), `awk isarray`, persistent `exec` redirections across control flow/functions, `ln`/`cp`/`mv` file-loss & Windows NTFS symlink fixes, and static `--check=read-only` AST inspection. Command substitution preserves non-UTF-8 bytes. The built-in `grep` accepts byte patterns on the command line and in pattern files. On CP936 systems, `test -f` and `cat` can use Chinese filenames from `cmd.exe /d /c dir /b` directly. The shell runs from a read-only copy under `LOCALAPPDATA` to avoid locking the installed file during upgrades.
 - **Background jobs and monitoring**. With DSH jobs available, pass `run_in_background: true` to get a `jobId`. Use `job_list` for status, `job_output` for logs and exit codes, or `job_kill` to stop a job. Foreground execution remains the default. Both modes share the same approval, sandbox and timeout settings (120 seconds by default). Active foreground or background `fl_bash` tasks running over 10 seconds appear in the conditional 4th **Monitor** tab for that session (requires both `planMode` and Web UI enabled). [Usage example](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md#dsh-后台任务)
 - **Python and Node paths**. The tool description shows how to pass `"/tmp/a b.txt"` as a separate argument and read it with Python’s `sys.argv[1]`. `flash-sh` converts path arguments and leaves `/tmp/` and `/c/` paths embedded in source code unchanged.
 - **Default `pwsh` isolation**: once `fl_bash` registers on Windows x64, Flash presets hide inherited `pwsh` bindings and reject direct calls; set `DSH_FLASH_PRESETS_PREFER_FL_BASH=0` and restart to restore both shells.
@@ -317,6 +317,13 @@ bash scripts/selftest.sh                   # Installer / uninstall / publish-gua
 ---
 
 ## Version History
+
+### v0.4.5 (2026-12-27)
+
+- Adds support for DSH `0.4.0-rc.1` and keeps tool descriptions stable for prompt caching. Fixes `binding resolution must be lossless JSON` errors in `run_code` when multiple copies of PTC are installed.
+- Plan Mode applies the last selection before the next model request. Fixes duplicate reviews within a step, delayed approvals being mistaken for cancellations, and sessions picking up each other's plans in a shared workspace.
+- Bundles `fl-bash 1.2.3` on Windows x64 with fixes for empty paths, backup directories and appending a file to itself. Includes background jobs, long-running command monitoring and the session compatibility fixes from both alpha releases.
+- Fixes stalled settings saves and the context retention ratio shown in the efficiency panel. Preset IDs, default compaction thresholds and legacy session mappings are unchanged.
 
 ### v0.4.5-alpha2 (2026-12-25)
 
