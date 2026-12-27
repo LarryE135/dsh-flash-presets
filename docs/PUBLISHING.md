@@ -90,7 +90,9 @@ npm run verify     # 执行 17 项校验
 bash scripts/selftest.sh
 ```
 
-上面几步全绿再往下走。`prepublishOnly` 会把整条链（`npm run verify` 的 17 步 + `compose-bundle-patch --check` + `bench-release-checklist` + `verify-release-hygiene` + `selftest.sh`）再跑一遍，**任何一步失败都会中止发布**。
+上面几步全绿再往下走。`prepublishOnly` 会把整条链（`npm run verify` 的 17 步 + `compose-bundle-patch --check` + `bench-release-checklist` + `verify-release-hygiene` + `selftest.sh`）再跑一遍，**任何一步失败都会中止本地普通目录发布**。
+
+> 正式发布优先使用 `.github/workflows/release.yml`。`--ignore-scripts` 和直接发布 tarball 都会跳过 `prepublishOnly`，因此工作流的 `verify`、`publish-npm` 两个作业与 `scripts/publish-npm.sh` 的实发路径均直接运行 `node scripts/verify-release-hygiene.mjs --publish`。远端版本标签必须指向干净的当前提交，若有本地标签也要一致。npm 上的发布权限由 Trusted Publisher 和令牌配置控制。
 
 另外**人工过一遍文档陈述**：README 与 `docs/` 都在包里，脚本查不出"这句话还与事实相反"。发布前对照实测核一遍安装渠道、版本号、依赖写法、已知限制——0.2.2 → 0.2.3 就是因为 `docs/版本与兼容性.md` 还写着"npm 未发布"才需要重发。
 
@@ -127,24 +129,23 @@ npm 现在**强制要求发布时存在 2FA**。三种情况：
 - Packages: 首版发布前包还不存在，下拉里选不到 → 只能 **All packages**；发过之后回来改成只限 `dsh-flash-presets`。
 - 勾 **Bypass two-factor authentication (2FA)**。
 
-推荐**一次性隔离传递**（不改写本机 `~/.npmrc`，脚本退出自动删除 `0600` 临时凭据，也不回显密钥）：
+仅在需要本地应急发布时，显式设置 `ALLOW_MANUAL_PUBLISH=1`。下面的示例使用临时凭据。脚本会在退出时删除临时配置并保留现有 `~/.npmrc`。
 
 ```bash
-# 方式 A：通过环境变量传入一次性 token（需勾选 Bypass 2FA）
-NPM_TOKEN="<token>" bash scripts/publish-npm.sh --dry-run
-NPM_TOKEN="<token>" bash scripts/publish-npm.sh
+# 先试运行。使用权限为 0600 的令牌文件，避免命令行历史记录令牌。
+NPM_TOKEN_FILE="/path/to/npm-token.txt" bash scripts/publish-npm.sh --dry-run
 
-# 方式 B：放入 0600 临时文件传入（避免进入 shell 历史）
-NPM_TOKEN_FILE="/path/to/npm-token.txt" bash scripts/publish-npm.sh
+# 本地应急发布
+ALLOW_MANUAL_PUBLISH=1 NPM_TOKEN_FILE="/path/to/npm-token.txt" bash scripts/publish-npm.sh
 ```
 
-若本机 `~/.npmrc` 已有有效长期凭据，也可直接运行 `bash scripts/publish-npm.sh`（不传 `NPM_TOKEN` 时自动沿用本机配置；发包前仍会先做 `npm whoami` 快速校验）。
+若已有可用的本机 npm 凭据，可以省略 `NPM_TOKEN_FILE`。脚本会先用 `npm whoami` 验证登录状态。
 
-> 不要将 token 写进仓库或贴进聊天记录。若需手动写回 `~/.npmrc`，仅在个人机器上运行 `npm config set //registry.npmjs.org/:_authToken=<token>` 后再 `npm whoami` 验证。
+> 请勿将令牌写进仓库、命令行历史或聊天记录。
 
 ## 4. 发布
 
-**先按 §5 打 tag 并 `git push origin $TAG`** —— `scripts/publish-npm.sh` 会断言「tag 已推到 origin 且等于 HEAD」，否则直接 fail。推荐整条用 `bash scripts/publish-npm.sh`（= 本节 + `npm whoami` 前置校验 + 若 GitHub Release `vX.Y.Z` 已先发则自动逐文件比对 `.tgz` 一致性 + `verify-published` 复核）。
+先按 §5 打标签并推送到 `origin`，再通过 `release.yml` 试运行。若需本地应急发布，按 §3 的命令执行。脚本会核对标签、工作树和 CI，并在已有同版 GitHub Release 时逐文件比对附件。
 
 使用 `NPM_TOKEN` 或 `NPM_TOKEN_FILE` 时，脚本会将令牌写入本次发布专用的临时 npm 配置，移除子进程环境中的令牌变量，并在退出时清理配置。若已有同版 Release 附件，先用 `npm pack --ignore-scripts` 比对内容，避免提前改写生成文件。只有显式设置 `ALLOW_RELEASE_DIFF=1` 才会跳过附件查询、下载和比对。发布后脚本会在同一超时窗口内轮询 npm 官方 registry 的版本和 dist-tag。
 
@@ -152,8 +153,8 @@ NPM_TOKEN_FILE="/path/to/npm-token.txt" bash scripts/publish-npm.sh
 
 ```bash
 bash scripts/publish-npm.sh --dry-run  # 推荐：完整跑前置守卫 + npm publish --dry-run
-npm publish --dry-run                  # 或单独本地试打包：看 total files 与 shasum
-npm publish --otp=<6 位码>             # 手动真发；token 勾了 Bypass 2FA 时直接 npm publish 即可
+npm publish --dry-run                  # 或单独本地试打包：看 total files 与 shasum（dry-run 不触发手工发版阻断）
+ALLOW_MANUAL_PUBLISH=1 npm publish --otp=<6 位码>  # 紧急本地兜底；正式发布请优先走 .github/workflows/release.yml（OIDC provenance）
 ```
 
 成功标志：`+ dsh-flash-presets@X.Y.Z`。**发布不可逆**（72 小时内可 unpublish），所以 `--dry-run` 那一步不要跳。
@@ -225,7 +226,7 @@ RELEASE_NOTES=/tmp/notes.md bash scripts/publish.sh
 
 ### 插件（`dsh-plan-mode-ui`）不单独建 Release
 
-插件版本号（`dsh-plan-mode-ui` 当前 `1.0.0`，见 `plugins/plan-mode-ui/package.json`；与 fl-bash 插件 `plugins/flash-sh` 的 1.1.9 无关）独立演进，但**发布面跟着主版本走**：
+插件版本号（`dsh-plan-mode-ui` 当前 `1.0.0`，见 `plugins/plan-mode-ui/package.json`；与 fl-bash 插件 `plugins/flash-sh` 的 1.2.2 无关）独立演进，但**发布面跟着主版本走**：
 
 - **不打 `plan-mode-ui-*` tag**，也不单独建 Release。一旦打了，Releases 页会多出一条，
   而且按提交时间排序时它常常变成 `Latest`，把主版本顶下去（2026-10-31 实测踩过，已撤销）。

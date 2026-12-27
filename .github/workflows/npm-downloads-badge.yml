@@ -4,14 +4,11 @@ name: npm downloads badge
 # 这个 workflow 按「显式日期区间」查一次，把结果写进 badges/downloads.json，
 # README 用 shields.io 的 endpoint badge 读它（见 README 顶部 npm downloads 徽章）。
 #
-# 2026-11-17：main 开了分支保护（required_status_checks，无绕过），本 workflow 不再往 main 提交，
-# 改为把 JSON 推到长期分支 badges；README 的 endpoint 徽章指向该分支的 raw 文件。
-# 触发策略（2026-10-28 调整）：
-#   push      —— 每次往 main 推代码时顺手刷新（实测一次约 13s），README 不会落后几天；
-#   schedule  —— 每天兜底一次。GitHub 的 cron 是 best-effort，可能延迟甚至整次漏跑
-#                （2026-10-28 03:23Z 那次就没有出现运行记录），所以不能只靠它；
-#   dispatch  —— 手动兜底：gh workflow run npm-downloads-badge.yml --ref main
-# 防自激有两层：bot 自己的提交不再触发（job 级 if），且脚本发现数值没动就不提交。
+# 安全与卫生设计（两阶段权限隔离 + orphan 单文件分支）：
+#   1. compute 作业仅持有 contents: read（persist-credentials: false），运行 main 内的统计脚本并做严格格式校验，
+#      仅通过 job outputs 传递 label / message / color / cache_seconds；
+#   2. publish 作业持有 contents: write，只检出徽章文件，不执行仓库脚本，只把 badges/downloads.json 写入
+#      orphan 分支 badges（避免把 main 全量快照推送到 badges 分支，也隔离写入令牌与仓库脚本执行）。
 on:
   push:
     branches: [main]
@@ -20,53 +17,120 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: npm-downloads-badge
   cancel-in-progress: false
 
 jobs:
-  badge:
+  compute:
     if: github.actor != 'github-actions[bot]'
     runs-on: ubuntu-latest
-    timeout-minutes: 10   # 默认 360 分钟：脚本卡住就是白占 runner（本轮 P3）
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      label: ${{ steps.gen.outputs.label }}
+      message: ${{ steps.gen.outputs.message }}
+      color: ${{ steps.gen.outputs.color }}
+      cache_seconds: ${{ steps.gen.outputs.cache_seconds }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 
-      - name: Regenerate badges/downloads.json
-        run: node scripts/npm-downloads-badge.mjs
-
-      - name: Commit when the number moved
-        if: github.ref == 'refs/heads/main'
+      - name: Regenerate & validate badges/downloads.json (read-only)
+        id: gen
         run: |
           set -euo pipefail
-          # 比较基准是 badges 分支上的文件，不是 main（第二轮审计 P2-1）：main 已受分支保护、
-          # 不再被这个 job 写，它那份 JSON 会一直停在切换前，拿它比等于每次都「有变化」。
-          if git fetch -q --depth=1 origin badges 2>/dev/null; then
-            if git show origin/badges:badges/downloads.json 2>/dev/null | diff -q - badges/downloads.json >/dev/null; then
-              echo "downloads unchanged — nothing to commit"
+          node scripts/npm-downloads-badge.mjs
+          node -e '
+            const fs = require("node:fs");
+            const raw = fs.readFileSync("badges/downloads.json", "utf8");
+            if (raw.length > 256) throw new Error("badge json too large");
+            const data = JSON.parse(raw);
+            if (data.schemaVersion !== 1) throw new Error("bad schemaVersion");
+            if (!/^[a-zA-Z0-9 _.-]{1,32}$/.test(String(data.label ?? ""))) throw new Error("bad label");
+            if (!/^[0-9.kKmM+/a-zA-Z -]{1,32}$/.test(String(data.message ?? ""))) throw new Error("bad message");
+            if (!/^[a-zA-Z0-9#_-]{1,24}$/.test(String(data.color ?? ""))) throw new Error("bad color");
+            if (!Number.isInteger(data.cacheSeconds) || data.cacheSeconds < 300 || data.cacheSeconds > 86400) throw new Error("bad cacheSeconds");
+            const out = process.env.GITHUB_OUTPUT;
+            fs.appendFileSync(out, "label=" + data.label + "\n");
+            fs.appendFileSync(out, "message=" + data.message + "\n");
+            fs.appendFileSync(out, "color=" + data.color + "\n");
+            fs.appendFileSync(out, "cache_seconds=" + data.cacheSeconds + "\n");
+          '
+
+  publish:
+    needs: compute
+    if: github.ref == 'refs/heads/main' && github.actor != 'github-actions[bot]' && needs.compute.outputs.message != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          sparse-checkout: |
+            badges/downloads.json
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Push single-file orphan commit to badges branch when changed
+        env:
+          BADGE_LABEL: ${{ needs.compute.outputs.label }}
+          BADGE_MESSAGE: ${{ needs.compute.outputs.message }}
+          BADGE_COLOR: ${{ needs.compute.outputs.color }}
+          BADGE_CACHE_SECONDS: ${{ needs.compute.outputs.cache_seconds }}
+        run: |
+          set -euo pipefail
+          TMP_JSON="$(mktemp "${RUNNER_TEMP:-/tmp}/downloads.XXXXXX.json")"
+          trap 'rm -f "$TMP_JSON"' EXIT
+          node -e '
+            const fs = require("node:fs");
+            const label = process.env.BADGE_LABEL || "";
+            const message = process.env.BADGE_MESSAGE || "";
+            const color = process.env.BADGE_COLOR || "";
+            const cacheSeconds = Number(process.env.BADGE_CACHE_SECONDS);
+            if (!/^[a-zA-Z0-9 _.-]{1,32}$/.test(label)) throw new Error("bad label");
+            if (!/^[0-9.kKmM+/a-zA-Z -]{1,32}$/.test(message)) throw new Error("bad message");
+            if (!/^[a-zA-Z0-9#_-]{1,24}$/.test(color)) throw new Error("bad color");
+            if (!Number.isInteger(cacheSeconds) || cacheSeconds < 300 || cacheSeconds > 86400) throw new Error("bad cacheSeconds");
+            const payload = JSON.stringify({ schemaVersion: 1, label, message, color, cacheSeconds }, null, 2) + "\n";
+            fs.writeFileSync(process.argv[1], payload, "utf8");
+          ' "$TMP_JSON"
+
+          # 直接生成只含一个文件的 Git 树，避免稀疏检出仍在索引里保留主分支的其他文件。
+          BLOB="$(git hash-object -w "$TMP_JSON")"
+          DIR="$(printf '100644 blob %s\tdownloads.json\n' "$BLOB" | git mktree)"
+          TREE="$(printf '040000 tree %s\tbadges\n' "$DIR" | git mktree)"
+          PREVIOUS=""
+          if git fetch -q --depth=1 origin refs/heads/badges 2>/dev/null; then
+            PREVIOUS="$(git rev-parse FETCH_HEAD)"
+            if [ "$(git rev-parse "$PREVIOUS^{tree}")" = "$TREE" ]; then
+              echo "downloads unchanged and badges branch is already single-file — nothing to commit"
               exit 0
             fi
           fi
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add badges/downloads.json
-          # 第六轮 P1-C5：若下载量恰好回落到 main 上冻结的旧值，origin/badges 有变化但相对 HEAD 无 staged diff；
-          # 此时用 --allow-empty 仍能把 HEAD 里的当前文件推回 badges，不再退出 1。
-          if git diff --cached --quiet; then
-            git commit --allow-empty -m "chore(badge): npm downloads $(date -u +%F) (sync back to main value)"
-          else
-            git commit -m "chore(badge): npm downloads $(date -u +%F)"
+          COMMIT="$(git commit-tree "$TREE" -m "chore(badge): npm downloads $(date -u +%F)")"
+          TREE_FILES="$(git ls-tree -r --name-only "$COMMIT")"
+          if [ "$TREE_FILES" != "badges/downloads.json" ]; then
+            echo "::error::badges orphan commit must contain only badges/downloads.json, got: $TREE_FILES"
+            exit 1
           fi
-          # 只推 badges：main 开了必过状态检查且无绕过，直推会被 GH013 拒绝。
-          # 该分支只放这一个 JSON，允许强推，也就不需要 rebase 重试那套。
           for attempt in 1 2 3 4 5; do
-            if git push --force origin HEAD:badges; then
-              echo "pushed to badges on attempt $attempt"
+            if git push --force-with-lease="refs/heads/badges:$PREVIOUS" origin "$COMMIT:refs/heads/badges"; then
+              echo "pushed single-file badges/downloads.json to badges on attempt $attempt"
               exit 0
             fi
             sleep $((attempt * 5))

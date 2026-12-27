@@ -1,0 +1,19 @@
+# Protect CI workflows, verification gates, manifests, presets, and bundled binaries/runtime.
+/.github/ @LarryE135
+/scripts/ @LarryE135
+/package.json @LarryE135
+/package-lock.json @LarryE135
+/package-checksums.json @LarryE135
+/cordis.patch.yml @LarryE135
+/presets/ @LarryE135
+/lib/ @LarryE135
+/vendor/ @LarryE135
+/plugins/flash-sh/lib/ @LarryE135
+/plugins/flash-sh/vendor/ @LarryE135
+/plugins/plan-mode-ui/lib/ @LarryE135
+/plugins/*/package.json @LarryE135
+/plugins/*/cordis.patch.yml @LarryE135
+/plugins/*/scripts/ @LarryE135
+/plugins/*/test/ @LarryE135
+/tools/ @LarryE135
+/SECURITY.md @LarryE135

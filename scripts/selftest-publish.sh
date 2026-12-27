@@ -156,3 +156,51 @@ require('node:module').syncBuiltinESMExports();
 process.on('exit', () => { if (polls !== 2) process.exitCode = 1; });
 EOF
 node -r "$work/registry.cjs" scripts/verify-published.mjs --version 1.2.3 --tag latest --timeout 2 --quiet
+
+# 发布态检查直接调用 git / gh。隔离子进程，覆盖轻量与附注标签、浅克隆以及本地试打包。
+cat > "$work/hygiene.cjs" <<'EOF'
+const cp = require("node:child_process");
+cp.execFileSync = (file, args) => {
+  if (file === "gh") return args[0] === "--version" ? "stub" : "[]";
+  if (file !== "git") throw Error("unexpected command");
+  if (args[0] === "status") return process.env.FIXTURE_DIRTY || "";
+  if (args[0] === "rev-parse") {
+    if (args[1] === "HEAD") return "commit";
+    if (process.env.FIXTURE_SHALLOW) throw Error("no local tag");
+    return "commit";
+  }
+  if (args[0] === "ls-remote") {
+    const tag = "refs/tags/v" + require(process.cwd() + "/package.json").version;
+    if (process.env.FIXTURE_NO_TAG) return "";
+    if (process.env.FIXTURE_DRIFT) return "other\t" + tag;
+    return "tag-object\t" + tag + "\ncommit\t" + tag + "^{}";
+  }
+  throw Error("unexpected git command");
+};
+require("node:module").syncBuiltinESMExports();
+EOF
+(
+  unset GITHUB_ACTIONS ALLOW_MANUAL_PUBLISH npm_command npm_config_dry_run
+  hygiene() { node -r "$work/hygiene.cjs" scripts/verify-release-hygiene.mjs "$@" > "$work/hygiene.log" 2>&1; }
+  reject_hygiene() {
+    local expected="$1"
+    shift
+    if hygiene "$@" || ! grep -qF "$expected" "$work/hygiene.log"; then cat "$work/hygiene.log"; exit 1; fi
+  }
+  npm_command=publish npm_config_dry_run=true FIXTURE_DIRTY=1 hygiene
+  npm_command=publish reject_hygiene 'ALLOW_MANUAL_PUBLISH'
+  npm_config_dry_run=true reject_hygiene 'ALLOW_MANUAL_PUBLISH' --publish
+  ALLOW_MANUAL_PUBLISH=1 FIXTURE_NO_TAG=1 reject_hygiene '远端缺少版本 tag' --publish
+  GITHUB_ACTIONS=true FIXTURE_DRIFT=1 reject_hygiene '已指向历史提交' --publish
+  GITHUB_ACTIONS=true FIXTURE_DIRTY=1 reject_hygiene '工作树存在未提交改动' --publish
+  GITHUB_ACTIONS=true FIXTURE_SHALLOW=1 hygiene --publish
+  # 本地脚本必须先执行发布检查。即使请求跳过自测，也不能读凭据或走到 npm。
+  if (
+    set --
+    export SKIP_PREPUBLISH=1 DRY_RUN=0 NPM_TOKEN_FILE="$work/nonexistent"
+    node() { [ "$*" = "scripts/verify-release-hygiene.mjs --publish" ] && echo checked; return 1; }
+    source "$work/scripts/publish-npm.sh"
+  ) >"$work/manual.log" 2>&1; then exit 1; fi
+  grep -qx 'checked' "$work/manual.log"
+  grep -q '发布检查未通过' "$work/manual.log"
+)
