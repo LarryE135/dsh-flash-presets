@@ -689,19 +689,14 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.npm-cache.outputs.dir }}
-          key: npm-${{ github.job }}-${{ runner.os }}-dsh-${{ matrix.dsh }}-pnpm-${{ env.PNPM_VERSION }}-${{ steps.npm-cache.outputs.month }}-v2
+          key: npm-${{ github.job }}-${{ runner.os }}-dsh-${{ matrix.dsh }}-pnpm-${{ env.PNPM_VERSION }}-${{ steps.npm-cache.outputs.month }}-${{ runner.os == 'Windows' && 'v3' || 'v2' }}
 
-      # T = RUNNER_TEMP 的正斜杠写法：Windows 上 D:\a\_temp 里的反斜杠进了 bash / pnpm 的 file: 路径会出事。
       - name: 安装 DSH（独立前缀）、pnpm 与 js-yaml
-        timeout-minutes: 15   # 三次 npm 调用；DSH 一次最多 3×210s
-        run: |
-          T="${RUNNER_TEMP//\\//}"
-          echo "T=$T" >> "$GITHUB_ENV"
-          bash .github/scripts/npm-retry.sh i -g --prefer-offline "pnpm@${PNPM_VERSION}"
-          bash .github/scripts/npm-retry.sh i --prefix "$T/dsh-host" --prefer-offline --no-audit --no-fund "@deepseek-ai/dsh@$DSH_VERSION"
-          echo "$T/dsh-host/node_modules/.bin" >> "$GITHUB_PATH"
-          echo "DSH_NM=$T/dsh-host/node_modules" >> "$GITHUB_ENV"
-          bash .github/scripts/npm-retry.sh install --no-save --silent --ignore-scripts --prefer-offline js-yaml@4.1.0
+        timeout-minutes: 15
+        env:
+          # --prefix 可能改变 npm 读取的全局配置，显式使用刚恢复的下载目录。
+          npm_config_cache: ${{ steps.npm-cache.outputs.dir }}
+        run: bash .github/scripts/install-dsh-host.sh
 
       - name: 版本确认
         run: |
@@ -927,17 +922,15 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.npm-cache.outputs.dir }}
-          key: npm-${{ github.job }}-${{ runner.os }}-dsh-${{ matrix.dsh }}-pnpm-${{ env.PNPM_VERSION }}-${{ steps.npm-cache.outputs.month }}-v1
+          key: npm-${{ github.job }}-${{ runner.os }}-dsh-${{ matrix.dsh }}-pnpm-${{ env.PNPM_VERSION }}-${{ steps.npm-cache.outputs.month }}-${{ runner.os == 'Windows' && 'v3' || 'v1' }}
+
       - name: 安装 DSH（独立前缀）、pnpm 与 js-yaml
         timeout-minutes: 15
-        run: |
-          T="${RUNNER_TEMP//\\//}"
-          echo "T=$T" >> "$GITHUB_ENV"
-          bash .github/scripts/npm-retry.sh i -g --prefer-offline "pnpm@${PNPM_VERSION}"
-          bash .github/scripts/npm-retry.sh i --prefix "$T/dsh-host" --prefer-offline --no-audit --no-fund "@deepseek-ai/dsh@$DSH_VERSION"
-          echo "$T/dsh-host/node_modules/.bin" >> "$GITHUB_PATH"
-          echo "DSH_NM=$T/dsh-host/node_modules" >> "$GITHUB_ENV"
-          bash .github/scripts/npm-retry.sh install --no-save --silent --ignore-scripts --prefer-offline js-yaml@4.1.0
+        env:
+          # --prefix 可能改变 npm 读取的全局配置，显式使用刚恢复的下载目录。
+          npm_config_cache: ${{ steps.npm-cache.outputs.dir }}
+        run: bash .github/scripts/install-dsh-host.sh
+
       - name: 插件卡安装、启动探针与全量插件单测
         timeout-minutes: 8
         env:
