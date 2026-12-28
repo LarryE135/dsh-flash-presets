@@ -1,6 +1,7 @@
-// Run the published DSH SlotCore, preset controllers and components with local
+// Run the published DSH preset controllers and components with local
 // stand-ins for the transport, surrounding services, React and snapshot stores.
 import assert from "node:assert/strict";
+import presetPackage from "@deepseek-ai/dsh-client-ui-agent-preset/package.json" with { type: "json" };
 
 let loaded;
 globalThis.window = { __ModuleLoader__: { load: (definition) => { loaded = definition; } } };
@@ -28,17 +29,38 @@ function requireClient(id) {
   throw new Error("Unexpected preset client dependency " + id);
 }
 
-// DSH 0.2 exports SlotCore from the package root, later versions from the browser bundle.
-let { SlotCore } = await import("@deepseek-ai/dsh-client-ui-slots");
-if (!SlotCore) {
-  await import("@deepseek-ai/dsh-client-ui-slots/client");
-  SlotCore = loaded.factory(requireClient).SlotCore;
+// DSH 0.2 bundles the slot registry into its frontend and lists its standalone
+// package only as a devDependency. Supply the registration surface in that case.
+// Always load the real preset UI, and let failures inside installed modules fail.
+async function createSlots() {
+  let url;
+  try {
+    url = import.meta.resolve("@deepseek-ai/dsh-client-ui-slots");
+  } catch (error) {
+    if (error.code !== "ERR_MODULE_NOT_FOUND" || !presetPackage.version.startsWith("0.2.")) throw error;
+    const entries = new Set();
+    return {
+      register(options, component) {
+        const entry = { options, component, locale: options.locale, inject: options.inject };
+        entries.add(entry);
+        return () => entries.delete(entry);
+      },
+      entries: (name) => [...entries].filter((entry) => entry.options.name === name),
+      subscribe: () => () => {}, // All preset registrations precede plugin activation.
+    };
+  }
+  let { SlotCore } = await import(url);
+  if (!SlotCore) {
+    await import("@deepseek-ai/dsh-client-ui-slots/client");
+    SlotCore = loaded.factory(requireClient).SlotCore;
+  }
+  return new SlotCore();
 }
+const slots = await createSlots();
 await import("@deepseek-ai/dsh-client-ui-agent-preset/client");
 const presets = loaded.factory(requireClient);
 await import("../lib/client.js");
 const plugin = loaded.factory(requireClient);
-const slots = new SlotCore();
 const hero = "conversation.hero.agentPreset";
 const header = "conversation.session.header.actions";
 const composer = "conversation.input.left";
@@ -85,7 +107,7 @@ const ctx = {
 presets.apply(ctx);
 const surfaces = [hero, header, settings, composer].flatMap((name) => {
   const entry = slots.entries(name).find((item) => item.locale === "settings.agentPreset");
-  if (!entry && name === composer) return []; // No composer badge on 0.2.
+  if (!entry && name === composer && presetPackage.version.startsWith("0.2.")) return []; // No composer badge on 0.2.
   assert.ok(entry, name);
   const face = entry.inject();
   const props = {
@@ -142,4 +164,4 @@ plugin.dispose();
 assert.equal(section.face.hooks.agentPresetSection.getSnapshot().rows[0], row);
 for (const { entry, original } of surfaces) assert.equal(entry.component, original);
 assert.deepEqual(Object.getOwnPropertyDescriptors(remote), originals);
-console.log("preset-labels: DSH " + surfaces.length + " preset surfaces passed");
+console.log("preset-labels: DSH " + presetPackage.version + ", " + surfaces.length + " preset surfaces passed");
