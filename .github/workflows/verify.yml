@@ -654,7 +654,7 @@ jobs:
   dsh-real:
     name: real DSH ${{ matrix.dsh }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 30 || 20 }}
+    timeout-minutes: ${{ matrix.dsh == '0.3.0-rc.5' && 35 || matrix.os == 'windows-latest' && 30 || 20 }}
     strategy:
       fail-fast: false
       matrix:
@@ -664,6 +664,8 @@ jobs:
           # 最低支持版本仍用单次 tools.execute；Windows 端覆盖随包 Shell 与旧版下限实机调用（Ubuntu 下限由 integration 守卫）。
           - os: windows-latest
             dsh: 0.2.1-rc.5
+          - os: ubuntu-latest
+            dsh: 0.3.0-rc.5
     defaults:
       run:
         shell: bash
@@ -854,9 +856,18 @@ jobs:
           fi
           cd plugins/plan-mode-ui && bash test/run.sh
 
+      - name: 独立 fl-bash 真实宿主安装与启动回归（real-dsh.sh，Linux 0.3.0-rc.5）
+        if: runner.os == 'Linux' && matrix.dsh == '0.3.0-rc.5'
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          git clone -q https://github.com/LarryE135/fl-bash.git "$T/fl-bash-real"
+          git -C "$T/fl-bash-real" checkout -q b8b79968162468755edfdb3023231b24febc2f8c
+          (cd "$T/fl-bash-real" && cargo build --release --locked -q)
+          DSH_REAL_NM="$DSH_NM" FLASH_SH_TEST_BIN="$T/fl-bash-real/target/release/flash-sh" bash plugins/flash-sh/test/real-dsh.sh
+
   # 扩展兼容巡检（仅每周定时 schedule 或发版前手动 workflow_dispatch 执行）：覆盖 next (0.3.0-rc.5) 与历史 0.2.2-rc.5。
   dsh-compat-extended:
-    name: extended DSH ${{ matrix.dsh }} (${{ matrix.os }})
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.os == 'windows-latest' && 30 || 20 }}
@@ -864,8 +875,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            dsh: 0.3.0-rc.5
           - os: windows-latest
             dsh: 0.3.0-rc.5
           - os: ubuntu-latest
@@ -932,16 +941,6 @@ jobs:
             ln -s "$DSH_NM" plugins/plan-mode-ui/node_modules
           fi
           cd plugins/plan-mode-ui && bash test/run.sh
-
-      - name: 独立 fl-bash 真实宿主安装与启动回归（real-dsh.sh，Linux 0.3.0-rc.5）
-        if: runner.os == 'Linux' && matrix.dsh == '0.3.0-rc.5'
-        timeout-minutes: 15
-        run: |
-          set -euo pipefail
-          git clone -q https://github.com/LarryE135/fl-bash.git "$T/fl-bash-real"
-          git -C "$T/fl-bash-real" checkout -q b8b79968162468755edfdb3023231b24febc2f8c
-          (cd "$T/fl-bash-real" && cargo build --release --locked -q)
-          DSH_REAL_NM="$DSH_NM" FLASH_SH_TEST_BIN="$T/fl-bash-real/target/release/flash-sh" bash plugins/flash-sh/test/real-dsh.sh
 
   # fl-bash 进 DSH 沙箱（@deepseek-ai/dsh-sandbox-local）实机验证：Windows 阻断，Linux 仅参考
   fl-bash-sandbox:

@@ -1,9 +1,7 @@
 # 手动触发的安全发版流水线（两阶段权限隔离：verify 无发版凭据 + publish-npm 零第三方依赖 OIDC / npm publish --provenance）。
 #
-# 触发方式：在 GitHub Actions 页面手动运行 release，传入已推送到 origin/main 的 tag（如 v0.4.0）。
-# 默认 dry_run=true（执行全部门禁与 provenance 试发布，不真正发 npm）；确认无误后再以 dry_run=false 执行正式发布。
-# 认证：优先支持 npm Trusted Publishing（GitHub OIDC，无需长期密钥；仓库需在 npmjs.com 配置 Trusted Publisher），
-# 若尚未配置 Trusted Publisher，可配置仓库 Secret `NPM_TOKEN` 作为回退（同样携带 --provenance 签发 SLSA 证明）。
+# 从已合入 main 的签名版本标签派发，ref 和输入 tag 必须相同。dry_run 默认为 true。
+# 发布前须将 GitHub release 环境限制为受审的 v* 标签，并在 npm Trusted Publisher 绑定该环境。
 name: release
 
 on:
@@ -46,6 +44,7 @@ jobs:
       actions: read
     outputs:
       tag_sha: ${{ steps.tag-check.outputs.tag_sha }}
+      tag_object: ${{ steps.tag-check.outputs.tag_object }}
       pkg_ver: ${{ steps.tag-check.outputs.pkg_ver }}
       dist_tag: ${{ steps.version-check.outputs.dist_tag }}
     steps:
@@ -60,6 +59,7 @@ jobs:
             echo "✖ 非法 tag 格式：$INPUT_TAG（期望 vX.Y.Z）" >&2
             exit 1
           fi
+          [ "$GITHUB_REF" = "refs/tags/$INPUT_TAG" ] || { echo "请从对应版本标签派发工作流" >&2; exit 1; }
           case "$INPUT_DIST_TAG" in
             auto|next|latest) ;;
             *)
@@ -85,7 +85,11 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --no-tags origin main:refs/remotes/origin/main
-          TAG_SHA="$(git rev-parse "${INPUT_TAG}^{commit}")"
+          TAG_SHA="$(git rev-parse "refs/tags/${INPUT_TAG}^{commit}")"
+          TAG_OBJECT="$(git rev-parse "refs/tags/${INPUT_TAG}^{tag}")"
+          [ "$GITHUB_SHA" = "$TAG_SHA" ] || { echo "标签与派发时提交不同" >&2; exit 1; }
+          echo "RELEASE_TAG_OBJECT=$TAG_OBJECT" >> "$GITHUB_ENV"
+          echo "tag_object=$TAG_OBJECT" >> "$GITHUB_OUTPUT"
           HEAD_SHA="$(git rev-parse HEAD)"
           [ "$TAG_SHA" = "$HEAD_SHA" ] || { echo "✖ HEAD ($HEAD_SHA) != tag ($TAG_SHA)" >&2; exit 1; }
           git merge-base --is-ancestor "$TAG_SHA" refs/remotes/origin/main || {
@@ -169,18 +173,30 @@ jobs:
             | node scripts/check-publish-version.mjs "$PKG_VER" "$DIST_TAG"
           echo "dist_tag=$DIST_TAG" >> "$GITHUB_OUTPUT"
 
-      - name: 试打包检查清单（npm pack --dry-run）
+      - name: 从标签试打包并核验 Release 附件清单
         shell: bash
-        run: npm pack --dry-run
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d)"
+          git archive --format=zip -o "$dir/dsh-flash-presets-v$PKG_VER.zip" "$TAG_SHA"
+          npm pack --ignore-scripts --pack-destination "$dir" >/dev/null
+          node scripts/release-checksums.mjs "$dir"
+          (cd "$dir" && sha256sum --check --strict SHA256SUMS.txt)
 
   # 阶段 2：隔离发布作业（零第三方 npm install，仅发布阶段 1 锁定的 commit SHA）
   publish-npm:
     name: publish-npm (${{ inputs.tag }}, dry_run=${{ inputs.dry_run }})
     needs: verify
+    if: github.ref_type == 'tag' && github.ref_name == inputs.tag && github.sha == needs.verify.outputs.tag_sha
+    environment: release
+    env:
+      RELEASE_TAG_OBJECT: ${{ needs.verify.outputs.tag_object }}
+      DRY_RUN: ${{ inputs.dry_run }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
+      actions: read
       id-token: write
     steps:
       - name: 检出 verify 阶段锁定的提交 SHA
@@ -222,9 +238,8 @@ jobs:
       - name: 发布到 npm（含 SLSA provenance）
         shell: bash
         env:
-          DRY_RUN: ${{ inputs.dry_run }}
           NPM_DIST_TAG: ${{ needs.verify.outputs.dist_tag }}
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           set +x
@@ -233,48 +248,15 @@ jobs:
             next|latest) ;;
             *) echo "✖ 非法 dist-tag：$DIST_TAG" >&2; exit 1 ;;
           esac
-          # OIDC Trusted Publishing 与空 _authToken/NODE_AUTH_TOKEN 冲突：
-          # 仅在显式配置了 secrets.NPM_TOKEN 时写入 0600 临时 userconfig，未配置时走干净的 OIDC 路径。
-          TMP_NPMRC=""
-          TMP_LOG=""
-          cleanup_pub() {
-            [ -n "$TMP_NPMRC" ] && rm -f "$TMP_NPMRC" 2>/dev/null || true
-            [ -n "$TMP_LOG" ] && rm -f "$TMP_LOG" 2>/dev/null || true
-          }
-          trap cleanup_pub EXIT
-          trap 'cleanup_pub; exit 130' INT
-          trap 'cleanup_pub; exit 143' TERM
-
+          case "$DRY_RUN" in true|false) ;; *) exit 1 ;; esac
+          node scripts/verify-release-hygiene.mjs --publish
+          unset GH_TOKEN NPM_TOKEN NODE_AUTH_TOKEN
+          : "${ACTIONS_ID_TOKEN_REQUEST_URL:?缺少 OIDC endpoint}" "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:?缺少 OIDC token}"
+          # dry-run 可能交换 OIDC 令牌。端点存在不代表 npm 接受该身份。
           EXTRA_ARGS=(--registry=https://registry.npmjs.org/)
           AUTH_MODE="OIDC"
-          if [ -n "${NPM_TOKEN:-}" ]; then
-            case "$NPM_TOKEN" in
-              *[[:space:]]*)
-                echo "✖ secrets.NPM_TOKEN 包含空白或换行字符，已拒绝写入临时凭据" >&2
-                exit 1 ;;
-            esac
-            AUTH_MODE="NPM_TOKEN"
-            TMP_NPMRC="$(umask 077 && mktemp "${TMPDIR:-/tmp}/dsh-ci-npmrc.XXXXXX")"
-            chmod 600 "$TMP_NPMRC" 2>/dev/null || true
-            printf 'registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > "$TMP_NPMRC"
-            EXTRA_ARGS=(--userconfig "$TMP_NPMRC" --registry=https://registry.npmjs.org/)
-          fi
-          unset NPM_TOKEN NODE_AUTH_TOKEN
-          echo "npm 发布认证模式：${AUTH_MODE}（dist-tag=${DIST_TAG}，dry_run=${DRY_RUN}）"
-
-          if [ "$AUTH_MODE" = "NPM_TOKEN" ]; then
-            WHOAMI="$(npm whoami "${EXTRA_ARGS[@]}")" || {
-              echo "✖ NPM_TOKEN 认证失败（npm whoami 未通过）" >&2
-              exit 1
-            }
-            echo "✓ npm whoami 验证通过：${WHOAMI}"
-          else
-            if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
-              echo "✖ OIDC 模式缺少 ACTIONS_ID_TOKEN_REQUEST_URL/TOKEN（请确认 job 已授予 id-token: write 且在 npmjs.com 配置了 Trusted Publisher，或配置 secrets.NPM_TOKEN）" >&2
-              exit 1
-            fi
-            echo "✓ GitHub Actions OIDC 运行时令牌端点可用（注：npm publish --dry-run 不实际向 registry 交换 OIDC 令牌，须先在 npmjs.com 确认 Trusted Publisher 已绑定本仓库与 release.yml）"
-          fi
+          TMP_LOG=""
+          trap 'if [ -n "$TMP_LOG" ]; then rm -f "$TMP_LOG"; fi' EXIT
 
           redact_log() {
             sed -E \
@@ -294,7 +276,7 @@ jobs:
             RC=0
             npm publish --dry-run --provenance --access public --tag "$DIST_TAG" --ignore-scripts --loglevel verbose "${EXTRA_ARGS[@]}" > "$TMP_LOG" 2>&1 || RC=$?
             redact_log "$TMP_LOG" | grep -vE '^(npm verbose|npm http)' || true
-            if grep -qiE 'requires you to be logged in|ENEEDAUTH' "$TMP_LOG"; then
+            if grep -qiE 'requires you to be logged in|ENEEDAUTH|Failed token exchange|OIDC token exchange error' "$TMP_LOG"; then
               echo "✖ DRY RUN 检测到认证未就绪（输出包含 requires you to be logged in）" >&2
               echo "--- redacted oidc/auth lines ---" >&2
               redact_log "$TMP_LOG" | grep -iE 'oidc|provenance|auth|logged in|token|401|403|404|422' | tail -40 >&2 || true
@@ -321,30 +303,17 @@ jobs:
           redact_log "$TMP_LOG" | grep -vE '^(npm verbose|npm http)' || true
 
       - name: 发布后复核 registry 生效、包内容、gitHead 与 attestations
-        if: ${{ !inputs.dry_run }}
+        if: env.DRY_RUN == 'false'
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           PKG_VER: ${{ needs.verify.outputs.pkg_ver }}
           TAG_SHA: ${{ needs.verify.outputs.tag_sha }}
           NPM_DIST_TAG: ${{ needs.verify.outputs.dist_tag }}
         run: |
           set -euo pipefail
+          node scripts/verify-release-hygiene.mjs --publish
           npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP" >/dev/null
-          node scripts/verify-published.mjs --version "$PKG_VER" --tag "${NPM_DIST_TAG:-latest}" \
+          node scripts/verify-published.mjs --version "$PKG_VER" --tag "$NPM_DIST_TAG" --commit "$TAG_SHA" \
             --tarball "$RUNNER_TEMP/dsh-flash-presets-$PKG_VER.tgz"
-          PUB_HEAD=""
-          ATT_OK=0
-          for attempt in 1 2 3 4 5 6; do
-            PUB_HEAD="$(npm view "dsh-flash-presets@${PKG_VER}" gitHead --prefer-online --fetch-retries=0 --registry=https://registry.npmjs.org/ 2>/dev/null | tr -d '\r\n' || true)"
-            if [ "$PUB_HEAD" = "$TAG_SHA" ]; then
-              if npm view "dsh-flash-presets@${PKG_VER}" dist.attestations --json --prefer-online --fetch-retries=0 --registry=https://registry.npmjs.org/ 2>/dev/null \
-                | node -e 'const a = JSON.parse(require("node:fs").readFileSync(0, "utf8")); if (!a?.provenance?.predicateType || !a?.url) process.exit(1)'; then
-                ATT_OK=1
-                break
-              fi
-            fi
-            [ "$attempt" -lt 6 ] && sleep 5
-          done
-          [ "$PUB_HEAD" = "$TAG_SHA" ] || { echo "✖ registry gitHead ($PUB_HEAD) != tag ($TAG_SHA)" >&2; exit 1; }
-          [ "$ATT_OK" = "1" ] || { echo "✖ missing npm provenance attestation for dsh-flash-presets@${PKG_VER}" >&2; exit 1; }
-          echo "✓ dsh-flash-presets@${PKG_VER} 已带 provenance 发布且 gitHead 一致（${TAG_SHA}）"
+          node scripts/verify-release-hygiene.mjs --publish

@@ -6,6 +6,7 @@
 //   SANDBOX_REQUIRE=1     沙箱不可用时算失败（CI 的 Windows job 设它）；不设则跳过
 //   SANDBOX_REPORT=x.json 把结果（含延迟）写成 JSON
 import fs from "node:fs";
+import { protectedCommands } from "./approval-cases.mjs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -219,6 +220,16 @@ x = await t(call("git push --force origin main"));
 ok(state.asked.length === asked0 + 2 && /approval rejected/.test(x.thrown ?? ""), "git push --force：每次问", JSON.stringify(x));
 x = await t(call("git -c core.fsmonitor=true status"));
 ok(state.asked.length === asked0 + 3 && /approval rejected/.test(x.thrown ?? ""), "git -c：沙箱内同样每次问（第八轮 P0-2）", JSON.stringify(x));
+// 拒绝审批后不应进入执行阶段。先检查分类，防止回归时误启动外部工具。
+for (const command of protectedCommands) {
+  const before = state.asked.length;
+  if (!mod.sandboxAskReasons(command, { cwd: ws, workspace: ws }).length) {
+    ok(false, "未识别受保护命令 " + command);
+    continue;
+  }
+  const result = await t(call(command));
+  ok(state.asked.length === before + 1 && /approval rejected/.test(result.thrown ?? ""), "拒绝后不执行 " + command, JSON.stringify(result));
+}
 state.answer = "allowed-once";
 state.mode = "read-only";
 x = await t(call("echo x > ro2.txt"));

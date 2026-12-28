@@ -9,7 +9,9 @@ cd "$HERE"
 
 RUNS_JSON=""
 NPM_VERIFY_DIR=""
+DISCLOSURE_FILE=""
 cleanup() {
+  [ -n "$DISCLOSURE_FILE" ] && rm -f "$DISCLOSURE_FILE" 2>/dev/null || true
   [ -n "$RUNS_JSON" ] && rm -f "$RUNS_JSON" 2>/dev/null || true
   [ -n "$NPM_VERIFY_DIR" ] && rm -rf "$NPM_VERIFY_DIR" 2>/dev/null || true
 }
@@ -46,7 +48,7 @@ PKG_VERSION="$(node -p 'require("./package.json").version' 2>/dev/null || echo '
 # ③ 标签必须正好指在 HEAD 上（不是「祖先」）：0.2.9 就是从 tag 之后的提交发的 npm（第六轮 U2-1）。
 if [ "$(git rev-parse HEAD)" != "$(git rev-parse "$TAG^{commit}")" ]; then
   fail "标签 ${TAG}（$(git rev-parse --short "$TAG^{commit}")）不是当前 HEAD（$(git rev-parse --short HEAD)）" \
-    "要在新提交上发版：升版本号 + 重新打标签（git tag -a ${TAG}）；不要移动已发布的 tag" \
+    "要在新提交上发版：升版本号 + 重新打标签（git tag -s ${TAG}）；不要移动已发布的 tag" \
     "已经发过 npm 的版本，包内容不可改 —— 出问题就升版本号"
 fi
 
@@ -145,12 +147,12 @@ if ! remote_tags="$(git ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG
   exit 1
 fi
 if [ -n "$remote_tags" ]; then
-  # 两个发布脚本的分工：publish-npm.sh 先推 tag 再发 npm，publish.sh 随后建 Release。
+  # 签名 tag 先经 release.yml 发布到 npm，publish.sh 随后建 Release。
   # 所以「远端已有同名 tag」本身不是错误 —— 只有它指向别的提交（想移动已发布的版本）才是。
   remote_commit="$(printf '%s\n' "$remote_tags" | awk '/\^\{\}$/{print $1; found=1} END{if(!found) exit 1}' 2>/dev/null || printf '%s\n' "$remote_tags" | awk 'NR==1{print $1}')"
   local_commit="$(git rev-parse "$TAG^{commit}" 2>/dev/null || true)"
   if [ -n "$local_commit" ] && [ "$remote_commit" = "$local_commit" ]; then
-    echo "✓ 远端标签 $TAG 已存在且指向本地同一提交（publish-npm.sh 推的），继续建 Release。"
+    echo "✓ 远端标签 $TAG 已存在且指向本地同一提交，继续建 Release。"
   else
     echo "✖ 远端标签 $TAG 指向别的提交（$remote_commit ≠ ${local_commit}）—— 已发布的版本号不得复用。" >&2
     echo "  升版本号（package.json / README / CHANGELOG）后重新打标签再跑。" >&2
@@ -162,11 +164,11 @@ fi
 # 判定一律走 node scripts/verify-published.mjs（内部用 npm view）：直连 registry 会命中边缘缓存，别自写探测。
 if [ "${ALLOW_MISSING_NPM:-0}" != "1" ]; then
   command -v node >/dev/null 2>&1 || fail "找不到 node，无法复核 npm 上是否已生效" "装 node 后重跑；确实只发 git 请设 ALLOW_MISSING_NPM=1"
-  VERIFY_PUB_ARGS=(--version "$PKG_VERSION" --timeout 8 --quiet)
+  VERIFY_PUB_ARGS=(--version "$PKG_VERSION" --timeout 30 --quiet)
   [ -n "${NPM_DIST_TAG:-}" ] && VERIFY_PUB_ARGS+=(--tag "$NPM_DIST_TAG")
-  if ! node scripts/verify-published.mjs "${VERIFY_PUB_ARGS[@]}" >/dev/null 2>&1; then
-    fail "npm 上查不到 ${PKG_VERSION}（Release 会给出装不到的版本）" \
-      "先跑 bash scripts/publish-npm.sh（发布 + 复核），再回来建 Release" \
+  if ! node scripts/verify-published.mjs "${VERIFY_PUB_ARGS[@]}"; then
+    fail "npm 版本 ${PKG_VERSION} 的上线状态或来源复核未通过，请勿重复发布" \
+      "确认标签上的 release.yml 已成功发布，且 gitHead 和来源证明有效" \
       "确实只发 git、不发 npm：ALLOW_MISSING_NPM=1 bash scripts/publish.sh"
   fi
   echo "npm 侧已确认 ${PKG_VERSION} 生效"
@@ -202,6 +204,7 @@ if command -v gh >/dev/null 2>&1 && gh_ auth status >/dev/null 2>&1; then
       PARITY_OUT="$(node scripts/tar-parity.mjs ${PARITY_ARGS[@]+"${PARITY_ARGS[@]}"} "$NPM_VERIFY_DIR/npm.tgz" "$TGZ" 2>&1)" || {
         fail "本地打包 $TGZ 与 npm 已上架 tarball 不一致：${PARITY_OUT}" "确保 GitHub Release 与 npm 产物一致，或设 ALLOW_RELEASE_DIFF=1 跳过"
       }
+      cp "$NPM_VERIFY_DIR/npm.tgz" "$TGZ"  # 保留 registry 中原始 tarball 的权限和摘要
       rm -rf "$NPM_VERIFY_DIR"; NPM_VERIFY_DIR=""
       echo "✓ 待上传 $TGZ 与 npm 已上架 tarball 逐文件一致（${PARITY_OUT} 个文件）"
     else
@@ -218,12 +221,22 @@ if command -v gh >/dev/null 2>&1 && gh_ auth status >/dev/null 2>&1; then
   case "$TAG" in
     *-*) PRE_ARGS=(--prerelease) ;;
   esac
+  overrides=""
+  for flag in ALLOW_MISSING_NPM ALLOW_UNKNOWN_CI ALLOW_RELEASE_DIFF; do
+    if [ "${!flag:-0}" = 1 ]; then overrides="$overrides $flag=1"; fi
+  done
+  if [ -n "$overrides" ]; then
+    DISCLOSURE_FILE="$(mktemp)"
+    if [ -n "$NOTES_FILE" ]; then cat "$NOTES_FILE" > "$DISCLOSURE_FILE"; fi
+    printf '\n\n> 本次 GitHub Release 启用了以下发布例外%s。\n' "$overrides" >> "$DISCLOSURE_FILE"
+    NOTES_FILE="$DISCLOSURE_FILE"
+  fi
   if [ -n "$NOTES_FILE" ]; then
     [ -s "$NOTES_FILE" ] || fail "Release 说明文件不存在或为空：$NOTES_FILE" "RELEASE_NOTES=<非空的 markdown 文件> bash scripts/publish.sh"
-    gh_ release create "$TAG" "dist/dsh-flash-presets-$TAG.zip" "$TGZ" dist/SHA256SUMS.txt -R "$GH_USER/$REPO" --title "$TITLE" --notes-file "$NOTES_FILE" ${PRE_ARGS[@]+"${PRE_ARGS[@]}"}
+    gh_ release create "$TAG" "dist/dsh-flash-presets-$TAG.zip" "$TGZ" dist/SHA256SUMS.txt -R "$GH_USER/$REPO" --verify-tag --title "$TITLE" --notes-file "$NOTES_FILE" ${PRE_ARGS[@]+"${PRE_ARGS[@]}"}
   else
     echo "⚠ 没给 RELEASE_NOTES，Release 正文只写「见 README 版本历史」；发版后可在网页上补"
-    gh_ release create "$TAG" "dist/dsh-flash-presets-$TAG.zip" "$TGZ" dist/SHA256SUMS.txt -R "$GH_USER/$REPO" --title "$TITLE" --notes "见 README 版本历史" ${PRE_ARGS[@]+"${PRE_ARGS[@]}"}
+    gh_ release create "$TAG" "dist/dsh-flash-presets-$TAG.zip" "$TGZ" dist/SHA256SUMS.txt -R "$GH_USER/$REPO" --verify-tag --title "$TITLE" --notes "见 README 版本历史" ${PRE_ARGS[@]+"${PRE_ARGS[@]}"}
   fi
   echo "完成：https://github.com/$GH_USER/$REPO"
 else

@@ -44,6 +44,10 @@ gh() {
     "release create")
       [ -s "$4" ] && [ -s "$5" ] && [ "$5" = "dist/$asset" ] && [[ "$*" != *--prerelease* ]] || return 82
       [ "$6" = dist/SHA256SUMS.txt ] && [ -s "$6" ] || return 83
+      [[ "$*" == *--verify-tag* ]] || return 84
+      while [ "$#" -gt 1 ] && [ "$1" != "--notes-file" ]; do shift; done
+      [ "$1" = "--notes-file" ] && grep -qF ALLOW_MISSING_NPM=1 "$2" || return 85
+      cp "$2" "$work/body"
       echo release >> "$work/steps" ;;
     *) return 83 ;;
   esac
@@ -131,6 +135,11 @@ mkdir -p "$work/dist"
 echo stale > "$work/dist/previous-release.zip"
 exercise pass
 test "$(cat "$work/steps")" = $'push\nrelease'
+echo 'original notes' > "$work/notes.md"
+RELEASE_NOTES="$work/notes.md" ALLOW_RELEASE_DIFF=1 ALLOW_UNKNOWN_CI=1 exercise pass
+test "$(cat "$work/notes.md")" = 'original notes'
+grep -qF 'original notes' "$work/body"
+grep -qF 'ALLOW_UNKNOWN_CI=1 ALLOW_RELEASE_DIFF=1' "$work/body"
 node -e '
   const fs = require("node:fs"), crypto = require("node:crypto");
   const dir = process.argv[1] + "/";
@@ -139,6 +148,11 @@ node -e '
   ).join("");
   require("node:assert/strict").equal(fs.readFileSync(dir + "SHA256SUMS.txt", "utf8"), expected);
 ' "$work/dist"
+node "$work/scripts/release-checksums.mjs" "$work/dist" --check 1.2.3
+echo tampered >> "$work/dist/dsh-flash-presets-v1.2.3.zip"
+if node "$work/scripts/release-checksums.mjs" "$work/dist" --check 1.2.3 >/dev/null 2>&1; then
+  echo "unexpected checksum success after modification" >&2; exit 1
+fi
 printf '{"workflow_runs":[{"status":"completed","event":"workflow_dispatch","conclusion":"success"}]}' |
   node scripts/check-release-ci.mjs | grep -qx 1
 # 第十一轮 P1-15：分页 slurp 通过、total_count 截断与触顶 --limit 均 fail-closed
@@ -153,27 +167,48 @@ if printf '[{"status":"completed","event":"push","conclusion":"success"}]' |
   echo "expected truncated --limit failure" >&2; exit 1
 fi
 
-# 模拟官方 registry 先返回新版本、再刷新 dist-tag。
+# 模拟 registry 延时、签名证明内容及 tarball 一致性，全程不联网。
 cat > "$work/registry.cjs" <<'EOF'
 const cp = require('node:child_process');
+const fixture = require("node:fs").readFileSync(require("node:path").join(__dirname, "fixture.tgz"));
+const hash = require("node:crypto").createHash("sha512").update(fixture).digest();
+const commit = "a".repeat(40);
+const spec = "dsh-flash-presets@1.2.3";
+const url = "https://registry.npmjs.org/-/npm/v1/attestations/" + spec;
+const predicateType = "https://slsa.dev/provenance/v1";
+const bad = process.env.BAD_SOURCE;
 let polls = 0;
 cp.execFileSync = (file, args) => {
+  if (file === 'git' && args[0] === 'rev-parse') return commit;
   const cmd = Array.isArray(args) ? args.join(' ') : file;
   if (!cmd.includes('--registry=https://registry.npmjs.org/')) throw Error('registry');
-  if (cmd.includes('dist-tags.latest') && ++polls === 1) return '"1.0.0"';
-  if (cmd.includes('dist.tarball')) return '"https://registry.npmjs.org/dsh-flash-presets/-/fixture.tgz"';
-  return '"1.2.3"';
+  if (cmd.includes('dist-tags.latest')) return ++polls === 1 && !bad ? '"1.0.0"' : '"1.2.3"';
+  return JSON.stringify({ version: '1.2.3', gitHead: bad === 'commit' ? 'b'.repeat(40) : commit, dist: {
+    integrity: 'sha512-' + hash.toString('base64'),
+    attestations: bad === 'missing' ? undefined : { url, provenance: { predicateType } },
+    tarball: 'https://registry.npmjs.org/dsh-flash-presets/-/fixture.tgz',
+  } });
 };
-globalThis.fetch = async (url, opts) => {
-  if (url !== "https://registry.npmjs.org/dsh-flash-presets/-/fixture.tgz" || opts.redirect !== "error")
-    throw Error("unexpected tarball request");
-  return new Response(require("node:fs").readFileSync(require("node:path").join(__dirname, "fixture.tgz")));
+globalThis.fetch = async (request, opts) => {
+  if (opts.redirect !== "error") throw Error("redirect permitted");
+  if (request === url) {
+    if (bad === "unavailable") return new Response("", { status: 404 });
+    const repository = "https://github.com/LarryE135/dsh-flash-presets";
+    const ref = bad === "branch" ? "refs/heads/main" : "refs/tags/v1.2.3";
+    const statement = { predicateType, subject: [{ name: "pkg:npm/" + spec, digest: { sha512: bad === "digest" ? "0".repeat(128) : hash.toString('hex') } }],
+      predicate: { buildDefinition: { externalParameters: { workflow: { repository, ref, path: ".github/workflows/release.yml" } },
+        resolvedDependencies: [{ uri: "git+" + repository + "@" + ref, digest: { gitCommit: commit } }] } } };
+    const payload = Buffer.from(JSON.stringify(statement)).toString("base64");
+    return Response.json({ attestations: [{ predicateType, bundle: { dsseEnvelope: { payload, signatures: [{ sig: "fixture" }] } } }] });
+  }
+  if (request !== "https://registry.npmjs.org/dsh-flash-presets/-/fixture.tgz") throw Error("unexpected tarball request");
+  return new Response(fixture);
 };
 require('node:module').syncBuiltinESMExports();
-process.on('exit', () => { if (polls !== 2) process.exitCode = 1; });
+process.on('exit', () => { if (!bad && polls !== 2) process.exitCode = 1; });
 EOF
 verify_fixture() {
-  node -r "$work/registry.cjs" scripts/verify-published.mjs --version 1.2.3 --tag latest --timeout 3 --tarball "$1"
+  node -r "$work/registry.cjs" scripts/verify-published.mjs --version 1.2.3 --tag latest --timeout "${2:-3}" --tarball "$1"
 }
 verify_fixture "$work/fixture.tgz" > "$work/registry.log"
 grep -q '逐文件一致' "$work/registry.log"
@@ -181,12 +216,33 @@ if verify_fixture "$work/dist/$asset" > "$work/registry.log" 2>&1; then
   echo "unexpected registry parity success with a different local package" >&2; exit 1
 fi
 grep -q 'extra-local:package/extra' "$work/registry.log"
+for err in missing unavailable commit branch digest; do
+  if BAD_SOURCE="$err" verify_fixture "$work/fixture.tgz" 0.25 > "$work/registry.log" 2>&1; then
+    echo "unexpected provenance success: $err" >&2; exit 1
+  fi
+  grep -qE 'provenance|gitHead|attestation HTTP 404' "$work/registry.log" || { cat "$work/registry.log"; exit 1; }
+done
 test -z "$(ls -A "$TMPDIR")"
 
 # 发布态检查直接调用 git / gh。隔离子进程，覆盖轻量与附注标签、浅克隆以及本地试打包。
 cat > "$work/hygiene.cjs" <<'EOF'
 const cp = require("node:child_process");
 cp.execFileSync = (file, args) => {
+  if (file === "gh" && args[0] === "api" && args[1].endsWith("/environments/release")) return JSON.stringify({
+    deployment_branch_policy: { custom_branch_policies: true },
+    protection_rules: [{ type: "required_reviewers", reviewers: process.env.NO_REVIEWER ? [] : [{ type: "User" }] }],
+  });
+  if (file === "gh" && args[0] === "api" && args[1].endsWith("/deployment-branch-policies")) return JSON.stringify({
+    total_count: 1, branch_policies: [{ type: process.env.ALLOW_BRANCH ? "branch" : "tag", name: "v*" }],
+  });
+  if (file === "gh" && args[0] === "api" && args[1].endsWith("/rulesets/26697084")) return JSON.stringify({
+    target: "tag", enforcement: process.env.MUTABLE_TAGS ? "disabled" : "active",
+    conditions: { ref_name: { include: ["refs/tags/v*"], exclude: [] } }, rules: [{ type: "update" }, { type: "deletion" }],
+  });
+  if (file === "gh" && args[0] === "api") return JSON.stringify({
+    verification: { verified: !process.env.FIXTURE_UNSIGNED }, tag: "v" + require(process.cwd() + "/package.json").version,
+    sha: "b".repeat(40), object: { type: "commit", sha: "commit" },
+  });
   if (file === "gh") return args[0] === "--version" ? "stub" : "[]";
   if (file !== "git") throw Error("unexpected command");
   if (args[0] === "status") return process.env.FIXTURE_DIRTY || "";
@@ -199,7 +255,7 @@ cp.execFileSync = (file, args) => {
     const tag = "refs/tags/v" + require(process.cwd() + "/package.json").version;
     if (process.env.FIXTURE_NO_TAG) return "";
     if (process.env.FIXTURE_DRIFT) return "other\t" + tag;
-    return "tag-object\t" + tag + "\ncommit\t" + tag + "^{}";
+    return "b".repeat(40) + "\t" + tag + "\ncommit\t" + tag + "^{}";
   }
   throw Error("unexpected git command");
 };
@@ -214,19 +270,29 @@ EOF
     if hygiene "$@" || ! grep -qF "$expected" "$work/hygiene.log"; then cat "$work/hygiene.log"; exit 1; fi
   }
   npm_command=publish npm_config_dry_run=true FIXTURE_DIRTY=1 hygiene
-  npm_command=publish reject_hygiene 'ALLOW_MANUAL_PUBLISH'
-  npm_config_dry_run=true reject_hygiene 'ALLOW_MANUAL_PUBLISH' --publish
-  ALLOW_MANUAL_PUBLISH=1 FIXTURE_NO_TAG=1 reject_hygiene '远端缺少版本 tag' --publish
+  npm_command=publish reject_hygiene '实发仅允许'
+  npm_config_dry_run=true reject_hygiene '实发仅允许' --publish
+  ALLOW_MANUAL_PUBLISH=1 reject_hygiene '实发仅允许' --publish
+  GITHUB_ACTIONS=true GITHUB_REF=refs/heads/main reject_hygiene '实发仅允许' --publish
+  export GITHUB_ACTIONS=true GITHUB_SHA=commit GITHUB_EVENT_NAME=workflow_dispatch
+  export GITHUB_REF="refs/tags/v$(node -p 'require("./package.json").version')"
+  export GITHUB_WORKFLOW_REF="LarryE135/dsh-flash-presets/.github/workflows/release.yml@$GITHUB_REF"
+  export RELEASE_TAG_OBJECT=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  NO_REVIEWER=1 reject_hygiene '部署审批人' --publish
+  ALLOW_BRANCH=1 reject_hygiene '仅允许 v* 标签' --publish
+  MUTABLE_TAGS=1 reject_hygiene 'freeze released tags' --publish
+  FIXTURE_UNSIGNED=1 reject_hygiene '签名有效' --publish
+  RELEASE_TAG_OBJECT=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa reject_hygiene '标签对象' --publish
+  FIXTURE_NO_TAG=1 reject_hygiene '远端缺少版本 tag' --publish
   GITHUB_ACTIONS=true FIXTURE_DRIFT=1 reject_hygiene '已指向历史提交' --publish
   GITHUB_ACTIONS=true FIXTURE_DIRTY=1 reject_hygiene '工作树存在未提交改动' --publish
   GITHUB_ACTIONS=true FIXTURE_SHALLOW=1 hygiene --publish
-  # 本地脚本必须先执行发布检查。即使请求跳过自测，也不能读凭据或走到 npm。
+  # 即便伪造 GitHub 上下文，也不能通过本地脚本实发或读取凭据。
   if (
     set --
     export SKIP_PREPUBLISH=1 DRY_RUN=0 NPM_TOKEN_FILE="$work/nonexistent"
-    node() { [ "$*" = "scripts/verify-release-hygiene.mjs --publish" ] && echo checked; return 1; }
+    export ALLOW_MANUAL_PUBLISH=1
     source "$work/scripts/publish-npm.sh"
   ) >"$work/manual.log" 2>&1; then exit 1; fi
-  grep -qx 'checked' "$work/manual.log"
-  grep -q '发布检查未通过' "$work/manual.log"
+  grep -q '本地只支持 --dry-run' "$work/manual.log"
 )

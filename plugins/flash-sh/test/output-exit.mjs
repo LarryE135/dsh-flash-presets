@@ -16,7 +16,7 @@ const ok = (cond, label, extra = '') => {
   else { failed += 1; console.log('  ✖ ' + label + (extra ? '  ' + String(extra).slice(0, 500) : '')); }
 };
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fl-output-exit-'));
-const cleanTmp = () => { try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch {} };
+const cleanTmp = () => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
 process.on('exit', cleanTmp);
 let seq = 0;
 const helper = (body) => {
@@ -25,7 +25,7 @@ const helper = (body) => {
   fs.writeFileSync(file, body);
   return { argv: [process.execPath, file] };
 };
-const runWrap = (opts) => mod.runFlashSh('x', { command: 'x', cwd: tmp, timeoutMs: 5000, maxOutputBytes: 30000, ...opts });
+const runWrap = (opts) => mod.runFlashSh('x', { command: 'x', cwd: os.tmpdir(), timeoutMs: 5000, maxOutputBytes: 30000, ...opts });
 
 console.log('fl-bash 输出解码与退出排空回归');
 
@@ -252,6 +252,8 @@ process.exitCode = 7;`;
 ok(mod.DEFAULTS.exitDrainGraceMs === 400 && mod.DEFAULTS.exitDrainMaxMs === 2000 && mod.EXIT_DRAIN_GRACE_MS === 400 && mod.EXIT_DRAIN_MAX_MS === 2000, '退出排空默认值 400ms / 2000ms');
 ok(mod.validateConfig({ exitDrainGraceMs: 0 }).value?.exitDrainGraceMs === 0 && mod.validateConfig({ exitDrainMaxMs: 50 }).value?.exitDrainMaxMs === 50 && mod.validateConfig({ exitDrainGraceMs: -1 }).issues?.length === 1 && mod.validateConfig({ exitDrainGraceMs: 1.5 }).issues?.length === 1, 'validateConfig 接受 0/正整数、拒绝负数与小数');
 ok(mod.resolveConfig({ exitDrainGraceMs: 50, exitDrainMaxMs: 500 }, {}).exitDrainGraceMs === 50 && mod.resolveConfig({ exitDrainGraceMs: 50 }, { DSH_FL_BASH_EXIT_DRAIN_GRACE_MS: '120' }).exitDrainGraceMs === 120 && mod.resolveConfig({ exitDrainGraceMs: 50 }, { DSH_FL_BASH_EXIT_DRAIN: '0' }).exitDrainGraceMs === 0, 'resolveConfig 统一配置与环境变量覆盖，热路径不读盘');
-console.log('output-exit：' + passed + ' 通过，' + failed + ' 失败');
 cleanTmp();
+process.off('exit', cleanTmp);
+ok(!fs.existsSync(tmp), '退出前清理 helper 和 ticker 的临时目录');
+console.log('output-exit：' + passed + ' 通过，' + failed + ' 失败');
 process.exit(failed === 0 ? 0 : 1);

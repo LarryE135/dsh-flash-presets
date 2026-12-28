@@ -84,7 +84,7 @@ if (!existsSync(pub) || !/插件（\x60dsh-plan-mode-ui\x60）不单独建 Relea
 
 // ⑤ 发布链路与版本漂移守卫（H-01 / H-02 / P1-2 / P2-5）：
 //   - 在发布态（显式 --publish 或 npm_command=publish）时 fail-closed：
-//     1. 默认拒绝非 GitHub Actions 的手工直发（防绕过 OIDC provenance；注意 npm --ignore-scripts / tarball 发布不触发 prepublishOnly，权威边界在 release.yml 显式调用 --publish）；
+//     1. 检查项目工作流、事件、标签与提交。环境变量只能防误操作，认证由 npm 和受保护部署环境执行。
 //     2. 必须能读取 git HEAD 且工作树完全干净（git status --porcelain 为空）；
 //     3. 远端必须存在 v<version> tag 并指向 HEAD；浅克隆可能没有本地 tag，有则必须一致。
 const pkg = JSON.parse(readFileSync(join(REPO, "package.json"), "utf8"));
@@ -93,6 +93,7 @@ const headSha = run("git", ["rev-parse", "HEAD"]);
 const localTagSha = run("git", ["rev-parse", targetTag + "^{commit}"]);
 const statusOut = run("git", ["status", "--porcelain"]);
 let remoteTagSha = null;
+let remoteTagObject = null;
 if (tagOut !== null) {
   let light = null;
   let peeled = null;
@@ -103,13 +104,51 @@ if (tagOut !== null) {
     else if (ref === "refs/tags/" + targetTag + "^{}") peeled = sha;
   }
   remoteTagSha = peeled || light;
+  if (peeled) remoteTagObject = light;
 }
 const isDryRun = process.env.npm_config_dry_run === "true";
 const isPublishMode = process.argv.includes("--publish") || (process.env.npm_command === "publish" && !isDryRun);
-if (isPublishMode && process.env.GITHUB_ACTIONS !== "true" && process.env.ALLOW_MANUAL_PUBLISH !== "1") {
-  problems.push("禁止未经 CI OIDC provenance 链路手工 npm publish（请改走 .github/workflows/release.yml；紧急兜底须显式设 ALLOW_MANUAL_PUBLISH=1）");
+// 先在无发布权限的 verify 作业核对，避免 environment 名称拼错时自动创建无保护的环境。
+const releaseApi = endpoint => {
+  if (!gh) return null;
+  try { return JSON.parse(run(gh, ["api", "repos/LarryE135/dsh-flash-presets/" + endpoint])); }
+  catch { return null; }
+};
+if (isPublishMode || process.argv.includes("--policy")) {
+  const env = releaseApi("environments/release");
+  const policies = env && releaseApi("environments/release/deployment-branch-policies");
+  if (!env?.protection_rules?.some(r => r.type === "required_reviewers" && r.reviewers?.length > 0)) {
+    problems.push("release 环境缺少必需的部署审批人，或无法读取环境");
+  }
+  if (!env?.deployment_branch_policy?.custom_branch_policies || policies?.total_count !== 1 ||
+      policies.branch_policies?.[0]?.type !== "tag" || policies.branch_policies[0].name !== "v*") {
+    problems.push("release 环境必须仅允许 v* 标签部署");
+  }
+  const freeze = releaseApi("rulesets/26697084");
+  const refs = freeze?.conditions?.ref_name;
+  if (freeze?.target !== "tag" || freeze.enforcement !== "active" || !refs?.include?.includes("refs/tags/v*") ||
+      refs.exclude?.length || !["update", "deletion"].every(kind => freeze.rules?.some(rule => rule.type === kind))) {
+    problems.push("无法确认 freeze released tags 已对 v* 标签禁止改写和删除");
+  }
 }
 if (isPublishMode) {
+  const ref = "refs/tags/" + targetTag;
+  const workflow = "LarryE135/dsh-flash-presets/.github/workflows/release.yml@" + ref;
+  if (process.env.GITHUB_ACTIONS !== "true" || process.env.GITHUB_EVENT_NAME !== "workflow_dispatch" ||
+      process.env.GITHUB_REF !== ref || process.env.GITHUB_WORKFLOW_REF !== workflow || process.env.GITHUB_SHA !== headSha) {
+    problems.push("实发仅允许从对应版本标签运行 release.yml，手工发布开关无效");
+  }
+  // 同时锁定标签对象与解引用后的提交，防止同一提交被替换为未签名或其它标签。
+  const expectedTag = process.env.RELEASE_TAG_OBJECT;
+  if (!/^[a-f0-9]{40}$/.test(expectedTag ?? "") || remoteTagObject !== expectedTag) {
+    problems.push("远端必须是已锁定的附注标签，标签对象缺失或发生改变");
+  } else if (gh) {
+    const tag = releaseApi("git/tags/" + expectedTag);
+    if (tag?.verification?.verified !== true || tag.tag !== targetTag || tag.sha !== expectedTag ||
+        tag.object?.type !== "commit" || tag.object.sha !== headSha) {
+      problems.push("GitHub 未确认标签签名有效，或签名所指的标签、提交不一致");
+    }
+  }
   if (headSha === null) {
     problems.push("发布态无法读取 git HEAD（git 不可用或被沙箱拒绝），已 fail-closed 阻断");
   }
@@ -144,8 +183,8 @@ if (isPublishMode) {
 for (const u of unverified) console.log("  ! 未验证：" + u);
 // CI 里默认 fail-closed：任何未验证项（含缺 GH_TOKEN）一律失败；
 // 只有显式传 ALLOW_UNVERIFIED_HYGIENE=1（如无网络/无 token 的本地打包演练）才允许放行。
-if (process.env.CI === 'true' && process.env.ALLOW_UNVERIFIED_HYGIENE !== '1' && unverified.length > 0) {
-  console.log("✗ CI 环境下有 " + unverified.length + " 项未验证（缺 GH_TOKEN 或网络不可达）");
+if ((isPublishMode || process.argv.includes("--policy") || (process.env.CI === 'true' && process.env.ALLOW_UNVERIFIED_HYGIENE !== '1')) && unverified.length > 0) {
+  console.log("✗ 严格核验中有 " + unverified.length + " 项未验证（缺 GH_TOKEN 或网络不可达）");
   process.exit(1);
 }
 if (problems.length === 0) {

@@ -33,10 +33,12 @@ plainly:
   (including confined one-shot `flash-sh --standby` workers in `SandboxedStandbyPool`, strictly keyed
   by the fresh `confinement.argv` + `enforcement`, never reused across modes/sessions or on one-shot
   escalations, and fail-closed retrying through `ctx.sandbox.confine` if a pre-warmed pipe breaks), and only
-  sandbox escalations (allowed once, never remembered), writes to code/config paths inside the
+  sandbox escalations (allowed once, never remembered), selected build runners and indirect compiler arguments, writes to code/config paths inside the
   workspace (including output options and argv path targets of unmodeled external tools such as
   compilers, key generators, and converters, with head+tail command previews on >2,000-char
-  commands), and force-push / publish commands prompt. Without a sandbox it falls back to the
+  commands), and force-push / publish commands prompt. The classifier cannot predict every
+  side effect of existing scripts, project configuration or custom programs. Review untrusted
+  projects before running build tasks. Without a sandbox it falls back to the
   per-command classifier: commands then execute **outside DSH's file sandbox** with your
   user privileges, and protection relies on `approval: "sandboxed"` (default: prompts for approval in
   every non-full-access session and fails closed if approval cannot be obtained), per-session

@@ -1,6 +1,6 @@
 # 发布流程（npm + GitHub）
 
-面向维护者。仓库改动 → 自检 → 发 npm → 打标签 → 建 Release → 收尾。每一步都写明了**为什么**和**实测踩过的坑**。
+面向维护者。合入主分支后，先创建签名标签，再从该标签运行发布工作流。npm 复核通过后创建 GitHub Release，最后独立复查附件。
 
 ## 发版前必跑：`npm run verify:full`
 
@@ -31,7 +31,7 @@ Windows/macOS 专属步骤、plugin-tests、装 DSH 后的 `dsh-real` / `fl-bash
 >
 > 以下保留 0.3.2 / 0.3.3 历史发布记录以供核对（**0.3.3 是误发版本**：原计划按 0.3.2 发布，`package.json` 被写成 0.3.3 且已 `npm publish`，tag `v0.3.3` = `54fc895`。处置：0.3.2 追认为正式版，tag 移到 `ea8c3d8` 后重发，0.3.3 已 `npm deprecate` 并删除 GitHub Release `v0.3.3`）。
 > **历史残留 dist-tag 记录**：`restore032` → 0.3.2（2026-11-17 追认 0.3.2 时用它绕过「新版本号低于已发布最高版本」的限制）**已于 2026-12-25 清理，当前 npm 仅保留 `latest`**。（切勿再写回已 `deprecate` 的 `0.3.3`，registry 会以 E403 拒绝覆盖）。
-> **预发布 dist-tag 策略**：`.github/workflows/release.yml` 与 `scripts/publish-npm.sh` 对带预发布后缀的版本（如 `-alpha` / `-rc`）默认发布到 `next`；如需另行指定渠道，可在 `scripts/publish-npm.sh` 中通过 `NPM_DIST_TAG` 显式覆盖（或按发版决策调整工作流 `dist-tag`）。当预发布版升为 `latest` 或正式版取代后，及时移除不再使用的预览 dist-tag，避免文档或用户误用过期渠道。
+> **渠道**。`release.yml` 的 `dist_tag=auto` 和本地演练默认把预发布版指向 `next`、正式版指向 `latest`。需要明确渠道时，工作流使用 `dist_tag` 输入，本地演练使用 `NPM_DIST_TAG`。
 > **0.3.1（2026-11-12）**：npm 已发（当时的 `latest` = 0.3.1，`gitHead` = `5d02bee`（孤儿提交，与 `04b889e` 同树））、tag `v0.3.1` = `04b889e`、GitHub Release 已发（18:03Z）。上一版正式版。
 > 下表是 **0.3.0（2026-11-07）** 当时的记录，原样保留作对照。
 
@@ -42,7 +42,7 @@ Windows/macOS 专属步骤、plugin-tests、装 DSH 后的 `dsh-real` / `fl-bash
 | GitHub Release | 已发，latest | 附件 `dsh-flash-presets-v0.3.0.zip`，sha256 与 `git archive v0.3.0` 一致 |
 | npm | **已发**（2026-11-07） | `npm view dsh-flash-presets version` → 0.3.0；`gitHead` = `5449ecb`（= tag）；39 个文件 / 解包 613 629 B / shasum `c276c00d`（现查：`npm view dsh-flash-presets@0.3.0 dist.*`） |
 
-**npm 认证现状（2026-11-17 复核）**：认证书在 `~/.npmrc` 的 `//registry.npmjs.org/:_authToken=…`（granular token，勾了 Bypass 2FA），`npm whoami` 能正常返回用户名 —— 所以发布前先跑一次 `npm whoami` 确认登录态还在，别凭记忆假设。2026-11-07 那次 `E401 Unauthorized` 是旧 token 失效的现场记录（当时 Windows 侧 `%USERPROFILE%` 下也没有 `.npmrc`），现在不是常态；真报 E401 就说明 token 过期或被删，按 §3 重建 token 写回 `~/.npmrc` 再发。只有走网页授权（账号用 PIN、没有 TOTP）时，非 TTY 里 `npm publish` 才会以 `EOTP` 失败、授权 URL 被脱敏成 `***`，那种情形只能人在真终端做（见坑 1）。
+历史版本 `0.0.0-stage` 是占位包，`0.3.3` 已弃用。请使用 README 列明的精确版本。
 
 ## 0.6 本机的代理与网络（2026-11-07 实测，供发布时排障）
 
@@ -92,7 +92,7 @@ bash scripts/selftest.sh
 
 上面几步全绿再往下走。`prepublishOnly` 会把整条链（`npm run verify` 的 17 步 + `compose-bundle-patch --check` + `bench-release-checklist` + `verify-release-hygiene` + `selftest.sh`）再跑一遍，**任何一步失败都会中止本地普通目录发布**。
 
-> 正式发布优先使用 `.github/workflows/release.yml`。`--ignore-scripts` 和直接发布 tarball 都会跳过 `prepublishOnly`，因此工作流的 `verify`、`publish-npm` 两个作业与 `scripts/publish-npm.sh` 的实发路径均直接运行 `node scripts/verify-release-hygiene.mjs --publish`。远端版本标签必须指向干净的当前提交，若有本地标签也要一致。npm 上的发布权限由 Trusted Publisher 和令牌配置控制。
+> `prepublishOnly` 只能防误操作。直接上传 tarball 或传 `--ignore-scripts` 都可跳过生命周期脚本。`release.yml` 在两个作业中显式核查发布条件。强制认证由 npm 和 GitHub 的线上策略执行。
 
 另外**人工过一遍文档陈述**：README 与 `docs/` 都在包里，脚本查不出"这句话还与事实相反"。发布前对照实测核一遍安装渠道、版本号、依赖写法、已知限制——0.2.2 → 0.2.3 就是因为 `docs/版本与兼容性.md` 还写着"npm 未发布"才需要重发。
 
@@ -113,116 +113,56 @@ npm version patch --no-git-tag-version      # package.json
 
 并在 `docs/CHANGELOG.md` 与 README 的「版本历史」各加一段——Release 正文就是从这里摘的。
 
-## 3. 准备发布凭据
+## 3. 核实发布权限
 
-npm 现在**强制要求发布时存在 2FA**。三种情况：
+截至 2026-12-28，`0.4.5` 已经在 npm 上。工作流演练的 OIDC 认证失败，随后手工发布。该版本的 npm `gitHead`、安装包内容与 `v0.4.5` 一致，缺少 npm provenance，标签未签名。未观察到成功实发的 `release.yml` 运行。不能用后来的流程为旧包补记证明。
 
-| 账号状态 | 做法 |
-|---|---|
-| 已开 2FA | `npm publish --otp=123456`（验证码 30 秒过期） |
-| 未开 2FA | 网页建 **Granular Access Token + Bypass 2FA**，短期用 |
+**新流程启用前须由维护者核实线上策略**。提交本仓库的文件不会配置这些权限。
 
-建 token 的要点（<https://www.npmjs.com/settings/~/tokens>）：
+- 在 [GitHub 部署环境](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments) 中为 `release` 配置必需审批人，部署规则只允许 **Tag** 类型的 `v*`，禁止分支部署。确认有合适的审批人可以完成操作。工作流在进入该环境前先检查设置。
+- 启用 `freeze released tags` 规则集（当前 ID `26697084`），禁止更新和删除 `refs/tags/v*`。更换规则集时同步更新核验器与测试。
+- 在 [npm Trusted Publisher](https://docs.npmjs.com/trusted-publishers/) 配置 `LarryE135/dsh-flash-presets`、工作流 `release.yml` 和环境 `release`。核实可信发布可用后，在包设置中要求双因素认证并禁用传统令牌发布，清理不再需要的发布凭据。工作流只使用 OIDC，不读取仓库或环境中的 npm 令牌。
+- 运行 `node scripts/verify-release-hygiene.mjs --policy` 只读检查 GitHub 设置。设置缺失、权限不足或查询失败都会阻止新流程。npm 的发布者绑定和可用凭据仍需在 npm 端核实。
 
-- Permissions: **Read and write (publish and stage)**，`stage only` 发不出去。
-- Expiration: **7 days**。
-- Packages: 首版发布前包还不存在，下拉里选不到 → 只能 **All packages**；发过之后回来改成只限 `dsh-flash-presets`。
-- 勾 **Bypass two-factor authentication (2FA)**。
+## 4. 在通过检查的提交上签名并演练
 
-仅在需要本地应急发布时，显式设置 `ALLOW_MANUAL_PUBLISH=1`。下面的示例使用临时凭据。脚本会在退出时删除临时配置并保留现有 `~/.npmrc`。
+确认当前是已合入 `origin/main` 的干净提交，已配置 Git 签名并在 GitHub 登记对应的公钥。核实新版本号未被发布。**不要重新打旧标签**。
 
 ```bash
-# 先试运行。使用权限为 0600 的令牌文件，避免命令行历史记录令牌。
-NPM_TOKEN_FILE="/path/to/npm-token.txt" bash scripts/publish-npm.sh --dry-run
-
-# 本地应急发布
-ALLOW_MANUAL_PUBLISH=1 NPM_TOKEN_FILE="/path/to/npm-token.txt" bash scripts/publish-npm.sh
+tag="v$(node -p 'require("./package.json").version')"
+git tag -s "$tag" -m "$tag"
+git verify-tag "$tag"
+git push origin "refs/tags/$tag"
+gh workflow run release.yml --ref "$tag" -f tag="$tag" -f dry_run=true
 ```
 
-若已有可用的本机 npm 凭据，可以省略 `NPM_TOKEN_FILE`。脚本会先用 `npm whoami` 验证登录状态。
+派发引用必须与输入标签相同。第一阶段没有 OIDC 写权限，检查标签对象、GitHub 签名验证结果、提交、CI、版本顺序、预设和上游二进制，并生成及核验试打包附件的 `SHA256SUMS.txt`。第二阶段使用已锁定的提交，在 `release` 环境审批后运行。试运行可能交换 OIDC 令牌，演练成功也不能证明包已上传。
 
-> 请勿将令牌写进仓库、命令行历史或聊天记录。
+本地 `bash scripts/publish-npm.sh --dry-run` 只试打包，不验证 GitHub 身份。`ALLOW_MANUAL_PUBLISH` 不再允许实发。遇到代理、认证或权限失败应修复原因，避免手工上传。
 
-## 4. 发布
+## 5. 正式发布与复核
 
-先按 §5 打标签并推送到 `origin`，再通过 `release.yml` 试运行。若需本地应急发布，按 §3 的命令执行。脚本会核对标签、工作树和 CI，并在已有同版 GitHub Release 时逐文件比对附件。
-
-使用 `NPM_TOKEN` 或 `NPM_TOKEN_FILE` 时，脚本会将令牌写入本次发布专用的临时 npm 配置，移除子进程环境中的令牌变量，并在退出时清理配置。若已有同版 Release 附件，先用 `npm pack --ignore-scripts` 比对内容，避免提前改写生成文件。只有显式设置 `ALLOW_RELEASE_DIFF=1` 才会跳过附件查询、下载和比对。发布后脚本会在同一超时窗口内轮询 npm 官方 registry 的版本和 dist-tag。
-
-先跑一次试发布（不改 registry，但会执行全部前置守卫与 `prepublishOnly` 整条链）：
+检查同一标签的演练结果和审批记录。仅在确认需要正式发布时执行一次。
 
 ```bash
-bash scripts/publish-npm.sh --dry-run  # 推荐：完整跑前置守卫 + npm publish --dry-run
-npm publish --dry-run                  # 或单独本地试打包：看 total files 与 shasum（dry-run 不触发手工发版阻断）
-ALLOW_MANUAL_PUBLISH=1 npm publish --otp=<6 位码>  # 紧急本地兜底；正式发布请优先走 .github/workflows/release.yml（OIDC provenance）
+gh workflow run release.yml --ref "$tag" -f tag="$tag" -f dry_run=false
 ```
 
-成功标志：`+ dsh-flash-presets@X.Y.Z`。**发布不可逆**（72 小时内可 unpublish），所以 `--dry-run` 那一步不要跳。
-`--dry-run` 打出来的 `total files` / `package size` / `shasum` 就是 `npm view dsh-flash-presets dist.fileCount dist.unpackedSize dist.shasum` 该对上的值。
+工作流使用 npm ≥ 11.5.1 和 `--provenance`。上传前后核对远端标签对象与提交，随后从官方 registry 查询版本、渠道、`gitHead`、SLSA v1 证明和安装包。`verify-published.mjs` 检查证明中的仓库、工作流、标签、提交、包名和 SHA-512，并在提供 `--tarball` 时逐文件比对。检查证明内容与签名字段不能替代消费者在安装项目中执行 `npm audit signatures` 验签。
 
-**发完核对已发布版本号**：正常流程里 `publishedVersion` 在发版提交里就已经改成新号（`publish-npm.sh` 会断言它等于 `version`），所以这一步应为空操作；只有在补发/回滚时才需要它把白名单拉回来：
+如果上传后复核失败，**先查询 registry，禁止盲目重发**。可在同一份干净的标签检出中单独复核，指定渠道时带上相同的 `--tag` 参数。
 
 ```bash
-node scripts/sync-published-version.mjs   # 把 package.json 的 publishedVersion 写成当前 version
+mkdir -p dist
+npm pack --ignore-scripts --pack-destination dist
+node scripts/verify-published.mjs --version "${tag#v}" --tarball "dist/dsh-flash-presets-${tag#v}.tgz"
 ```
-
-### 坑 1：网页授权流程在非交互 shell 里根本走不完（2026-11-06 实测）
-
-账号用 passkey / 电脑 PIN 登录时没有 6 位 TOTP，走的是网页授权：npm 打印 `https://www.npmjs.com/auth/cli/<secret>`，
-浏览器里用 PIN 批准后 npm 取回一个短期 token。实测（npm 11.17.0 / node 24.19）在**非 TTY** 的 shell 里：
-
-- `npm publish` 直接以 `npm error code EOTP` 退出，不会去轮询；
-- 那条 auth URL 被替换成 `***`，`~/.npm/_logs/` 的 debug 日志里也没有（所以 agent / CI 连“把链接转给人”都做不到）；
-- EOTP 之后 registry 没有任何半成品（`npm view dsh-flash-presets version` 仍是上一版）。
-
-两条可行路径：
-
-| 做法 | 谁来做 | 说明 |
-|---|---|---|
-| 在**真终端**里跑 `npm publish` | 本人 | 有 TTY 才会打印真实 URL，浏览器用 PIN 批准即可 |
-| 建 **Bypass 2FA** 的 granular token 写进 `~/.npmrc` | 本人 | 之后 agent/CI 可 `npm publish`；token 不要进聊天、不进仓库 |
-| `npm publish --otp=<6 位码>` | 已开 TOTP 的账号 | 本机账号没有 TOTP，不适用 |
-
-### 坑 2：会多出一个 `0.0.0-stage` 版本
-
-首次用网页授权失败时，registry 上会留下一个 339 字节的空壳版本 `0.0.0-stage`（tarball 解压报 `Invalid checksum for TAR header`）。版本一旦发布删不掉，只能标废弃：
-
-```bash
-npm deprecate dsh-flash-presets@0.0.0-stage "staging placeholder; install <latest>"
-```
-
-### 坑 3：发布后立刻查不到
-
-- **registry CDN 有缓存**：刚发完时 `npm view dsh-flash-presets version` 与直接请求 `https://registry.npmjs.org/dsh-flash-presets/latest` 都可能短时命中 CDN 边缘缓存；应使用 `npm view dsh-flash-presets@X.Y.Z version --prefer-online --registry=https://registry.npmjs.org/` 或 `node scripts/verify-published.mjs` 轮询直查目标版本与 `dist-tags`。
-- **pnpm 元数据缓存**：刚发完就 `dsh plugin add dsh-flash-presets` 可能解析到上一个版本，用 `@X.Y.Z` 明确指定，或 `pnpm store prune` 后再装。
-### 坑 4：profile 里会留下 pnpm 的 `minimumReleaseAgeExclude`
-
-安装时 pnpm 11 会在该 profile 的 `pnpm-workspace.yaml` 里追加 `dsh-flash-presets@X.Y.Z`，**`dsh plugin remove` 不会清掉它**。这行由 pnpm 写入、不属于本包，也不影响配置合成——写文档时不要把"卸载无残留"说成绝对。
-
-- 判断"到底发出去没有"最硬的证据：再 `npm publish` 一次，若报 `cannot publish over the previously published versions: X.Y.Z`，说明版本真实存在。
-
-## 5. 打标签 + 推送
-
-```bash
-# 先经 PR 合并，确认 main 上的全平台检查通过
-git switch main
-git pull --ff-only origin main
-TAG=vX.Y.Z
-git tag -a "$TAG" -m "$TAG 版本说明"
-git push origin "$TAG"
-```
-
-远端确认：`git ls-remote --tags origin | grep vX.Y.Z`。
 
 ## 6. 建 GitHub Release
 
-从 `docs/CHANGELOG.md` 提取本次版本说明并保存到工作区外。默认先确认 npm 已生效。若先建 GitHub Release，设置 `ALLOW_MISSING_NPM=1` 或传入 PowerShell 的 `-AllowMissingNpm`，再按 §4 完成 npm 发布与附件比对。
+npm 复核通过后，准备说明文件并运行 `RELEASE_NOTES=/path/to/notes.md bash scripts/publish.sh`。Windows 可执行 `.\scripts\publish.ps1 -NotesFile notes.md`。请把说明文件放在工作区外，保持检出干净。两种脚本都重新打包比对，使用 registry 原包作为安装附件，并为它和 Git 标签 ZIP 生成 `SHA256SUMS.txt`。ZIP 由 `git archive` 生成，按 `.gitattributes` 排除了 `plugins/`。查看完整源码和测试请检出标签。
 
-```bash
-RELEASE_NOTES=/tmp/notes.md bash scripts/publish.sh
-```
-
-脚本随同一个 Release 上传 `git archive` 生成的 `dsh-flash-presets-vX.Y.Z.zip`、`npm pack --ignore-scripts` 生成的 `dsh-flash-presets-X.Y.Z.tgz` 和这两个文件的 `SHA256SUMS.txt`。下载三份附件后，在同一目录运行 `sha256sum -c SHA256SUMS.txt` 可核对内容。校验清单不提供发布者身份认证。
+特殊情况下仅制作 GitHub Release 可显式使用 `ALLOW_MISSING_NPM=1`。它跳过 npm 上线、证明和包比对检查。`ALLOW_RELEASE_DIFF=1` 只跳过附件比对，`ALLOW_UNKNOWN_CI=1` 放行缺失或未完成的 CI 记录。发布脚本会将启用的例外附到 Release 正文，保留原始说明文件。这些选项无法授权工作流上传 npm。
 
 ### 插件（`dsh-plan-mode-ui`）不单独建 Release
 
@@ -243,90 +183,35 @@ gh release upload vX.Y.Z dist/dsh-plan-mode-ui-A.B.C.tgz
   重新打包命令见下文 [§7.5](#75-026-起插件与本包一起发)（`node scripts/pack-plugin.mjs`，输出 `dist/dsh-plan-mode-ui-A.B.C.tgz`）。
 - 有 `scripts/verify-release-hygiene.mjs` 守着这条约定，会在 `npm run verify:release`、`npm run verify:full`、`prepublishOnly` 以及 CI 的独立 Release 卫生检查步骤里运行。
 
-## 7. 收尾：删 token
-
-```bash
-npm token list                          # 记下 id
-npm token revoke <id>                   # 实测 403：CLI 删不掉
-```
-
-**必须去网页删**：<https://www.npmjs.com/settings/~/tokens>。bypass 2FA + 全包读写的 token 是长期凭证，发完即删；下次发版再临时建。
-
-删掉后 `npm whoami` 失效是正常的。
-
 ## 7.5 0.2.6 起：插件与本包一起发
 
-发布顺序固定为「先插件、再主包、最后 Release」，因为插件一旦上了 npm，主包 README 就能直接写
-`dsh plugin add dsh-plan-mode-ui`（而不只是本地 tgz）：
-
-```bash
-# 0) 打包插件 + 自检（lib/ 下全部同步模块 + cordis.patch.yml、README.md、LICENSE、NOTICE.md、package.json）
-node scripts/pack-plugin.mjs            # → dist/dsh-plan-mode-ui-A.B.C.tgz
-npm test --prefix plugins/plan-mode-ui  # 54 个测试文件全跑（test/run.sh 遍历 test/*.mjs）
-
-# 1) 插件先上 npm（需要 OTP；两个包用同一个 OTP 窗口内连发）
-npm publish plugins/plan-mode-ui --otp <code> --access public
-
-# 2) 主包
-npm publish --otp <code>
-
-# 3) 主版本 Release（正文写「插件 dsh-plan-mode-ui A.B.C 见附件」）
-RELEASE_NOTES=/tmp/notes.md bash scripts/publish.sh
-
-# 4) 插件产物作为同一 Release 的附件（不单独建 Release、不打 plan-mode-ui-* tag；文件名不带 v 前缀）
-gh release upload vX.Y.Z dist/dsh-plan-mode-ui-A.B.C.tgz
-# 若另附 zip：gh release upload vX.Y.Z dist/dsh-plan-mode-ui-A.B.C.zip
-
-# 5) 核对：Releases / tags 里都不该出现 plan-mode-ui-*；两个包版本与文档一致
-npm run verify:release && npm run verify:versions
-```
-
-0.2.6 起计划模式插件已并入主包：安装主包即带宿主与浏览器半边；安装脚本里的 `--with-plan-mode` 仅保留作 `--with-runtime` 的兼容别名（用于写入/移除 `ptc-runtime` 常驻块，不再安装或卸载独立计划模式插件）；
-`dist/dsh-plan-mode-ui-*.tgz` 仍产出，供老用户单独装（升级须先 `dsh plugin remove dsh-plan-mode-ui`，否则同 id 双实例）。
+主包已包含计划模式插件。安装脚本的 `--with-plan-mode` 保留为 `--with-runtime` 的兼容别名，管理 `ptc-runtime` 常驻块。升级前先移除旧的独立 `dsh-plan-mode-ui`，避免重复实例。如需向老用户提供独立附件，先执行 `npm test --prefix plugins/plan-mode-ui` 和 `node scripts/pack-plugin.mjs`，再按上节上传到同一 Release。
 
 ## 8. 发布后验证（建议每次都做）
 
 ```bash
-# a) registry 侧
-curl -s https://registry.npmjs.org/dsh-flash-presets/latest | python3 -c "import sys,json;print(json.load(sys.stdin)['version'])"
+# a) Linux 从完整的主线检出复查当前 latest
+bash scripts/audit-published.sh
 
-# b) 真装一遍（临时 home，用完删）
-dsh plugin --profile web add dsh-flash-presets@X.Y.Z
-dsh --profile web --dump-config | grep -c 'id: preset-'        # 干净 profile：DSH 0.2.x = 6（两张卡 + 4 个内置），0.3.0+ = 7（两张卡 + 5 个内置）
-dsh --profile web --dump-config | grep -c '^- id: flash-presets$' # 必须是 1（0.3.4 起别名层在这一行下面），否则旧会话打不开
-rm -rf ~/.dsh/profiles/web
-
-# b2) 与试发布时记下的数字对齐（0.2.9 的 dry-run：39 个文件；体积与 shasum 以当次输出为准）
-npm view dsh-flash-presets dist.fileCount dist.unpackedSize dist.shasum
-node scripts/sync-published-version.mjs      # publishedVersion 忘了跟进，lint 就拦不住旧版本号
+# b) 临时目录中验证安装
+(
+  set -eu
+  export DSH_HOME="$(mktemp -d)"
+  trap 'rm -rf "$DSH_HOME"' EXIT
+  dsh plugin --profile web add "dsh-flash-presets@${tag#v}"
+  dsh --profile web --dump-config | grep -c 'id: preset-'
+  dsh --profile web --dump-config | grep -c '^- id: flash-presets$'
+)
 ```
 
 预期：6 行（DSH 0.2.x）或 7 行（DSH 0.3.0+）预设、1 行 `flash-presets`（0.3.2 及以前是 `flash-presets-alias`）。**注意** `verify-presets.mjs` 的第二层（安装层）针对的是 `scripts/install.sh` 写的托管块；0.3.4 起它认得插件卡安装（profile 的 `dsh.profile.bundles` 含本包且没有托管块时跳过托管块与 PTC 展示层两项，不判失败），插件卡的安装层仍以 `doctor` 与 `dump-config` 为准。
 
-```bash
-# c) npm 页面内容（README 只在 publish 时刷新，必须单独核对）
-curl -s https://registry.npmjs.org/dsh-flash-presets | python3 -c 'import sys,json;r=json.load(sys.stdin)["readme"];print(len(r));print("含基准节:", "DSH-Bench" in r);print("含 fl-bash:", "fl-bash" in r)'
-```
+独立巡检工作流 `audit-published.yml` 每周和手动运行，检查 npm `latest` 与同名标签、GitHub 两个附件、清单和重新打包结果。仅对 `0.4.5` 和其固定提交同时命中的历史例外，打印缺少来源证明的警告并核对内容。新版本按严格流程检查。预发布版若未指向 `latest`，用第 5 节的命令单独核实。
 
-README 是**发布那一刻的快照**：仓库改完不重新发布，npm 页面上就是旧内容（0.2.5 发布后仓库加了整节基准测试，npm 页面直到 0.2.6 才会变）。所以每次发版都要跑上面这条，确认 `含基准节: True`（README 有 `DSH-Bench` 那一节），否则说明发布的不是最新 README。
+另查 npm 包页面是否显示当前 README。可用 `tar -tzf` 确认上传的安装包内有 `package/README.md`，并区分包内容和页面展示问题。
 
 ## 版本语义
 
 - **patch**（0.2.1 → 0.2.2）：修 bug、改文档、发 npm。
 - **minor**（0.2 → 0.3）：新增预设或改变预设的默认取值。
 - **major**：不兼容的安装形态变更（如再次回到目录式）。
-
-## 9. GitHub Actions OIDC + `npm publish --provenance` 自动化发布（推荐）
-
-由于本包随包分发 Windows 可执行文件 `vendor/win32-x64/flash-sh.exe`，仓库已提供手动触发的 `.github/workflows/release.yml` 与上游校验脚本 `scripts/verify-fl-bash-release.mjs`：
-
-1. **本地或 CI 校验随包 `flash-sh.exe` 与上游 `LarryE135/fl-bash` Release 一致性**：
-   ```bash
-   node scripts/verify-fl-bash-release.mjs --download-verify
-   ```
-   会自动核对包根与 `plugins/flash-sh` 两份 `flash-sh.exe`、两份 `.sha256`、`check-flash-sh.ps1`，并下载 `LarryE135/fl-bash` 对应 tag 的 Release 附件逐字节重算 SHA-256。
-2. **首次启用 Trusted Publishing（OIDC，免长期密钥）**：
-   - 在 npmjs.com 的 `dsh-flash-presets` → Settings → Trusted Publisher 绑定：Organization/User=`LarryE135`、Repository=`dsh-flash-presets`、Workflow=`release.yml`（或暂配置仓库 Secret `NPM_TOKEN` 作为回退）。
-3. **发版操作**：
-   - 先把带新版本号的提交经 PR 合并进 `main`、等 `verify.yml` 全绿，并推送 annotated tag `vX.Y.Z`；
-   - 在 GitHub Actions 运行 **release** 工作流。先以 `dry_run=true` 演练门禁与上游 exe 下载核对。确认无误后再以 `dry_run=false` 签发带 SLSA provenance 证明的 npm 包。实发后自动复核版本、dist-tag、`gitHead` 和 `dist.attestations`，并从 npm 下载该版本与标签提交的打包结果逐文件比对。若复核失败，先调查 registry 上的内容，勿重复发布。

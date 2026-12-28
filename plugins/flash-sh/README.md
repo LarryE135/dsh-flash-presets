@@ -128,9 +128,11 @@ fl_bash 每次执行都先用 `ctx.sandbox.confine([flash-sh, --timeout, 秒, -c
      `git remote add` / `set-url`、`git clone`、`git submodule add` / `set-url`、`git --work-tree` / `GIT_WORK_TREE` / `git -C` / `git worktree add` 指向 `.git/`、`.husky/` 等敏感目录（ebf2798 审计）、
      `yarn config set` / `set version` / `plugin import`、`npm` / `pnpm config set --location project`；`git mv` 的源与目标按写目标查（`git mv p.json package.json` 问）。
      `cd sub; echo x > ../package.json`（cd 之后的候选目录里只要有一个落在工作区内就照查敏感路径）、working_directory 工具换到子目录后的 `../` 写目标都按会话的沙箱根判（ebf2798 审计）。
-     对未在专用分支建模的外部命令（如 `gcc`/`clang`/`rustc`/`cl`/`link`/`javac`/`dotnet`/`cargo`/`cmake`/`ssh-keygen`/`openssl`/`gpg`/`iconv`/`ffmpeg`/`magick`/`sqlite3`/`esbuild`/`tsc` 以及任意自定义外部二进制），
-     同样解析命令行可见的输出选项（`-o`/`--output`/`--outfile`/`-f`/`-d`/`-out`/`-keyout`/`/OUT:`/`/Fe:`/`-Wl,-o,` 等）并扫描全部位置实参与选项值——凡命中工作区内敏感路径或显式输出选项含变量展开的一律每次确认，且 `ssh-keygen` 与越界/敏感写出永不进退回路线会话记忆。
-     程序在运行中自己写的文件（`npm install` 改 `package.json`、`node gen.js`、`bash scripts/x.sh`）不在命令行参数上，看不到，也不问。
+     编译器和链接器会检查 `-o`、`-MF`、`-Fo`、`-out:`、`--emit` 等输出选项。响应文件、部分间接参数和未指定 `-MF` 的隐式依赖输出需逐次审批。退回路线不会用先前编译的授权放行不同目标。
+     `make`、`gmake`、`mingw32-make`、`nmake`、`ninja`、`cmake` 和 `msbuild` 可从构建文件读取任意指令，除单独查询帮助或版本外，每次询问。`go install` 也需逐次审批。
+     `gh` 的下载目标及 npm 等工具的输出、安装和缓存目录都要经过敏感路径检查。受保护文件包括 `*.csproj`、`*.props`、`*.targets`、`*.config.js` 等配置、`CMakeLists.txt`、Gradle、Maven、Docker 和 CI 的常用入口文件。
+     `RUSTFLAGS`、`RUSTDOCFLAGS`、`GOBIN`、`GOPATH` 等工具链环境变量从继承环境移除，命令中显式赋值会触发审批。
+     分类器检查可识别的命令行参数，无法获知自定义程序、脚本、项目依赖和工具配置产生的全部间接写入。例如 `npm install` 可能改动清单，`dotnet build` 会执行工程中已有的构建任务。请先检查不受信任的项目。
      超过 2000 字符的超长命令在审批卡预览中保留首尾两段（前 70% + 后 30%）并标注中间省略字数，防止尾部追加命令被截断隐藏。
   2. **不可撤回的推送 / 发布**：`git push --force` / `-f` / `--force-with-lease` / `--force-if-includes` / `--mirror` / `--delete` / `-d` / `--prune`（含唯一前缀缩写）、
      `+refspec`、`:branch`，以及发布类：`npm` / `pnpm` / `yarn` / `bun` 的 `publish` / `unpublish` / `owner` / `access` / `dist-tag` / `deprecate` / `pkg set scripts.*`（含 `pnpm pkg` / `bun pm pkg`）
@@ -200,7 +202,7 @@ DSH 的工具管线默认不为任何工具弹审批（审批只用于沙箱升�
   把代码从管道喂给解释器（`… | python3`）、`awk` 里的 `system()` / 管道 / 写文件、`sed` 的 `e` / `w`；`git push` / `clean` / `reset --hard` / `checkout .` / `restore` / `config`（写）/ `-c …` /
   `-C <工作区外>` 等；`find -delete` / `-exec` / `-fprint`；`chmod` / `chown` / `ln`；函数定义；`curl` / `wget` / `ssh` / `dd` / `kill` / `reg` / `setx` / `patch` / 包管理器等；参数里有 UNC 路径。
   这是一套保守的启发式规则，原则是**看不懂的写法一律每次都问**；规则键用原样的命令名，`/usr/bin/rm`、`RM.exe` 与 `rm` 互不借用批准。
-  对抗用例见 `test/adversarial.mjs`（610 条对抗 + 51 条良性写法 + 96 条只读/记忆绕过 + 165 条跨命令借用/敏感写/解包/git 子命令/点号执行 + 50 条「记忆仍生效」+ 8 条病态通配，另见 `test/sandbox.mjs` 的双路线沙箱/分类器回归（Windows 1,379 项、Linux 1,369 项）与 `test/sandbox-standby.mjs` 的 50 项待命池回归）。仍然要知道：同一类里的命令参数不同也算同一类（批准过 `rm a.o` 后，工作区内的 `rm b.c` 不再问；
+  对抗用例见 `test/adversarial.mjs`（610 条对抗 + 51 条良性写法 + 96 条只读/记忆绕过 + 165 条跨命令借用/敏感写/解包/git 子命令/点号执行 + 50 条「记忆仍生效」+ 8 条病态通配，另见 `test/sandbox.mjs` 的双路线沙箱/分类器回归（Windows 和 Linux，新增的拒绝样例与真实沙箱共用 `test/approval-cases.mjs`）与 `test/sandbox-standby.mjs` 的 50 项待命池回归）。仍然要知道：同一类里的命令参数不同也算同一类（批准过 `rm a.o` 后，工作区内的 `rm b.c` 不再问；
   批准过 `python3 x.py` 后，`python3 y.py` 不再问——脚本内容本身不受审查）。
 - **子进程环境脱敏**：名字里含 `KEY` / `PASSWORD` / `PASSWD` / `SECRET` / `TOKEN` / `CREDENTIAL` / `COOKIE` / `JWT`（不分大小写，`db_password` 也算）、
   以 `_PASS` / `_PWD` / `_PAT` / `_AUTH` / `_OAUTH` 为词（`DB_PASS`、`GITHUB_PAT`、`NPM_CONFIG__AUTH`、`SSH_AUTH_SOCK`；不误伤 `NODE_PATH` 这类 `*_PATH` 与 `GIT_AUTHOR_*`）、
