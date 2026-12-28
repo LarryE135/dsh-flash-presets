@@ -8,6 +8,7 @@ mkdir -p "$work/scripts" "$work/marketplace" "$work/package" "$work/temp dir"
 cp scripts/{publish.sh,publish-npm.sh,check-release-ci.mjs,check-publish-version.mjs,tar-parity.mjs,release-checksums.mjs} "$work/scripts/"
 echo '{"name":"dsh-flash-presets","version":"1.2.3","publishedVersion":"1.2.3"}' > "$work/package.json"
 echo '当前版本：v1.2.3 dsh-flash-presets@1.2.3' > "$work/README.md"
+echo 'Current version: 1.2.3 dsh-flash-presets@1.2.3' > "$work/README.en.md"
 touch "$work/scripts/install.sh" "$work/scripts/install.ps1" "$work/marketplace/plugin.json"
 cp "$work/package.json" "$work/package/"
 export COPYFILE_DISABLE=1
@@ -99,6 +100,12 @@ exercise() {
 runError=0
 viewError=""
 script=publish-npm
+# 俄语版缺失或同时包含新旧安装命令时，应在试打包前失败。
+exercise '缺少 README.ru.md'
+echo 'dsh-flash-presets@1.2.2 dsh-flash-presets@1.2.3' > "$work/README.ru.md"
+exercise 'README.ru.md 里还留着旧版本安装命令'
+test ! -s "$work/steps"
+echo 'Текущая версия: 1.2.3 dsh-flash-presets@1.2.3' > "$work/README.ru.md"
 prepublishError=1 exercise 'prepublishOnly 未通过'
 test "$(cat "$work/steps")" = prepublish
 exercise pass

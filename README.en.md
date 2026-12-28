@@ -7,7 +7,7 @@
 <p>Adaptive hybrid presets · Bundled Windows native Bash (<code>fl_bash</code>) · "Flash Presets" Settings Workbench · Assess plan mode &amp; zero-token efficiency/acceptance panels</p>
 
 <p>
-  <a href="README.md">中文</a> · <strong>English</strong>
+  <a href="README.md">中文</a> · <strong>English</strong> · <a href="README.ru.md">Русский</a>
 </p>
 
 <p>
@@ -137,6 +137,12 @@ dsh plugin --profile web add ./dsh-flash-presets-0.4.5.tgz
 > DSH `0.4.0-alpha.1` rejects a compaction setting in Flash `0.4.4`. If both presets are disabled or existing sessions fail to open, keep the session files, install `0.4.5`, then fully quit and restart Desktop. See [compatibility notes](docs/版本与兼容性.md).
 >
 > **Keep separate data directories when switching DSH versions.** DSH `0.3.0-rc.4` and `0.3.0-rc.5` cannot read workspace data written by `0.4.0-alpha.1`. Back up your data before trying the alpha or use a separate `DSH_HOME` for the alpha on Web.
+
+### Changing the interface language
+
+**Support for all three languages was added to `main` after the `0.4.5` release.** Choose 中文, English or Русский in the DSH client settings. Flash Presets and the plan mode panel update immediately. New `fl_bash` approval cards also use the selected language. The plugin needs no separate language setting.
+
+For other languages, the panels follow the DSH fallback order, ending with English. On older hosts without a locale service, the panels default to Chinese.
 
 ### Diagnostics & Uninstall
 

@@ -205,10 +205,10 @@ const mdFiles = (() => {
   collectMd(repo, 0);
   return out;
 })();
-// GitHub 的锚点规则：小写、去掉除连字符以外的标点（保留中日韩字符）、空格转连字符；跳过围栏代码块内的 # 注释。
+// 保留各语言的字母、组合标记和数字，支持中文及西里尔字母标题。
 const slug = (s) => s.trim().toLowerCase()
   .replace(/[`*_~]/g, '')
-  .replace(/[^\w\-\u3400-\u9fff ]/g, '')
+  .replace(/[^\p{L}\p{M}\p{N} -]/gu, '')
   .replace(/ /g, '-');
 const anchorsOf = (rel) => {
   const full = path.join(repo, rel);
@@ -232,8 +232,9 @@ for (const rel of mdFiles) {
   if (!fs.existsSync(full)) continue;
   const body = fs.readFileSync(full, 'utf8');
   const own = anchorsOf(rel);
-  for (const m of body.matchAll(/\]\(([^)\s]+)\)/g)) {
-    const target = m[1];
+  // README 顶部的语言切换与章节导航使用 HTML 链接。
+  for (const m of body.matchAll(/\]\(([^)\s]+)\)|<a\b[^>]*?\bhref=["']([^"']+)["']/gi)) {
+    const target = m[1] || m[2];
     if (/^(https?:|mailto:)/.test(target)) {
       // 校验指向本仓库 main 分支的自链接，避免删改文档后留下 404 死链（Audit 8）
       const selfM = isGitCheckout ? SELF_GH_RE.exec(target) : null;
@@ -274,7 +275,7 @@ for (const rel of mdFiles) {
   }
 }
 check(brokenLinks.length === 0, '文档内相对链接都指向存在的文件' + (brokenLinks.length ? '（' + brokenLinks.slice(0, 3).join('; ') + '）' : ''));
-check(brokenAnchors.length === 0, '文档内 #锚点 都指向存在的标题（含 README.en.md）' + (brokenAnchors.length ? '（' + brokenAnchors.slice(0, 3).join('; ') + '）' : ''));
+check(brokenAnchors.length === 0, '文档内 Markdown 和 HTML 锚点均指向存在的标题' + (brokenAnchors.length ? '（' + brokenAnchors.slice(0, 3).join('; ') + '）' : ''));
 
 // ── B. 安装层（--repo-only 时整段跳过）────────────────────────────────────────
 if (!repoOnly) {

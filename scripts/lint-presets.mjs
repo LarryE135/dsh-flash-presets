@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readmeFiles } from './readme-locales.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const problems = [];
@@ -78,7 +79,7 @@ const VERSION = pkg.version;
 // 必须指向 npm 上真实可装的版本。publishedVersion 由维护者在发版时同步。
 const PUBLISHED = pkg.publishedVersion || VERSION;
 const ACCEPTED = new Set([VERSION, PUBLISHED]);
-const DOCS = ['README.md', 'README.en.md', ...fs.readdirSync(path.join(ROOT, 'docs')).filter((f) => f.endsWith('.md')).map((f) => 'docs/' + f)]
+const DOCS = [...readmeFiles, ...fs.readdirSync(path.join(ROOT, 'docs')).filter((f) => f.endsWith('.md')).map((f) => 'docs/' + f)]
   .filter((f) => !/README-0\.\d+\.\d+\.md$/.test(f)); // 历史 README 保留旧版本号
 
 // 只判**代码块里的**版本号：那是可以直接照抄执行的安装命令，版本错了就踩空。
