@@ -122,12 +122,11 @@ if git remote get-url origin >/dev/null 2>&1; then
   [ "$REMOTE_COMMIT" = "$LOCAL_COMMIT" ] || fail "远端标签 ${TAG} 指向 ${REMOTE_COMMIT}，与本地 ${LOCAL_COMMIT} 不一致" "不要移动已发布的 tag，请升版本号重新打标签"
 fi
 
-# README 口径守卫（第二轮审计 P1-1；第六轮补齐 README.en.md）：npm 包页面直接显示 README，里面的「当前版本」行与安装命令
-# 必须就是本次要发的版本；0.3.1 就在这里吃过亏 —— 包里的 README 还在叫用户装 0.3.0，且已发出、改不了。
+# npm 包页面直接显示中文 README，三种语言的安装命令都要指向本次发布版本。
 README_VER="$(sed -n 's/.*当前版本：v\([0-9][0-9A-Za-z.-]*\).*/\1/p' README.md | head -1)"
 [ "$README_VER" = "$VER" ] || fail "README 的「当前版本」是 ${README_VER}，与要发的 ${VER} 不一致" "先改 README 顶部再发"
-for rfile in README.md README.en.md; do
-  [ -f "$rfile" ] || continue
+for rfile in README.md README.en.md README.ru.md; do
+  [ -f "$rfile" ] || fail "缺少 ${rfile}" "请补齐三语 README 后再发布"
   grep -qF "dsh-flash-presets@${VER}" "$rfile" || fail "${rfile} 里没有 dsh-flash-presets@${VER} 的安装命令" "npm 页面照抄会装到别的版本"
   STALE="$(grep -oE 'dsh-flash-presets@[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?' "$rfile" | sort -u | grep -vxF "dsh-flash-presets@${VER}" || true)"
   [ -z "$STALE" ] || fail "${rfile} 里还留着旧版本安装命令：${STALE}" "只允许出现 @${VER}"

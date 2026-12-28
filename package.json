@@ -92,6 +92,7 @@
     "docs/预设-id-契约与升级.md",
     "README.md",
     "README.en.md",
+    "README.ru.md",
     "LICENSE"
   ],
   "main": "./lib/bundle.js",

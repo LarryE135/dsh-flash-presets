@@ -108,8 +108,8 @@ jobs:
             exit 1
           }
           # 核对 README / 安装器 / marketplace 的版本引用全部指向本次版本（与 publish-npm.sh 同口径，支持预发布后缀）
-          for rfile in README.md README.en.md; do
-            [ -f "$rfile" ] || continue
+          for rfile in README.md README.en.md README.ru.md; do
+            [ -f "$rfile" ] || { echo "✖ 缺少 $rfile" >&2; exit 1; }
             grep -qF "dsh-flash-presets@${PKG_VER}" "$rfile" || { echo "✖ ${rfile} 缺少 dsh-flash-presets@${PKG_VER}" >&2; exit 1; }
             STALE="$(grep -oE 'dsh-flash-presets@[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?' "$rfile" | sort -u | grep -vxF "dsh-flash-presets@${PKG_VER}" || true)"
             [ -z "$STALE" ] || { echo "✖ ${rfile} 残留旧版本安装命令：${STALE}" >&2; exit 1; }

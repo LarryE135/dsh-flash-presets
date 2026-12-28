@@ -512,6 +512,9 @@ jobs:
           mkdir -p /tmp/pkg && npm pack --ignore-scripts --pack-destination /tmp/pkg
           mkdir -p /tmp/pkg/x && tar xzf /tmp/pkg/*.tgz -C /tmp/pkg/x
           ls /tmp/pkg/x/package
+          for rfile in README.md README.en.md README.ru.md; do
+            cmp "$rfile" "/tmp/pkg/x/package/$rfile"
+          done
       - name: 从解包目录跑用户侧脚本（install / doctor / tune-runtime / audit-compat / diag / verify-presets）
         run: |
           export DSH_HOME=/tmp/pkg-home

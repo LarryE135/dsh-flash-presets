@@ -7,7 +7,7 @@
 <p>自适应混合双预设 · 内置 Windows 原生 Bash（<code>fl_bash</code>）·「Flash 预设」设置工作台 · 研判计划模式与零 Token 效率/验收面板</p>
 
 <p>
-  <strong>中文</strong> · <a href="README.en.md">English</a>
+  <strong>中文</strong> · <a href="README.en.md">English</a> · <a href="README.ru.md">Русский</a>
 </p>
 
 <p>
@@ -137,6 +137,12 @@ dsh plugin --profile web add ./dsh-flash-presets-0.4.5.tgz
 > DSH `0.4.0-alpha.1` 会拒绝 Flash 正式包 `0.4.4` 的旧压缩字段。若两张卡变灰或旧会话打不开，请保留会话文件，安装 `0.4.5` 后完全退出并重启 Desktop。详见[兼容性说明](docs/版本与兼容性.md)。
 >
 > **来回切换 DSH 版本时请分开存放数据。** DSH `0.3.0-rc.4` 和 `0.3.0-rc.5` 无法读取 `0.4.0-alpha.1` 写入的工作区。试用 alpha 前请备份数据，或在 Web 端为它指定独立的 `DSH_HOME`。
+
+### 切换界面语言
+
+**三语支持在 `0.4.5` 发布后合入了 `main`，该版本尚未包含这项更新。** 在 DSH 客户端设置中选择中文、English 或 Русский，「Flash 预设」和计划模式面板会随即更新。新弹出的 `fl_bash` 审批卡也会使用所选语言。插件无需单独设置语言。
+
+其他语言按 DSH 的回退规则显示，最终回退到英语。旧宿主若未提供语言服务，插件面板默认显示中文。
 
 ### 体检与卸载
 

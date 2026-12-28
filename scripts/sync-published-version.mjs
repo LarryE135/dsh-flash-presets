@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// 发布成功后同步 publishedVersion 与对外安装命令（marketplace / README / 安装脚本）。
+// 同步 publishedVersion、README 顶部版本与对外安装命令（marketplace / README / 安装脚本）。
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readmeFiles, readmeVersionPrefixes } from "./readme-locales.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 const pkgPath = join(REPO, "package.json");
@@ -40,7 +41,7 @@ const reHash = new RegExp("dsh-flash-presets#v" + prevEsc + "(?![0-9A-Za-z.-])",
 const reBranch = new RegExp("(-b\\s+v)" + prevEsc + "(?![0-9A-Za-z.-])", "g");
 const reTgz = new RegExp("dsh-flash-presets-" + prevEsc + "\\.tgz(?![0-9A-Za-z.-])", "g");
 const reJsonVer = new RegExp('("version"\\s*:\\s*")' + prevEsc + '(")', "g");
-const files = ["marketplace/plugin.json", "README.md", "README.en.md", "scripts/install.sh", "scripts/install.ps1"];
+const files = ["marketplace/plugin.json", ...readmeFiles, "scripts/install.sh", "scripts/install.ps1"];
 let touched = 0;
 for (const rel of files) {
   const p = join(REPO, rel);
@@ -51,6 +52,11 @@ for (const rel of files) {
     continue;
   }
   const before = t;
+  const prefix = readmeVersionPrefixes[rel];
+  if (prefix) {
+    // 只更新顶部主包版本，保留历史版本、插件版本和兼容性说明。
+    t = t.replace("<p><sub>" + prefix + prev + " ·", "<p><sub>" + prefix + pkg.version + " ·");
+  }
   t = t.replace(reAt, "dsh-flash-presets@" + pkg.version);
   t = t.replace(reHash, "dsh-flash-presets#v" + pkg.version);
   t = t.replace(reBranch, "$1" + pkg.version);
@@ -61,7 +67,7 @@ for (const rel of files) {
   if (t !== before) {
     writeFileSync(p, t);
     touched += 1;
-    console.log("✓ " + rel + "：安装引用 " + prev + " → " + pkg.version);
+    console.log("✓ " + rel + "：版本引用 " + prev + " → " + pkg.version);
   }
 }
 if (touched === 0) console.log("  （安装引用已经指向 " + pkg.version + "，未改动）");
