@@ -7,7 +7,7 @@
     "lib/acceptance.js": "ea892dbf1a2c39aabcf57fb68d602274c7a719d605a711888f2bd43cd371c447",
     "lib/alias-plugin.js": "10b31e933f60858077c9cf01389a8f45472f74b1ebf11afc522f0acb80b110b7",
     "lib/bundle.js": "a1432a95061d56bf96d4fd777045e43b858ef4175dcfe8b30a5a012dd167029f",
-    "lib/client.js": "cc903ff8bda3506cc2567cdcd3051c685db81edcb347a0b6f6d5bc03d828f15c",
+    "lib/client.js": "9862fd5c34a66a8461f441ede4ed01f21398211e5e5be51d819d6ae788dd6f10",
     "lib/compaction-budget.js": "4b74451bc25511c744c71e057716d64ba3bd4be2994acc034a169782370d580b",
     "lib/compaction-config.js": "1357d2602e828c09b81702fcc9add9b034ad509fef5cc644630dc7312898f309",
     "lib/composition-check.js": "a9076c26e29820de227f6a7e0de847efa488d4f70ac20e3d15c6bfacd3bd27c2",

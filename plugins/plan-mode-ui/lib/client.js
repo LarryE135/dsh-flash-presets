@@ -371,7 +371,6 @@ window.__ModuleLoader__.load({
     var localeCleanup = null;
     var translateBound = null;
     var localeDicts = null;
-    var presetLabelCleanup = null;
     function normalizeLang(value) {
       var s = String(value || "").toLowerCase();
       if (s === "ru" || s.indexOf("ru-") === 0) return "ru";
@@ -458,10 +457,8 @@ window.__ModuleLoader__.load({
         return Object.prototype.hasOwnProperty.call(vars, name) && vars[name] != null ? String(vars[name]) : match;
       });
     }
-    // DSH core localizes only its own built-in presets. Metadata published by a
-    // custom preset is rendered verbatim by every core surface, so we translate
-    // our two presets at the agentPresets remote boundary. This keeps the fix
-    // inside the public plugin and follows the active DSH locale.
+    // DSH 的预设列表、选择器和设置页各自缓存原始快照，切换语言时由插槽渲染器重绘。
+    // 仅在组件显示时翻译，避免改写 remote、触发重连或猜测请求耗时。
     var PRESET_DISPLAY_RAW = {
       "flash-lean-ptc-v3-5": {
         name: "精简·混合 v3.5（lean-v3.5）",
@@ -472,126 +469,162 @@ window.__ModuleLoader__.load({
         description: "约束较弱的预设，面向复杂长任务"
       }
     };
-    function copyPlainObject(source) {
-      var out = {};
-      for (var key in source) {
-        if (Object.prototype.hasOwnProperty.call(source, key)) out[key] = source[key];
+    // 标题栏在列表读取失败时还会把 readLabel 的结果留在 React state 中。
+    // 只在显示副本上延迟翻译，已缓存的标题也能随语言切换，用户改过的字段原样保留。
+    function presetDisplay(raw, translate, isView) {
+      if (!raw || typeof raw.id !== "string" || !Object.prototype.hasOwnProperty.call(PRESET_DISPLAY_RAW, raw.id)) return raw;
+      var known = PRESET_DISPLAY_RAW[raw.id];
+      var next = raw;
+      function field(key, source) {
+        if (raw[key] !== source) return;
+        if (next === raw) next = { ...raw };
+        Object.defineProperty(next, key, { enumerable: true, get: function () { return translate(source); } });
       }
-      return out;
+      field(isView ? "title" : "name", known.name);
+      if (!isView) field("description", known.description);
+      return next;
     }
-    function localizePresetDisplay(raw, id) {
-      if (!raw || typeof raw !== "object") return raw;
-      if (!Object.prototype.hasOwnProperty.call(PRESET_DISPLAY_RAW, id)) return raw;
-      var known = PRESET_DISPLAY_RAW[id];
-      var next = null;
-      if (raw.name === known.name) {
-        var name = T(known.name);
-        if (name !== raw.name) {
-          next = copyPlainObject(raw);
-          next.name = name;
+
+    function presetRows(rows, translate) {
+      var next = rows;
+      rows.forEach(function (row, index) {
+        var display = presetDisplay(row, translate);
+        if (display === row) return;
+        if (next === rows) next = rows.slice();
+        next[index] = display;
+      });
+      return next;
+    }
+
+    // 设置页卸载时会关闭配置详情并取消在途的查看请求。保留组件身份，
+    // 仅订阅它的显示状态，收到新列表或详情时替换显示副本，卸载时归还原值。
+    function localizePresetSection(entry, translate) {
+      if (typeof entry.inject !== "function") return;
+      var face = entry.inject();
+      var store = face && face.hooks && face.hooks.agentPresetSection;
+      if (!store || typeof store.getSnapshot !== "function" || typeof store.subscribe !== "function" || typeof store.set !== "function") return;
+      var rows, view, displayRows, displayView;
+      function refresh() {
+        var state = store.getSnapshot();
+        if (!state || !Array.isArray(state.rows)) return;
+        if (state.rows !== displayRows) {
+          rows = state.rows;
+          displayRows = presetRows(rows, translate);
+        }
+        if (state.view !== displayView) {
+          view = state.view;
+          displayView = presetDisplay(view, translate, true);
+        }
+        if (state.rows !== displayRows || state.view !== displayView) {
+          store.set({ ...state, rows: displayRows, view: displayView });
         }
       }
-      if (raw.description === known.description) {
-        var description = T(known.description);
-        if (description !== raw.description) {
-          if (next === null) next = copyPlainObject(raw);
-          next.description = description;
-        }
-      }
-      return next === null ? raw : next;
-    }
-    function localizePresetRemoteResult(method, result) {
-      if (!result || result.ok !== true || result.value == null) return result;
-      var value = result.value;
-      var nextValue = null;
-      if (method === "list" && Array.isArray(value.presets)) {
-        var changed = false;
-        var presets = value.presets.map(function (preset) {
-          var localized = localizePresetDisplay(preset, preset && preset.id);
-          if (localized !== preset) changed = true;
-          return localized;
-        });
-        if (changed) {
-          nextValue = copyPlainObject(value);
-          nextValue.presets = presets;
-        }
-      } else if (method === "label" && typeof value === "object") {
-        nextValue = localizePresetDisplay(value, value.id);
-      } else if (method === "read" && typeof value === "object") {
-        nextValue = localizePresetDisplay(value, value.agentPreset);
-      }
-      if (nextValue === null || nextValue === value) return result;
-      var nextResult = copyPlainObject(result);
-      nextResult.value = nextValue;
-      return nextResult;
-    }
-    function wrapPresetRemoteService(service) {
-      if (!service || typeof service !== "object") return null;
-      var methods = ["list", "label", "read"];
-      var originals = [];
-      for (var i = 0; i < methods.length; i++) {
-        var method = methods[i];
-        var ownDescriptor = null;
-        var descriptor = null;
-        var original = null;
-        try { ownDescriptor = Object.getOwnPropertyDescriptor(service, method); } catch (e) { ownDescriptor = null; }
-        descriptor = ownDescriptor;
-        try {
-          var proto = descriptor ? null : Object.getPrototypeOf(service);
-          while (proto && !descriptor) {
-            descriptor = Object.getOwnPropertyDescriptor(proto, method);
-            proto = Object.getPrototypeOf(proto);
-          }
-        } catch (e) { descriptor = null; }
-        if (!descriptor) continue;
-        if (typeof descriptor.value === "function") original = descriptor.value;
-        else if (typeof descriptor.get !== "function") continue;
-        originals.push({ method: method, descriptor: descriptor, ownDescriptor: ownDescriptor, original: original });
-      }
-      if (originals.length === 0) return null;
-      var installed = [];
-      for (var j = 0; j < originals.length; j++) {
-        (function (item) {
-          var invoke = function (original, receiver, args) {
-            var outcome;
-            try { outcome = original.apply(receiver, args); }
-            catch (error) { return Promise.reject(error); }
-            if (!outcome || typeof outcome.then !== "function") return outcome;
-            return outcome.then(function (result) { return localizePresetRemoteResult(item.method, result); });
-          };
-          // Preserve accessor semantics: the original getter captures the
-          // caller's use-site context (needed for scoped methods such as label).
-          // Cordis calls this getter with the same shadow receiver, so calling
-          // the original getter with it keeps the caller context intact.
-          var getter = function () {
-            if (typeof item.descriptor.get === "function") {
-              var original = item.descriptor.get.call(this);
-              if (typeof original !== "function") return original;
-              return function () { return invoke(original, this, arguments); };
-            }
-            return function () { return invoke(item.original, this, arguments); };
-          };
-          try {
-            Object.defineProperty(service, item.method, {
-              configurable: true,
-              enumerable: item.descriptor.enumerable !== false,
-              get: getter
-            });
-            installed.push({ method: item.method, ownDescriptor: item.ownDescriptor, getter: getter });
-          } catch (e) {}
-        })(originals[j]);
-      }
-      if (installed.length === 0) return null;
+      var stop = store.subscribe(refresh);
+      try { refresh(); } catch (error) { stop(); throw error; }
       return function () {
-        for (var k = installed.length - 1; k >= 0; k--) {
-          var item = installed[k];
-          try {
-            var current = Object.getOwnPropertyDescriptor(service, item.method);
-            if (!current || current.get !== item.getter) continue;
-            if (item.ownDescriptor) Object.defineProperty(service, item.method, item.ownDescriptor);
-            else Reflect.deleteProperty(service, item.method);
-          } catch (e) {}
+        stop();
+        var state = store.getSnapshot();
+        if (!state) return;
+        var originalRows = state.rows === displayRows ? rows : state.rows;
+        var originalView = state.view === displayView ? view : state.view;
+        if (state.rows !== originalRows || state.view !== originalView) {
+          store.set({ ...state, rows: originalRows, view: originalView });
         }
+      };
+    }
+
+    // 输入区和标题栏按会话注入。只适配渲染器传入的选择器，不创建额外会话或修改控制器。
+    function localizePresetComponent(entry, hook, translate) {
+      var Component = entry.component;
+      var snapshots = new WeakMap();
+      var labels = new WeakMap();
+      function displaySnapshot(state) {
+        if (!state || !Array.isArray(state.options)) return state;
+        if (!snapshots.has(state)) {
+          var options = presetRows(state.options, translate);
+          snapshots.set(state, options === state.options ? state : { ...state, options: options });
+        }
+        return snapshots.get(state);
+      }
+      function LocalizedPreset(props) {
+        var useSource = props[hook];
+        if (typeof useSource !== "function") return React.createElement(Component, props);
+        var next = { ...props };
+        next[hook] = function usePresetDisplay(select, equal) {
+          return useSource(function (state) { return select(displaySnapshot(state)); }, equal);
+        };
+        // readLabel 在宿主的 effect 依赖中，保持函数引用稳定以免重复请求。
+        var read = props.readLabel;
+        if (typeof read === "function") {
+          if (!labels.has(read)) labels.set(read, async function (sid) { return presetDisplay(await read(sid), translate); });
+          next.readLabel = labels.get(read);
+        }
+        return React.createElement(Component, next);
+      }
+      if (!Reflect.set(entry, "component", LocalizedPreset)) return;
+      return function () {
+        if (entry.component === LocalizedPreset) Reflect.set(entry, "component", Component);
+      };
+    }
+
+    // 不同模块实例热重载时可短暂共用插槽。每个条目只绑定一次，最后一个实例离开时恢复。
+    var PRESET_BINDING = Symbol.for("dsh-flash-presets.preset-display");
+    function bindPresetEntry(entry, hook) {
+      var binding = entry[PRESET_BINDING];
+      if (!binding) {
+        if (!Object.isExtensible(entry)) return;
+        var owners = [T];
+        var translate = function (key) {
+          var current = owners[owners.length - 1];
+          return current ? current(key) : key;
+        };
+        var release = hook ? localizePresetComponent(entry, hook, translate) : localizePresetSection(entry, translate);
+        if (!release) return;
+        binding = { owners: owners, release: release };
+        Object.defineProperty(entry, PRESET_BINDING, { value: binding, configurable: true });
+      } else {
+        binding.owners.push(T);
+      }
+      return function () {
+        var index = binding.owners.indexOf(T);
+        if (index >= 0) binding.owners.splice(index, 1);
+        if (!binding.owners.length) {
+          Reflect.deleteProperty(entry, PRESET_BINDING);
+          binding.release();
+        }
+      };
+    }
+    function connectPresetLabels(slots) {
+      if (!slots || typeof slots.entries !== "function" || typeof slots.subscribe !== "function") return;
+      var releases = [];
+      function watch(name, id, hook) {
+        var current, release, stopped = false;
+        function refresh() {
+          if (stopped) return;
+          var entry = slots.entries(name).find(function (item) {
+            return item.locale === "settings.agentPreset" && item.options && item.options.id === id
+              && (!item.module || item.module === "@deepseek-ai/dsh-client-ui-agent-preset")
+              && typeof item.component === "function";
+          });
+          if (entry === current) return;
+          if (release) release();
+          current = entry;
+          release = null;
+          if (entry) {
+            // 宿主未提供自定义预设翻译接口。条目只读或组件接口改变时保留宿主显示。
+            try { release = bindPresetEntry(entry, hook); } catch (e) {}
+          }
+        }
+        var stop = slots.subscribe(name, refresh);
+        releases.push(function () { stopped = true; stop(); if (release) release(); });
+        refresh();
+      }
+      watch("conversation.hero.agentPreset", undefined, "useAgentPresetSeat");
+      watch("conversation.input.left", "agent-preset", "useAgentPresetSeat");
+      watch("conversation.session.header.actions", "agent-preset", "useAgentPresets");
+      watch("settings.section", "agent-presets");
+      return function () {
+        while (releases.length) { try { releases.pop()(); } catch (e) {} }
       };
     }
     // 异步状态只缓存消息键或原始错误。合并多字段错误时保留边界，避免误拆字段名中的分隔符。
@@ -4478,7 +4511,6 @@ window.__ModuleLoader__.load({
 
     function cleanupActiveResources() {
       if (localeCleanup) { localeCleanup(); localeCleanup = null; }
-      if (presetLabelCleanup) { presetLabelCleanup(); presetLabelCleanup = null; }
       S.loaded = false;
       S.inFlight = 0;
       S.pendingBy = Object.create(null);
@@ -4508,14 +4540,13 @@ window.__ModuleLoader__.load({
       window.__pmoPoll = null;
     }
 
-    function connectLocale(ctx, generation, refreshPresetLabels) {
+    function connectLocale(ctx, generation) {
       var slots = ctx.slots || (ctx.get && ctx.get("slots"));
-      var releaseLocale, stopWatching, releasePresetLocale;
-      var lastPresetLang = null;
+      var releaseLabels = connectPresetLabels(slots);
+      var releaseLocale, stopWatching;
       var releases = [];
       function detach() {
         while (releases.length) { try { releases.pop()(); } catch (e) {} }
-        if (releasePresetLocale) { try { releasePresetLocale(); } catch (e) {} releasePresetLocale = null; }
         if (releaseLocale) { releaseLocale(); releaseLocale = null; }
       }
       function refresh() {
@@ -4526,22 +4557,6 @@ window.__ModuleLoader__.load({
         if (releaseLocale && localeRuntime === svc) return;
         detach();
         releaseLocale = setupLocale(svc);
-        if (releasePresetLocale) { try { releasePresetLocale(); } catch (e) {} releasePresetLocale = null; }
-        var presetLang = currentLang();
-        if (typeof refreshPresetLabels === "function" && lastPresetLang !== null && presetLang !== lastPresetLang) {
-          try { refreshPresetLabels(); } catch (e) {}
-        }
-        lastPresetLang = presetLang;
-        if (svc && typeof svc.subscribe === "function") {
-          try {
-            releasePresetLocale = svc.subscribe(function () {
-              var next = currentLang();
-              if (next === lastPresetLang) return;
-              lastPresetLang = next;
-              if (typeof refreshPresetLabels === "function") { try { refreshPresetLabels(); } catch (e) {} }
-            });
-          } catch (e) { releasePresetLocale = null; }
-        }
         if (!slots) return;
         // DSH 在组件开始渲染前就会校验 locale。没有可用的翻译服务时必须省略该字段。
         function register(meta, component) {
@@ -4562,53 +4577,10 @@ window.__ModuleLoader__.load({
       }
       localeCleanup = function () {
         if (typeof stopWatching === "function") stopWatching();
+        if (releaseLabels) releaseLabels();
         detach();
       };
       refresh();
-    }
-
-    // Custom presets publish their own display metadata; the core renders it as-is.
-    // Wrap the read-only agentPresets remote methods for our two ids and ask the
-    // core surfaces to re-read after a locale or contribution change. The watch is
-    // optional and leaves older hosts (and hosts without agentPresets) untouched.
-    function connectPresetLabels(ctx, generation, refreshPresetLabels, state) {
-      var releaseRemote = null;
-      var stopWatching = null;
-      function clearRefreshTimer() {
-        if (state && state.refreshTimer) {
-          try { clearTimeout(state.refreshTimer); } catch (e) {}
-          state.refreshTimer = 0;
-        }
-      }
-      function ensureRemote() {
-        if (disposed || lifecycleGen !== generation) return;
-        var svc = null;
-        try { svc = typeof ctx.get === "function" ? ctx.get("remote:agentPresets") : null; } catch (e) {}
-        if (releaseRemote) { try { releaseRemote(); } catch (e) {} releaseRemote = null; }
-        clearRefreshTimer();
-        if (state) state.active = false;
-        if (!svc) return;
-        var off = null;
-        try { off = wrapPresetRemoteService(svc); } catch (e) { off = null; }
-        if (typeof off !== "function") return;
-        releaseRemote = off;
-        if (state) state.active = true;
-        if (typeof refreshPresetLabels === "function") { try { refreshPresetLabels(); } catch (e) {} }
-      }
-      if (typeof ctx.on === "function" && typeof ctx.get === "function") {
-        try {
-          stopWatching = ctx.on("internal/service", function (name) {
-            if (name === "remote:agentPresets") ensureRemote();
-          });
-        } catch (e) { stopWatching = null; }
-      }
-      presetLabelCleanup = function () {
-        if (typeof stopWatching === "function") { try { stopWatching(); } catch (e) {} stopWatching = null; }
-        if (releaseRemote) { try { releaseRemote(); } catch (e) {} releaseRemote = null; }
-        clearRefreshTimer();
-        if (state) state.active = false;
-      };
-      ensureRemote();
     }
 
     function apply(ctx) {
@@ -4631,25 +4603,7 @@ window.__ModuleLoader__.load({
         ctx.on("dispose", onDispose);
       }
       // 只让带代数检查的 onDispose 释放词典，避免旧上下文清理同一服务上的新绑定。
-      var presetRemoteState = { active: false, refreshTimer: 0 };
-      var requestPresetLabelRefresh = function () {
-        if (!presetRemoteState.active) return;
-        var emitRefresh = function () {
-          if (!presetRemoteState.active) return;
-          try { if (ctx && typeof ctx.emit === "function") ctx.emit("connection/reset"); } catch (e) {}
-        };
-        emitRefresh();
-        // 核心的 roster 读取在 loading 期间会忽略刷新。启动或切换语言时若已有
-        // 读取在途，第一次刷新会被跳过；稍后再补一次，让界面拿到本地化后的标签。
-        if (typeof setTimeout !== "function") return;
-        if (presetRemoteState.refreshTimer) clearTimeout(presetRemoteState.refreshTimer);
-        presetRemoteState.refreshTimer = setTimeout(function () {
-          presetRemoteState.refreshTimer = 0;
-          emitRefresh();
-        }, 750);
-      };
-      connectLocale(ctx, myGen, requestPresetLabelRefresh);
-      connectPresetLabels(ctx, myGen, requestPresetLabelRefresh, presetRemoteState);
+      connectLocale(ctx, myGen);
       // 自检入口（只读，不参与渲染）：window.__pmo.why() / .anim() / .hud(true)
       try {
         if (typeof window !== "undefined") {
@@ -4812,9 +4766,6 @@ window.__ModuleLoader__.load({
     exports.__viewForSession = viewForSession;
     exports.__formatCoreHealth = formatCoreHealth;
     exports.__localizeApiMessage = localizeApiMessage;
-    exports.__localizePresetDisplay = localizePresetDisplay;
-    exports.__localizePresetRemoteResult = localizePresetRemoteResult;
-    exports.__wrapPresetRemoteService = wrapPresetRemoteService;
     exports.__isUsableRect = isUsableRect;
     exports.__resolveAnchorRect = resolveAnchorRect;
     exports.__readPanelFrame = readPanelFrame;
