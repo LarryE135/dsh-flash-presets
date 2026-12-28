@@ -63,10 +63,13 @@ function makeLocale(active, { legacy = false } = {}) {
   return service;
 }
 
-function applyClient(mod, locale) {
+function applyClient(mod, locale, options = {}) {
   const registered = [];
   const cleanups = [];
   const serviceListeners = new Set();
+  const emitted = [];
+  const remote = { service: options.remotePresetService || null };
+  const fireService = (name, value) => { for (const fn of [...serviceListeners]) fn(name, value); };
   const ctx = {
     slots: {
       inject: (_name, fn) => fn(),
@@ -77,23 +80,34 @@ function applyClient(mod, locale) {
       },
     },
     effect: (fn) => { const off = fn(); if (typeof off === "function") cleanups.push(off); return off; },
-    get: (name) => (name === "locale" ? locale : undefined),
+    get: (name) => {
+      if (name === "locale") return locale;
+      if (name === "remote:agentPresets") return remote.service;
+      return undefined;
+    },
+    emit: (event, ...args) => { emitted.push([event, ...args]); },
     on: (name, fn) => {
       if (name === "internal/service") serviceListeners.add(fn);
       return () => serviceListeners.delete(fn);
     },
-    // Locale must stay optional: using ctx.inject here would make it a required Cordis dependency.
+    // Both locale and remote preset services are optional; the plugin must not
+    // declare them as required injections.
     inject: () => { throw new Error("ctx.inject must not be used for optional locale"); },
   };
   mod.apply(ctx);
   return {
     registered,
     section: () => registered.find((r) => r.meta.name === "settings.section"),
+    emitted,
     setService(next) {
       // Cordis 在服务撤销时可能仍保留旧属性，但 get("locale") 已返回 undefined。
       ctx.locale = locale;
       locale = next;
-      for (const fn of [...serviceListeners]) fn("locale", next);
+      fireService("locale", next);
+    },
+    setRemoteService(next) {
+      remote.service = next;
+      fireService("remote:agentPresets", next);
     },
     cleanup: () => { for (const fn of cleanups) fn(); },
   };
@@ -234,6 +248,138 @@ function applyClient(mod, locale) {
   ok("组合包英语侧栏", app.section().meta.label() === "Flash presets", app.section().meta.label());
   locale.set("zh");
   ok("组合包中文侧栏", app.section().meta.label() === "Flash 预设", app.section().meta.label());
+  app.cleanup();
+}
+
+// 6) 自定义预设的 name/description 从 agentPresets remote 边界本地化。
+//    模式选择器、输入框徽标、会话标题和设置页读到的都是同一份列表/标签/文档。
+const RAW_LEAN_NAME = "精简·混合 v3.5（lean-v3.5）";
+const RAW_LEAN_DESC = "效率最高的预设，面向简单短任务";
+const RAW_BALANCE_NAME = "精简·混合 v3.5 balance（自适应 + R2b）";
+const RAW_BALANCE_DESC = "约束较弱的预设，面向复杂长任务";
+
+function makeAgentPresetRemote() {
+  const payloads = {
+    list: () => ({
+      ok: true,
+      value: {
+        presets: [
+          { id: "flash-lean-ptc-v3-5", name: RAW_LEAN_NAME, description: RAW_LEAN_DESC, isDefault: true },
+          { id: "flash-lean-ptc-v3-5-balance", name: RAW_BALANCE_NAME, description: RAW_BALANCE_DESC, isDefault: false },
+          { id: "other", name: "其他预设", description: "保持原样", isDefault: false },
+        ],
+      },
+    }),
+    label: (sessionId) => sessionId === "broken"
+      ? { ok: false, error: { code: "agent-preset/not-found", message: "broken" } }
+      : {
+        ok: true,
+        value: { id: "flash-lean-ptc-v3-5", name: RAW_LEAN_NAME, description: RAW_LEAN_DESC, sessionId },
+      },
+    read: (agentPreset) => ({
+      ok: true,
+      value: { agentPreset, content: "plugins: []\n", name: RAW_LEAN_NAME, description: RAW_LEAN_DESC },
+    }),
+  };
+  const service = {};
+  for (const method of ["list", "label", "read"]) {
+    // Match the Host remote service shape: methods are configurable own accessors.
+    Object.defineProperty(service, method, {
+      configurable: true,
+      enumerable: true,
+      get() {
+        return (...args) => Promise.resolve(payloads[method](...args));
+      },
+    });
+  }
+  return service;
+}
+
+{
+  const mod = await loadClient("../lib/client.js");
+  const locale = makeLocale("ru");
+  const remote = makeAgentPresetRemote();
+  const app = applyClient(mod, locale, { remotePresetService: remote });
+  const listed = await remote.list();
+  const byId = Object.fromEntries(listed.value.presets.map((p) => [p.id, p]));
+  ok("俄语下自定义预设名被 remote 边界本地化",
+    byId["flash-lean-ptc-v3-5"].name === "Flash Lean v3.5 (lean-v3.5)"
+    && byId["flash-lean-ptc-v3-5-balance"].name === "Flash Lean v3.5 balance (адаптивный + R2b)",
+    listed.value.presets.map((p) => p.name));
+  ok("俄语下自定义预设描述被 remote 边界本地化",
+    byId["flash-lean-ptc-v3-5"].description === "Самый эффективный пресет для простых коротких задач"
+    && byId["flash-lean-ptc-v3-5-balance"].description === "Менее ограничивающий пресет для сложных длинных задач",
+    listed.value.presets.map((p) => p.description));
+  ok("只重写本插件的原始文案，其他预设保持原样",
+    byId.other.name === "其他预设" && byId.other.description === "保持原样");
+  ok("列表结果保留 isDefault 等宿主字段", listed.value.presets[0].isDefault === true && listed.value.presets[1].isDefault === false);
+  const labelled = await remote.label("session-1");
+  ok("label 结果本地化且不丢字段",
+    labelled.value.name === "Flash Lean v3.5 (lean-v3.5)"
+    && labelled.value.description === "Самый эффективный пресет для простых коротких задач"
+    && labelled.value.sessionId === "session-1");
+  const notFound = await remote.label("broken");
+  ok("非 ok 的 remote 结果原样透传", notFound.ok === false && notFound.error.message === "broken");
+  const read = await remote.read("flash-lean-ptc-v3-5");
+  ok("read 结果本地化标题/描述但保留 composition 文本",
+    read.value.name === "Flash Lean v3.5 (lean-v3.5)"
+    && read.value.description === "Самый эффективный пресет для простых коротких задач"
+    && read.value.content === "plugins: []\n");
+
+  ok("安装 remote 包装后通知核心刷新一次", app.emitted.filter((e) => e[0] === "connection/reset").length === 1, app.emitted);
+  locale.set("en");
+  ok("语言热切换通知核心重读预设标签", app.emitted.filter((e) => e[0] === "connection/reset").length === 2, app.emitted);
+  const listedEn = await remote.list();
+  const byIdEn = Object.fromEntries(listedEn.value.presets.map((p) => [p.id, p]));
+  ok("切换到英语后再次读取即为英语",
+    byIdEn["flash-lean-ptc-v3-5"].name === "Lean Hybrid v3.5 (lean-v3.5)"
+    && byIdEn["flash-lean-ptc-v3-5-balance"].description === "A less constrained preset for complex, long tasks",
+    listedEn.value.presets.map((p) => [p.name, p.description]));
+
+  locale.set("zh");
+  const refreshesAfterSwitch = app.emitted.filter((e) => e[0] === "connection/reset").length;
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  ok("延迟补刷新在核心读取在途时兜底",
+    app.emitted.filter((e) => e[0] === "connection/reset").length === refreshesAfterSwitch + 1,
+    app.emitted.filter((e) => e[0] === "connection/reset").length);
+
+  app.cleanup();
+  const restored = await remote.list();
+  ok("清理后恢复原始 remote 方法", restored.value.presets[0].name === RAW_LEAN_NAME && Object.getOwnPropertyDescriptor(remote, "list").get !== undefined);
+  ok("清理后不再监听语言切换", locale.listenerCount() === 0, locale.listenerCount());
+}
+
+// 7) remote 服务晚到、卸载与替换（贡献重挂）都要重新包装，不能只包装一次。
+{
+  const mod = await loadClient("../lib/client.js");
+  const locale = makeLocale("en");
+  const first = makeAgentPresetRemote();
+  const app = applyClient(mod, locale);
+  ok("没有 remote 服务时不崩溃也不刷新核心", app.emitted.length === 0);
+  app.setRemoteService(first);
+  ok("晚到的 agentPresets 服务被包装并通知核心", app.emitted.filter((e) => e[0] === "connection/reset").length === 1);
+  ok("晚到服务同样得到英语预设名", (await first.list()).value.presets[0].name === "Lean Hybrid v3.5 (lean-v3.5)");
+  app.setRemoteService(null);
+  ok("服务卸载后恢复第一个服务的原始方法", (await first.list()).value.presets[0].name === RAW_LEAN_NAME);
+  const second = makeAgentPresetRemote();
+  app.setRemoteService(second);
+  ok("新服务重新包装并再次通知核心", (await second.list()).value.presets[0].name === "Lean Hybrid v3.5 (lean-v3.5)"
+    && app.emitted.filter((e) => e[0] === "connection/reset").length === 2);
+  app.cleanup();
+  ok("卸载后第二个服务恢复原始方法", Object.getOwnPropertyDescriptor(second, "list").get !== undefined);
+}
+
+// 8) 语言服务晚到：wrapper 已安装，但只有等 locale 到达后核心才读到正确语言。
+{
+  const mod = await loadClient("../lib/client.js");
+  const remote = makeAgentPresetRemote();
+  const app = applyClient(mod, null, { remotePresetService: remote });
+  ok("没有语言服务时保持原始中文", (await remote.list()).value.presets[0].name === RAW_LEAN_NAME);
+  const emittedBefore = app.emitted.filter((e) => e[0] === "connection/reset").length;
+  const late = makeLocale("ru");
+  app.setService(late);
+  ok("语言服务晚到后通知核心重新读取", app.emitted.filter((e) => e[0] === "connection/reset").length === emittedBefore + 1);
+  ok("语言服务晚到后预设名切到俄语", (await remote.list()).value.presets[0].name === "Flash Lean v3.5 (lean-v3.5)");
   app.cleanup();
 }
 
