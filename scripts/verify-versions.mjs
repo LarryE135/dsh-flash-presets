@@ -113,21 +113,24 @@ if (existsSync(join(REPO, "dist"))) {
   if (stale.length > 0) console.log("  · dist/ 里的历史附件（不参与本次发版）：" + stale.join(", "));
 }
 
-// ⑦ 安装器 / marketplace / README 版本引用一致性校验（npm / git tag / clone -b / 裸 #vX.Y.Z，支持预发布后缀）
+// ⑦ 安装器 / marketplace / README 版本引用一致性校验（npm / .tgz / git tag / clone -b / 裸 #vX.Y.Z，支持预发布后缀）
 const tagSources = ["scripts/install.sh", "scripts/install.ps1", "marketplace/plugin.json", ...readmeFiles];
 const npmOk = new Set([base, pub].filter(Boolean));
 for (const f of tagSources) {
   if (!existsSync(join(REPO, f))) continue;
   const text = read(f);
   const npmRefs = [...text.matchAll(/dsh-flash-presets@(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)/g)].map((m) => m[1]);
+  const tgzRefs = [...text.matchAll(/dsh-flash-presets-(\d[\dA-Za-z.-]*)\.tgz\b/g)].map((m) => m[1]);
   const gitRefs = [...text.matchAll(/dsh-flash-presets#v(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)/g)].map((m) => m[1]);
   // 离线安装入口（git clone --depth 1 -b vX.Y.Z）同样把用户钉在某个 tag 上：
   // 本轮审计发现 README 写着 0.3.2、clone 却还在拉 v0.3.0，而下面的闸门看不见这种写法。
   const cloneRefs = [...text.matchAll(/-b v(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)/g)].map((m) => m[1]);
   const badNpm = [...new Set(npmRefs.filter((v) => !npmOk.has(v)))];
+  const badTgz = [...new Set(tgzRefs.filter((v) => !npmOk.has(v)))];
   const gitOk = new Set([base, pub].filter(Boolean));
   const badGit = [...new Set(gitRefs.filter((v) => !gitOk.has(v)))];
   check(badNpm.length === 0, f + " 的 npm 引用 ∈ {" + [...npmOk].join(", ") + "}", "出现 " + badNpm.join(", "));
+  check(badTgz.length === 0, f + " 的 .tgz 引用 ∈ {" + [...npmOk].join(", ") + "}", "出现 " + badTgz.join(", "));
   check(badGit.length === 0, f + " 的 git tag 引用 ∈ {" + [...gitOk].join(", ") + "}", "出现 " + badGit.join(", "));
   const badClone = [...new Set(cloneRefs.filter((v) => !gitOk.has(v)))];
   check(badClone.length === 0, f + " 的 git clone -b 引用 ∈ {" + [...gitOk].join(", ") + "}", "出现 " + badClone.join(", "));
