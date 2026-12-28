@@ -5,6 +5,7 @@
 import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readmeFiles, readmeVersionPrefixes } from "./readme-locales.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 const problems = [];
@@ -62,17 +63,17 @@ const mp = json("marketplace/plugin.json");
 checkRange("marketplace/plugin.json compatibility.dsh", mp.compatibility?.dsh);
 check(mp.version === base, "marketplace/plugin.json version = " + base, mp.version);
 
-// ③ README 版本行（中英各一处，必须同时出现主包与插件版本）
-const readmeLine = (file, marker) => {
-  const line = read(file).split("\n").find((l) => l.includes(marker));
-  return line || "";
-};
-const cnLine = readmeLine("README.md", "当前版本");
-check(cnLine.includes("v" + base), "README.md 版本行含 v" + base, "缺 v" + base);
-check(cnLine.includes(plugin), "README.md 版本行含插件版本 " + plugin, "缺 " + plugin);
-const enLine = readmeLine("README.en.md", "Current version");
-check(enLine.includes(base), "README.en.md 版本行含 " + base, "缺 " + base);
-check(enLine.includes(plugin), "README.en.md 版本行含插件版本 " + plugin, "缺 " + plugin);
+// ③ 三语 README 必须随包发布、互相链接，且同时标明主包与插件版本。
+for (const file of readmeFiles) {
+  const body = existsSync(join(REPO, file)) ? read(file) : "";
+  const prefix = "<p><sub>" + readmeVersionPrefixes[file];
+  const line = body.split("\n").find((l) => l.startsWith(prefix)) || "";
+  check(body.length > 0 && pkg.files.includes(file), file + " 存在且列入 package.json files");
+  check(line.startsWith(prefix + base + " ·"), file + " 顶部版本 = " + base, line);
+  check(line.includes(" " + plugin + " ·"), file + " 版本行含插件版本 " + plugin, line);
+  const missing = readmeFiles.filter((other) => other !== file && !body.includes('href="' + other + '"'));
+  check(!missing.length, file + " 包含其他语言的入口", missing.join(", "));
+}
 
 // ④ 版本与兼容性表：必须有一行以当前版本开头，且标注为当前版本
 const vtable = read("docs/版本与兼容性.md").split("\n").filter((l) => l.startsWith("| "));
@@ -112,21 +113,24 @@ if (existsSync(join(REPO, "dist"))) {
   if (stale.length > 0) console.log("  · dist/ 里的历史附件（不参与本次发版）：" + stale.join(", "));
 }
 
-// ⑦ 安装器 / marketplace / README 版本引用一致性校验（npm / git tag / clone -b / 裸 #vX.Y.Z，支持预发布后缀）
-const tagSources = ["scripts/install.sh", "scripts/install.ps1", "marketplace/plugin.json", "README.md", "README.en.md"];
+// ⑦ 安装器 / marketplace / README 版本引用一致性校验（npm / .tgz / git tag / clone -b / 裸 #vX.Y.Z，支持预发布后缀）
+const tagSources = ["scripts/install.sh", "scripts/install.ps1", "marketplace/plugin.json", ...readmeFiles];
 const npmOk = new Set([base, pub].filter(Boolean));
 for (const f of tagSources) {
   if (!existsSync(join(REPO, f))) continue;
   const text = read(f);
   const npmRefs = [...text.matchAll(/dsh-flash-presets@(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)/g)].map((m) => m[1]);
+  const tgzRefs = [...text.matchAll(/dsh-flash-presets-(\d[\dA-Za-z.-]*)\.tgz\b/g)].map((m) => m[1]);
   const gitRefs = [...text.matchAll(/dsh-flash-presets#v(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)/g)].map((m) => m[1]);
   // 离线安装入口（git clone --depth 1 -b vX.Y.Z）同样把用户钉在某个 tag 上：
   // 本轮审计发现 README 写着 0.3.2、clone 却还在拉 v0.3.0，而下面的闸门看不见这种写法。
   const cloneRefs = [...text.matchAll(/-b v(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)/g)].map((m) => m[1]);
   const badNpm = [...new Set(npmRefs.filter((v) => !npmOk.has(v)))];
+  const badTgz = [...new Set(tgzRefs.filter((v) => !npmOk.has(v)))];
   const gitOk = new Set([base, pub].filter(Boolean));
   const badGit = [...new Set(gitRefs.filter((v) => !gitOk.has(v)))];
   check(badNpm.length === 0, f + " 的 npm 引用 ∈ {" + [...npmOk].join(", ") + "}", "出现 " + badNpm.join(", "));
+  check(badTgz.length === 0, f + " 的 .tgz 引用 ∈ {" + [...npmOk].join(", ") + "}", "出现 " + badTgz.join(", "));
   check(badGit.length === 0, f + " 的 git tag 引用 ∈ {" + [...gitOk].join(", ") + "}", "出现 " + badGit.join(", "));
   const badClone = [...new Set(cloneRefs.filter((v) => !gitOk.has(v)))];
   check(badClone.length === 0, f + " 的 git clone -b 引用 ∈ {" + [...gitOk].join(", ") + "}", "出现 " + badClone.join(", "));
