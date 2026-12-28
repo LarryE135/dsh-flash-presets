@@ -259,6 +259,10 @@ window.__ModuleLoader__.load({
       "效率优先": {"ru":"Приоритет эффективности","en":"Efficiency first"},
       "精简·混合 v3.5 balance": {"ru":"Flash Lean v3.5 balance","en":"Lean Hybrid v3.5 balance"},
       "复杂长任务": {"ru":"Сложные длинные задачи","en":"Complex long tasks"},
+      "精简·混合 v3.5（lean-v3.5）": {"ru":"Flash Lean v3.5 (lean-v3.5)","en":"Lean Hybrid v3.5 (lean-v3.5)"},
+      "精简·混合 v3.5 balance（自适应 + R2b）": {"ru":"Flash Lean v3.5 balance (адаптивный + R2b)","en":"Lean Hybrid v3.5 balance (adaptive + R2b)"},
+      "效率最高的预设，面向简单短任务": {"ru":"Самый эффективный пресет для простых коротких задач","en":"The most efficient preset for simple, short tasks"},
+      "约束较弱的预设，面向复杂长任务": {"ru":"Менее ограничивающий пресет для сложных длинных задач","en":"A less constrained preset for complex, long tasks"},
       "{name} 自动压缩": {"ru":"Автосжатие: {name}","en":"Auto-compaction: {name}","zh":"{name} 自动压缩"},
       "service disposed": {"ru":"Сервис остановлен","en":"Service disposed","zh":"服务已停止"},
       "method not allowed": {"ru":"Метод не поддерживается","en":"Method not allowed","zh":"不允许使用此请求方法"},
@@ -452,6 +456,176 @@ window.__ModuleLoader__.load({
       return out.replace(/\{([a-zA-Z0-9_]+)\}/g, function (match, name) {
         return Object.prototype.hasOwnProperty.call(vars, name) && vars[name] != null ? String(vars[name]) : match;
       });
+    }
+    // DSH 的预设列表、选择器和设置页各自缓存原始快照，切换语言时由插槽渲染器重绘。
+    // 仅在组件显示时翻译，避免改写 remote、触发重连或猜测请求耗时。
+    var PRESET_DISPLAY_RAW = {
+      "flash-lean-ptc-v3-5": {
+        name: "精简·混合 v3.5（lean-v3.5）",
+        description: "效率最高的预设，面向简单短任务"
+      },
+      "flash-lean-ptc-v3-5-balance": {
+        name: "精简·混合 v3.5 balance（自适应 + R2b）",
+        description: "约束较弱的预设，面向复杂长任务"
+      }
+    };
+    // 标题栏在列表读取失败时还会把 readLabel 的结果留在 React state 中。
+    // 只在显示副本上延迟翻译，已缓存的标题也能随语言切换，用户改过的字段原样保留。
+    function presetDisplay(raw, translate, isView) {
+      if (!raw || typeof raw.id !== "string" || !Object.prototype.hasOwnProperty.call(PRESET_DISPLAY_RAW, raw.id)) return raw;
+      var known = PRESET_DISPLAY_RAW[raw.id];
+      var next = raw;
+      function field(key, source) {
+        if (raw[key] !== source) return;
+        if (next === raw) next = { ...raw };
+        Object.defineProperty(next, key, { enumerable: true, get: function () { return translate(source); } });
+      }
+      field(isView ? "title" : "name", known.name);
+      if (!isView) field("description", known.description);
+      return next;
+    }
+
+    function presetRows(rows, translate) {
+      var next = rows;
+      rows.forEach(function (row, index) {
+        var display = presetDisplay(row, translate);
+        if (display === row) return;
+        if (next === rows) next = rows.slice();
+        next[index] = display;
+      });
+      return next;
+    }
+
+    // 设置页卸载时会关闭配置详情并取消在途的查看请求。保留组件身份，
+    // 仅订阅它的显示状态，收到新列表或详情时替换显示副本，卸载时归还原值。
+    function localizePresetSection(entry, translate) {
+      if (typeof entry.inject !== "function") return;
+      var face = entry.inject();
+      var store = face && face.hooks && face.hooks.agentPresetSection;
+      if (!store || typeof store.getSnapshot !== "function" || typeof store.subscribe !== "function" || typeof store.set !== "function") return;
+      var rows, view, displayRows, displayView;
+      function refresh() {
+        var state = store.getSnapshot();
+        if (!state || !Array.isArray(state.rows)) return;
+        if (state.rows !== displayRows) {
+          rows = state.rows;
+          displayRows = presetRows(rows, translate);
+        }
+        if (state.view !== displayView) {
+          view = state.view;
+          displayView = presetDisplay(view, translate, true);
+        }
+        if (state.rows !== displayRows || state.view !== displayView) {
+          store.set({ ...state, rows: displayRows, view: displayView });
+        }
+      }
+      var stop = store.subscribe(refresh);
+      try { refresh(); } catch (error) { stop(); throw error; }
+      return function () {
+        stop();
+        var state = store.getSnapshot();
+        if (!state) return;
+        var originalRows = state.rows === displayRows ? rows : state.rows;
+        var originalView = state.view === displayView ? view : state.view;
+        if (state.rows !== originalRows || state.view !== originalView) {
+          store.set({ ...state, rows: originalRows, view: originalView });
+        }
+      };
+    }
+
+    // 输入区和标题栏按会话注入。只适配渲染器传入的选择器，不创建额外会话或修改控制器。
+    function localizePresetComponent(entry, hook, translate) {
+      var Component = entry.component;
+      var snapshots = new WeakMap();
+      var labels = new WeakMap();
+      function displaySnapshot(state) {
+        if (!state || !Array.isArray(state.options)) return state;
+        if (!snapshots.has(state)) {
+          var options = presetRows(state.options, translate);
+          snapshots.set(state, options === state.options ? state : { ...state, options: options });
+        }
+        return snapshots.get(state);
+      }
+      function LocalizedPreset(props) {
+        var useSource = props[hook];
+        if (typeof useSource !== "function") return React.createElement(Component, props);
+        var next = { ...props };
+        next[hook] = function usePresetDisplay(select, equal) {
+          return useSource(function (state) { return select(displaySnapshot(state)); }, equal);
+        };
+        // readLabel 在宿主的 effect 依赖中，保持函数引用稳定以免重复请求。
+        var read = props.readLabel;
+        if (typeof read === "function") {
+          if (!labels.has(read)) labels.set(read, async function (sid) { return presetDisplay(await read(sid), translate); });
+          next.readLabel = labels.get(read);
+        }
+        return React.createElement(Component, next);
+      }
+      if (!Reflect.set(entry, "component", LocalizedPreset)) return;
+      return function () {
+        if (entry.component === LocalizedPreset) Reflect.set(entry, "component", Component);
+      };
+    }
+
+    // 不同模块实例热重载时可短暂共用插槽。每个条目只绑定一次，最后一个实例离开时恢复。
+    var PRESET_BINDING = Symbol.for("dsh-flash-presets.preset-display");
+    function bindPresetEntry(entry, hook) {
+      var binding = entry[PRESET_BINDING];
+      if (!binding) {
+        if (!Object.isExtensible(entry)) return;
+        var owners = [T];
+        var translate = function (key) {
+          var current = owners[owners.length - 1];
+          return current ? current(key) : key;
+        };
+        var release = hook ? localizePresetComponent(entry, hook, translate) : localizePresetSection(entry, translate);
+        if (!release) return;
+        binding = { owners: owners, release: release };
+        Object.defineProperty(entry, PRESET_BINDING, { value: binding, configurable: true });
+      } else {
+        binding.owners.push(T);
+      }
+      return function () {
+        var index = binding.owners.indexOf(T);
+        if (index >= 0) binding.owners.splice(index, 1);
+        if (!binding.owners.length) {
+          Reflect.deleteProperty(entry, PRESET_BINDING);
+          binding.release();
+        }
+      };
+    }
+    function connectPresetLabels(slots) {
+      if (!slots || typeof slots.entries !== "function" || typeof slots.subscribe !== "function") return;
+      var releases = [];
+      function watch(name, id, hook) {
+        var current, release, stopped = false;
+        function refresh() {
+          if (stopped) return;
+          var entry = slots.entries(name).find(function (item) {
+            return item.locale === "settings.agentPreset" && item.options && item.options.id === id
+              && (!item.module || item.module === "@deepseek-ai/dsh-client-ui-agent-preset")
+              && typeof item.component === "function";
+          });
+          if (entry === current) return;
+          if (release) release();
+          current = entry;
+          release = null;
+          if (entry) {
+            // 宿主未提供自定义预设翻译接口。条目只读或组件接口改变时保留宿主显示。
+            try { release = bindPresetEntry(entry, hook); } catch (e) {}
+          }
+        }
+        var stop = slots.subscribe(name, refresh);
+        releases.push(function () { stopped = true; stop(); if (release) release(); });
+        refresh();
+      }
+      watch("conversation.hero.agentPreset", undefined, "useAgentPresetSeat");
+      watch("conversation.input.left", "agent-preset", "useAgentPresetSeat");
+      watch("conversation.session.header.actions", "agent-preset", "useAgentPresets");
+      watch("settings.section", "agent-presets");
+      return function () {
+        while (releases.length) { try { releases.pop()(); } catch (e) {} }
+      };
     }
     // 异步状态只缓存消息键或原始错误。合并多字段错误时保留边界，避免误拆字段名中的分隔符。
     function storedErrors(messages) {
@@ -4368,6 +4542,7 @@ window.__ModuleLoader__.load({
 
     function connectLocale(ctx, generation) {
       var slots = ctx.slots || (ctx.get && ctx.get("slots"));
+      var releaseLabels = connectPresetLabels(slots);
       var releaseLocale, stopWatching;
       var releases = [];
       function detach() {
@@ -4402,6 +4577,7 @@ window.__ModuleLoader__.load({
       }
       localeCleanup = function () {
         if (typeof stopWatching === "function") stopWatching();
+        if (releaseLabels) releaseLabels();
         detach();
       };
       refresh();

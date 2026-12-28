@@ -16,7 +16,7 @@ async function loadClient(rel) {
   loaded = null;
   globalThis.window = { __ModuleLoader__: { load: (m) => { loaded = m; } } };
   await import(pathToFileURL(join(HERE, rel)).href + "?i18n=" + (++seq));
-  return loaded.factory(() => ({}));
+  return loaded.factory(() => ({ createElement: (Component, props) => Component(props) }));
 }
 
 // DSH Client locale 服务的最小实现：register(ns, locale, dict) / bind(ns) 与订阅。
@@ -63,12 +63,15 @@ function makeLocale(active, { legacy = false } = {}) {
   return service;
 }
 
-function applyClient(mod, locale) {
+function applyClient(mod, locale, presetSlots = {}) {
+  const emitted = [];
   const registered = [];
   const cleanups = [];
   const serviceListeners = new Set();
   const ctx = {
+    emit: (event) => emitted.push(event),
     slots: {
+      ...presetSlots,
       inject: (_name, fn) => fn(),
       register: (meta, comp) => {
         const slot = { meta, comp };
@@ -87,7 +90,7 @@ function applyClient(mod, locale) {
   };
   mod.apply(ctx);
   return {
-    registered,
+    registered, emitted,
     section: () => registered.find((r) => r.meta.name === "settings.section"),
     setService(next) {
       // Cordis 在服务撤销时可能仍保留旧属性，但 get("locale") 已返回 undefined。
@@ -235,6 +238,98 @@ function applyClient(mod, locale) {
   locale.set("zh");
   ok("组合包中文侧栏", app.section().meta.label() === "Flash 预设", app.section().meta.label());
   app.cleanup();
+}
+
+// 6) DSH 缓存的是原始数据。预设插槽只翻译本插件的出厂文案。
+const lean = Object.freeze({
+  id: "flash-lean-ptc-v3-5", name: "精简·混合 v3.5（lean-v3.5）", description: "效率最高的预设，面向简单短任务",
+});
+const balance = Object.freeze({
+  id: "flash-lean-ptc-v3-5-balance", name: "精简·混合 v3.5 balance（自适应 + R2b）", description: "约束较弱的预设，面向复杂长任务",
+});
+const header = "conversation.session.header.actions";
+function makePresetSlots() {
+  let entries = [];
+  const listeners = new Set();
+  return {
+    entries: (key) => key === header ? entries : [],
+    subscribe(key, fn) {
+      if (key === header) listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    replace(...next) { entries = next; for (const fn of listeners) fn(); },
+    listenerCount: () => listeners.size,
+  };
+}
+function makeHeader() {
+  return {
+    options: { id: "agent-preset" }, locale: "settings.agentPreset",
+    module: "@deepseek-ai/dsh-client-ui-agent-preset",
+    component: ({ useAgentPresets, readLabel }) => ({ state: useAgentPresets((s) => s), readLabel }),
+  };
+}
+
+{
+  const slots = makePresetSlots();
+  const app = applyClient(await loadClient("../lib/client.js"), null, slots);
+  const entry = makeHeader(), original = entry.component;
+  const foreign = { ...makeHeader(), module: "other-plugin" }, untouched = foreign.component;
+  const frozen = Object.freeze(makeHeader());
+  slots.replace(frozen);
+  ok("只读宿主条目不影响计划模式", !!app.section());
+  slots.replace(foreign, entry);
+  ok("晚到的宿主预设组件被识别，第三方同名插槽保持不变", entry.component !== original && foreign.component === untouched);
+  const other = { ...lean, id: "other" };
+  const options = [lean, balance, other, { ...lean, name: "My lean" }, { ...balance, description: "Custom" }];
+  const state = Object.freeze({ options: Object.freeze(options), status: "ready" });
+  const props = { useAgentPresets: (select) => select(state), readLabel: async (sid) => sid === "missing" ? null : lean };
+  const render = () => entry.component(props);
+  ok("缺少语言服务时保留原始中文", render().state.options[0].name === lean.name);
+  const locale = makeLocale("ru");
+  app.setService(locale);
+  const ru = render();
+  const [first, second, unchanged, renamed, edited] = ru.state.options;
+  ok("俄语名称和描述均匹配", first.name === "Flash Lean v3.5 (lean-v3.5)"
+    && second.name === "Flash Lean v3.5 balance (адаптивный + R2b)"
+    && first.description === "Самый эффективный пресет для простых коротких задач"
+    && second.description === "Менее ограничивающий пресет для сложных длинных задач");
+  ok("其他预设不变，用户修改的名称和描述分别保留", unchanged === other
+    && renamed.name === "My lean" && renamed.description === first.description
+    && edited.name === second.name && edited.description === "Custom");
+  const cached = await ru.readLabel("session-1");
+  ok("列表失败后可回退到会话标签，缺失时保持 null", cached.name === first.name && await ru.readLabel("missing") === null);
+  locale.set("en");
+  const en = render();
+  ok("切换语言不重复创建快照和读取函数", en.state === ru.state && en.readLabel === ru.readLabel);
+  ok("切换英语时更新已有列表和缓存的会话标签", cached.name === "Lean Hybrid v3.5 (lean-v3.5)"
+    && cached.description === "The most efficient preset for simple, short tasks"
+    && en.state.options[1].name === "Lean Hybrid v3.5 balance (adaptive + R2b)"
+    && en.state.options[1].description === "A less constrained preset for complex, long tasks");
+  app.setService(null);
+  ok("卸载语言服务后回退中文，无全局刷新", cached.name === lean.name && app.emitted.length === 0);
+  const replacement = makeHeader(), replacedOriginal = replacement.component;
+  slots.replace(replacement);
+  ok("宿主重载后旧组件被还原，新组件接管", entry.component === original && replacement.component !== replacedOriginal);
+  app.cleanup();
+  ok("清理时撤销订阅并恢复原组件", slots.listenerCount() === 0 && replacement.component === replacedOriginal);
+}
+
+// 7) 两个独立的模块工厂交叠挂载，任意卸载顺序均须还原，不能覆盖后装的第三方组件。
+for (const order of ["old-first", "new-first", "external"]) {
+  const slots = makePresetSlots(), entry = makeHeader(), original = entry.component;
+  slots.replace(entry);
+  const old = applyClient(await loadClient("../lib/client.js"), makeLocale("ru"), slots);
+  const wrapped = entry.component;
+  const current = applyClient(await loadClient("../lib/client.js"), makeLocale("en"), slots);
+  const name = () => entry.component({ useAgentPresets: (select) => select({ options: [lean] }) }).state.options[0].name;
+  ok("交叠挂载只包装一层并采用新词典 " + order, wrapped === entry.component && name() === "Lean Hybrid v3.5 (lean-v3.5)");
+  const oldFirst = order === "old-first";
+  (oldFirst ? old : current).cleanup();
+  ok("仍挂载的实例继续负责翻译 " + order, name() === (oldFirst ? "Lean Hybrid v3.5 (lean-v3.5)" : "Flash Lean v3.5 (lean-v3.5)"));
+  const external = () => null;
+  if (order === "external") entry.component = external;
+  (oldFirst ? current : old).cleanup();
+  ok("最终恢复正确组件且没有残留监听 " + order, entry.component === (order === "external" ? external : original) && slots.listenerCount() === 0);
 }
 
 if (failed > 0) { console.error("i18n: " + failed + " failed"); process.exit(1); }
