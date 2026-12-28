@@ -197,7 +197,7 @@ for (const withPlanService of [true, false]) {
 /* 6. 同目录并行规划，只接受本会话成功写入且未被替换的文件。 */
 const workspaceLink = join(root, "linked");
 symlinkSync(tmpCwd, workspaceLink, process.platform === "win32" ? "junction" : "dir");
-for (const ptc of [false, true]) {
+for (const [ptc, shell] of [[false, false], [true, false], [false, true], [true, true]]) {
   clearPlan();
   mkdirSync(join(tmpCwd, ".plan-mode"));
   const file = join(tmpCwd, ".plan-mode", "plan.md");
@@ -207,14 +207,15 @@ for (const ptc of [false, true]) {
   b.agent = { session: b.session, steer: msg => b.steers.push(msg.content[0].text) };
   b.emit = ev => a.handlers.get("session/event")(b.session, ev);
   const stopB = () => a.handlers.get("agent/turn-stopping")({ agent: b.agent, turn: 1 });
-  const label = ptc ? "PTC" : "直调";
+  const label = (ptc ? "PTC" : "直调") + (shell ? " fl_bash" : " write_file");
   b.emit({ type: "turn/start", turn: 1 });
   await stopB();
   check("6a " + label + " 前一轮刚写入的文件不触发续跑", b.steers.length === 0);
   a.emit({ type: "turn/start", turn: 1 });
   const target = ptc ? join(workspaceLink, ".plan-mode", "plan.md")
     : process.platform === "win32" ? file.toUpperCase() : file;
-  const args = { name: "write_file", turn: 1, arguments: { path: target } };
+  const args = shell ? { name: "fl_bash", turn: 1, arguments: { command: "echo plan > .plan-mode/plan.md" } }
+    : { name: "write_file", turn: 1, arguments: { path: target } };
   a.emit(ptc ? { type: "tool/ptc-dispatch-start", data: { ...args, subCallId: "a" } }
     : { type: "tool/call", data: { ...args, callId: "a" } });
   writeFileSync(file, "plan written by A");
@@ -251,6 +252,61 @@ for (const ptc of [false, true]) {
   a.finish(2, true);
   b.finish(2, true);
   check("6f 两次重叠调用都报告同一版本时无法确认归属", !a.seen() && !b.seen());
+}
+
+for (const command of [
+  "echo plan > .plan-mode/plan.md", "printf '%s' plan >>'.plan-mode/plan.md'",
+  "cat <<'PLAN' > .plan-mode/plan.md\ntext\nPLAN", "cat > .plan-mode/plan.md <<EOF\nbody\nEOF",
+  "echo plan | tee -a .plan-mode/plan.md", "cp draft.md .plan-mode/plan.md", "mv draft.md .plan-mode/plan.md",
+]) {
+  clearPlan();
+  const { createPlanProbe, isPlanArtifactWrite } = createSessionInspector();
+  const a = { cwd: tmpCwd }, b = { cwd: tmpCwd };
+  const [pa, pb] = [a, b].map(s => createPlanProbe(s, { shared: true }, Date.now()));
+  const args = JSON.stringify({ command });
+  const recognized = isPlanArtifactWrite("fl_bash", args, a);
+  pa.start("shell", "fl_bash", args);
+  mkdirSync(join(tmpCwd, ".plan-mode"));
+  writeFileSync(join(tmpCwd, ".plan-mode/plan.md"), "test plan");
+  pa.finish("shell", true);
+  check("6g 共享目录 shell 写入只归成功会话 " + command.split("\n")[0], recognized && pa.seen() && !pb.seen());
+}
+{
+  const { isPlanArtifactWrite, createPlanProbe } = createSessionInspector();
+  const session = { cwd: tmpCwd };
+  const rejects = ["echo x 2> .plan-mode/plan.md", "echo 'x > .plan-mode/plan.md'", "echo test > $DEST", "echo x > .plan-mode/plan.md; true",
+    "cat <<EOF\nx > .plan-mode/plan.md\nEOF", "cat <<EOF > .plan-mode/plan.md\nEOF\ntrue\nEOF",
+    "echo text > .plan-mode/../src.md", "cat notes.md | grep 'tee .plan-mode/plan.md'"];
+  check("6h 引用、动态目标和复合命令不得充当写入证据", rejects.every(command =>
+    !isPlanArtifactWrite("fl_bash", { command }, session)));
+  check("6h 后台任务不能证明当前轮已落盘", !isPlanArtifactWrite("fl_bash",
+    { command: "echo x > .plan-mode/plan.md", run_in_background: true }, session));
+  clearPlan();
+  mkdirSync(join(tmpCwd, ".plan-mode"));
+  const file = join(tmpCwd, ".plan-mode/plan.md");
+  const probe = createPlanProbe(session, { shared: true }, Date.now());
+  probe.start("bad", "fl_bash", { command: "echo hi > .plan-mode/plan.md" });
+  writeFileSync(file, "external");
+  probe.finish("bad", false);
+  check("6i 失败命令和无归属的外部写入不能续跑", !probe.seen());
+  clearPlan();
+  mkdirSync(join(tmpCwd, ".plan-mode"));
+  try {
+    const linkProbe = createPlanProbe(session, {}, Date.now());
+    const target = join(tmpCwd, ".plan-mode/target");
+    symlinkSync(target, file, "file");
+    writeFileSync(target, "plan");
+    check("6j 跟随计划目录内的文件链接", linkProbe.seen());
+    clearPlan();
+    mkdirSync(join(tmpCwd, ".plan-mode"));
+    const outside = join(tmpCwd, "unrelated.md");
+    symlinkSync(outside, file, "file");
+    writeFileSync(outside, "unrelated");
+    check("6k 不将链接到其他目录的文件认作计划", !linkProbe.seen());
+  } catch (e) {
+    if (e.code !== "EPERM" || process.platform !== "win32") throw e;
+    console.log("SKIP 文件符号链接需要 Windows 开发者模式");
+  }
 }
 
 const pass = rows.filter((r) => r.pass).length;

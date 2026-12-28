@@ -4,6 +4,13 @@
 > **0.2.8**（GitHub tag + npm）、**0.2.9**（GitHub tag + Release + npm，2026-11-07 02:23 CST 发布）、**0.3.0**（GitHub tag + Release + npm，2026-11-07 发布；原计划名为 0.2.10）、**0.3.1**（GitHub tag `04b889e` + Release + npm，2026-11-12 发布）、**0.3.2**（GitHub tag `ea8c3d8` + Release + npm，2026-11-17 发布）、**0.3.3**（2026-11-17 **误发**：`npm publish` 已发出，现已 `npm deprecate`，不是正式版；**内容与 0.3.2 不同** —— 0.3.3 缺第四轮 6 项修复，详见下方 0.3.3 段）、**0.3.4**（GitHub tag + Release + npm，2026-11-27 发布）、**0.3.5**（GitHub tag + Release + npm，2026-12-05 发布）、**0.4.0**（2026-12-10 发布）、**0.4.1**（2026-12-12，GitHub 和 npm）、**0.4.2**（2026-12-15，GitHub 和 npm）、**0.4.3**（2026-12-20，整合本地候选 0.5.0-rc.1–rc.8 后以 0.4.3 正式发布）、**0.4.4**（2026-12-22，GitHub Release + npm）、**0.4.5-alpha1**（2026-12-24，GitHub Release + npm 预览版）、**0.4.5-alpha2**（2026-12-25，GitHub Release + npm）、**0.4.5**（2026-12-27，正式版）。0.2.6 定稿时并入的迭代号 0.2.7–0.2.14 从未单独发布，与 0.2.7
 > 这个正式版本号无关 —— 那批内容现已改名为 `0.2.6-iterN`，仍作为「同日迭代」下的四级标题保留。
 
+## 待发布
+
+- 收紧 fl-bash 的编译器和包管理器输出、工具链环境变量、构建入口、工程配置及会话审批记忆检查。
+- 停用提示缓存时清理历史工具声明。共享目录可识别前台 `fl_bash` 的简单计划写入。只读并发改为名单制。
+- 修复安装和卸载时主目录不一致、空 YAML 覆盖未复位及已解析宿主依赖加载失败时误用另一份模块的问题。
+- 收紧发布权限核验，增加来源证明、标签和附件复查。线上策略与新版本实发仍须单独确认，见 [发布流程](https://github.com/LarryE135/dsh-flash-presets/blob/main/docs/PUBLISHING.md)。
+
 ## 0.4.5（2026-12-27）DSH 0.4 RC1、计划模式与 fl-bash 1.2.3
 
 ### 更新内容
@@ -22,12 +29,12 @@
 
 已安装 `0.4.4`、`0.4.5-alpha1` 或 `0.4.5-alpha2` 的用户可直接升级。两张预设的 ID、默认压缩阈值（25% 和 35%）及 9 个历史 ID 的映射保持不变，无需改写会话文件。Desktop 用户请在更新后完全退出并重启。
 
-最低支持 DSH `0.2.1-rc.5`。离线安装请下载 `dsh-flash-presets-0.4.5.tgz`，附件 `SHA256SUMS.txt` 可用于核对安装包和源码包。
+最低支持 DSH `0.2.1-rc.5`。离线安装请下载 `dsh-flash-presets-0.4.5.tgz`，附件 `SHA256SUMS.txt` 用于核对安装包和 `git archive` 归档。ZIP 按 `.gitattributes` 排除了 `plugins/` 下的源码和测试。
 
 ### 其他修复
 
 - 热重载期间保持历史别名可用，旧配置按宿主的整段替换规则迁移。修复桌面操作提示缺失、子代理挤占主会话验收状态和工具并发标记残留。
-- 安装器保留用户已删除或禁用的 PTC 配置。发布后自动下载 npm 包，逐文件核对内容。
+- 安装器保留用户已删除或禁用的 PTC 配置。本次工作流演练的 OIDC 认证未通过，随后手工发布 npm，未附 provenance。事后单独复核了标签、安装包与 Release 附件。
 
 ## 0.4.5-alpha2（2026-12-25）后台任务、长任务监控与 Windows Shell 修复
 
@@ -190,7 +197,7 @@ dsh plugin --profile web add ./dsh-flash-presets-0.4.4.tgz
 - 该 Web 版本在预设层加载压缩与计划模式。两款精简预设保持 `eager`、阈值 `0.25`、保留 `20000` tokens，尊重手动配置；内置 `标准模式` / `PTC 模式` 仍使用上游默认值。
 - 纯净宿主同样观察到归档后 PTC 进程在观察期内仍存活，不能据此断言永久泄漏。详见[上游讨论 #14401](https://github.com/deepseek-ai/deepseek-harness/discussions/14401)。
 
-## 0.4.0（2026-12-10，正式版）：自动压缩三档可配（默认保持 0.25，不覆盖手动配置）· 研判模式 assess · 前缀缓存零变动 · 沙箱待命池 · fl-bash 1.0.3 · 第八轮全仓审计整改
+## 0.4.0（2026-12-10，正式版）：自动压缩三档可配（默认保持 0.25，不覆盖手动配置）· 研判模式 assess · 前缀缓存稳定化 · 沙箱待命池 · fl-bash 1.0.3 · 第八轮全仓审计整改
 
 > **升级须知**：本版按 `docs/PUBLISHING.md` 语义规则升至 `0.4.0`（minor）——① 计划模式原 `full` 档重构为 **`assess`（研判模式）**（已有配置自动迁移），全新安装默认设置改为 **`off + auto`**；② 自动压缩**默认保持 `0.25`（`eager` / 20k）不变**，新增 `eager`（0.25）/ `late`（0.9）/ `off` 三档与自定义覆写，按「环境变量 > `flash-presets.config.compaction` > 顶层手写 `compaction-basic` > 默认 0.25」生效，升级不覆盖用户手动配置；③ 沙箱路线 A 下 `git -c` / `--config-env` 改为每次必问（与回退路线对齐）。
 
@@ -201,7 +208,7 @@ dsh plugin --profile web add ./dsh-flash-presets-0.4.4.tgz
 - **以「研判模式（`assess`）」彻底替换 `full` 档（#88 / PR #92）**：`assess` 桥接原生只读计划模式并叠加精简研判协议——先只读调研并直接回答可行性、实现难度、阻塞点与方案权衡，再通过原生 `ask_user_question` 澄清关键选择；纯探讨/评估回合不越过对话直接调 `exit_plan_mode` 开工，批准后由原生流程直接交接执行，移除冗余合成 `PHASE 2` 催办消息；旧配置与 POST 中的 `tier: "full"` 自动迁移为 `assess`。
 - **`assess` 模式下条件化 `autoApprove`（PR #94）**：仅在本轮研判周期内发生过实质提问作答或助手研判后的用户跟进确认时才自动批准 `exit_plan_mode`；模型首轮跳过提问直接提交的计划退回原生人工评审卡（`#29` 超时守卫同步生效）。
 - **全新安装默认改为 `off + auto`（PR #97）**：未落盘本地配置的新装 profile 默认关闭计划模式、按需切换 `light` / `assess`，避免干扰纯问答与常规短任务。
-- **前缀缓存零变动稳定化（#100 / #104 / PR #105、PR #106）**：新增 `lib/prompt-cache.js`（可经 `DSH_FLASH_PRESETS_PROMPT_CACHE=0` 或 `promptCache: { enabled: false }` 关闭）——将原生 `plan:policy` 从 `system` 迁出到追加式 `runtime-context`（`<system-reminder>`，兼容 `includeRuntimeContext: false`），将 `TODO SYNC` 与 `ASSESS_PROTOCOL` 统一为恒定单版本，把滞后提醒改由 `agent/pre-step` 追加投递，解包 Cordis `systemPrompt` 代理做幂等去重，并把 `plan-mode:protocol`（10211）与 PTC `tools:sdk` 中的 `exit_plan_mode` 后置，实现进出计划模式与提醒时 `system` 零字节变动。
+- **前缀缓存稳定化（#100 / #104 / PR #105、PR #106）**：新增 `lib/prompt-cache.js`（可经 `DSH_FLASH_PRESETS_PROMPT_CACHE=0` 或 `promptCache: { enabled: false }` 关闭）——将原生 `plan:policy` 从 `system` 迁出到追加式 `runtime-context`（`<system-reminder>`，兼容 `includeRuntimeContext: false`），将 `TODO SYNC` 与 `ASSESS_PROTOCOL` 统一为恒定单版本，把滞后提醒改由 `agent/pre-step` 追加投递，解包 Cordis `systemPrompt` 代理做幂等去重，并把 `plan-mode:protocol`（10211）与 PTC `tools:sdk` 中的 `exit_plan_mode` 后置，减少计划模式和提醒对前缀的影响。DSH 0.4 进入计划模式时会在原前缀后追加工具声明。
 - **投影 API 迁移与动态句柄解析（PR #86）**：3 处已弃用的 `sessionProjections.stateOf()` 迁移为 `sessionProjections.snapshot(session, [key])`（兼容旧测试桩回退）；移除模块级 `planModeService` 缓存，改用动态 `planModeHandle(ctx, agent)`（优先经 `agentPresets.serviceFor(agent, "planMode")` 解析隔离预设服务），统一权威读取顺序。
 - **前端分屏多对话隔离、自适应浮层与运行状态摘要（PR #86 / #91 / #93 / #98）**：
   - `client.js` 每会话独立实时视图（LRU ≤ 32）与分屏 DOM 锚点绑定，多栏切换/提交绝不串写；

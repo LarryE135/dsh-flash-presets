@@ -70,10 +70,30 @@ await check("unmark 撤掉标记", () => {
 });
 
 await check("parseTargets：数组 / 逗号串 / 默认", () => {
-  assert.deepEqual(__internals.parseTargets(["a", "b"]), ["a", "b"]);
+  assert.deepEqual(__internals.parseTargets(["glob", "read"]), ["glob", "read"]);
   assert.deepEqual(__internals.parseTargets("glob, grep"), ["glob", "grep"]);
   assert.deepEqual(__internals.parseTargets(undefined), ["glob", "grep"]);
 });
+
+await check("自定义与 MCP 工具需要明确的只读声明，扫描与动态定义遵守同一范围", () => quiet(logs => {
+  const unknown = ["my_write_tool", "fs_append", "db_exec", "github_merge_pr", "email_send", "custom", "mcp_github_get_file_contents"];
+  assert.deepEqual(__internals.parseTargets(unknown), []);
+  const defs = Object.fromEntries(unknown.map(name => [name, { name }]));
+  const tools = { ...makeTools(defs), executable: name => ({ name }) };
+  const child = { tools, agents: { list: () => [] } };
+  let dispose;
+  const result = installToolConcurrency({ inject(_n, fn) { fn(child); }, effect(fn) { dispose = fn(); } },
+    { tools: unknown, readOnlyTools: unknown.slice(0, 5).concat(unknown.at(-1)) });
+  try {
+    assert.deepEqual(result.targets, [unknown.at(-1)]);
+    assert.ok(logs.some(line => line.includes("第三方工具")));
+    for (const name of unknown) {
+      assert.equal(defs[name].isConcurrencySafe?.(), name === unknown.at(-1) ? true : undefined);
+      assert.equal(tools.executable(name).isConcurrencySafe?.(), name === unknown.at(-1) ? true : undefined);
+    }
+  } finally { dispose?.(); }
+  assert.equal(defs[unknown.at(-1)].isConcurrencySafe, undefined);
+}));
 
 await check("L-06：拒绝将已知写/执行类工具标为并发安全（大小写无关，覆盖 parseTargets / markConcurrencySafe / installExecutableHook）", async () => {
   const dangerous = [

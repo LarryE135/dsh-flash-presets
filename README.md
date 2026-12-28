@@ -131,7 +131,7 @@ dsh plugin --profile web add ./dsh-flash-presets-0.4.5.tgz
 > [!TIP]
 > - **Web** 使用上面的命令，安装后刷新页面。
 > - **Desktop** 在「插件 → 添加插件」中粘贴 `github:LarryE135/dsh-flash-presets#v0.4.5` 或下载的 `.tgz` 文件的绝对路径，安装后**完全退出并重启**。DSH `0.3.0-rc.4` 的 npm 版 CLI 会拒绝 `--profile desktop`。
-> - 建议始终锁定精确版本；升级时重新执行 `add` 指向新版本即可。CI 钉住 5 个 DSH 版本（日常阻断锚点 `0.2.1-rc.5` / `0.3.0-rc.4` / `0.4.0-rc.1`，每周与发版前扩展 `0.2.2-rc.5` / `0.3.0-rc.5`，另附非阻断 `latest` canary；`0.3.0+` 宿主需 Node `^24.22.3` 或 `>=26.13.1`）。
+> - 建议始终锁定精确版本；升级时重新执行 `add` 指向新版本即可。CI 钉住 5 个 DSH 版本（每次 PR 与主分支运行 `0.2.1-rc.5` / `0.3.0-rc.4` / `0.3.0-rc.5`（Linux）/ `0.4.0-rc.1`，周检与手动巡检另测 `0.2.2-rc.5`（Linux）和 `0.3.0-rc.5`（Windows），另附非阻断 `latest` canary；`0.3.0+` 宿主需 Node `^24.22.3` 或 `>=26.13.1`）。
 
 > [!WARNING]
 > DSH `0.4.0-alpha.1` 会拒绝 Flash 正式包 `0.4.4` 的旧压缩字段。若两张卡变灰或旧会话打不开，请保留会话文件，安装 `0.4.5` 后完全退出并重启 Desktop。详见[兼容性说明](docs/版本与兼容性.md)。
@@ -213,11 +213,11 @@ bash scripts/install.sh --uninstall --profile web
 - **后台任务与监控**。宿主提供任务服务时，传入 `run_in_background: true` 会返回 DSH 的 `jobId`。用 `job_list` 查看状态、`job_output` 读取日志及退出码、`job_kill` 停止任务。默认仍在前台执行。前后台均受审批、沙箱和超时设置约束，默认超时 120 秒。当前会话中运行满 10 秒的 `fl_bash` 前后台任务可在浮层第 4 个「监控」页查看日志、进程树与中止（需同时启用 `planMode` 与 Web UI）。[调用示例](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md#dsh-后台任务)
 - **Python 和 Node 路径**。工具说明演示如何将 `"/tmp/a b.txt"` 作为独立参数传入 Python，再用 `sys.argv[1]` 打开。`flash-sh` 会转换命令行路径参数，写进程序源码的 `/tmp/`、`/c/` 路径则保持原样。
 - **默认隔离 `pwsh`**：Windows x64 的 Flash 预设在 `fl_bash` 注册后自动隐藏 `pwsh` 并拦截同名调用；需要双 Shell 时设 `DSH_FLASH_PRESETS_PREFER_FL_BASH=0` 并重启。
-- **安全与审批边界**（610 条对抗用例，Windows 1,379 项、Linux 1,369 项沙箱检查，另有 50 项待命池检查。覆盖编译器、数据库、密钥与转换工具的写入目标，以及长命令首尾预览，详见 [`plugins/flash-sh/README.md`](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md) 与 [SECURITY.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/SECURITY.md)）：
+- **安全与审批边界**（610 条对抗用例，Windows 与 Linux 双路线沙箱检查，另有 50 项待命池检查。覆盖编译器、数据库、密钥与转换工具的写入目标，以及长命令首尾预览，详见 [`plugins/flash-sh/README.md`](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md) 与 [SECURITY.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/SECURITY.md)）：
 
 | 运行路线 | 默认行为 | 始终单独确认 |
 |---|---|---|
-| **DSH 系统沙箱（默认 `sandbox: auto`）** | 经 `ctx.sandbox.confine` 跑在原生文件沙箱内，普通读写零弹窗；`SandboxedStandbyPool` 在 1.0.10 实测延迟为 **11–13 ms（10.8×）** | 沙箱越权重试（`sandbox_permissions`，单次不记忆）、写入会被当代码执行的敏感路径（`.git/`、`package.json`、`.npmrc`、`.env*`、`*.ps1`/`*.sh` 等，含 `sh -c`/内联解释器/`env`/`xargs` 隐式写）、强推 / 删远端分支 / 发布命令（`npm publish`、`cargo publish`、`gh release create` 等） |
+| **DSH 系统沙箱（默认 `sandbox: auto`）** | 经 `ctx.sandbox.confine` 跑在原生文件沙箱内，普通读写零弹窗；`SandboxedStandbyPool` 在 1.0.10 实测延迟为 **11–13 ms（10.8×）** | 沙箱越权重试（`sandbox_permissions`，单次不记忆）、写入会被当代码执行的敏感路径（`.git/`、`package.json`、`.npmrc`、`.env*`、`*.ps1`/`*.sh` 等，含 `sh -c`/内联解释器/`env`/`xargs` 隐式写）、构建入口（如 `make`、`cmake`）、编译器响应文件、敏感工具链变量，以及强推 / 删远端分支 / 发布命令（`npm publish`、`cargo publish`、`gh release create` 等） |
 | **无沙箱回退（`approval: sandboxed`）** | fail-closed 按命令分类审批：工作区内纯只读命令免审批；安全写命令按命令名与特性会话内记忆（不跨命令借用） | 同上敏感写、归档解包（`tar -x`/`unzip`/`7z x`）、`rm -rf`、跨工作区/符号链接逃逸、`eval`/`source`/`. 脚本`、修改 `PATH`/`NODE_OPTIONS` 及无法解析语法 |
 
 - **环境变量**　每次执行都从 DSH 的 `shellEnv` 读取当前会话的 `DSH_HOME`、`DSH_SHELL`、`DSH_SESSION_ID` 等受管变量。子进程不会继承父进程的 `DSH_*`、`AWS_*`、`GITHUB_*`、`NPM_CONFIG_*`、密钥、口令或含凭据的 URL。
@@ -240,7 +240,7 @@ bash scripts/install.sh --uninstall --profile web
     toolConcurrency: { enabled: true }   # glob/grep 只读并发（DSH_FLASH_PRESETS_CONCURRENCY=0）
     alias:           { enabled: true }   # 历史预设 ID 内存兼容（DSH_FLASH_PRESETS_ALIAS=0）
     planMode:        { enabled: true }   # 计划模式与设置工作台
-    promptCache:     { enabled: true }   # 前缀缓存零变动（DSH_FLASH_PRESETS_PROMPT_CACHE=0）
+    promptCache:     { enabled: true }   # 稳定提示前缀（DSH_FLASH_PRESETS_PROMPT_CACHE=0）
     preferFlBash:    { enabled: true }   # Win x64 隔离 pwsh（DSH_FLASH_PRESETS_PREFER_FL_BASH=0/1）
     hybridGuidance:  { enabled: true }   # 桌面按需提示与桌面、Shell 纠错（DSH_FLASH_PRESETS_HYBRID_GUIDANCE=0）
     compaction: {}                       # 留空尊重面板与顶层配置；可选 mode: eager|late|off、thresholdRatio、retainTokens、auto
@@ -253,6 +253,8 @@ bash scripts/install.sh --uninstall --profile web
     approvalMemory: session              # session | off
     sandbox: auto                        # auto | off（DSH_FL_BASH_SANDBOX=0/1）
 ```
+
+**当前开发分支**的 `toolConcurrency` 默认只为 `glob` 和 `grep` 补充只读并发标记。`tools` 仅接受内置只读名单中的工具。确认第三方工具没有副作用后，可用 `toolConcurrency: { readOnlyTools: [mcp_github_get_file_contents] }` 按完整名称追加。插件无法核查远端实现，已知写入和执行工具仍会被拒绝。
 
 > [!IMPORTANT]
 > **请勿手改 `node_modules/dsh-flash-presets/`**：升级会整目录覆盖，请统一用设置面板、`cordis.patch.yml` 或环境变量调参（`doctor.mjs --backup-local-edits` 可备份本地手改）。仅关闭计划模式请设 `planMode: { enabled: false }`，切勿关闭整行 `flash-presets`。
@@ -319,6 +321,8 @@ bash scripts/selftest.sh                   # 安装 / 卸载 / 发布守卫自�
 ## 版本历史
 
 ### v0.4.5（2026-12-27）
+
+该版本手工发布到 npm，未附来源证明。`0.0.0-stage` 为历史占位版本，`0.3.3` 已弃用。
 
 - 适配 DSH `0.4.0-rc.1`，稳定工具说明的提示缓存。修复 PTC 依赖重复安装时 `run_code` 调用工具报 `binding resolution must be lossless JSON` 的问题。
 - 计划模式按下一次模型请求前的最终选择切档。修复同一步重复评审、延迟批准被误判取消，以及多个会话共用目录时误用他人计划的问题。

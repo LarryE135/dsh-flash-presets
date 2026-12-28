@@ -167,6 +167,24 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
   check(cb.compactionBasic && cb.compactionBasic.thresholdRatio === 0.8 && cb.compactionBasic.auto === false && cb.compactionBasic.retainTokens === undefined,
     "row-overrides：采集顶层 compaction-basic 手动配置（后写替换前写）", JSON.stringify(cb.compactionBasic));
   // 第十四轮 P2-05：Object.prototype 属性名（toString / constructor / hasOwnProperty）不得命中 LEGACY_ROWS 污染 legacy["undefined"]
+  for (const config of [null, false, 42, "reset", []]) {
+    const clear = ro.collectRowOverrides([
+      { id: "flash-presets-core", disabled: true, config: { toolConcurrency: { enabled: false } } },
+      { id: "flash-presets", config: { toolConcurrency: { enabled: false } } },
+      { id: "compaction-basic", config: { thresholdRatio: 0.5 } },
+      { id: "delivery-gate", config: { enabled: true } },
+      { id: "flash-presets-core", config, disabled: null },
+      { id: "flash-presets", config }, { id: "compaction-basic", config }, { id: "delivery-gate", config },
+    ]);
+    assert.deepEqual(clear.own, {});
+    assert.deepEqual(clear.legacy, {});
+    assert.equal(clear.compactionBasic, null);
+    assert.equal(ro.effectiveConfig({}, clear).toolConcurrency.enabled, true);
+  }
+  assert.equal(ro.collectRowOverrides([{ id: "flash-presets-core", config: { toolConcurrency: { enabled: false } } },
+    { id: "flash-presets-core", disabled: null }]).legacy.toolConcurrency.enabled, false);
+  check(true, "row-overrides：清空 config/disabled 复位，省略 config 保留旧值");
+
   const protoHit = ro.collectRowOverrides([
     { id: "toString", disabled: true, config: { enabled: false } },
     { id: "constructor", config: { maxRounds: 9 } },
@@ -1057,6 +1075,20 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
     c4.hostCtx.fiber.state = 5;
     await p4;
     assert.equal(c4.getMounted(), null, "#186: 异步加载期间 fiber 已释放时不得再挂载 setRoot");
+    for (const [suffix, source, expected] of [
+      ["broken", "throw new Error('host import failed')", /host import failed/],
+      ["missing-export", "export const unrelated = 1", /PtcToolRegistry/],
+    ]) {
+      const badDir = path.join(dir, suffix);
+      fs.mkdirSync(badDir);
+      fs.writeFileSync(path.join(badDir, "package.json"), JSON.stringify({ type: "module", main: "./index.js" }));
+      fs.writeFileSync(path.join(badDir, "index.js"), source);
+      const broken = makeHostCtx({ pluginPackages: { resolution: { entries: [
+        { name: "@deepseek-ai/dsh-tool-registry-ptc", scope: "installation", packageDir: badDir },
+      ] } } });
+      await assert.rejects(apply(broken.hostCtx, {}), expected);
+      assert.equal(broken.getMounted(), null);
+    }
     check(true, "hybrid：#186 宿主 installation 作用域解析（entries / packageOf / installAnchor / 缓存 / 释放守卫）");
   } catch (error) {
     check(false, "hybrid 混合根契约（#138）", error.stack);

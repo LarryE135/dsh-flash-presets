@@ -14,6 +14,7 @@ permissions:
 env:
   # 与 npm 缓存 key 绑定：升级 pnpm 时自动失效旧缓存，避免 --prefer-offline 读到旧 packument 报 ETARGET
   PNPM_VERSION: '12.30.1'
+  SANDBOX_DSH_VERSION: '0.3.0-rc.4'
 
 # group 含 event_name，避免 schedule run 取消 main push run
 concurrency:
@@ -654,7 +655,7 @@ jobs:
   dsh-real:
     name: real DSH ${{ matrix.dsh }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 30 || 20 }}
+    timeout-minutes: ${{ matrix.dsh == '0.3.0-rc.5' && 35 || matrix.os == 'windows-latest' && 30 || 20 }}
     strategy:
       fail-fast: false
       matrix:
@@ -664,6 +665,8 @@ jobs:
           # 最低支持版本仍用单次 tools.execute；Windows 端覆盖随包 Shell 与旧版下限实机调用（Ubuntu 下限由 integration 守卫）。
           - os: windows-latest
             dsh: 0.2.1-rc.5
+          - os: ubuntu-latest
+            dsh: 0.3.0-rc.5
     defaults:
       run:
         shell: bash
@@ -686,19 +689,14 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.npm-cache.outputs.dir }}
-          key: npm-${{ github.job }}-${{ runner.os }}-dsh-${{ matrix.dsh }}-pnpm-${{ env.PNPM_VERSION }}-${{ steps.npm-cache.outputs.month }}-v2
+          key: npm-${{ github.job }}-${{ runner.os }}-dsh-${{ matrix.dsh }}-pnpm-${{ env.PNPM_VERSION }}-${{ steps.npm-cache.outputs.month }}-${{ runner.os == 'Windows' && 'v3' || 'v2' }}
 
-      # T = RUNNER_TEMP 的正斜杠写法：Windows 上 D:\a\_temp 里的反斜杠进了 bash / pnpm 的 file: 路径会出事。
       - name: 安装 DSH（独立前缀）、pnpm 与 js-yaml
-        timeout-minutes: 15   # 三次 npm 调用；DSH 一次最多 3×210s
-        run: |
-          T="${RUNNER_TEMP//\\//}"
-          echo "T=$T" >> "$GITHUB_ENV"
-          bash .github/scripts/npm-retry.sh i -g --prefer-offline "pnpm@${PNPM_VERSION}"
-          bash .github/scripts/npm-retry.sh i --prefix "$T/dsh-host" --prefer-offline --no-audit --no-fund "@deepseek-ai/dsh@$DSH_VERSION"
-          echo "$T/dsh-host/node_modules/.bin" >> "$GITHUB_PATH"
-          echo "DSH_NM=$T/dsh-host/node_modules" >> "$GITHUB_ENV"
-          bash .github/scripts/npm-retry.sh install --no-save --silent --ignore-scripts --prefer-offline js-yaml@4.1.0
+        timeout-minutes: 15
+        env:
+          # --prefix 可能改变 npm 读取的全局配置，显式使用刚恢复的下载目录。
+          npm_config_cache: ${{ steps.npm-cache.outputs.dir }}
+        run: bash .github/scripts/install-dsh-host.sh
 
       - name: 版本确认
         run: |
@@ -854,9 +852,46 @@ jobs:
           fi
           cd plugins/plan-mode-ui && bash test/run.sh
 
+      # 独立插件和沙箱共用这一份 Linux 引擎，宿主与沙箱的 DSH 版本仍各自锁定。
+      - name: 构建 Linux flash-sh 1.2.3
+        id: linux-engine
+        if: ${{ !cancelled() && runner.os == 'Linux' && matrix.dsh == '0.3.0-rc.5' }}
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/fl-bash-real"
+          git clone -q https://github.com/LarryE135/fl-bash.git "$src"
+          git -C "$src" checkout -q b8b79968162468755edfdb3023231b24febc2f8c
+          (cd "$src" && cargo build --release --locked -q)
+          echo "bin=$src/target/release/flash-sh" >> "$GITHUB_OUTPUT"
+
+      - name: 独立 fl-bash 真实宿主安装与启动回归（real-dsh.sh，Linux 0.3.0-rc.5）
+        if: steps.linux-engine.outcome == 'success'
+        timeout-minutes: 15
+        env:
+          FLASH_SH_TEST_BIN: ${{ steps.linux-engine.outputs.bin }}
+        run: DSH_REAL_NM="$DSH_NM" bash plugins/flash-sh/test/real-dsh.sh
+
+      # 只有 Linux 沙箱实机探针允许失败。编译和 real-dsh.sh 仍阻断，Windows 仍单独检查。
+      - name: Linux 真实沙箱（sandbox-real.mjs）
+        if: ${{ !cancelled() && steps.linux-engine.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          FLASH_SH_TEST_BIN: ${{ steps.linux-engine.outputs.bin }}
+        run: |
+          set -euo pipefail
+          if ! command -v bwrap >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq bubblewrap
+          fi
+          if ! bwrap --ro-bind / / --dev /dev true; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          fi
+          bash .github/scripts/test-real-sandbox.sh "$FLASH_SH_TEST_BIN"
+
   # 扩展兼容巡检（仅每周定时 schedule 或发版前手动 workflow_dispatch 执行）：覆盖 next (0.3.0-rc.5) 与历史 0.2.2-rc.5。
   dsh-compat-extended:
-    name: extended DSH ${{ matrix.dsh }} (${{ matrix.os }})
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.os == 'windows-latest' && 30 || 20 }}
@@ -864,8 +899,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            dsh: 0.3.0-rc.5
           - os: windows-latest
             dsh: 0.3.0-rc.5
           - os: ubuntu-latest
@@ -889,17 +922,15 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.npm-cache.outputs.dir }}
-          key: npm-${{ github.job }}-${{ runner.os }}-dsh-${{ matrix.dsh }}-pnpm-${{ env.PNPM_VERSION }}-${{ steps.npm-cache.outputs.month }}-v1
+          key: npm-${{ github.job }}-${{ runner.os }}-dsh-${{ matrix.dsh }}-pnpm-${{ env.PNPM_VERSION }}-${{ steps.npm-cache.outputs.month }}-${{ runner.os == 'Windows' && 'v3' || 'v1' }}
+
       - name: 安装 DSH（独立前缀）、pnpm 与 js-yaml
         timeout-minutes: 15
-        run: |
-          T="${RUNNER_TEMP//\\//}"
-          echo "T=$T" >> "$GITHUB_ENV"
-          bash .github/scripts/npm-retry.sh i -g --prefer-offline "pnpm@${PNPM_VERSION}"
-          bash .github/scripts/npm-retry.sh i --prefix "$T/dsh-host" --prefer-offline --no-audit --no-fund "@deepseek-ai/dsh@$DSH_VERSION"
-          echo "$T/dsh-host/node_modules/.bin" >> "$GITHUB_PATH"
-          echo "DSH_NM=$T/dsh-host/node_modules" >> "$GITHUB_ENV"
-          bash .github/scripts/npm-retry.sh install --no-save --silent --ignore-scripts --prefer-offline js-yaml@4.1.0
+        env:
+          # --prefix 可能改变 npm 读取的全局配置，显式使用刚恢复的下载目录。
+          npm_config_cache: ${{ steps.npm-cache.outputs.dir }}
+        run: bash .github/scripts/install-dsh-host.sh
+
       - name: 插件卡安装、启动探针与全量插件单测
         timeout-minutes: 8
         env:
@@ -933,84 +964,28 @@ jobs:
           fi
           cd plugins/plan-mode-ui && bash test/run.sh
 
-      - name: 独立 fl-bash 真实宿主安装与启动回归（real-dsh.sh，Linux 0.3.0-rc.5）
-        if: runner.os == 'Linux' && matrix.dsh == '0.3.0-rc.5'
-        timeout-minutes: 15
-        run: |
-          set -euo pipefail
-          git clone -q https://github.com/LarryE135/fl-bash.git "$T/fl-bash-real"
-          git -C "$T/fl-bash-real" checkout -q b8b79968162468755edfdb3023231b24febc2f8c
-          (cd "$T/fl-bash-real" && cargo build --release --locked -q)
-          DSH_REAL_NM="$DSH_NM" FLASH_SH_TEST_BIN="$T/fl-bash-real/target/release/flash-sh" bash plugins/flash-sh/test/real-dsh.sh
-
-  # fl-bash 进 DSH 沙箱（@deepseek-ai/dsh-sandbox-local）实机验证：Windows 阻断，Linux 仅参考
+  # 与 Windows 宿主矩阵并行。只安装测试实际导入的模块，真实 ACL 测试必须通过。
   fl-bash-sandbox:
-    name: fl-bash sandbox (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    name: fl-bash sandbox (windows-latest)
+    runs-on: windows-latest
     timeout-minutes: 20
-    continue-on-error: ${{ matrix.os != 'windows-latest' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest]
     defaults:
       run:
         shell: bash
-    env:
-      DSH_VERSION: '0.3.0-rc.4'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
-
-      # npm 缓存：key 含 job、OS、DSH 版本与年月（按月自然过期，避免无版本号的 pnpm 等永远停在旧元数据）。
-      # 只缓存 npm 的下载缓存目录，不缓存安装结果；装出来的内容仍由下面的安装步骤与版本确认决定。
       - name: npm 缓存目录
         id: npm-cache
         run: |
           echo "dir=$(npm config get cache)" >> "$GITHUB_OUTPUT"
           echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
-      - name: 缓存 npm（DSH ${{ env.DSH_VERSION }}）
+      - name: 缓存沙箱依赖下载
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.npm-cache.outputs.dir }}
-          key: npm-${{ github.job }}-${{ runner.os }}-dsh-${{ env.DSH_VERSION }}-${{ steps.npm-cache.outputs.month }}-v2
-
-      - name: 安装 DSH（独立前缀）
-        timeout-minutes: 12
-        run: |
-          T="${RUNNER_TEMP//\\//}"
-          echo "T=$T" >> "$GITHUB_ENV"
-          bash .github/scripts/npm-retry.sh i --prefix "$T/dsh-host" --prefer-offline --no-audit --no-fund "@deepseek-ai/dsh@$DSH_VERSION"
-          echo "DSH_NM=$T/dsh-host/node_modules" >> "$GITHUB_ENV"
-          node -e 'console.log("dsh-sandbox-local", require(process.argv[1] + "/@deepseek-ai/dsh-sandbox-local/package.json").version)' "$T/dsh-host/node_modules"
-          git --version; npm --version; node --version
-
-      - name: Linux：安装 bubblewrap，使用 fl-bash v1.2.3 源码构建 flash-sh
-        if: runner.os == 'Linux'
-        timeout-minutes: 10
-        run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          bwrap --ro-bind / / --dev /dev true && echo "bwrap ok"
-          git clone -q https://github.com/LarryE135/fl-bash.git "$T/fl-bash"
-          git -C "$T/fl-bash" checkout -q b8b79968162468755edfdb3023231b24febc2f8c
-          (cd "$T/fl-bash" && cargo build --release --locked -q)
-          echo "FLB_BIN=$T/fl-bash/target/release/flash-sh" >> "$GITHUB_ENV"
-
-      - name: Windows：用随包 flash-sh.exe
-        if: runner.os == 'Windows'
-        run: |
-          echo "FLB_BIN=plugins/flash-sh/vendor/win32-x64/flash-sh.exe" >> "$GITHUB_ENV"
-          "plugins/flash-sh/vendor/win32-x64/flash-sh.exe" --version
-
-      - name: fl-bash 在真实 DSH 沙箱里（test/sandbox-real.mjs）
-        timeout-minutes: 8
-        run: |
-          FLASH_SH_TEST_BIN="$FLB_BIN" DSH_HOST_NM="$DSH_NM" SANDBOX_REQUIRE=1 SANDBOX_REPORT="$T/sandbox-real.json" \
-            node plugins/flash-sh/test/sandbox-real.mjs
-
-      - name: 结果 JSON
-        if: always()
-        run: cat "$T/sandbox-real.json" || true
+          key: npm-${{ github.job }}-${{ runner.os }}-${{ env.SANDBOX_DSH_VERSION }}-${{ steps.npm-cache.outputs.month }}-v3
+      - name: Windows 真实沙箱（sandbox-real.mjs）
+        run: bash .github/scripts/test-real-sandbox.sh plugins/flash-sh/vendor/win32-x64/flash-sh.exe

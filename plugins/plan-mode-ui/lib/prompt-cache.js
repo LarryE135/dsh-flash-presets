@@ -641,6 +641,7 @@ export function attachPromptCacheStabilizer(ctx, config, opts = {}) {
   let owner = null;
   let offContext;
   let offStatusContext;
+  let offTail;
   let off;
   let offSessionEvent;
   let offAgentDisposed;
@@ -651,7 +652,8 @@ export function attachPromptCacheStabilizer(ctx, config, opts = {}) {
     if (typeof off === "function") { try { off(); } catch (error) {} }
     if (typeof offSessionEvent === "function") { try { offSessionEvent(); } catch (error) {} }
     if (typeof offAgentDisposed === "function") { try { offAgentDisposed(); } catch (error) {} }
-    offContext = offStatusContext = off = offSessionEvent = offAgentDisposed = undefined;
+    if (typeof offTail === "function") { try { offTail(); } catch {} }
+    offTail = offContext = offStatusContext = off = offSessionEvent = offAgentDisposed = undefined;
   };
 
   const bindHolder = (h) => {
@@ -663,7 +665,12 @@ export function attachPromptCacheStabilizer(ctx, config, opts = {}) {
       try { hSp = h.ctx.systemPrompt; } catch (error) { hSp = undefined; }
     }
     const targetSp = hSp ?? sp;
-    if (targetSp && typeof targetSp.context === "function") {
+    // 在有 systemSections 投影的宿主上注册空定义，让宿主在最后一个持有者卸载时
+    // 仍能找到本节的所有者。正文仍在 waterfall 里从这一轮的 SDK 中无损拆分。
+    if (typeof targetSp?.section === "function" && resolveRawPrompt(targetSp)?.admission) {
+      offTail = targetSp.section({ name: SDK_TAIL_SECTION, order: 10212, text: "", interpolate: false });
+    }
+    if (isPromptCacheEnabled(h.config) && targetSp && typeof targetSp.context === "function") {
       try {
         offContext = targetSp.context({
           name: "plan:policy",
@@ -697,12 +704,25 @@ export function attachPromptCacheStabilizer(ctx, config, opts = {}) {
     const ownStatusContext = typeof offStatusContext === "function";
     try {
       off = h.ctx.on("system-prompt/assemble", async (assembly, context, next) => {
-        const out = await next();
-        if (!isPromptCacheEnabled(h.config)) return out;
+        let out = await next();
         try {
+          if (offTail && Array.isArray(out?.sections)) {
+            const sections = out.sections.filter(s => !(s?.name === SDK_TAIL_SECTION && s.text === "" && !s.retire));
+            if (sections.length !== out.sections.length) out = { ...out, sections };
+          }
+          const sess = context?.session ?? context?.agent?.session;
+          const committedSections = readCommittedSections(h.ctx, targetSp, sess);
+          if (!isPromptCacheEnabled(h.config)) {
+            // 重启后没有上一代的注册历史。只退休曾提交的尾节，当前原生 policy/status 原样保留。
+            const tail = committedSections?.find(s => s?.name === SDK_TAIL_SECTION);
+            if (!tail || !Array.isArray(out?.sections) || out.sections.some(s => s?.name === SDK_TAIL_SECTION)) return out;
+            return { ...out, sections: [...out.sections, {
+              name: SDK_TAIL_SECTION, order: tail.order ?? 10212, retire: true, interpolate: false,
+              text: "The earlier instructions from tools:sdk:tail no longer apply.",
+            }] };
+          }
           const policyText = extractPlanPolicyText(out);
           const statusText = extractPlanStatusText(out);
-          const sess = context?.session ?? context?.agent?.session;
           let nextOut = out;
           if (sess && typeof sess === "object") {
             if (policyText !== null && policyText.length > 0) {
@@ -723,7 +743,6 @@ export function attachPromptCacheStabilizer(ctx, config, opts = {}) {
               }
             }
           }
-          const committedSections = readCommittedSections(h.ctx, targetSp, sess);
           return stabilizePlanPromptAssembly(nextOut, committedSections ? { committedSections } : undefined);
         } catch (error) {
           return out;
@@ -801,7 +820,6 @@ export const inject = ["systemPrompt"];
 export function apply(ctx, config) {
   if (!isPromptCacheEnabled(config)) {
     try { console.info(TAG + " 已关闭（DSH_FLASH_PRESETS_PROMPT_CACHE=0 或 promptCache.enabled=false）"); } catch (error) {}
-    return;
   }
   const mount = () => attachPromptCacheStabilizer(ctx, config, { registerLifecycleListeners: true });
   if (typeof ctx.effect === "function") ctx.effect(mount, "flash-presets: prompt-cache stabilizer");
