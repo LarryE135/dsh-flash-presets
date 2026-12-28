@@ -207,6 +207,54 @@ ok("独立版遇 /api/flash-presets/settings 404 静默降级为 unavailable 且
 }
 standalone.dispose();
 
+// 请求完成后切换语言：按当前语言重绘既有错误和保存提示，不再次发起请求。
+{
+  const render = createMiniReact();
+  const mod = loadedMod.factory(() => render.React);
+  let active = "ru", count = 0;
+  const original = globalThis.fetch;
+  mod.apply({ locale: { getLocale: () => ({ active }) }, slots: { inject: (_n, fn) => fn(), register: () => () => {} } });
+  const text = () => render.textOf(render.render(mod.__PlanSettings).tree);
+  try {
+    globalThis.fetch = async () => {
+      count++;
+      return { ok: false, status: 400, json: async () => ({ ok: false, message: "unsupported field: my.key" }) };
+    };
+    await mod.__fetchBundleSettings();
+    ok("俄语设置加载失败时显示翻译和字段名", text().includes("Неподдерживаемое поле: my.key"));
+    active = "en";
+    ok("切到英语后已有加载错误立即更新", text().includes("Unsupported field: my.key") && count === 1);
+    await mod.__saveBundleSettings({ context: { resetAll: true } });
+    active = "zh";
+    ok("切回中文后已缓存的写入错误也更新", text().includes("不支持的字段：my.key") && count === 2);
+    globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => mockBundleSnapshot });
+    await mod.__saveBundleSettings({ context: { resetAll: true } });
+    mod.__debug.settingsTab = "context";
+    active = "en";
+    ok("保存成功后切换语言仍显示原同步数", text().includes("Saved and synced to 1 active chats"));
+    mod.__debug.settingsTab = "plan";
+    for (const [status, en, zh] of [
+      [401, "host login session expired", "宿主登录态失效"],
+      [403, "request rejected by host origin", "请求被宿主来源或权限策略拒绝"],
+      [503, "host authentication service unavailable", "宿主认证服务不可用"],
+    ]) {
+      globalThis.fetch = async () => ({ ok: false, status, json: async () => ({}) });
+      active = "en";
+      mod.__commit({ tier: "light" }, "global");
+      await new Promise((resolve) => setImmediate(resolve));
+      const english = text();
+      active = "zh";
+      const chinese = text();
+      ok("全局写入 " + status + " 的鉴权提示随语言切换且只显示一次前缀",
+        english.includes(status + ": " + en) && chinese.includes(status + "：" + zh)
+        && chinese.split("设置未生效：").length === 2, { english, chinese });
+    }
+  } finally {
+    mod.dispose();
+    globalThis.fetch = original;
+  }
+}
+
 // 2. 组合包版 lib/client.js：侧栏标签升级「Flash 预设」，展开三分区工作台与每预设独立滑块
 settingsMode = "ok";
 const mini2 = createMiniReact();

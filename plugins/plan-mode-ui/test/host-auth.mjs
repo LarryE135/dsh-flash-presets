@@ -500,14 +500,12 @@ async function bootCore(opts = {}) {
   ok("/api/flash-presets/core DSH 0.2.3+ 非 owner peer → 403", c.call("GET", {}, GUEST_PEER).status === 403);
 }
 
-// 8. client.js 携带同源凭据并清晰提示 401 / 403 / 503（不重复「设置未生效：」前缀）
+// 8. client.js 携带同源凭据。401 / 403 / 503 的实际渲染和前缀由 settings-hub.mjs 验证。
 {
   const clientSrc = readFileSync(join(here, "..", "lib", "client.js"), "utf8");
   const credCount = (clientSrc.match(/credentials:\s*"same-origin"/g) || []).length;
   ok("client.js GET 与 POST 均携带 credentials: 'same-origin'", credCount >= 2, credCount);
-  ok("client.js 区分 401 / 403 / 503 错误提示且不含已移除的 DSH_FLASH_PRESETS_TRUST_HOST",
-    clientSrc.includes("st === 401") && clientSrc.includes("st === 403") && clientSrc.includes("st === 503")
-    && !clientSrc.includes("DSH_FLASH_PRESETS_TRUST_HOST"));
+  ok("client.js 不含已移除的 DSH_FLASH_PRESETS_TRUST_HOST", !clientSrc.includes("DSH_FLASH_PRESETS_TRUST_HOST"));
 }
 
 // 9. lib/core.js 与 plan-mode-ui（plan-routes.js）共享 host-auth.js，且支持 ctx.webServer / ctx.connection 直挂属性形态

@@ -309,6 +309,29 @@ ok(mod.needsApproval("read-only", "read-only") === true && mod.needsApproval("re
   const mem = new mod.SessionApprovals();
   const A = agent("sA");
 
+  // 检查真实 gate 传入的授权范围和沙箱回退原因。只收集审批卡，不批准命令。
+  const capture = async (command) => {
+    let card;
+    const a = agent("localized-fallback");
+    const get = a.ctx.get;
+    a.ctx.get = (n) => n === "approval" ? { request: async (req) => { card = req; return "rejected"; } } : get(n);
+    try {
+      await mod.gate({}, cfg, { agent: a }, command, where, new mod.SessionApprovals(), undefined,
+        { fallbackNote: "sandbox confinement failed: SANDBOX_UNAVAILABLE" });
+    } catch (error) {
+      if (!/approval rejected/.test(error.message)) throw error;
+    }
+    return card;
+  };
+  const longScope = await capture("npm test | node-fmt | prettier-format | markdown-tidy | review-count");
+  const ruCard = longScope.displayReason.ru;
+  ok(ruCard.split("\n")[1].endsWith("…") && ruCard.includes("review-count, каналы")
+    && ruCard.includes("sandbox confinement failed: SANDBOX_UNAVAILABLE")
+    && ruCard.includes(longScope.reason.split("\n\n")[1]), "俄语卡片摘要截断时仍可查看完整会话授权范围与沙箱回退原文", ruCard);
+  const indirect = await capture("dotnet build @options.rsp");
+  ok(indirect.displayReason.ru.includes("dotnet response file hides MSBuild options")
+    && indirect.displayReason.ru.includes(indirect.reason.split("\n\n")[1]), "俄语卡片保留未映射的具体风险，不让“见下文”指向空白", indirect.displayReason.ru);
+
   // （改为按命令名记忆、只读命令免问之后，这几条原用 ls 的用例换成非只读的 npm；语义不变）
   let r = await run("npm test", A, cfg, mem);
   ok(asked.length === 1 && r.asked === true && r.remembered === "npm", "第一次 npm test：弹审批，批准后记住");
@@ -1444,6 +1467,7 @@ if (process.platform === "win32" && fs.existsSync(mod.DEFAULT_BIN)) {
     ok(en3[0] === "$ " + cmd && enRe.test(en3[1]) && /^Always asked: /.test(en3[1]) && /inside the DSH sandbox/.test(en3[2]), "英文前 3 行：命令 / 每次都问的原因 / 沙箱内：" + cmd, JSON.stringify(en3));
     ok(zh3[0] === "$ " + cmd && zhRe.test(zh3[1]) && /^每次都问：/.test(zh3[1]) && !/原因见下方/.test(zh3[1]) && /沙箱内/.test(zh3[2]), "中文前 3 行：命令 / 每次都问的原因 / 沙箱内：" + cmd, JSON.stringify(zh3));
     ok(t.reason.includes("confirmed every time: " + reasons.join("; ")) && t.reason.includes(cmd), "完整英文说明与命令仍在 reason 里（审计日志、网页版）：" + cmd);
+    ok(t.displayReason.ru.includes(t.reason.split("\n\n")[1]), "俄语沙箱审批保留原始风险详情：" + cmd);
   }
   // 长命令 / 多行命令：前 3 行里有命令开头和原因；完整命令附在最后
   for (const cmd of [long + " > .git/hooks/pre-push", "cat > package.json <<'EOF'\n{\"scripts\":{\"test\":\"x\"}}\nEOF"]) {
@@ -1469,6 +1493,7 @@ if (process.platform === "win32" && fs.existsSync(mod.DEFAULT_BIN)) {
   ok(fb3.displayReason.ru.split("\n")[1] === "Каждый раз: запись кода/конфига: package.json (+1)", "俄文：多个原因时最要紧的放第 2 行", fb3.displayReason.ru);
   // 升级审批
   const es = mod.approvalText({ kind: "escalation", command: "npm install -g pnpm", detail: "escalate sandbox to danger-full-access: needs to write the global npm prefix", requestedMode: "danger-full-access", standingMode: "workspace-write", justification: "needs to write the global npm prefix" });
+  ok(es.displayReason.ru.includes(es.reason.split("\n\n")[1]), "俄语单次升级卡保留完整升级说明");
   ok(visual(es.displayReason.zh)[0] === "$ npm install -g pnpm" && /^以 danger-full-access 权限运行：needs/.test(visual(es.displayReason.zh)[1]) && /单次沙箱升级/.test(visual(es.displayReason.zh)[2]) && es.reason.includes("escalate sandbox to danger-full-access: needs to write the global npm prefix"), "升级审批：命令 / 升级到的模式与理由 / 单次不记忆", es.displayReason.zh);
   ok(visual(es.displayReason.ru)[0] === "$ npm install -g pnpm" && /^Права danger-full-access: needs/.test(visual(es.displayReason.ru)[1]) && /Разовое повышение прав песочницы/.test(visual(es.displayReason.ru)[2]) && /Повышение прав песочницы до danger-full-access: needs/.test(es.displayReason.ru), "俄文升级审批：命令 / 升级到的模式与理由 / 单次不记忆", es.displayReason.ru);
   // 每条第 2 行不超过 50 列（手机一行）；第 1 行不超过 72 列（最多两行）
