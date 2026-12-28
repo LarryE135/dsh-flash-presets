@@ -439,7 +439,7 @@ async function boot({ tier = "assess", scope = "auto", autoApprove = false, plan
     && exp.__phaseText("executing", "assess") === "执行中");
   const src = readFileSync(join(HERE, "..", "lib", "client.js"), "utf8");
   ok("client.js 滑块第三档已规范为 id:'assess' / label:'研判' 且无旧「全量」文案与已注明研判条件自动批准",
-    src.includes('{ id: "assess", label: "研判"') && !src.includes("全量")
+    src.includes('id: "assess", get label() { return T("研判"); }') && !src.includes("全量")
     && src.includes("不影响研判模式的提问卡") && src.includes("研判模式下仅在本轮回答提问或跟进确认方向后生效"));
 }
 

@@ -614,6 +614,7 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
   // 随包发行（用户决定：8 MB 不算负担，从 npm 装 presets 就能直接启用）：实现与 exe 在包里，不再依赖单独的 fl-bash 包
   check(!pkgJ.optionalDependencies?.["fl-bash"] && !pkgJ.dependencies?.["fl-bash"] && !pkgJ.optionalDependencies?.["dsh-flash-sh"], "不依赖单独的 fl-bash 包（随包发行）", JSON.stringify(pkgJ.optionalDependencies ?? {}));
   check(pkgJ.files.includes("vendor/") && pkgJ.files.includes("lib/") && !pkgJ.files.some((f) => /^plugins/.test(f)), "files 带 vendor/（flash-sh.exe）与 lib/（lib/fl-bash.js），不带 plugins/", JSON.stringify(pkgJ.files));
+  check(pkgJ.files.includes("docs/plugin-detail.ru.md") && fs.existsSync(path.join(root, "docs", "plugin-detail.ru.md")), "files 包含俄语插件详情页 docs/plugin-detail.ru.md");
   check(!pkgJ.os && !pkgJ.cpu && !pkgJ.dsh?.bundle?.platforms, "presets 本身不限平台（exe 随包下载，只在 Windows x64 上注册工具）");
   check(/sync-fl-bash\.mjs/.test(pkgJ.scripts.prepack) && /sync-fl-bash\.mjs --check/.test(pkgJ.scripts.verify), "prepack 同步、verify 校验 fl-bash 随包副本");
   {
@@ -649,11 +650,13 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
   check(ro.BUNDLE_DEFAULTS.flashSh === undefined && !/flashSh:/.test(composed), "flash-presets 行不再有 flashSh 子功能");
   const flRow = rowOf("fl-bash") || "";
   check(/- id: fl-bash\n\s+name: 'dsh-flash-presets\/fl-bash'\n\s+config:\n\s+enabled: true/.test(composed), "组合配置里有单独的 fl-bash 组件行（默认 enabled: true）", flRow.slice(0, 200));
-  for (const lang of ["zh", "en"]) {
+  for (const lang of ["zh", "en", "ru"]) {
     const m = JSON.parse(fs.readFileSync(path.join(root, "locale", lang + ".json"), "utf8"));
     const d = String(m?.meta?.description || "");
     check(d.length > 0 && !/v3\.6|v3\.7|0\.36|Five presets|五个预设/.test(d) && /v3\.5/.test(d) && /balance/.test(d),
       "locale/" + lang + ".json：插件页主简介仅宣传现役两张预设（v3.5 / v3.5 balance），不残留 v3.6/v3.7", d.slice(0, 120));
+    check(typeof m?.meta?.detail === "string" && fs.existsSync(path.join(root, m.meta.detail)),
+      "locale/" + lang + ".json：插件详情页路径存在（" + (m?.meta?.detail || "缺少 meta.detail") + "）");
   }
   {
     const mp = JSON.parse(fs.readFileSync(path.join(root, "marketplace", "plugin.json"), "utf8"));
@@ -661,9 +664,9 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
     check(!/v3\.6|v3\.7|0\.36|Five DSH/.test(combined) && /v3\.5/.test(combined) && /balance/.test(combined),
       "marketplace/plugin.json：中英简介与现役两张预设（v3.5 / v3.5 balance）口径一致", combined.slice(0, 120));
   }
-  for (const lang of ["zh", "en"]) {
+  for (const lang of ["zh", "en", "ru"]) {
     const m = JSON.parse(fs.readFileSync(path.join(root, "locale", "fl-bash", lang + ".json"), "utf8"));
-    check(m.meta && m.meta.title === "fl-bash" && typeof m.meta.description === "string" && !/默认关|[Oo]ff by default/.test(m.meta.description) && /默认开启|[Oo]n by default/.test(m.meta.description), "locale/fl-bash/" + lang + ".json：插件页标题 fl-bash，简介写默认开启");
+    check(m.meta && m.meta.title === "fl-bash" && typeof m.meta.description === "string" && !/默认关|[Oo]ff by default|по умолчанию выключен/i.test(m.meta.description) && /默认开启|[Oo]n by default|включ[её]н по умолчанию/i.test(m.meta.description), "locale/fl-bash/" + lang + ".json：插件页标题 fl-bash，简介写默认开启");
   }
   const row = await import("../lib/fl-bash-row.js");
   check(row.ROW_DEFAULTS.enabled === true, "fl-bash 行默认开");
