@@ -16,7 +16,8 @@ npm run verify:full
 ```
 
 它按 `.github/workflows/verify.yml` 的检查顺序串起 16 步不依赖装 DSH 的检查（`node scripts/verify-all.mjs` 里 `run()` 的条数；其中 Windows x64 额外执行随包引擎字节与路径回归，Linux/macOS 运行其余 15 步）。
-Windows/macOS 专属步骤、plugin-tests、装 DSH 后的 `dsh-real` / `fl-bash-sandbox` / `integration`（以及发版前可选手动触发的 `dsh-compat-extended` / `plugin-tests-node22`）仍只在 CI 跑。
+Windows/macOS 专属步骤、`plugin-tests`、`dsh-real`、`fl-bash-sandbox`、`integration` 和发版前可选的 `dsh-compat-extended`、`plugin-tests-node22` 仍由 CI 运行。
+实机沙箱测试单独安装沙箱依赖。Windows 的 `fl-bash-sandbox` 必须通过。Linux 在 `dsh-real` 中复用独立插件回归编译的 `flash-sh`，沙箱测试失败仅供参考，引擎编译和宿主回归失败仍会阻止发布。
 
 ## 0. 前置
 
