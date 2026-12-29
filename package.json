@@ -34,7 +34,7 @@
     "verify:versions": "node scripts/verify-versions.mjs",
     "ab:run": "bash scripts/ab-run.sh",
     "ab:overlay": "node scripts/ab-overlay.mjs",
-    "prepublishOnly": "npm run verify && node scripts/compose-bundle-patch.mjs --check && node scripts/bench-release-checklist.mjs && node scripts/verify-release-hygiene.mjs && bash scripts/selftest.sh",
+    "prepublishOnly": "npm run verify && node scripts/bench-release-checklist.mjs && node scripts/verify-release-hygiene.mjs && bash scripts/selftest.sh",
     "lint": "node scripts/lint-presets.mjs",
     "guard:bench": "node scripts/guard-bench-leak.mjs",
     "bench:office": "node benchmarks/office/tools/check.mjs",

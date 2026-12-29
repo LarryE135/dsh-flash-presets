@@ -1,4 +1,4 @@
-# macOS 专项校验工作流：按需手动触发（workflow_dispatch），保留全量 18 步 macOS 校验能力，
+# macOS 专项校验工作流：按需手动触发（workflow_dispatch），保留 macOS 专项校验，
 # 同时避免 GitHub 托管 macOS arm64 执行器排队 15 分钟分配超时把 main 提交状态与定期巡检拖红。
 name: verify-macos
 
@@ -55,10 +55,10 @@ jobs:
           node plugins/flash-sh/test/sandbox.mjs
           node plugins/flash-sh/test/output-exit.mjs
 
-      - name: first-call 基准脚本与协议单测
+      - name: first-call 基准脚本、协议与宿主就绪单测
         shell: bash
         timeout-minutes: 5
-        run: node --test benchmarks/first-call/test.mjs benchmarks/first-call/*.test.mjs
+        run: node --test benchmarks/first-call/test.mjs benchmarks/first-call/*.test.mjs tools/probe/host-boot-ready.test.mjs
 
       - name: 别名表 × 合成配置
         shell: bash
@@ -110,10 +110,6 @@ jobs:
           after=$(find "$h/sessions" -type f -exec cksum {} + | sort)
           [ "$before" = "$after" ] || { echo "::error::安装/卸载动过 $h/sessions"; exit 1; }
           echo "安装与卸载全程未触碰 sessions/"
-
-      - name: 组合包补丁层与 presets 同步
-        shell: bash
-        run: node scripts/compose-bundle-patch.mjs --check
 
       - name: Installed patch YAML parse + value assertions
         shell: bash

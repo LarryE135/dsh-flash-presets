@@ -20,7 +20,7 @@ let bad = 0;
 const check = (cond, label, extra) => { console.log((cond ? "  ✓ " : "  ✖ ") + label + (cond || extra === undefined ? "" : "（" + extra + "）")); if (!cond) bad++; };
 const rows = new Map((r.loaderRows || []).map((x) => [x.id, x]));
 const errs = Object.keys(r).filter((k) => k.endsWith("Error"));
-console.log("宿主 " + r.platform + "-" + r.arch + " / node " + r.node);
+console.log("宿主 " + r.platform + "-" + r.arch + " / node " + r.node + " / 等待就绪 " + r.readyMs + " ms");
 check(errs.length === 0, "探针各步无异常", errs.map((k) => k + ": " + r[k]).join("; "));
 
 // 插件页：本包 = 2 个现役预设行（v3.5 + v3.5 balance）+ flash-presets 一行 + fl-bash 一行；退役/旧行不应出现

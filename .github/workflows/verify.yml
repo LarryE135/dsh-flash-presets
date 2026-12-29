@@ -14,6 +14,7 @@ permissions:
 env:
   # 与 npm 缓存 key 绑定：升级 pnpm 时自动失效旧缓存，避免 --prefer-offline 读到旧 packument 报 ETARGET
   PNPM_VERSION: '12.30.1'
+  PLUGIN_DSH_VERSION: '0.3.0-rc.4'
   SANDBOX_DSH_VERSION: '0.3.0-rc.4'
 
 # group 含 event_name，避免 schedule run 取消 main push run
@@ -66,17 +67,17 @@ jobs:
           node plugins/flash-sh/test/sandbox.mjs
           node plugins/flash-sh/test/output-exit.mjs
 
-      - name: first-call 基准脚本与协议单测
+      - name: first-call 基准脚本、协议与宿主就绪单测
         shell: bash
         timeout-minutes: 5
-        run: node --test benchmarks/first-call/test.mjs benchmarks/first-call/*.test.mjs
+        run: node --test benchmarks/first-call/test.mjs benchmarks/first-call/*.test.mjs tools/probe/host-boot-ready.test.mjs
 
       - name: flash-sh.exe 命令替换、路径与 grep 字节回归（Windows）
         if: runner.os == 'Windows' && !cancelled()
         timeout-minutes: 5
         run: node plugins/flash-sh/test/engine-regress.mjs vendor/win32-x64/flash-sh.exe
 
-      # dsh-flash-sh 0.1.0 的 P1 回归只在真 Windows 上出现（管道 / here-string / heredoc 里 read 只读到第一行）：
+      # read-regress.mjs 已对管道、here-string、heredoc 和连续 read 的原始复现逐字断言。
       # 直接跑 vendor 里随包发出的 flash-sh.exe，断言每条用例的输出完整（脚本文件与 -c 两种方式各跑一遍）。
       - name: flash-sh.exe 直接跑 read 回归用例（Windows）
         if: runner.os == 'Windows' && !cancelled()   # 前面的闸门红了也照跑：这一步单独回答「发出去的 exe 在真 Windows 上读得全不全」
@@ -89,17 +90,6 @@ jobs:
           $env:FLASH_SH_REQUIRE_BIN = '1'
           node plugins/flash-sh/test/read-regress.mjs $exe
           if ($LASTEXITCODE -ne 0) { Write-Error "flash-sh.exe 的 read 回归用例失败"; exit 1 }
-          # 报告里的原始最小复现，直接打印输出（供人工核对；期望 <a> <b> / x y / 123）
-          $repro = Join-Path $env:RUNNER_TEMP 'read-repro.sh'
-          # 用 LF 写：Set-Content 在 Windows 上按 CRLF 分行，`}\r` 在 bash 里也不是 `}`（会报 unexpected end of file）
-          $text = @'
-          printf 'a\nb\n' | while read -r l; do echo "<$l>"; done
-          while read -r l; do echo "$l"; done <<< $'x\ny'
-          printf '1\n2\n3\n' | { read -r a; read -r b; read -r c; echo "$a$b$c"; }
-          '@
-          [IO.File]::WriteAllText($repro, ($text -replace "`r`n", "`n") + "`n")
-          & $exe $repro
-          exit $LASTEXITCODE
 
       # 第四/五轮审计 B6：直接用随包发出的 flash-sh.exe 跑 ${!x} 代码执行的原始复现（不经过分类器），
       # 断言 pw.txt 没被创建、退出码非 0；脚本文件与 -c 各跑一遍，并用正常的间接展开做对照（证明参数确实传进去了）。
@@ -322,10 +312,6 @@ jobs:
           [ "$before" = "$after" ] || { echo "::error::安装/卸载动过 $h/sessions"; exit 1; }
           echo "安装与卸载全程未触碰 sessions/"
 
-      - name: 组合包补丁层与 presets 同步
-        shell: bash
-        run: node scripts/compose-bundle-patch.mjs --check
-
       - name: Installed patch YAML parse + value assertions
         shell: bash
         run: node scripts/verify-yaml.mjs "$RUNNER_TEMP/dsh/profiles/web/cordis.patch.yml"
@@ -388,90 +374,48 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: ./.github/actions/setup-node-cache
         with:
-          node-version: "24"
-      # npm 缓存：key 含 job、OS、DSH/pnpm 版本与年月（变更版本或跨月自然过期，避免 --prefer-offline 命中旧 packument）。
-      # 只缓存 npm 的下载缓存目录，不缓存安装结果；装出来的内容仍由下面的安装步骤与版本确认决定。
-      - name: npm 缓存目录
-        id: npm-cache
-        run: |
-          echo "dir=$(npm config get cache)" >> "$GITHUB_OUTPUT"
-          echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
-      - name: 缓存 npm（DSH 0.2.1-rc.5）
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.npm-cache.outputs.dir }}
-          key: npm-${{ github.job }}-${{ runner.os }}-dsh-0.2.1-rc.5-pnpm-${{ env.PNPM_VERSION }}-${{ steps.npm-cache.outputs.month }}-v2
+          scope: dsh-0.2.1-rc.5-pnpm-${{ env.PNPM_VERSION }}
       - name: 安装 DSH 与 pnpm
         timeout-minutes: 12
         run: bash .github/scripts/npm-retry.sh i -g --prefer-offline --no-audit --no-fund "pnpm@${PNPM_VERSION}" @deepseek-ai/dsh@0.2.1-rc.5
       - name: 整体组合自测（有 dsh 分支）
         run: bash scripts/selftest-integration.sh
 
-  # 插件自测：全量 test/*.mjs（保持 Ruleset 必需检查名 plugin-tests (24) 不变；Node 22 移至周检/手动触发）。
+  # 保留 Ruleset 必需检查名。Node 22 共用步骤，仍只在周检或手动触发时执行。
   plugin-tests:
+    name: plugin-tests (24)
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        node-version: ["24"]
-    steps:
+    env:
+      PLUGIN_NODE: '24'
+    steps: &plugin-tests
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: ./.github/actions/setup-node-cache
         with:
-          node-version: ${{ matrix.node-version }}
-      # 仅按月缓存 npm 下载目录（不缓存安装结果）
-      - name: npm 缓存目录
-        id: npm-cache
-        run: |
-          echo "dir=$(npm config get cache)" >> "$GITHUB_OUTPUT"
-          echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
-      - name: 缓存 npm（DSH 0.3.0-rc.4-node${{ matrix.node-version }}）
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.npm-cache.outputs.dir }}
-          key: npm-${{ github.job }}-${{ runner.os }}-dsh-0.3.0-rc.4-node${{ matrix.node-version }}-${{ steps.npm-cache.outputs.month }}-v2
+          node-version: ${{ env.PLUGIN_NODE }}
+          scope: dsh-${{ env.PLUGIN_DSH_VERSION }}-node${{ env.PLUGIN_NODE }}
+          revision: ${{ env.PLUGIN_NODE == '22' && 'v1' || 'v2' }}
       - name: 安装 DSH（提供 @deepseek-ai/dsh-llm 与 PTC 注册表）
         timeout-minutes: 12
-        run: bash .github/scripts/npm-retry.sh i -g --prefer-offline --no-audit --no-fund @deepseek-ai/dsh@0.3.0-rc.4
+        run: bash .github/scripts/npm-retry.sh i -g --prefer-offline --no-audit --no-fund "@deepseek-ai/dsh@$PLUGIN_DSH_VERSION"
       - name: 跑插件全量测试（含真实 PTC 根注册表）
         working-directory: plugins/plan-mode-ui
         env:
           DSH_TEST_PTC_REGISTRY: '1'
         run: bash test/run.sh
 
-  # Node 22 最低运行时兼容巡检（zstdDecompressSync 需 >=22.15）：每周定时或手动发版前执行，不阻塞日常 PR。
   plugin-tests-node22:
     name: plugin-tests (22, extended)
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '22'
-      - name: npm 缓存目录
-        id: npm-cache
-        run: |
-          echo "dir=$(npm config get cache)" >> "$GITHUB_OUTPUT"
-          echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
-      - name: 缓存 npm（DSH 0.3.0-rc.4-node22）
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.npm-cache.outputs.dir }}
-          key: npm-${{ github.job }}-${{ runner.os }}-dsh-0.3.0-rc.4-node22-${{ steps.npm-cache.outputs.month }}-v1
-      - name: 安装 DSH（提供 @deepseek-ai/dsh-llm 与 PTC 注册表）
-        timeout-minutes: 12
-        run: bash .github/scripts/npm-retry.sh i -g --prefer-offline --no-audit --no-fund @deepseek-ai/dsh@0.3.0-rc.4
-      - name: 跑插件全量测试（Node 22）
-        working-directory: plugins/plan-mode-ui
-        env:
-          DSH_TEST_PTC_REGISTRY: '1'
-        run: bash test/run.sh
+    env:
+      PLUGIN_NODE: '22'
+    steps: *plugin-tests
 
+  # latest 只作定期或手动巡检。
   canary:
     name: canary (dsh latest)
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -677,24 +621,13 @@ jobs:
       DSH_VERSION: ${{ matrix.dsh }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'   # DSH 0.2.2+ 要求 Node >= 24.9；0.2.3-alpha.4+ 要求 ^24.22.3
-
-      # npm 缓存：key 含 job、OS、DSH/pnpm 版本与年月（变更版本或跨月自然过期，避免 --prefer-offline 命中旧 packument）。
-      # 只缓存 npm 的下载缓存目录，不缓存安装结果；装出来的内容仍由下面的安装步骤与版本确认决定。
-      - name: npm 缓存目录
+      - uses: ./.github/actions/setup-node-cache
         id: npm-cache
-        run: |
-          echo "dir=$(npm config get cache)" >> "$GITHUB_OUTPUT"
-          echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
-      - name: 缓存 npm（DSH ${{ matrix.dsh }}）
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ steps.npm-cache.outputs.dir }}
-          key: npm-${{ github.job }}-${{ runner.os }}-dsh-${{ matrix.dsh }}-pnpm-${{ env.PNPM_VERSION }}-${{ steps.npm-cache.outputs.month }}-${{ runner.os == 'Windows' && 'v3' || 'v2' }}
-
-      - name: 安装 DSH（独立前缀）、pnpm 与 js-yaml
+          scope: dsh-${{ matrix.dsh }}-pnpm-${{ env.PNPM_VERSION }}
+          revision: ${{ runner.os == 'Windows' && 'v3' || 'v2' }}
+      - &install-dsh
+        name: 安装 DSH（独立前缀）、pnpm 与 js-yaml
         timeout-minutes: 15
         env:
           # --prefix 可能改变 npm 读取的全局配置，显式使用刚恢复的下载目录。
@@ -713,14 +646,7 @@ jobs:
         timeout-minutes: 3
         run: |
           set -euo pipefail
-          export DSH_HOME="$T/home-card"
-          mkdir -p "$T/pkg"
-          npm pack --ignore-scripts --pack-destination "$T/pkg" >/dev/null
-          tgz=$(cd "$T/pkg" && ls dsh-flash-presets-*.tgz | head -1)
-          # 相对路径交给 dsh：它按调用目录解析，绕开 Windows 盘符路径
-          (cd "$T/pkg" && dsh plugin --profile web add "./$tgz")
-          echo "--- dsh 自己初始化的 profile ---"; ls -la "$DSH_HOME/profiles/web"
-          dsh --profile web --dump-config > "$T/dump-card.yml"
+          bash .github/scripts/install-dsh-card.sh
           # 断言 2 个现役预设进组合配置、9 个历史/退役 ID 不建卡，且运行时功能收口为单行 flash-presets + 独立 fl-bash 行
           for id in flash-lean-ptc-v3-5 flash-lean-ptc-v3-5-balance; do
             n=$(grep -cE -- "$id([^-]|$)" "$T/dump-card.yml" || true)
@@ -746,9 +672,6 @@ jobs:
           ' "$T/dump-card.yml"
           grep -A1 -E "^- id: fl-bash$" "$T/dump-card.yml" | grep -q "name: '\?dsh-flash-presets/fl-bash'\?$" || { echo "::error::fl-bash 行缺失或 name 不是 dsh-flash-presets/fl-bash"; exit 1; }
           grep -A4 -E "^- id: fl-bash$" "$T/dump-card.yml" | grep -q "enabled: true" || { echo "::error::fl-bash 行默认应为 enabled: true"; exit 1; }
-          node scripts/verify-runtime.mjs "$T/dump-card.yml"
-          node tools/probe/alias-vs-config.mjs "$T/dump-card.yml"
-          node scripts/doctor.mjs --profile web --all
 
       # 合并原 windows-cli 断言：在 Windows dsh.cmd 环境下覆盖 runDsh / doctor --dump / tune-runtime / audit-compat（issue #23 回归）
       - name: Windows dsh.cmd CLI 包装回归（runDsh / doctor / tune-runtime / audit-compat）
@@ -771,58 +694,27 @@ jobs:
           node scripts/audit-compat.mjs --dsh-home "$T/nohome" --profile web > "$T/audit-win-cli.log" 2>&1
           head -5 "$T/audit-win-cli.log"
 
-      - name: 路径 A：真实宿主启动探针（插件页行 / 预设 / #29 / 计划模式 / fl-bash 默认开）
+      - name: 路径 A：真实宿主默认配置与启动探针
         timeout-minutes: 3
-        run: |
-          export DSH_HOME="$T/home-card"
-          dsh plugin --profile web add ./tools/probe/host-boot
-          rc=0
-          DSH_HOST_PROBE_OUT="$T/probe-card.json" timeout 150 dsh --profile web --port 0 --no-open < /dev/null > "$T/boot-card.log" 2>&1 || rc=$?
-          echo "宿主退出码 $rc"; grep -E '^\[(flash-presets|fl-bash|plan-mode-ui|preset-alias|composition-check|tool-concurrency)\]' "$T/boot-card.log" | head -20 || true
-          [ "$rc" -eq 0 ] || { echo "::error::宿主探针非 0 退出（$rc）"; tail -30 "$T/boot-card.log" || true; exit 1; }
-          node tools/probe/host-boot-check.mjs "$T/probe-card.json"
+        run: bash .github/scripts/test-host-boot.sh default
 
-      # 打开 fl-bash 行：Windows x64 上必须注册一次并经真实 tools 管线跑通随包的 flash-sh.exe；
-      # 其他平台必须只写一行说明、不注册（不能因为没有 exe 而让宿主或组合包报错）。
-      - name: fl-bash 打开后（Windows：注册并执行；其他平台：优雅跳过）
+      - name: fl-bash 显式开启（Windows 注册并执行，其他平台跳过注册）
         timeout-minutes: 3
-        run: |
-          export DSH_HOME="$T/home-card"
-          printf -- "- id: fl-bash\n  config:\n    enabled: true\n    approval: 'off'\n" > "$DSH_HOME/profiles/web/cordis.patch.yml"
-          rc=0
-          DSH_HOST_PROBE_OUT="$T/probe-flbash.json" timeout 150 dsh --profile web --port 0 --no-open < /dev/null > "$T/boot-flbash.log" 2>&1 || rc=$?
-          echo "宿主退出码 $rc"; grep -F '[fl-bash]' "$T/boot-flbash.log" || true
-          [ "$rc" -eq 0 ] || { echo "::error::fl-bash 打开探针非 0 退出（$rc）"; tail -30 "$T/boot-flbash.log" || true; exit 1; }
-          if [ "$RUNNER_OS" = "Windows" ]; then mode=registered; else mode=skipped; fi
-          node tools/probe/host-boot-check.mjs "$T/probe-flbash.json" --fl-bash "$mode"
+        run: bash .github/scripts/test-host-boot.sh enabled
 
-      # 第六轮审计 P1-C2：验证 fl-bash 关闭路径（config.enabled: false 与 DSH_FL_BASH=0 两种关法都不得注册 fl_bash）
       - name: fl-bash 关闭路径（config.enabled=false 与 DSH_FL_BASH=0）
         timeout-minutes: 3
         run: |
-          export DSH_HOME="$T/home-card"
-          printf -- "- id: fl-bash\n  config:\n    enabled: false\n" > "$DSH_HOME/profiles/web/cordis.patch.yml"
-          rc=0
-          DSH_HOST_PROBE_OUT="$T/probe-flbash-off.json" timeout 150 dsh --profile web --port 0 --no-open < /dev/null > "$T/boot-flbash-off.log" 2>&1 || rc=$?
-          echo "config.enabled=false 宿主退出码 $rc"; grep -F '[fl-bash]' "$T/boot-flbash-off.log" || true
-          [ "$rc" -eq 0 ] || { echo "::error::fl-bash config.enabled=false 探针非 0 退出（$rc）"; tail -30 "$T/boot-flbash-off.log" || true; exit 1; }
-          node tools/probe/host-boot-check.mjs "$T/probe-flbash-off.json" --fl-bash off
-          printf -- "[]\n" > "$DSH_HOME/profiles/web/cordis.patch.yml"
-          rc=0
-          DSH_FL_BASH=0 DSH_HOST_PROBE_OUT="$T/probe-flbash-envoff.json" timeout 150 dsh --profile web --port 0 --no-open < /dev/null > "$T/boot-flbash-envoff.log" 2>&1 || rc=$?
-          echo "DSH_FL_BASH=0 宿主退出码 $rc"; grep -F '[fl-bash]' "$T/boot-flbash-envoff.log" || true
-          [ "$rc" -eq 0 ] || { echo "::error::DSH_FL_BASH=0 探针非 0 退出（$rc）"; tail -30 "$T/boot-flbash-envoff.log" || true; exit 1; }
-          node tools/probe/host-boot-check.mjs "$T/probe-flbash-envoff.json" --fl-bash env-off
+          bash .github/scripts/test-host-boot.sh off
+          bash .github/scripts/test-host-boot.sh env-off
 
-      # 第六轮审计 P1-C1：在真实 DSH 宿主依赖（cordis + dsh-tools）下跑 fl-bash/test/host.mjs（Windows）
-      - name: fl-bash 宿主管线集成测试（test/host.mjs，Windows）
+      - &windows-host-tests
+        name: fl-bash 宿主管线集成测试（Windows）
         if: runner.os == 'Windows'
         timeout-minutes: 3
         run: |
           FLASH_SH_TEST_BIN="plugins/flash-sh/vendor/win32-x64/flash-sh.exe" \
-          FLASH_SH_REQUIRE_BIN=1 \
-          DSH_HOST_NM="$DSH_NM" \
-          node plugins/flash-sh/test/host.mjs
+          FLASH_SH_REQUIRE_BIN=1 DSH_HOST_NM="$DSH_NM" node plugins/flash-sh/test/host.mjs
           DSH_HOST_NM="$DSH_NM" FLASH_SH_JOBS_LATE=1 FLASH_SH_MONITOR=1 \
           node plugins/flash-sh/test/host-jobs.mjs
 
@@ -842,18 +734,13 @@ jobs:
           node scripts/verify-yaml.mjs "$DSH_HOME/profiles/web/cordis.patch.yml"
           node scripts/doctor.mjs --profile web --all
 
-      # 宿主包（@deepseek-ai/dsh-llm 等）换成这一版 DSH 的。0.3+ 同时启用真实 PTC 根注册表回归。
+      # Ubuntu 同版插件全量测试由 plugin-tests (24) 执行。此处仍跑该宿主的所有安装、启动和开关回归。
       - name: plan-mode-ui 全量测试（宿主包 = 这一版 DSH）
+        if: runner.os != 'Linux' || matrix.dsh != env.PLUGIN_DSH_VERSION
         timeout-minutes: 4
         env:
           DSH_TEST_PTC_REGISTRY: ${{ startsWith(matrix.dsh, '0.2.') && '0' || '1' }}
-        run: |
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            pwsh -NoProfile -Command "New-Item -ItemType Junction -Path plugins/plan-mode-ui/node_modules -Target '$DSH_NM' | Out-Null"
-          else
-            ln -s "$DSH_NM" plugins/plan-mode-ui/node_modules
-          fi
-          cd plugins/plan-mode-ui && bash test/run.sh
+        run: DSH_NODE_MODULES="$DSH_NM" bash plugins/plan-mode-ui/test/run.sh
 
       # 独立插件和沙箱共用这一份 Linux 引擎，宿主与沙箱的 DSH 版本仍各自锁定。
       - name: 构建 Linux flash-sh 1.2.3
@@ -913,59 +800,23 @@ jobs:
       DSH_VERSION: ${{ matrix.dsh }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-      - name: npm 缓存目录
+      - uses: ./.github/actions/setup-node-cache
         id: npm-cache
-        run: |
-          echo "dir=$(npm config get cache)" >> "$GITHUB_OUTPUT"
-          echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
-      - name: 缓存 npm（DSH ${{ matrix.dsh }}）
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ steps.npm-cache.outputs.dir }}
-          key: npm-${{ github.job }}-${{ runner.os }}-dsh-${{ matrix.dsh }}-pnpm-${{ env.PNPM_VERSION }}-${{ steps.npm-cache.outputs.month }}-${{ runner.os == 'Windows' && 'v3' || 'v1' }}
-
-      - name: 安装 DSH（独立前缀）、pnpm 与 js-yaml
-        timeout-minutes: 15
-        env:
-          # --prefix 可能改变 npm 读取的全局配置，显式使用刚恢复的下载目录。
-          npm_config_cache: ${{ steps.npm-cache.outputs.dir }}
-        run: bash .github/scripts/install-dsh-host.sh
-
-      - name: 插件卡安装、启动探针与全量插件单测
+          scope: dsh-${{ matrix.dsh }}-pnpm-${{ env.PNPM_VERSION }}
+          revision: ${{ runner.os == 'Windows' && 'v3' || 'v1' }}
+      - *install-dsh
+      - name: 插件卡安装与启动探针
         timeout-minutes: 8
+        run: |
+          bash .github/scripts/install-dsh-card.sh
+          bash .github/scripts/test-host-boot.sh extended
+      - *windows-host-tests
+      - name: plan-mode-ui 全量测试（扩展版本）
+        timeout-minutes: 4
         env:
           DSH_TEST_PTC_REGISTRY: ${{ startsWith(matrix.dsh, '0.2.') && '0' || '1' }}
-        run: |
-          set -euo pipefail
-          export DSH_HOME="$T/home-card"
-          mkdir -p "$T/pkg"
-          npm pack --ignore-scripts --pack-destination "$T/pkg" >/dev/null
-          tgz=$(cd "$T/pkg" && ls dsh-flash-presets-*.tgz | head -1)
-          (cd "$T/pkg" && dsh plugin --profile web add "./$tgz")
-          dsh --profile web --dump-config > "$T/dump-card.yml"
-          node scripts/verify-runtime.mjs "$T/dump-card.yml"
-          node tools/probe/alias-vs-config.mjs "$T/dump-card.yml"
-          node scripts/doctor.mjs --profile web --all
-          dsh plugin --profile web add ./tools/probe/host-boot
-          rc=0
-          DSH_HOST_PROBE_OUT="$T/probe-card.json" timeout 150 dsh --profile web --port 0 --no-open < /dev/null > "$T/boot-card.log" 2>&1 || rc=$?
-          if [ "$rc" -ne 0 ] && [ ! -f "$T/probe-card.json" ]; then
-            echo "dsh host-boot failed (rc=$rc):"
-            tail -30 "$T/boot-card.log" || true
-            exit "$rc"
-          fi
-          node tools/probe/host-boot-check.mjs "$T/probe-card.json"
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            FLASH_SH_TEST_BIN="plugins/flash-sh/vendor/win32-x64/flash-sh.exe" FLASH_SH_REQUIRE_BIN=1 DSH_HOST_NM="$DSH_NM" node plugins/flash-sh/test/host.mjs
-            DSH_HOST_NM="$DSH_NM" FLASH_SH_JOBS_LATE=1 FLASH_SH_MONITOR=1 node plugins/flash-sh/test/host-jobs.mjs
-            pwsh -NoProfile -Command "New-Item -ItemType Junction -Path plugins/plan-mode-ui/node_modules -Target '$DSH_NM' | Out-Null"
-          else
-            ln -s "$DSH_NM" plugins/plan-mode-ui/node_modules
-          fi
-          cd plugins/plan-mode-ui && bash test/run.sh
+        run: DSH_NODE_MODULES="$DSH_NM" bash plugins/plan-mode-ui/test/run.sh
 
   # 与 Windows 宿主矩阵并行。只安装测试实际导入的模块，真实 ACL 测试必须通过。
   fl-bash-sandbox:
@@ -977,18 +828,9 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: ./.github/actions/setup-node-cache
         with:
-          node-version: '24'
-      - name: npm 缓存目录
-        id: npm-cache
-        run: |
-          echo "dir=$(npm config get cache)" >> "$GITHUB_OUTPUT"
-          echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
-      - name: 缓存沙箱依赖下载
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.npm-cache.outputs.dir }}
-          key: npm-${{ github.job }}-${{ runner.os }}-${{ env.SANDBOX_DSH_VERSION }}-${{ steps.npm-cache.outputs.month }}-v3
+          scope: ${{ env.SANDBOX_DSH_VERSION }}
+          revision: v3
       - name: Windows 真实沙箱（sandbox-real.mjs）
         run: bash .github/scripts/test-real-sandbox.sh plugins/flash-sh/vendor/win32-x64/flash-sh.exe

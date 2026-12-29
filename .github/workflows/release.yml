@@ -139,7 +139,6 @@ jobs:
           set -euo pipefail
           bash .github/scripts/npm-retry.sh install --no-save --no-audit --no-fund --ignore-scripts js-yaml@4.1.0
           npm run verify
-          node scripts/compose-bundle-patch.mjs --check
           node scripts/bench-release-checklist.mjs
           node scripts/verify-release-hygiene.mjs --publish
           bash scripts/selftest.sh

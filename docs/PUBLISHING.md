@@ -91,7 +91,7 @@ npm run verify     # 执行 17 项校验
 bash scripts/selftest.sh
 ```
 
-上面几步全绿再往下走。`prepublishOnly` 会把整条链（`npm run verify` 的 17 步 + `compose-bundle-patch --check` + `bench-release-checklist` + `verify-release-hygiene` + `selftest.sh`）再跑一遍，**任何一步失败都会中止本地普通目录发布**。
+上面几步全绿再往下走。`prepublishOnly` 依次运行 `npm run verify`（17 项，包含 `compose-bundle-patch --check`）、`bench-release-checklist`、`verify-release-hygiene` 和 `selftest.sh`。**任何一步失败都会中止本地普通目录发布**。
 
 > `prepublishOnly` 只能防误操作。直接上传 tarball 或传 `--ignore-scripts` 都可跳过生命周期脚本。`release.yml` 在两个作业中显式核查发布条件。强制认证由 npm 和 GitHub 的线上策略执行。
 

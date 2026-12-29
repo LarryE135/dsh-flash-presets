@@ -1,0 +1,32 @@
+name: Node 与 npm 下载缓存
+description: 只缓存 npm 下载目录，按作业、平台、依赖版本和月份隔离。
+inputs:
+  node-version:
+    description: Node 版本
+    default: '24'
+  scope:
+    description: 依赖版本组合
+    required: true
+  revision:
+    description: 当前缓存格式
+    default: v2
+outputs:
+  dir:
+    description: 使用独立安装前缀时也要沿用的 npm 缓存目录
+    value: ${{ steps.npm.outputs.dir }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: ${{ inputs.node-version }}
+    - id: npm
+      shell: bash
+      run: |
+        dir=$(npm config get cache)
+        echo "dir=$dir" >> "$GITHUB_OUTPUT"
+        echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.npm.outputs.dir }}
+        key: npm-${{ github.job }}-${{ runner.os }}-${{ inputs.scope }}-${{ steps.npm.outputs.month }}-${{ inputs.revision }}
