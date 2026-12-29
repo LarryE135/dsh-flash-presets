@@ -7,6 +7,7 @@ import http from "node:http";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { waitForHost } from "./ready.js";
 
 function reqHttp(base, method, reqPath, headers, body) {
   return new Promise((resolve, reject) => {
@@ -46,6 +47,14 @@ export function apply(ctx) {
   if (!out) return;
   const r = { pid: process.pid, platform: process.platform, arch: process.arch, node: process.version };
   setTimeout(async () => {
+    const start = performance.now();
+    try {
+      r.inventory = await waitForHost(ctx);
+      r.readyMs = Math.round(performance.now() - start);
+    } catch (error) {
+      console.error(text(error));
+      process.exit(1);
+    }
     const step = async (key, fn) => { try { r[key] = await fn(); } catch (error) { r[key + "Error"] = text(error); } };
     await step("tools", () => {
       // DSH 0.3 通过 getAll 枚举工具，0.2 用 schemas。保留重复名称供检查器判定重复注册。
@@ -56,14 +65,6 @@ export function apply(ctx) {
     await step("loaderRows", () => [...ctx.loader.entries()]
       .filter((e) => !e.options.group && /flash|fl-bash|ptc-runtime|delivery-gate|plan-mode-ui/.test(String(e.options.id)))
       .map((e) => ({ id: e.options.id, name: e.options.name, disabled: !!e.disabled, config: /^preset-/.test(String(e.options.id)) ? undefined : e.options.config })));
-    await step("inventory", async () => {
-      const svc = ctx.get && ctx.get("pluginInventory");
-      let inv;
-      if (svc && typeof svc.list === "function") inv = await svc.list();
-      else inv = await (await import("@deepseek-ai/dsh-host-plugin-inventory")).readPluginInventory(ctx.root ?? ctx);
-      return (inv.entries || []).filter((e) => /^dsh-flash-presets/.test(String(e.moduleName)))
-        .map((e) => ({ moduleName: e.moduleName, enabled: e.enabled, fiberPhase: e.fiberPhase, title: e.meta && e.meta.title, diagnostic: e.diagnostic }));
-    });
     await step("presets", async () => await ctx.get("agentPresets").list());
     // 较早的 DSH 没有 runtimeVersion。探针通过本地链接安装，必须从实际 CLI 所在的依赖树解析版本。
     await step("runtimeVersion", () => ctx.get("profileContext")?.runtimeVersion ??
@@ -255,5 +256,5 @@ export function apply(ctx) {
     }
     fs.writeFileSync(out, JSON.stringify(r, null, 2));
     process.exit(0);
-  }, Number(process.env.DSH_HOST_PROBE_DELAY_MS || 8000));
+  }, Number(process.env.DSH_HOST_PROBE_DELAY_MS || 0));
 }

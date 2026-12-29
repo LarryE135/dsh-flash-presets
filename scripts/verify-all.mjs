@@ -106,8 +106,8 @@ try {
   rmSync(home, { recursive: true, force: true });
 }
 
-// 5) 组合包补丁层与 presets 同步（已在 npm run verify 内校验，单独复核）
-run("组合包补丁层与 presets 同步", "node", ["scripts/compose-bundle-patch.mjs", "--check"], { DSH_PROFILE: "web" });
+// 5) 模拟宿主分阶段启动、超时与插件失败，无需安装 DSH。
+run("宿主启动探针就绪判断", "node", ["--test", "tools/probe/host-boot-ready.test.mjs"]);
 
 // 6) 端到端自测（含「README 必须有当前版本小节」这类断言，CI 里挂在 Self-test 步）
 // 显式清除父进程 DSH_HOME 并固定 DSH_PROFILE=web，确保与桌面宿主环境彻底隔离。
