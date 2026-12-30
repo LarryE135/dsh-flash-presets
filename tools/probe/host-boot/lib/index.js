@@ -112,15 +112,31 @@ export function apply(ctx) {
       }
       return results;
     });
+    await step("cuaTools", () => typeof ctx.get("cuaTools")?.mount === "function");
     // #29：run_code 里调 exit_plan_mode 却没给 timeoutMs ≥ 600000 → 宿主管线在派发前拒绝
-    await step("guard29", () => {
-      const agent = { session: { id: "host-boot-probe", delegationDepth: 0 } };
-      const code = "await exit_plan_mode({ plan: '# t' })";
-      const checkGuard = (ctx.tools.checkGuards ?? ctx.tools.guardReason).bind(ctx.tools);
-      const deny = checkGuard({ name: "run_code", callId: "g1", arguments: { code }, agent });
-      const allow = checkGuard({ name: "run_code", callId: "g2", arguments: { code, timeoutMs: 600000 }, agent });
-      const reason = deny === undefined ? null : typeof deny === "string" ? deny : String(deny.reason);
-      return { denied: reason !== null && reason.includes("timeoutMs"), allowedWith600000: allow === undefined };
+    // 使用真实挂载的计划模式会话而非假桩对象，以兼容 0.4.1-alpha.1 新增的 dsh-permission-presets Auto 守卫（会读取 session.snapshotEvents）。
+    await step("guard29", async () => {
+      const ap = ctx.get("agentPresets");
+      const created = await ctx.get("agents").create({
+        sessionId: "session-host-boot-guard29-" + Date.now(),
+        meta: { cwd: os.tmpdir(), agentPreset: "flash-lean-ptc-v3-5" },
+        agentOptions: { provider: "deepseek", model: "deepseek-chat" },
+        setup: async (agentCtx) => { await ap.mount(agentCtx, "flash-lean-ptc-v3-5"); },
+      });
+      const agent = created.agent ?? created;
+      try {
+        const planMode = ap.serviceFor(agent, "planMode");
+        planMode.set(agent, true);
+        if (!planMode.loggedActive(agent.session)) throw new Error("guard29 requires an active plan-mode session");
+        const code = "await exit_plan_mode({ plan: '# t' })";
+        const checkGuard = (ctx.tools.checkGuards ?? ctx.tools.guardReason).bind(ctx.tools);
+        const deny = checkGuard({ name: "run_code", callId: "g1", arguments: { code }, agent });
+        const allow = checkGuard({ name: "run_code", callId: "g2", arguments: { code, timeoutMs: 600000 }, agent });
+        const reason = deny === undefined ? null : typeof deny === "string" ? deny : String(deny.reason);
+        return { denied: reason !== null && reason.includes("timeoutMs"), allowedWith600000: allow === undefined };
+      } finally {
+        await created.dispose();
+      }
     });
     // 原生计划模式：在 lean-v3.5 预设上建一个会话（不发任何 LLM 请求），走插件依赖的两条通道
     //   planMode.set() 的返回值（committed / noop）与 commands.execute(agent, "/plan" | "/plan off", [], signal)

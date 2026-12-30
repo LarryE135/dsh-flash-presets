@@ -299,6 +299,37 @@ export function resolveProfileRow(base, { dump, patches = [] }) {
   return rows.get(base.id);
 }
 
+// dump 只包含合成后的行，不包含宿主内建的 canonicalId 规则。只读安装清单，不执行补丁。
+function webPresetIds(dir, fromCli) {
+  const webApp = '@deepseek-ai/dsh-web-app/package.json';
+  const installDir = process.env.DSH_INSTALL_DIR;
+  const anchors = [];
+  if (installDir && path.isAbsolute(installDir)) anchors.push(path.join(installDir, 'package.json'));
+  const { file } = resolveDsh();
+  if (path.isAbsolute(file)) {
+    try {
+      const cli = createRequire(fs.realpathSync(file)).resolve('@deepseek-ai/dsh/package.json');
+      // 自动 dump 以实际执行的 CLI 为准。离线/外部 dump 优先采用指定的宿主安装。
+      if (fromCli) anchors.unshift(cli);
+      else anchors.push(cli);
+    } catch { /* Desktop 或单文件 CLI 可能没有 npm shim。 */ }
+  }
+  for (const anchor of anchors) {
+    try {
+      const ids = manifestPresetIds(createRequire(anchor).resolve(webApp));
+      if (ids) return ids;
+    } catch { /* 尝试下一个宿主清单。 */ }
+  }
+  return manifestPresetIds(path.join(dir, 'node_modules', webApp));
+}
+
+function manifestPresetIds(file) {
+  const patch = parseJson(file)?.dsh?.bundle?.patch;
+  if (!Array.isArray(patch)) return;
+  const ids = patch.map(file => /^\.\/presets\/([\w-]+)\.patch\.yml$/.exec(file)?.[1]).filter(Boolean);
+  if (ids.includes('standard')) return ids;
+}
+
 export function inspectProfile({ home, profile, dumpFile, offline = false, forceAlias, patchFile }) {
   const dir = path.join(home, 'profiles', profile);
   const root = path.join(dir, 'node_modules', pkg);
@@ -327,13 +358,14 @@ export function inspectProfile({ home, profile, dumpFile, offline = false, force
       source = 'dsh --profile ' + profile + ' --dump-config';
     } catch { /* 继续离线检查 */ }
   }
+  const builtins = webPresetIds(dir, !dumpFile && dump !== null);
   const patches = [];
   const patchPaths = new Set([patchFile || path.join(dir, 'cordis.patch.yml'), path.join(home, 'cordis.patch.yml')]);
   try {
     const entries = [];
     if (dump === null) {
-      // 没有导出配置时只把各代共有的内建项作诊断基线，不能据此授权 --to 写入。
-      for (const id of ['standard', 'minimal', 'ptc', 'cordis'])
+      // 0.2 没有 chat，0.4.1 起 cordis 由宿主解析。推断行不能授权 --to 写入。
+      for (const id of builtins ?? ['standard', 'minimal', 'ptc'])
         entries.push({ id: 'preset-' + id, name: '@deepseek-ai/dsh-agent-preset', config: { id }, inferred: true });
     }
     for (const file of patchPaths) patches.push(...readItems(read(file)));
@@ -365,11 +397,29 @@ export function inspectProfile({ home, profile, dumpFile, offline = false, force
     ids.add(id);
     if (!row.inferred) confirmedIds.add(id);
   }
+  // 0.4.1 起 canonicalId 仅在没有显式 cordis 定义时回退到 standard，与 Flash 别名开关无关。
+  const hostAliases = builtins && !builtins.includes('cordis') && !ids.has('cordis') && ids.has('standard')
+    ? { cordis: 'standard' } : {};
+  // 未定位宿主时，不能断言该代提供 chat 或将 cordis 映射到 standard。
+  // dump 中缺失的普通预设就是未启用，只有内建别名仍需宿主信息。
+  const unconfirmedHostIds = [];
+  if (!builtins) {
+    if (dump === null && !ids.has('chat')) unconfirmedHostIds.push('chat');
+    if (!ids.has('cordis') && (dump === null || ids.has('standard'))) unconfirmedHostIds.push('cordis');
+  }
   const aliasEnabled = config.alias === true || config.alias?.enabled === true;
   const aliasLayer = forceAlias ?? Boolean(!error && present && aliasEnabled &&
     process.env.DSH_FLASH_PRESETS_ALIAS !== '0');
   const known = new Set([...Object.keys(localMap?.aliases ?? {}), ...Object.keys(map?.aliases ?? {})]);
   const targets = Object.fromEntries([...known].map(id => [id, aliasCandidates(map, id).find(to => ids.has(to)) ?? null]));
-  return { ids, confirmedIds, source, aliasLayer, map, targets, dump, error, reliable: !error && (dump !== null ||
+  return { ids, confirmedIds, source, aliasLayer, map, targets, hostAliases, unconfirmedHostIds, dump, error, reliable: !error && (dump !== null ||
     (fs.existsSync(dir) && (!registered || !!bundled))) };
+}
+
+export function presetBucket(roster, id) {
+  if (id === null) return 'none';
+  if (roster.ids.has(id)) return 'defined';
+  if (Object.hasOwn(roster.hostAliases, id)) return 'aliased';
+  if (Object.hasOwn(roster.targets, id)) return roster.aliasLayer && roster.targets[id] ? 'aliased' : 'unresolved';
+  return roster.unconfirmedHostIds.includes(id) ? 'unresolved' : 'orphan';
 }

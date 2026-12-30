@@ -19,7 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { readEffectivePreset, sessionGenerations } from './lib/session-scan.mjs';
-import { inspectProfile } from './lib/preset-profile.mjs';
+import { inspectProfile, presetBucket } from './lib/preset-profile.mjs';
 import { auditDisplay, auditOptions } from './lib/cli-options.mjs';
 
 const opts = auditOptions();
@@ -83,15 +83,7 @@ function walk(dir) {
 walk(sessionsRoot);
 
 const buckets = { none: [], defined: [], aliased: [], unresolved: [], orphan: [] };
-for (const r of rows) {
-  if (r.effective === null) { buckets.none.push(r); continue; }
-  if (defined.has(r.effective)) { buckets.defined.push(r); continue; }
-  if (Object.hasOwn(targets, r.effective)) {
-    (aliasLayer && targets[r.effective] ? buckets.aliased : buckets.unresolved).push(r);
-    continue;
-  }
-  buckets.orphan.push(r);
-}
+for (const r of rows) buckets[presetBucket(roster, r.effective)].push(r);
 const groupBy = (list) => {
   const out = Object.create(null);
   for (const r of list) { const k = r.effective; out[k] = (out[k] || 0) + 1; }
@@ -104,6 +96,8 @@ const result = {
   roster: [...defined].sort(),
   rosterSource: display.source(roster.source),
   aliasCanonical: map?.canonical,
+  hostAliases: roster.hostAliases,
+  unconfirmedHostIds: roster.unconfirmedHostIds,
   aliasTargets: targets,
   aliasIds: Object.keys(targets).sort(),
   counts: { none: buckets.none.length, defined: buckets.defined.length, aliased: buckets.aliased.length, unresolved: buckets.unresolved.length, orphan: buckets.orphan.length },
@@ -135,9 +129,12 @@ if (AS_JSON) {
   if (v36) console.log('  ' + v36 + ' 个会话仍记着过渡 id lean-v3.6（当前由别名层解析至 v3.5 balance；降级到 0.4.2 前请先切换）。');
   const v37 = result.definedBy['flash-lean-ptc-v3-7'] || result.orphanBy['flash-lean-ptc-v3-7'] || result.aliasedBy['flash-lean-ptc-v3-7'];
   if (v37) console.log('  ' + v37 + ' 个会话仍记着过渡 id lean-v3.7（当前由别名层解析至 v3.5 balance；降级到 0.4.2 前请先切换）。');
-  if (Object.keys(result.aliasedBy).length) console.log('经 alias 层可解析：' + JSON.stringify(result.aliasedBy));
-  if (Object.keys(result.unresolvedBy).length) {
-    console.log('✖ 当前别名层或对应目标不可用，以下历史 id 无法确认解析：' + JSON.stringify(result.unresolvedBy));
+  if (Object.keys(result.aliasedBy).length) console.log('经宿主或 Flash 别名可解析：' + JSON.stringify(result.aliasedBy));
+  const hostUnknown = roster.unconfirmedHostIds.filter(id => result.unresolvedBy[id]);
+  if (hostUnknown.length) console.log('✖ 无法确认宿主预设 ' + hostUnknown.join(', ') + '，请将 DSH_INSTALL_DIR 指向对应的 DSH 安装目录再检查。');
+  const missingAliases = buckets.unresolved.filter(r => Object.hasOwn(targets, r.effective));
+  if (missingAliases.length) {
+    console.log('✖ 当前别名层或对应目标不可用，以下历史 id 无法确认解析：' + JSON.stringify(groupBy(missingAliases)));
     console.log('   修法：改装插件卡（自带别名层），或在 profile 补丁里加回原预设行；本包不改写任何会话文件。');
   }
   if (buckets.orphan.length) {
@@ -150,8 +147,7 @@ if (AS_JSON) {
   } else if (!roster.error && !damaged.length && buckets.unresolved.length === 0) {
     console.log('✓ 本次检查未发现无法解析的 ID');
   } else if (buckets.unresolved.length) {
-    // 上一段已经报过「本形态没有别名层」：此时再说「全部都能解析」是自相矛盾（第七轮审计 A3）。
-    console.log('   孤儿 id：0（上面那批不是孤儿，只是本形态缺别名层解析不到）');
+    console.log('   孤儿 id：0，仍有 ' + buckets.unresolved.length + ' 个会话待确认');
   }
   if (damaged.length) {
     console.log('✖ 结构可疑会话：' + damaged.length);

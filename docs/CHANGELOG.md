@@ -1,15 +1,33 @@
 # 变更日志
 
-> **版本口径（2026-12-27 整理；本日志逐版条目自 0.2.6 起，更早的 0.1.0–0.2.5 摘要见 [版本与兼容性.md](版本与兼容性.md)）**：对外发布过 **0.2.6**（GitHub tag）、**0.2.7**（GitHub tag，npm 跳过）、
+> **版本口径（2026-12-31 整理；本日志逐版条目自 0.2.6 起，更早的 0.1.0–0.2.5 摘要见 [版本与兼容性.md](版本与兼容性.md)）**：对外发布过 **0.2.6**（GitHub tag）、**0.2.7**（GitHub tag，npm 跳过）、
 > **0.2.8**（GitHub tag + npm）、**0.2.9**（GitHub tag + Release + npm，2026-11-07 02:23 CST 发布）、**0.3.0**（GitHub tag + Release + npm，2026-11-07 发布；原计划名为 0.2.10）、**0.3.1**（GitHub tag `04b889e` + Release + npm，2026-11-12 发布）、**0.3.2**（GitHub tag `ea8c3d8` + Release + npm，2026-11-17 发布）、**0.3.3**（2026-11-17 **误发**：`npm publish` 已发出，现已 `npm deprecate`，不是正式版；**内容与 0.3.2 不同** —— 0.3.3 缺第四轮 6 项修复，详见下方 0.3.3 段）、**0.3.4**（GitHub tag + Release + npm，2026-11-27 发布）、**0.3.5**（GitHub tag + Release + npm，2026-12-05 发布）、**0.4.0**（2026-12-10 发布）、**0.4.1**（2026-12-12，GitHub 和 npm）、**0.4.2**（2026-12-15，GitHub 和 npm）、**0.4.3**（2026-12-20，整合本地候选 0.5.0-rc.1–rc.8 后以 0.4.3 正式发布）、**0.4.4**（2026-12-22，GitHub Release + npm）、**0.4.5-alpha1**（2026-12-24，GitHub Release + npm 预览版）、**0.4.5-alpha2**（2026-12-25，GitHub Release + npm）、**0.4.5**（2026-12-27，正式版）。0.2.6 定稿时并入的迭代号 0.2.7–0.2.14 从未单独发布，与 0.2.7
 > 这个正式版本号无关 —— 那批内容现已改名为 `0.2.6-iterN`，仍作为「同日迭代」下的四级标题保留。
+>
+> 本次版本为 **0.4.6-alpha1**，npm 渠道为 `next`。
 
-## 待发布
+## 0.4.6-alpha1（2026-12-31）DSH 0.4.1、三语界面与 fl-bash 1.2.7
 
+### 更新内容
+
+- Flash 预设名称、设置页、计划面板和新弹出的 `fl_bash` 审批卡会跟随 DSH 切换中文、英语或俄语，切换时保持连接。新增俄语 README。感谢 [@exxperto](https://github.com/exxperto) 的贡献（[#190](https://github.com/LarryE135/dsh-flash-presets/pull/190)、[#196](https://github.com/LarryE135/dsh-flash-presets/pull/196)）。
+- Windows x64 随包引擎更新至 [fl-bash 1.2.7](https://github.com/LarryE135/fl-bash/releases/tag/v1.2.7)，修复批量备份覆盖、带引号的数组追加和内置 `jq` 的负数下标处理。
+- Windows 长脚本在待命池未命中时也能通过标准输入传入引擎，避免触发命令行长度限制。沙箱下的简单 Python 输出探针可带 `-B`、`-I` 和 `-X utf8` 等选项，其他内联代码仍按原策略审批（[#199](https://github.com/LarryE135/dsh-flash-presets/issues/199)）。
+- 适配 DSH `0.4.1-alpha.1`，恢复两张 Flash 预设的 `cua_run_code`。显式选择或禁用桌面工具时以用户设置为准。离线检查按宿主清单区分 `chat` 与 `cordis`，并补充验收标题嵌套、并列小节和多语言预设标签测试。
+
+### 升级说明
+
+- 最低支持 DSH `0.2.1-rc.5`，两张预设的 ID、历史会话映射和默认压缩阈值不变。npm 使用 `next`，可指定 `dsh-flash-presets@0.4.6-alpha1` 安装。
+- 如果曾用 `toolConcurrency.tools` 添加第三方只读工具，请确认它没有副作用，再把完整名称移到 `toolConcurrency.readOnlyTools`。已知写入工具和命令执行工具不能加入并发名单。
+
+### 其他修复
+
+- 修正 Windows 自检在精简环境中误报平台的情况。取消、真正的超时和脚本主动返回 124 可分别识别。长命令在握手前退出时保留沙箱启动器的非零退出码。
+- 修正 `git branch -avv` 等列表查询的多余审批。沙箱回退时，换写入目标或改为追加需要重新确认。已识别的复制源、归档输入或脚本位于工作区和临时目录之外时，插件不会复用或保存审批。
 - 收紧 fl-bash 的编译器和包管理器输出、工具链环境变量、构建入口、工程配置及会话审批记忆检查。
 - 停用提示缓存时清理历史工具声明。共享目录可识别前台 `fl_bash` 的简单计划写入。只读并发改为名单制。
 - 修复安装和卸载时主目录不一致、空 YAML 覆盖未复位及已解析宿主依赖加载失败时误用另一份模块的问题。
-- 收紧发布权限核验，增加来源证明、标签和附件复查。线上策略与新版本实发仍须单独确认，见 [发布流程](https://github.com/LarryE135/dsh-flash-presets/blob/main/docs/PUBLISHING.md)。
+- 收紧发布权限核验，增加来源证明、标签和附件复查。详见 [发布流程](https://github.com/LarryE135/dsh-flash-presets/blob/main/docs/PUBLISHING.md)。
 
 ## 0.4.5（2026-12-27）DSH 0.4 RC1、计划模式与 fl-bash 1.2.3
 

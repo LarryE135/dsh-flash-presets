@@ -27,6 +27,15 @@ async function warmPool() {
   return pool;
 }
 
+if (process.platform === "win32") {
+  const command = "# " + "a".repeat(40000) + "\nprintf '中文 ok'";
+  for (const encoding of ["utf-8", "raw"]) {
+    const direct = await m.runFlashSh(bin, { command, cwd, timeoutMs: 10000, maxOutputBytes: 4096, encoding, env });
+    assert.equal(direct.exitCode, 0, direct.error);
+    assert.equal(direct.stdout, encoding === "raw" ? Buffer.from("中文 ok").toString("base64") : "中文 ok");
+  }
+  console.log("Windows 长脚本冷启动：文本和原始字节输出通过");
+}
 let pass = 0;
 // 28000 行约 140 KB：超过管道缓冲；200000 行约 1.2 MB：走溢出落盘
 for (const n of [28000, 200000]) {

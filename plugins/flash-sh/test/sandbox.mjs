@@ -213,6 +213,51 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   }
 }
 
+// Git 只读查询和会写引用、改文件或调用外部程序的操作分开判断。
+{
+  const where = { cwd: ws, workspace: ws };
+  for (const command of ["git branch --list", "git branch -av", "git branch -rv", "git branch -avv", "git branch -arv",
+    "git branch -vl topic", "git tag --list", "git tag -ln3", "git tag -il v1", "git fsck", "git cat-file -p HEAD",
+    "git cat-file --batch-check --filter=blob:none",
+    "git interpret-trailers --parse notes.txt", "git interpret-trailers --in-place notes.txt"]) {
+    ok(mod.sandboxAskReasons(command, where).length === 0, "沙箱内普通 Git 操作 " + command);
+  }
+  for (const command of ["git branch draft", "git tag draft", "git fsck --lost-found", "git fsck-objects --lost-found",
+    "git branch -vf draft", "git branch -av draft", "git tag -af v1", "git tag -ln3d v1",
+    "git cat-file --textconv HEAD:notes.txt", "git cat-file --filters HEAD:notes.txt", "git cat-file --fi HEAD:notes.txt",
+    "git interpret-trailers --in-place --parse package.json", "git interpret-trailers --in --trailer subject -- package.json"]) {
+    ok(mod.sandboxAskReasons(command, where).length > 0, "Git 操作需要确认 " + command);
+  }
+}
+
+// 保留 DSH 对外部程序的审查。xargs 追加的输入需要位于 rg 的选项分隔符之后。
+{
+  const where = { cwd: ws, workspace: ws };
+  ok(mod.sandboxAskReasons("xargs rg -l needle --", where).length === 0, "xargs rg 明确分隔文件参数");
+  for (const command of ["xargs rg needle", "xargs rg --pre=helper needle --"]) {
+    ok(mod.sandboxAskReasons(command, where).length > 0, "xargs rg 有未确定选项或调用外部程序时确认 " + command);
+  }
+}
+
+// #199：启动标志只改变极简 Python 探针的参数位置，仍按原规则审核代码。
+{
+  const where = { cwd: ws, workspace: ws, platform: "win32" };
+  for (const flags of ["-B", "-u", "-E -s", "-I", "-S -q -P", "-Bu", "-X utf8", "-Xutf8", "-X utf8=1"]) {
+    const command = "python " + flags + " -c 'print(1)'";
+    ok(mod.sandboxAskReasons(command, where).length === 0, "#199 只读探针 " + command);
+  }
+  for (const command of ["py -Bc 'print(1)'", "python3.13t -I -u -c 'import sys; print(sys.version)'"]) {
+    ok(mod.sandboxAskReasons(command, where).length === 0, "#199 只读探针 " + command);
+  }
+  for (const command of [
+    "python -I -c 'import os'", "python3.13t -u -c 'import os'", "python -B -c 'print(1)' extra",
+    "python -W ignore -c 'print(1)'", "python -X dev -c 'print(1)'", "python -B -m timeit",
+    'python -B -c "$code"', "node -B -e 'console.log(1)'",
+  ]) ok(mod.sandboxAskReasons(command, where).length > 0, "#199 保留审批 " + command);
+  const h = harness({ outcome: "rejected" });
+  await rejects(h.run("python -I -c 'import os'"), /approval rejected.*Do not retry.*stdin.*heredoc/, "#199 拒绝后提示不要替换脚本输入方式重试");
+}
+
 // ── 3. (a) 敏感路径：每次问、不记忆 ──
 {
   const sensitive = [
@@ -286,7 +331,10 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   const cm = mod.classifyCommand("git mv p.json package.json", { cwd: ws, workspace: ws, platform: "linux" });
   ok(cm.cacheable === false && cm.execHits.length > 0, "回退路线：git mv 到 package.json 每次问（不按 sub:git mv 记忆）", JSON.stringify(cm.reasons));
   const cn = mod.classifyCommand("git mv src/a.js src/c.js", { cwd: ws, workspace: ws, platform: "linux" });
-  ok(cn.cacheable === true && cn.key === "git mv", "回退路线：普通 git mv 仍按 sub:git mv 记忆、记忆键不变", JSON.stringify(cn));
+  const moveRules = mod.approvalRules(cn);
+  ok(cn.cacheable && cn.key === "git mv [>]" && moveRules.includes("sub:git mv") && moveRules.includes("feat:>@git")
+    && moveRules.some(rule => rule.startsWith("write:") && rule.includes("src/a.js") && rule.includes("src/c.js")),
+    "回退路线：普通 git mv 的记忆同时绑定子命令、源和目标文件", JSON.stringify(moveRules));
 }
 
 // ── 4. (b) 强推 / 删远端 / 发布：每次问 ──
@@ -381,6 +429,21 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
 }
 
 // ── 7. runner 失败 → 这次报错不重跑，下次仍隔离 ──
+if (process.platform === "win32") {
+  const sb = fakeSandbox({ sim: "fail" });
+  const h = harness({ sandbox: sb });
+  resetCalls();
+  const long = "# " + "x".repeat(40000) + "\necho fixture";
+  await rejects(h.run(long), /SANDBOX_UNAVAILABLE — possible sandbox runner failure before handshake; script not sent/, "握手前 runner 退出 127 仍识别启动失败");
+  ok(sb.confineCalls.length === 1 && sb.confineCalls[0].argv.includes("--standby") && calls().length === 0,
+    "长命令遇到 runner 启动失败不发送、不重放");
+  await rejects(h.run("echo again"), /SANDBOX_UNAVAILABLE — possible sandbox runner failure/, "握手前退出不算隔离成功");
+  sb.sim = "pass";
+  await h.run("echo ordinary");
+  sb.sim = "fail";
+  await rejects(h.run(long), /before handshake; script not sent/, "已有成功记录时也能确认长脚本尚未发送");
+  ok(calls().length === 1 && sb.confineCalls.length === 4, "只执行成功的短命令，失败的长命令均未重放");
+}
 {
   const sb = fakeSandbox({ sim: "fail" });
   const h = harness({ sandbox: sb });
@@ -479,13 +542,16 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
     const lsAsked = h.asked.length;
     await h.run("mkdir out");
     await h.run("mkdir out2");
+    await h.run("mkdir out2");
     await h.run("git push");
     await h.run("git push");
     const expectLs = opts.policy === false ? 1 : 0; // 拿不到会话模式 → 只读也照旧审批（c222b8a）
     ok(lsAsked === expectLs, label + "：只读命令按分类器（" + expectLs + " 次）", "asked=" + lsAsked);
-    ok(h.asked.length === expectLs + 1 + 2, label + "：mkdir 问一次后记住、git push 每次问（分类器原样）", "asked=" + h.asked.length);
+    ok(h.asked.length === expectLs + 2 + 2 + expectLs, label + "：每个目录单独确认，权限未知时不记忆，git push 每次问", "asked=" + h.asked.length);
     ok(h.asked.every((x) => /outside the DSH sandbox/.test(x.reason)), label + "：审批原因是分类器的（沙箱外）");
-    ok(!canExecDirect || calls().length === 5, label + "：命令照常执行");
+    const executed = calls().map(c => c.argv.at(-1));
+    ok(!canExecDirect || JSON.stringify(executed) === JSON.stringify(["ls", "mkdir out", "mkdir out2", "mkdir out2", "git push", "git push"]),
+      label + "：六次调用依次执行，复用审批不跳过命令", JSON.stringify(executed));
     ok(h.logs.some((l) => logRe.test(l)), label + "：日志写明退回原因", h.logs.join(" | "));
     ok(h.logs.filter((l) => logRe.test(l)).length === 1, label + "：同一原因只记一次日志");
   }
@@ -835,7 +901,7 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   const def2 = mod.toolDefinition({ get: (n) => svc2[n] }, mod.resolveConfig({ enabled: true }, {}), bin, {});
   const exec2 = { agent: { session: { id: "sess-14b", header: { cwd: ws }, cwd: ws } }, callId: "c14b" };
   const run2 = async (c) => { const b = asked14b.length; try { await def2.execute({ command: c }, exec2); } catch (error) {} return asked14b.length - b; };
-  ok(await run2("cp a.js b.js") === 1 && await run2("cp a.js c.js") === 0, "退回路线：会话根内 cp 批准一次后记住");
+  ok(await run2("cp a.js b.js") === 1 && await run2("cp a.js b.js") === 0 && await run2("cp a.js c.js") === 1, "退回路线按 cp 目标记忆");
   wd14 = outside14Home;
   ok(await run2("cp a.js b.js") === 1, "退回路线：working_directory 换到会话根之外后 cp 仍每次问（写工作区外）");
   ok(/writes outside the workspace/.test(asked14b[asked14b.length - 1]?.reason ?? ""), "原因是写工作区外", asked14b[asked14b.length - 1]?.reason?.split("\n")[1]);

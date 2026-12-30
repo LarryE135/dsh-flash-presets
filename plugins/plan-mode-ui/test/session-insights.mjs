@@ -218,6 +218,24 @@ assert.deepEqual(grouped.rows.map(r => r.label), ["文件能打开", "运行 `np
 assert.equal(grouped.rows[1].status, "failed");
 assert.equal(grouped.rows[1].exitCode, 1);
 assert.equal(grouped.truncated, false);
+// R9/R10/R11 回归：进入验收区后锚定最外层验收标题层级，嵌套同词子标题后的并列子标题、空子标题、重入与非标题井号不得截断。
+{
+  const siblingCases = [
+    ["## 验收\n- a\n### 验证步骤\n- b\n### Windows\n- c\n## 总结\n- d", ["a", "b", "c"]],
+    ["## Tests\n- a\n### validation\n- b\n### Mac\n- c\n## Later\n- d", ["a", "b", "c"]],
+    ["## Tests\n- a\n###\n- b\n##\n- c", ["a", "b"]],
+    ["## Tests\n- a\n##notheading\n- b\n## End\n- c", ["a", "b"]],
+    ["## 验收\n### 验证\n- a\n### 其他\n- b\n## 备注\n- c\n### 测试\n- d\n#### 补充\n- e\n## 尾声\n- f", ["a", "b", "d", "e"]],
+    ["  ### acceptance\r\n1. one\r\n#### test\r\n2. two\r\n#### misc\r\n3. three\r\n###\r\n- four", ["one", "two", "three"]],
+  ];
+  for (const [md, want] of siblingCases) {
+    emit("turn/start", { turn: 99 });
+    invoke("exit_plan_mode", { plan: md }, { approved: true });
+    assert.deepEqual((await read()).acceptance.rows.map(r => r.label), want, "外层锚定回归失败: " + md.split(/\r?\n/)[0]);
+  }
+  emit("turn/start", { turn: 100 });
+  invoke("exit_plan_mode", { plan: groupedPlan }, { approved: true });
+}
 emit("turn/start", { turn: 2 });
 invoke("exit_plan_mode", { plan: "# PRIVATE\n- PRIVATE" }, { approved: false });
 emit("plan/mode", { active: false });

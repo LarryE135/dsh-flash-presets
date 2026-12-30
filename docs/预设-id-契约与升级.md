@@ -75,7 +75,9 @@ npm run audit:sessions                 # 本机 ~/.dsh
 node scripts/audit-compat.mjs --dsh-home /mnt/c/Users/<you>/.dsh   # Windows 侧
 ```
 
-输出三段：分布（none / defined / aliased / orphan）、`header≠有效 preset` 的条数、孤儿 id 及其最大的几条会话（含项目目录、日期、首句）。`orphan = 0` 才算健康。
+报告会列出预设分布、会话头与实际预设不一致的条数，以及使用孤儿 ID 的会话样本。默认隐藏路径和标题。`orphan` 表示没有可用定义或别名，`unresolved` 表示尚不能确认解析结果。两项都为零且配置与会话文件可读时，审计才返回成功。
+
+DSH `0.2` 没有内建 `chat`。从 `0.4.1-alpha.1` 开始，宿主会将没有显式定义的 `cordis` 解析为 `standard`，关闭 Flash 别名不会影响这项映射。`--dump` 只提供预设行，审计仍需读取对应宿主的 Web 清单。检查另一套安装的导出文件时，可将 `DSH_INSTALL_DIR` 设为该安装中 `@deepseek-ai/dsh` 所在目录的绝对路径。无法定位清单时，依赖宿主版本的判断会列为待确认。离线推断的预设不能作为迁移写入的依据。
 
 ## 6. 排查清单：会话“打不开/变空”时按顺序查
 

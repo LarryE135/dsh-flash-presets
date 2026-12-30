@@ -45,6 +45,12 @@ for (const id of ["flash-lean-ptc-v3-5", "flash-lean-ptc-v3-5-balance"]) check(p
 for (const id of ["flash-lean-ptc-v3", "flash-lean-ptc-v3-7", "flash-lean-ptc-v3-balance", "flash-lean-ptc-v3-6"]) check(!presets.has(id), "退役/删除预设 " + id + " 不显示在 GUI 列表", JSON.stringify(presets.get(id)));
 check(r.resolveLegacy?.["flash-lean-ptc-v3-5-balance"] === "flash-lean-ptc-v3-5-balance", "v3.5 balance 按自身 ID 解析");
 const legacy = JSON.parse(fs.readFileSync(new URL("../../presets/legacy-preset-map.json", import.meta.url), "utf8"));
+// 自 0.4.1（含预览版）起，默认 Web 配置在 Windows 提供 cuaTools，Linux 不启动桌面服务。
+const [major, minor, patch] = String(r.runtimeVersion).split(/[.+-]/, 3).map(Number);
+const expectsCuaService = major > 0 || minor > 4 || (minor === 4 && patch >= 1);
+if (expectsCuaService && ["win32", "linux"].includes(r.platform)) {
+  check(r.cuaTools === (r.platform === "win32"), "默认 Web 宿主按平台提供桌面工具服务", r.cuaTools);
+}
 for (const id of [legacy.canonical, 'flash-lean-ptc-v3-5-balance', ...Object.keys(legacy.aliases)]) {
   const expected = legacy.aliases[id] ? legacy.aliases[id].target || legacy.canonical : id;
   const actual = r.presetMounts?.[id];
@@ -64,6 +70,11 @@ for (const id of [legacy.canonical, 'flash-lean-ptc-v3-5-balance', ...Object.key
   const needsTail = r.runtimeVersion?.startsWith("0.4.") || cfg?.retainTail !== undefined;
   check(cfg?.thresholdRatio === ratio && cfg?.retainTokens === 20000 && (!needsTail || cfg.retainTail === true),
     id + ' 隔离引擎的阈值为 ' + ratio + '，保留近期原文 20K', JSON.stringify(cfg));
+  if (r.cuaTools || (expectsCuaService && ["win32", "linux"].includes(r.platform))) {
+    const top = r.cuaTools ? ["cua_run_code", "run_code", "skill"] : ["run_code"];
+    check(JSON.stringify(actual?.top?.slice().sort()) === JSON.stringify(top),
+      id + ' 按宿主桌面能力选择混合工具或纯 PTC', JSON.stringify(actual?.top));
+  }
   if (actual?.top) {
     check(actual.top.includes('run_code') && actual.reachable.length === 3 && actual.reachable.every(name => !actual.top.includes(name)),
       '#146 ' + id + ' 可按名查询 read/glob/grep，顶层保留 PTC', JSON.stringify(actual));

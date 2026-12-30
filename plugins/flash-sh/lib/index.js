@@ -2,7 +2,7 @@
 // 支持独立包（fl-bash-standalone）与 dsh-flash-presets 组件行（id: fl-bash，优先），经进程级协调器防双注册。
 // 开关：DSH_FL_BASH（兼容 DSH_FLASH_SH）> config.enabled > 默认 false；安全面均为 fail-closed（见 README）。
 import fs from "node:fs";
-import { stageRuntimeBinary } from "./fl-bash/runtime-bin.js?api=3";
+import { stageRuntimeBinary } from "./fl-bash/runtime-bin.js?api=4";
 import { BACKGROUND_SCHEMA, startBackground } from "./fl-bash/jobs.js?api=2";
 import os from "node:os";
 import path from "node:path";
@@ -10,22 +10,22 @@ import path from "node:path";
 import {
   envOf, errorText, sha256File, isSecretEnv, isShellControlEnv, childEnv, EXEC_HIJACK_ENV, GIT_SAFE_CONFIG,
   taskkillCommand, timeoutSeconds, spawnExitCode, validConfinement,
-} from "./fl-bash/env.js?api=4";
+} from "./fl-bash/env.js?api=5";
 import {
   PREVIEW_MAX_CHARS, APPROVAL_HEAD_COLS, APPROVAL_LINE_COLS,
   commandPreview, visibleText, fitCols, commandHead, askSummary, approvalText,
-} from "./fl-bash/approval-ui.js?api=4";
+} from "./fl-bash/approval-ui.js?api=5";
 import {
   SPILL_TOTAL_CAP, SPILL_MAX_AGE_MS, SPILL_PREFIX, LEGACY_SPILL_PREFIXES, TIMEOUT_MARK, RAW_INLINE_MAX,
   _resetSpill, spillUsage, removeSpillDir, cleanupSessionSpill, cleanupStaleSpills, utf8HeadEnd, utf8TailStart, Capture,
-} from "./fl-bash/spill.js?api=4";
+} from "./fl-bash/spill.js?api=5";
 import {
   DEFAULT_BIN, GUARD_GRACE_MS, CLOSE_DEADLINE_MS, EXIT_DRAIN_GRACE_MS, EXIT_DRAIN_MAX_MS, STANDBY_IDLE_MS,
   SANDBOX_STANDBY_MAX_SLOTS, SANDBOX_STANDBY_READY_TIMEOUT_MS, SANDBOX_STANDBY_MAX_FAIL_STREAK,
   encodeStandbyFrame, supportsStandbyVersion, StandbyPool,
   sandboxStandbyEnv, sandboxStandbyKey, SandboxedStandbyPool, runFlashSh, isSpawnFailed,
-  stderrForDiagnostics,
-} from "./fl-bash/standby.js?api=5";
+  stderrForDiagnostics, needsCommandFrame, isFrameUnsent,
+} from "./fl-bash/standby.js?api=7";
 import {
   TOOL_NAME, OWNERS, PRESETS_INTENT_KEY, presetsIntent, setPresetsIntent,
   DEFER, _setDeferTimings, coordinator, SHARED_REGISTRY_KEY, registryKey,
@@ -84,7 +84,7 @@ function buildSchemasteryConfig(Schema) {
     encoding: Schema.union(OUTPUT_ENCODINGS).default(DEFAULTS.encoding).description("默认用 UTF-8 显示输出。raw 以 Base64 或临时文件返回原始字节，可由单次调用覆盖"),
     allowNonWindows: Schema.boolean().default(DEFAULTS.allowNonWindows).description("仅供开发验证：允许在非 Windows x64 上注册（需同时给 binPath）"),
     approval: Schema.union(APPROVAL_MODES).default(DEFAULTS.approval).description("何时请求用户审批：sandboxed=会话不是完全访问时（默认）；read-only=仅会话为只读时；off=从不（风险见 README）"),
-    approvalMemory: Schema.union(MEMORY_MODES).default(DEFAULTS.approvalMemory).description("session=按命令名记忆：同一会话里批准过的命令名与特征（管道/写文件/后台）不再问，纯只读命令免问（危险命令除外）；off=每次都问（只用于沙箱不可用时的退回模式）"),
+    approvalMemory: Schema.union(MEMORY_MODES).default(DEFAULTS.approvalMemory).description("session 按命令、特征和文件目标记忆，读取工作区及临时目录之外的文件不记忆。off 每次都问。仅用于退回模式"),
     sandbox: Schema.union(SANDBOX_MODES).default(DEFAULTS.sandbox).description("auto=有 DSH 沙箱（ctx.sandbox）时在沙箱里运行，审批对齐 DSH 原生 shell，沙箱不可用时自动退回按命令审批；off=始终按命令审批、不进沙箱。也可用环境变量 DSH_FL_BASH_SANDBOX=0 / 1 覆盖"),
     exitDrainGraceMs: Schema.natural().min(0).max(MAX_EXIT_DRAIN_MS).default(DEFAULTS.exitDrainGraceMs).description("根进程退出后，输出管道仍被后代占用时等待静默排空的毫秒数（默认 400；0=关闭该排空，恢复等待 close）。也可用环境变量 DSH_FL_BASH_EXIT_DRAIN_GRACE_MS 或 DSH_FL_BASH_EXIT_DRAIN=0 调整/关闭"),
     exitDrainMaxMs: Schema.natural().min(0).max(MAX_EXIT_DRAIN_MS).default(DEFAULTS.exitDrainMaxMs).description("根进程退出后排空的绝对上限（毫秒，默认 2000，0 关闭排空）。可用 DSH_FL_BASH_EXIT_DRAIN_MAX_MS 覆盖"),
@@ -273,9 +273,9 @@ function awkShortOptInfo(x) {
 }
 // 只读免审批的命令头（flash-sh 内置 applet / shell 内建，只读、不执行别的程序）。find / sed / awk / printf 另有参数检查；tee / xargs / env 等不在内。
 // jq 不在内：flash-sh 默认先走 PATH 找外部 jq（FLASH_SH_JQ=builtin 才强制内置）。
-const READONLY_HEADS = new Set(["ls", "cat", "head", "tail", "wc", "grep", "sort", "uniq", "cut", "tr", "diff", "cmp", "basename", "dirname", "realpath", "readlink", "pwd", "echo", "printf", "seq", "nl", "tac", "comm", "paste", "fold", "du", "md5sum", "sha256sum", "base64", "test", "[", "true", "false", "find", "sed", "awk"]);
+const READONLY_HEADS = new Set([":", "ls", "cat", "head", "tail", "wc", "grep", "sort", "uniq", "cut", "tr", "diff", "cmp", "basename", "dirname", "realpath", "readlink", "pwd", "echo", "printf", "seq", "nl", "tac", "comm", "paste", "fold", "du", "md5sum", "sha256sum", "base64", "test", "[", "true", "false", "find", "sed", "awk"]);
 // 这些命令的参数只是字面文本、不当作文件读，不做「参数指向工作区外」检查
-const READONLY_TEXT_ONLY = new Set(["echo", "printf", "seq", "basename", "dirname", "true", "false", "tr"]);
+const READONLY_TEXT_ONLY = new Set([":", "echo", "printf", "seq", "basename", "dirname", "true", "false", "tr"]);
 // base64/tr/fold/nl 带 -o/--output 提前按写文件处理（防御后续兼容带输出选项）
 const OUTPUT_FLAG_HEADS = new Set(["base64", "tr", "fold", "nl"]);
 const SORT_SHORT_VAL = "ktST";
@@ -947,6 +947,8 @@ export function commandNames(text, raw = text) {
 const isMsysDrive = (p) => /^\/[a-zA-Z](\/|$)/.test(p);
 const isUncLike = (p) => /^[\\/]{2}/.test(p);
 const hasUncRef = (text) => /(^|=|^-[a-zA-Z]+)[\\/]{2}[^\\/\s]/.test(text);
+const uncWord = (w) => hasUncRef(w.text) || hasUncRef((w.raw ?? "").replace(/["']/g, "")) ||
+  w.arrayElems?.some(el => hasUncRef(el.text));
 const WIN_DEVICE = /^(con|prn|aux|com\d|lpt\d|conin\$|conout\$)([.:][^\\/]*)?$/i;
 const hasArgExpansion = (w) => Boolean(w && (w.dollar || w.ansiEscape || expansionOf(w).includes("brace")));
 const isUnquotedDollar = (w) => Boolean(w && w.dollar && /\$/.test(w.bare ?? ""));
@@ -973,6 +975,14 @@ function realpathLoose(abs, P) {
     }
   }
   return undefined;
+}
+
+function resolveTarget(P, cwd, target, tmpdir = os.tmpdir()) {
+  if (P === path.win32) {
+    if (isMsysDrive(target)) target = target[1].toUpperCase() + ":" + (target.slice(2) || "\\");
+    else if (target === "/tmp" || target.startsWith("/tmp/")) target = P.join(tmpdir, target.slice(4) || ".");
+  }
+  return P.resolve(cwd, target);
 }
 
 /** 按物理路径逐段解析 cd 目标：遇到 .. 先对当前前缀 realpath，再退回真实父目录（防止 link/../hooks 逻辑折叠掩盖符号链接）。 */
@@ -1253,7 +1263,7 @@ function gitReadOnlyUse(sub, subArgsW) {
   const pos = [];
   for (let m = 0; m < subArgsW.length; m++) { const w = subArgsW[m]; if (w.text === "--") { pos.push(...subArgsW.slice(m + 1).map((x) => x.text)); break; } if (!isFlag(w)) pos.push(w.text); }
   if (GIT_RO_SUBS.has(sub)) {
-    if (sub === "fsck" || sub === "fsck-objects") return !a.some((x) => /^--lost-found$/.test(x));
+    if (sub === "fsck" || sub === "fsck-objects") return !a.some(x => x.startsWith("--l") && gitLongOption(x, ["--lost-found"]));
     return true;
   }
   if (sub === "stash") return /^(list|show)$/.test(a[0] ?? "");
@@ -1266,23 +1276,29 @@ function gitReadOnlyUse(sub, subArgsW) {
   if (sub === "config") return gitConfigIsReadOnly(subArgsW);
   if (sub === "notes") return /^(list|show)$/.test(a[0] ?? "") || a.length === 0;
   if (sub === "hash-object") return !a.some((x) => /^-[a-zA-Z]*w/.test(x));
-  if (sub === "interpret-trailers") return !a.some((x) => /^--in-p/.test(x));
+  if (sub === "interpret-trailers") return !a.some(x => x.startsWith("--in") && gitLongOption(x, ["--in-place"]));
   if (sub === "symbolic-ref") return pos.length <= 1 && !a.some((x) => /^(-d|--delete|-m)$/.test(x));
   if (sub === "branch" || sub === "tag") {
     // 只列：带 -l/--list，或者没有位置参数（--contains/--merged/--points-at/--sort/--format 等带值选项的值不算位置参数；
     // --color / --column 只支持 --color=when，不消费下一个位置参数）；
     // 删除 / 强制 / 改名 / 设上游 / 编辑说明等任何写操作选项都不算只读
-    const VAL = sub === "branch" ? /^(--contains|--no-contains|--merged|--no-merged|--points-at|--sort|--format|-u|--set-upstream-to)$/ : /^(--contains|--no-contains|--merged|--no-merged|--points-at|--sort|--format|-m|-F|--message|--file|-u|--local-user|--cleanup)$/;
-    const LIST_OK = sub === "branch"
-      ? /^(-l|--list|-a|--all|-r|--remotes|-v|-vv|--verbose|-q|--quiet|--show-current|--no-color|--no-column|--abbrev(=\d+)?|--no-abbrev|-i|--ignore-case|--omit-empty|(--contains|--no-contains|--merged|--no-merged|--points-at|--sort|--format|--column|--color)(=.*)?)$/
-      : /^(-l|--list|-n\d*|-i|--ignore-case|--no-color|--no-column|--omit-empty|(--contains|--no-contains|--merged|--no-merged|--points-at|--sort|--format|--column|--color)(=.*)?)$/;
-    let p = 0;
+    const VAL = /^(--contains|--no-contains|--merged|--no-merged|--points-at|--sort|--format)$/;
+    const LIST_OK = /^(--list|--ignore-case|--no-color|--no-column|--omit-empty|(--contains|--no-contains|--merged|--no-merged|--points-at|--sort|--format|--column|--color)(=.*)?)$/;
+    const BRANCH_OK = /^(--all|--remotes|--verbose|--quiet|--show-current|--abbrev(=\d+)?|--no-abbrev)$/;
+    const SHORT = sub === "branch" ? /^-[larvqi]+$/ : /^-(?:[li]+|[li]*n\d*)$/;
+    let list = false, hasOperand = false;
     for (let m = 0; m < subArgsW.length; m++) {
       const w = subArgsW[m];
-      if (isFlag(w)) { if (!LIST_OK.test(w.text)) return false; if (VAL.test(w.text)) m += 1; continue; }
-      p += 1;
+      if (!isFlag(w)) { hasOperand = true; continue; }
+      if (SHORT.test(w.text)) {
+        if (w.text.includes("l")) list = true;
+      } else if (LIST_OK.test(w.text)) {
+        if (w.text === "--list") list = true;
+        // --format 等的值也可能恰好是 "-l"，不能据此把后面的名称当作列表筛选条件。
+        if (VAL.test(w.text)) m += 1;
+      } else if (sub !== "branch" || !BRANCH_OK.test(w.text)) return false;
     }
-    return p === 0 || flags.some((x) => /^(-l|--list)$/.test(x));
+    return list || !hasOperand;
   }
   return false;
 }
@@ -1696,9 +1712,14 @@ export function classifyCommand(command, ctx = {}) {
   // [audit P2] 写文件 > 绑定到具体命令头：哪一段（管道 / 列表里的一条简单命令）产生的写，记成 >@该命令头；
   // 产生写的段没有命令头（done > f、} > f、( … ) > f 这类整块重定向）→ 绑定到这条命令里的全部命令头。
   const writeHeads = new Set();
+  const redirections = new Set();
+  const fileWrites = new Set();
+  const segTargets = [];
+  const segRedirections = [];
   let segWrote = false;
+  let segFileWrite = false;
   let segHead;
-  const addWrite = () => { features.add(">"); segWrote = true; };
+  const addWrite = () => { features.add(">"); segWrote = true; if (segHead !== undefined) segFileWrite = true; };
   // 块级重定向仅绑定至块内命令头；ctx.readOnly===false 时跳过目录扫描
   const headSeq = [];
   const blockStack = [];
@@ -1708,6 +1729,13 @@ export function classifyCommand(command, ctx = {}) {
   let segBg = false;
   let pipeStart = 0;
   const flushWrite = () => {
+    for (const [role, targets] of segRedirections) {
+      redirections.add(JSON.stringify([segHead ?? segBlock ?? "*", role, targets]));
+    }
+    segRedirections.length = 0;
+    if (segFileWrite) fileWrites.add(JSON.stringify([segHead, ...segTargets]));
+    segTargets.length = 0;
+    segFileWrite = false;
     if (segWrote) {
       if (segHead !== undefined) writeHeads.add(segHead);
       else if (segBlock !== undefined && segBlock.length > 0) for (const h of segBlock) writeHeads.add(h);
@@ -1748,17 +1776,21 @@ export function classifyCommand(command, ctx = {}) {
   let unrememberableOutput = false;
   const intVars = new Set(); // declare/typeset/local -i 声明的整型变量：后续赋值或 read 会按算术表达式求值
   let cwds = [ctx.cwd];
-  const addTarget = (w) => writeTargets.push({ w, cwds: cwds.slice() });
-  const addTargetText = (text) => writeTargets.push({ w: { text, bare: text, dollar: /\$/.test(text), quoted: false }, cwds: cwds.slice() });
-  const outsideFor = (text, dirs) => dirs.some((d) => isOutsideWorkspace(text, { ...ctx, cwd: d }));
   const valueWord = (text) => ({ text, bare: text, dollar: /\$/.test(text), quoted: false });
-  // 只读命令的参数（路径）是否落在工作区外 / 无法判定：是 → 不算只读（走普通审批 / 记忆；只看命令行上可见的路径）
-  // [perf] ctx.readOnly === false：调用方用不到只读结果（沙箱路线 sandboxAskReasons、gate 里不会放行只读的配置）
-  // → 不碰文件系统，直接按「不算只读」（只会更严；readOnly 只影响只读免审批，不影响 key / cacheable / reasons / execHits）。
+  const resolvedTargets = (w) => cwds.map(d => d === undefined ? w.text : resolveTarget(PP, d, w.text, ctx.tmpdir));
+  const addTarget = (w) => {
+    writeTargets.push({ w, cwds: cwds.slice() });
+    // 重定向在命令头解析前处理，另外记录操作符和目标。
+    if (segHead !== undefined) segTargets.push(resolvedTargets(w));
+  };
+  const addTargetText = (text) => addTarget(valueWord(text));
+  const outsideFor = (text, dirs) => dirs.some((d) => isOutsideWorkspace(text, { ...ctx, cwd: d }));
+  // 外部读取不能免审批或记忆。沙箱路线与禁用记忆时可以跳过读路径扫描。
+  let outsideRead = false;
   const wantReadOnly = ctx.readOnly !== false;
   // [audit] 最后一级是通配的参数：列出所在目录，名字可能匹配的条目（按 * ? [..] 粗略匹配，含点文件）里只要有一个
   // 在工作区外（符号链接 / 联接点），就不算只读。目录不存在 → 没有条目 → 不影响。
-  // [perf] 惰性：先记下，等整条命令走完、readOnly 仍为真时才去扫目录（> / & / 不可记忆 / 非只读命令头都不扫）。
+  // 先记下候选目录，在整条命令结束时统一判断。
   const pendingGlobs = [];
   const globHitsOutside = (cw, dirText, dirs) => {
     try {
@@ -1797,11 +1829,10 @@ export function classifyCommand(command, ctx = {}) {
       return false;
     } catch { return true; } // 失败即关闭：拿不准 → 不算只读
   };
-  const readsOutside = (word) => {
-    if (!wantReadOnly) return true;
+  const readsOutside = (word, operand) => {
     if (word === undefined || word.dollar || word.ansiEscape) return true;
     const cands = [];
-    if (isFlag(word)) {
+    if (!operand && isFlag(word)) {
       const t = word.text;
       const eq = t.indexOf("=");
       if (eq >= 0) cands.push(valueWord(t.slice(eq + 1)));
@@ -1814,6 +1845,9 @@ export function classifyCommand(command, ctx = {}) {
       if (plat === "win32" && hasUncRef(cw.text)) return true;
     }
     return false;
+  };
+  const checkRead = (word, operand = false) => {
+    if (wantReadOnly && !outsideRead && readsOutside(word, operand)) outsideRead = true;
   };
   let funcDef = /(^|[\s;&|({])function\s+[A-Za-z_]/.test(command) || /(^|[\s;&|({])[^\s;&|(){}<>'"`$]+\s*\(\s*\)/.test(command);
   const scanIntArith = (rhs, label, hasExp = false) => {
@@ -1894,10 +1928,6 @@ export function classifyCommand(command, ctx = {}) {
     let segHasStdin = segOps[si] === "|" || segOps[si] === "|&";
     if (segOps[si] === "(") openBlock();
     else if (segOps[si] === ")") closeBlock();
-    // Windows 上任意位置的 UNC 路径（命令头、输入重定向 <、[[ ]]、for 列表、--opt=//... 等）都会触发 SMB 外连，整段统一拦
-    if (plat === "win32" && seg.some((t) => t.type === "word" && (hasUncRef(t.text) || (t.arrayElems && t.arrayElems.some((el) => hasUncRef(el.text)))))) {
-      why("touches a network share or device path (UNC)");
-    }
     const scanCompoundArrayElems = (nm, elems, isInt, isComplex, label) => {
       readOnly = false;
       if (isComplex) why(label + " compound array has unbalanced or complex syntax");
@@ -1981,18 +2011,31 @@ export function classifyCommand(command, ctx = {}) {
         }
         const target = seg[k + 1] && seg[k + 1].type === "word" ? seg[k + 1] : undefined;
         if (target) k += 1;
+        if (plat === "win32" && target && !t.op.startsWith("<<") && uncWord(target)) why("touches a network share or device path (UNC)");
+        const discard = target && (target.text === "/dev/null" || /^nul$/i.test(target.text));
+        const fdCopy = (t.op === ">&" || t.op === "<&") && target && /^(?:\d+-?|-)$/.test(target.text);
+        if (target && !discard && !fdCopy && !t.op.startsWith("<<")) {
+          // > 与 1> 指向同一个流。只有紧邻的 2>&1 才在这里合并，反序写法含义不同。
+          let fd = t.fd;
+          if ((fd === "" || fd === "1") && (t.op === ">" || t.op === ">>" || t.op === ">|")) {
+            const next = seg[k + 1];
+            const both = t.op !== ">|" && next?.type === "redir" && next.fd === "2" && next.op === ">&" && seg[k + 2]?.text === "1";
+            fd = both ? "&" : "";
+          }
+          segRedirections.push([fd + t.op, resolvedTargets(target)]);
+        }
         if (t.op === "<" || t.op === "<<" || t.op === "<<-" || t.op === "<<<" || t.op === "<>") segHasStdin = true;
         // 只读判定：输入重定向 < 的文件也要在工作区内；<> 读写打开 → 不算只读；<<< 是字面文本
-        if (t.op === "<" && readOnly && readsOutside(target)) readOnly = false;
+        if (t.op === "<") checkRead(target, true);
         if (t.op === "<>") readOnly = false;
         if (t.op === ">&" || t.op === "<&") {
-          if (target && !/^\d+-?$|^-$/.test(target.text)) { if (t.op === ">&") addWrite(); addTarget(target); }
+          if (target && !fdCopy) { if (t.op === ">&" && !discard) addWrite(); addTarget(target); }
           continue;
         }
         if (t.op.startsWith(">") || t.op === "<>") {
           if (!target) { addWrite(); why("redirection without a target"); }
           else {
-            if (!(target.text === "/dev/null" || /^nul$/i.test(target.text))) addWrite();
+            if (!discard) addWrite();
             addTarget(target);
           }
         }
@@ -2056,6 +2099,13 @@ export function classifyCommand(command, ctx = {}) {
       }
       break;
     }
+    // echo 和 printf 的普通参数是输出文本。重定向、数组及可能展开的词仍按路径检查。
+    if (plat === "win32") {
+      const print = words[w]?.text === "echo" || words[w]?.text === "printf";
+      if (words.some((word, i) => (!print || i <= w || word.arrayElems || sbExpands(word)) && uncWord(word))) {
+        why("touches a network share or device path (UNC)");
+      }
+    }
     if (w >= words.length) continue;
     const hw = words[w];
     const head0 = hw.text;
@@ -2063,7 +2113,8 @@ export function classifyCommand(command, ctx = {}) {
       openBlock();
       const loopVar = words[w + 1];
       const items = words.slice(w + 3);
-      if (head0 === "select" || (readOnly && items.some(readsOutside))) readOnly = false;
+      if (head0 === "select") readOnly = false;
+      for (const item of items) checkRead(item, true);
       if (loopVar && intVars.has(loopVar.text)) {
         readOnly = false;
         if (!items.length) why("integer loop variable evaluates implicit arguments");
@@ -2088,7 +2139,7 @@ export function classifyCommand(command, ctx = {}) {
           }
         }
         if (x.type !== "word" || (!x.quoted && /^(\]\]|&&|\|\||\(|\)|!|==?|!=|=~|<|>|-[a-zA-Z]{1,2})$/.test(x.text))) continue;
-        if (readOnly && readsOutside(x)) { readOnly = false; break; }
+        checkRead(x, true);
       }
       if (condWords.some((x) => /^-(eq|ne|lt|le|gt|ge)$/.test(x.text))) {
         scanIntArith(condWords.map((x) => x.text).join(" "), "[[ arithmetic comparison");
@@ -2320,7 +2371,7 @@ export function classifyCommand(command, ctx = {}) {
           if (k === progIdx || skipAsText.has(k)) { if (a.dollar || a.ansiEscape) readOnly = false; continue; }
           if (head0 === "awk" && k > 0 && ((awkShortOptInfo(argsW[k - 1].text)?.kind === "val" && !awkShortOptInfo(argsW[k - 1].text).attached) || /^--(assign|field-separator)$/.test(argsW[k - 1].text))) { if (a.dollar || a.ansiEscape) readOnly = false; continue; }
           if (!seenDD && a.text === "--") { seenDD = true; continue; }
-          if (readOnly && readsOutside(a)) { readOnly = false; break; }
+          checkRead(a, seenDD);
         }
       } else if (argsW.some((a) => a.ansiEscape)) readOnly = false;
     }
@@ -2669,6 +2720,8 @@ export function classifyCommand(command, ctx = {}) {
             continue;
           }
           if (isPython) {
+            // #199：Python -I 是布尔开关，不能把跟在后面的 -c 当作选项值。
+            if (/^-[BuEsISqP]+$/.test(x)) continue;
             if (x !== "-m" && /^-[A-Za-z]*[ceEprM]/.test(x)) { inline = true; break; }
             const mm = /^-([A-Za-z]*?)m(.*)$/s.exec(x);
             if (mm && !x.startsWith("--")) {
@@ -2755,6 +2808,7 @@ export function classifyCommand(command, ctx = {}) {
       if (isBun && script && /^(eval|repl|x)$/.test(script.text)) inline = true;
       if (inline) why(lc + " with inline code / preloaded modules");
       else if (script === undefined && !onlyInfo) why(lc + " reads its program from stdin or a hidden source");
+      else if (script && !isAwk) checkRead(script, true);
     }
     if (names.some((n) => /^(rm|del|erase|rd|rmdir)$/.test(n))) {
       if (argsW.some(hasArgExpansion)) why(lc + " arguments use shell expansion");
@@ -2876,7 +2930,25 @@ export function classifyCommand(command, ctx = {}) {
       if (cwds.some((d) => d !== ctx.cwd)) why("git runs after cd: the new directory may be another repository (its config/hooks may run commands)");
       const sub = args[k];
       // git 白名单：只读子命令共用 cmd:git，其余已知子命令按 sub:git <subcmd> 分别记忆，未知/危险子命令每次问
-      const ro = gitReadOnlyUse(sub, argsW.slice(k + 1));
+      const subArgsW = argsW.slice(k + 1);
+      const ro = gitReadOnlyUse(sub, subArgsW);
+      if (sub === "interpret-trailers" && !ro) {
+        // --parse 是开关，--trailer 等带值选项的参数不属于文件名单。
+        const values = ["--trailer", "--where", "--if-exists", "--if-missing"];
+        let end = false, count = 0;
+        for (let m = 0; m < subArgsW.length; m++) {
+          const file = subArgsW[m];
+          if (!end && file.text === "--") { end = true; continue; }
+          if (!end && isFlag(file)) {
+            if (!file.text.includes("=") && gitLongOption(file.text, values)) m++;
+            continue;
+          }
+          count++;
+          addTarget(file);
+        }
+        if (!count) why("git interpret-trailers without target");
+        addWrite();
+      }
       // git lfs：已知子命令按 sub:git lfs <subcmd> 分别记忆，install/uninstall/update/migrate 及未知子命令每次问
       if (sub === "lfs") {
         checkGitLfs(argsW.slice(k + 1), head + " lfs");
@@ -2887,11 +2959,11 @@ export function classifyCommand(command, ctx = {}) {
         if (!hadHead) heads.delete(head);
         subHeads.add(head + " " + sub);
       }
-      const subArgsW = argsW.slice(k + 1);
       const rest = args.slice(k + 1);
       // [main 审计] git mv 与 mv 一样：源和目标都按写目标查（git mv p.json package.json、git mv x .husky 原来按子命令记忆、沙箱路线也不问）。
-      // 不加 > 特征（记忆键不变）：普通路径照旧按 sub:git mv 记忆，只有敏感路径 / 工作区外 / 看不出的目标才每次问
+      // 和普通 mv 一样绑定源、目标，避免将一次移动授权复用于其他文件。
       if (sub === "mv") {
+        addWrite();
         let dd = false;
         for (const w of subArgsW) {
           if (!dd && w.text === "--") { dd = true; continue; }
@@ -2965,9 +3037,27 @@ export function classifyCommand(command, ctx = {}) {
         why("git option with indirect write targets");
       }
       // 任意 git 子命令都检查 --output（含 git 长选项唯一前缀 --out / --outp / --outpu）；特定子命令补查 -o / --output-directory / --prefix
+      const revisionValue = /^(-[nSGLIO]|--(decorate-refs(-exclude)?|author|committer|grep(-reflog)?|since(-as-filter)?|until|after|before|max-count|skip|max-age|min-age|exclude|exclude-hidden|find-object|diff-filter|order-file|pathspec-from-file|ignore-matching-lines|line-prefix|src-prefix|dst-prefix|anchored|rotate-to|skip-to|word-diff-regex))$/;
+      const grepValue = /^(-[a-zA-Z]*[efABCm]|--(regexp|file|threads|parent-basename|max-depth|max-count|before-context|after-context|context))$/;
       for (let m = 0; m < subArgsW.length; m++) {
         const sa = subArgsW[m].text;
         if (sa === "--") break;
+        // 老版本可能将 --filter 等前缀解析为 --filters。新版的 --filter=<spec> 是对象筛选。
+        if (sub === "cat-file" && gitLongOption(sa, ["--filters"]) && !sa.startsWith("--filter=")) {
+          why("git cat-file may run an external helper");
+        }
+        // 这些选项可把下一个 -- 当作值；真正的路径分隔符才结束选项扫描。
+        const catValue = sub === "cat-file" && sa.startsWith("--") && ("--path".startsWith(sa) || "--filter".startsWith(sa));
+        if (subArgsW[m + 1]?.text === "--" && (catValue || (sub === "grep" ? grepValue : revisionValue).test(sa))) {
+          m += 1;
+          continue;
+        }
+        const opt = sa.split("=", 1)[0];
+        if (opt === "--ext-diff" || opt === "--textconv" ||
+            ((sub === "cat-file" && opt.startsWith("--t") || sub === "grep" && opt.startsWith("--textc")) && "--textconv".startsWith(opt)) ||
+            (sub === "grep" && (/^-[a-zA-Z]*O/.test(sa) || (opt.startsWith("--op") && "--open-files-in-pager".startsWith(opt))))) {
+          why("git " + sub + " may run an external helper");
+        }
         const outEq = /^--out(?:p(?:u(?:t)?)?)?=(.*)$/s.exec(sa);
         if (/^--out(?:p(?:u(?:t)?)?)?$/.test(sa) || (sub === "archive" && sa === "-o") || (sub === "format-patch" && (sa === "-o" || /^--output-d/.test(sa) && !sa.includes("="))) || (sub === "checkout-index" && sa === "--prefix")) {
           if (subArgsW[m + 1]) { addTarget(subArgsW[m + 1]); addWrite(); } else why("git " + sub + " output option without target");
@@ -3583,6 +3673,9 @@ export function classifyCommand(command, ctx = {}) {
         addWrite();
       }
       const td = parseTargetDir();
+      if (wantReadOnly) {
+        for (const src of td.dir === undefined ? td.pos.slice(0, -1) : td.pos) checkRead(src, true);
+      }
       if (td.noTarget && td.recursive) why(lc + " -T copies a directory's contents whose names are not visible on the command line");
       if (td.dir === null) why(lc + " -t / --target-directory without a directory");
       if (td.dir !== undefined && td.dir !== null) {
@@ -3757,6 +3850,7 @@ export function classifyCommand(command, ctx = {}) {
       addWrite();
     } else if (hasName("tar", "bsdtar", "gtar")) {
       if (argsW.some(hasArgExpansion)) why(lc + " arguments use shell expansion");
+      if (wantReadOnly) for (const src of positional) checkRead(src, true);
       let dirSet = false;
       let creating = false;
       let archiveFile;
@@ -3779,7 +3873,9 @@ export function classifyCommand(command, ctx = {}) {
           } else if (ch === "g") {
             if (argsW[argPos]) addTarget(argsW[argPos]); else why("tar -g without a snapshot file");
             argPos += 1;
-          } else if ("bTXsLVG".includes(ch)) {
+          } else if (ch === "T" || ch === "X") {
+            checkRead(argsW[argPos++], true);
+          } else if ("bsLVG".includes(ch)) {
             argPos += 1;
           }
         }
@@ -3806,6 +3902,8 @@ export function classifyCommand(command, ctx = {}) {
             dirSet = true;
             if (tarHasEq) addTargetText(tarVal);
             else if (argsW[k + 1]) { addTarget(argsW[k + 1]); k += 1; } else why("tar --directory without a directory");
+          } else if (tarPrefix("--files-from", 7) || tarPrefix("--exclude-from", 11)) {
+            checkRead(tarHasEq ? valueWord(tarVal) : argsW[++k], true);
           } else if (tarPrefix("--file", 4)) {
             if (tarHasEq) archiveFile = valueWord(tarVal);
             else { archiveFile = argsW[k + 1]; k += 1; }
@@ -3836,6 +3934,10 @@ export function classifyCommand(command, ctx = {}) {
               why("tar -C without a directory");
             }
             break;
+          } else if (ch === "T" || ch === "X") {
+            const rest = a.slice(j + 1);
+            checkRead(rest ? valueWord(rest) : argsW[++k], true);
+            break;
           } else if (ch === "f") {
             const restF = a.slice(j + 1);
             if (restF) archiveFile = valueWord(restF);
@@ -3853,6 +3955,7 @@ export function classifyCommand(command, ctx = {}) {
       if (creating) {
         if (archiveFile) addTarget(archiveFile);
       } else {
+        if (archiveFile) checkRead(archiveFile, true);
         if (!dirSet) addTargetText(".");
         // 解包类除纯列目录（-t/--list 且无 -x）外一律每次问
         const optLike = (a, idx) => (a.startsWith("-") && !a.startsWith("--")) || (idx === 0 && startIdx === 1);
@@ -3863,6 +3966,7 @@ export function classifyCommand(command, ctx = {}) {
       addWrite();
     } else if (hasName("unzip", "7z", "7za", "7zz", "7zr")) {
       if (argsW.some(hasArgExpansion)) why(lc + " arguments use shell expansion");
+      if (wantReadOnly) for (const src of positional) checkRead(src, true);
       for (let k = 0; k < args.length; k++) {
         if (args[k] === "-d") { if (argsW[k + 1]) addTarget(argsW[k + 1]); else why(lc + " -d without a directory"); }
         else if (/^-d(.+)$/.test(args[k])) addTargetText(args[k].slice(2));
@@ -4283,9 +4387,9 @@ export function classifyCommand(command, ctx = {}) {
   if (heads.size === 0 && sawArith && !STORED_SUBST.test(command)) heads.add("((");
   if (heads.size === 0 && subHeads.size === 0 && reasons.length === 0) why("no command recognised");
   const key = [...heads, ...subHeads].sort().join("+") + (features.size ? " [" + [...features].sort().join("") + "]" : "");
-  const cacheable = reasons.length === 0 && !unrememberableOutput;
+  if (!outsideRead) outsideRead = pendingGlobs.some(g => globHitsOutside(g.cw, g.text, g.dirs));
+  const cacheable = reasons.length === 0 && !unrememberableOutput && !outsideRead;
   readOnly = wantReadOnly && readOnly && cacheable && heads.size > 0 && subHeads.size === 0 && !features.has(">") && !features.has("&");
-  if (readOnly) for (const g of pendingGlobs) if (globHitsOutside(g.cw, g.text, g.dirs)) { readOnly = false; break; }
   // 记忆规则里的 > / & 绑定到命令头（>@echo、&@sleep）；| 仍是独立特征
   const headList = [...heads].sort();
   const allHeads = [...new Set([...headSeq, ...heads])].sort(); // 含按子命令记忆的 git 段的命令头（> / & 仍绑定到原样命令名）
@@ -4293,7 +4397,8 @@ export function classifyCommand(command, ctx = {}) {
   if (features.has(">")) for (const h of writeHeads.has("*") ? allHeads : [...writeHeads]) bound.add(">@" + h);
   if (features.has(">") && writeHeads.size === 0) for (const h of allHeads) bound.add(">@" + h); // 拿不准归属 → 全部命令头
   if (features.has("&")) for (const h of bgHeads.size === 0 || bgHeads.has("*") ? allHeads : [...bgHeads]) bound.add("&@" + h); // 拿不准 → 全部命令头
-  return { key, heads: headList, subcommands: [...subHeads].sort(), features: [...features].sort(), boundFeatures: [...bound].sort(), cacheable, readOnly, reasons, execHits: [...new Set(execHits)], opaqueWrites };
+  return { key, heads: headList, subcommands: [...subHeads].sort(), features: [...features].sort(), boundFeatures: [...bound].sort(),
+    redirections: [...redirections].sort(), fileWrites: [...fileWrites].sort(), cacheable, readOnly, readsOutside: outsideRead, reasons, execHits: [...new Set(execHits)], opaqueWrites };
 }
 
 // ── 会话级审批记忆 ─────────────────────────────────────────────────────────────────────────
@@ -4353,11 +4458,16 @@ export class SessionApprovals {
   }
 }
 
-/** 按单个命令名 + 特征拆出的会话记忆规则：cmd:<命令头原样>、sub:<git 改写工作树的子命令，如 git checkout>、feat:|、feat:>@<命令头>、feat:&@<命令头>。
- *  [audit P2] 写文件 > 与后台 & 绑定到产生它的命令头：批准 echo hi > notes.txt 只让 echo 的写重定向免问。 */
+/** 分开记忆命令、特征、重定向与文件写入。相同命令换目标或操作符时重新确认。 */
 export function approvalRules(cls) {
-  const bound = cls.boundFeatures ?? [];
-  return [...cls.heads.map((h) => "cmd:" + h), ...(cls.subcommands ?? []).map((s) => "sub:" + s), ...cls.features.filter((f) => f === "|").map((f) => "feat:" + f), ...bound.map((f) => "feat:" + f)];
+  return [
+    ...cls.heads.map((h) => "cmd:" + h),
+    ...(cls.subcommands ?? []).map((s) => "sub:" + s),
+    ...cls.features.filter((f) => f === "|").map((f) => "feat:" + f),
+    ...(cls.boundFeatures ?? []).map((f) => "feat:" + f),
+    ...(cls.redirections ?? []).map((r) => "redir:" + r),
+    ...(cls.fileWrites ?? []).map((r) => "write:" + r),
+  ];
 }
 
 const FEATURE_TEXT = { "|": "| (pipes)", ">": "> (writing files inside the workspace)", "&": "& (background jobs)" };
@@ -4736,7 +4846,7 @@ const SB_IGNORE = [
   /^git /, // git 子命令另有专门判定（下面 SB_GIT_ASK 先挑出改 hook / config / 任意执行的）
 ];
 // git 原因里仍要问的：会持久改 hook / config / 定时任务、从外部带进 hook 模板、或经 -c/alias/rebase -x 等执行任意命令的
-const SB_GIT_ASK = /^git option with indirect write targets|changes hooks \/ git config|registers \/ changes scheduled maintenance|loads foreign config|^git hook |runs repository hooks|rewrites a (?:symbolic )?ref|replaces objects|imports a stream that can rewrite refs|runs a git command in other repositories|runs a merge program|runs other programs, helpers or contacts a remote|may run an editor \/ merge|unknown git-lfs subcommand|^git lfs (?:fetch|pull) contacts a URL or path given on the command line|without (a )?(target|value)|^git (apply|am) |^git -c |^git --exec-path|^git --git-dir |^git --bare |^git --(?:attr-source|namespace|super-prefix)|^git (send-pack|http-push|rebase|submodule|bisect|filter-branch|filter-repo|difftool|mergetool|shell) |unknown subcommand/;
+const SB_GIT_ASK = /may run an external helper|^git option with indirect write targets|changes hooks \/ git config|registers \/ changes scheduled maintenance|loads foreign config|^git hook |runs repository hooks|rewrites a (?:symbolic )?ref|replaces objects|imports a stream that can rewrite refs|runs a git command in other repositories|runs a merge program|runs other programs, helpers or contacts a remote|may run an editor \/ merge|unknown git-lfs subcommand|^git lfs (?:fetch|pull) contacts a URL or path given on the command line|without (a )?(target|value)|^git (apply|am) |^git -c |^git --exec-path|^git --git-dir |^git --bare |^git --(?:attr-source|namespace|super-prefix)|^git (send-pack|http-push|rebase|submodule|bisect|filter-branch|filter-repo|difftool|mergetool|shell) |unknown subcommand/;
 // 与分类器共享敏感变量清单。沙箱允许常规 PATH 前置，算术和间接赋值仍需确认。
 function sandboxEnvRisk(reason) {
   if (/^(?:set|shopt -o) allexport\b/i.test(reason)) return true;
@@ -5065,10 +5175,20 @@ const SB_TRIVIAL_NODE_P = new RegExp(String.raw`^\s*${SB_NODE_EXPR}\s*;?\s*$`);
 const SB_TRIVIAL_PY = new RegExp(String.raw`^\s*(?:import sys\s*[;\n]\s*)?print\(\s*(?:${SB_LIT}|sys\.(?:version|version_info|executable|platform))\s*\)\s*;?\s*$`);
 function sbTrivialInline(seg) {
   const w = seg.words.slice(seg.head);
-  if (w.length !== 3 || w.some((t) => t.dollar)) return false;
+  if (w.length < 3 || w.some(hasArgExpansion)) return false;
   const n = sbNames(w[0]);
-  if (n.some((x) => /^(node|nodejs)$/.test(x))) return (/^(-e|--eval)$/.test(w[1].text) && SB_TRIVIAL_NODE.test(w[2].text)) || (/^(-p|--print)$/.test(w[1].text) && SB_TRIVIAL_NODE_P.test(w[2].text));
-  if (n.some((x) => /^(python[\d.]*t?|py)$/.test(x))) return w[1].text === "-c" && SB_TRIVIAL_PY.test(w[2].text);
+  if (n.some((x) => /^(node|nodejs)$/.test(x))) {
+    return w.length === 3 && ((/^(-e|--eval)$/.test(w[1].text) && SB_TRIVIAL_NODE.test(w[2].text)) ||
+      (/^(-p|--print)$/.test(w[1].text) && SB_TRIVIAL_NODE_P.test(w[2].text)));
+  }
+  if (n.some((x) => /^(python[\d.]*t?|py)$/.test(x))) {
+    for (let i = 1; i < w.length; i++) {
+      const opt = w[i].text;
+      if (/^-[BuEsISqP]+$/.test(opt) || /^-Xutf8(?:=[01])?$/.test(opt)) continue;
+      if (opt === "-X" && /^utf8(?:=[01])?$/.test(w[i + 1]?.text ?? "")) { i++; continue; }
+      return /^-[BuEsISqP]*c$/.test(opt) && i + 2 === w.length && SB_TRIVIAL_PY.test(w[i + 1].text);
+    }
+  }
   return false;
 }
 
@@ -5517,6 +5637,12 @@ function sandboxIndirectWriteReasons(command, where = {}) {
         if (expRisk) out.push(unknown("git " + sub + " arguments use shell expansion"));
       }
       const has = (re) => rest.some((a) => re.test(a));
+      // 普通的分支和标签创建也可能按子命令记忆，复用分类器对列表选项及其参数的判断。
+      if ((sub === "branch" || sub === "tag") && !gitReadOnlyUse(sub, ws.slice(k + 1))) {
+        out.push("git " + sub + " may change references under .git/refs");
+      } else if ((sub === "fsck" || sub === "fsck-objects") && !gitReadOnlyUse(sub, ws.slice(k + 1))) {
+        out.push("git " + sub + " --lost-found writes objects under .git/lost-found");
+      }
       // 新工作树 / 克隆 / 子模块的目标目录（最后一个非选项参数；clone / submodule add 只有一个参数时目标由地址决定，不在命令行上 → 问）
       const subPos = (from, valOpts = /^$/) => {
         const pos = [];
@@ -6231,7 +6357,7 @@ export async function gate(ctx, cfg, exec, command, where, memory, log, opts = {
   // 按会话模式分桶记忆，且 read-only 会话永不记住写特征 >@*，防止从 workspace-write 降级后沿用旧写许可
   const rulesAll = approvalRules(cls);
   const canRememberWrite = mode !== "read-only" || !rulesAll.some((r) => r.startsWith("feat:>@"));
-  const remember = cfg.approvalMemory === "session" && cls.cacheable && session !== undefined && canRememberWrite;
+  const remember = wantReadOnly && cls.cacheable && session !== undefined && canRememberWrite;
   const rules = remember ? rulesAll : [];
   if (remember && memory.hasAll(session, rules, mode)) return { asked: false, mode, remembered: cls.key };
   const fallbackCause = typeof opts?.fallbackNote === "string" && opts.fallbackNote.trim() !== "" ? "; " + opts.fallbackNote.trim() : "";
@@ -6242,7 +6368,7 @@ export async function gate(ctx, cfg, exec, command, where, memory, log, opts = {
   const scopeNote = remember
     ? "Approving also stops asking, for the rest of this session, about " +
       [(() => { const hs = [...cls.heads, ...(cls.subcommands ?? [])]; return hs.length ? "the command" + (hs.length > 1 ? "s " : " ") + hs.join(", ") : ""; })(), [...cls.features.filter((f) => f === "|"), ...(cls.boundFeatures ?? [])].map((f) => { const at = f.indexOf("@"); return at > 0 ? (FEATURE_TEXT[f.slice(0, at)] ?? f.slice(0, at)) + " by " + f.slice(at + 1) : FEATURE_TEXT[f] ?? f; }).join(", ")].filter(Boolean).join(" and ") +
-      ": later commands that only use already-approved command names and features run without asking (dangerous commands are still confirmed every time)."
+      ": later commands using only approved names, features and file targets run without asking (dangerous commands are still confirmed every time)."
     : "This command will be confirmed every time" + (cls.reasons.length ? ": " + cls.reasons.join("; ") : "") + ".";
   const rootBefore = sessionRootOf(ctx, exec);
   let outcome;
@@ -6251,7 +6377,12 @@ export async function gate(ctx, cfg, exec, command, where, memory, log, opts = {
       agent: exec.agent,
       toolName: TOOL_NAME,
       ...(exec.callId !== undefined ? { callId: exec.callId } : {}),
-      ...approvalText({ kind: "fallback", command, detail: "fl_bash runs outside the DSH sandbox (session mode: " + modeText + fallbackCause + "). " + scopeNote, reasons: [...(() => { try { return remoteRiskReasons(command); } catch (error) { return []; } })(), ...cls.reasons], remember, scope: { names: [...cls.heads, ...(cls.subcommands ?? [])], features: [...cls.features.filter((f) => f === "|"), ...(cls.boundFeatures ?? [])] }, mode }),
+      ...approvalText({ kind: "fallback", command, detail: "fl_bash runs outside the DSH sandbox (session mode: " + modeText + fallbackCause + "). " + scopeNote, reasons: [...(() => { try { return remoteRiskReasons(command); } catch (error) { return []; } })(), ...cls.reasons], remember,
+        scope: {
+          names: [...cls.heads, ...cls.subcommands],
+          features: [...cls.features.filter(f => f === "|"), ...cls.boundFeatures],
+          fileTargets: cls.redirections.length > 0 || cls.fileWrites.length > 0,
+        }, mode }),
       ...(exec.signal !== undefined ? { signal: exec.signal } : {}),
     });
   } catch (error) {
@@ -6439,10 +6570,20 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
         throw new Error("fl_bash: workdir is not an existing directory: " + cwd);
       }
       let mode = standing.mode;
-      const confineDirect = async () => {
-        const c = await route.sandbox.confine([bin, "--timeout", secs, "-c", a.command], { ...standing, mode }, exec.signal);
+      const confine = async (argv, commandFrame) => {
+        const c = await route.sandbox.confine(argv, { ...standing, mode }, exec.signal);
         if (!validConfinement(c)) throw new Error("invalid confinement result (no argv / unknown enforcement)");
-        return { ...c, argv: [...c.argv] };
+        return { ...c, argv: [...c.argv], commandFrame };
+      };
+      const confineDirect = async () => {
+        const direct = [bin, "--timeout", secs, "-c", a.command];
+        if (!needsCommandFrame(direct)) {
+          const wrapped = await confine(direct, false);
+          if (!needsCommandFrame(wrapped.argv)) return wrapped;
+          // 这里只生成了参数，尚未启动任何进程。传输方式变化时由宿主重新包装，绝不改写 runner。
+          exec.signal?.throwIfAborted?.();
+        }
+        return confine([bin, "--standby"], true);
       };
       let preparedConfinement = null;
       let preparedError = null;
@@ -6516,7 +6657,10 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
           } catch (error) {
             throw new Error("fl_bash: not run — the approval request failed (" + errorText(error) + "); fl_bash refuses to run without an explicit approval");
           }
-          if (outcome !== "allowed-once") throw new Error("fl_bash: not run — approval " + String(outcome) + " (" + reasons[0] + ")");
+          if (outcome !== "allowed-once") {
+            const hint = /with inline code/.test(reasons[0]) ? ". Do not retry the same script using another inline, stdin or heredoc form." : "";
+            throw new Error("fl_bash: not run — approval " + String(outcome) + " (" + reasons[0] + ")" + hint);
+          }
           exec.signal?.throwIfAborted?.();
           const nowAfter = sandboxPolicyOf(ctx, exec);
           if (!nowAfter || SANDBOX_MODE_ORDER.indexOf(nowAfter.mode) < SANDBOX_MODE_ORDER.indexOf(standing.mode) || nowAfter.workspaceRoot !== standing.workspaceRoot) {
@@ -6586,11 +6730,11 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
                 throw new Error("fl_bash: SANDBOX_UNAVAILABLE — ctx.sandbox.confine failed during standby retry (" + why + "); the command did not run.");
               }
               confinement = direct;
-              return runFlashSh(bin, { ...runOptions, env, wrap: { argv: direct.argv } });
+              return runFlashSh(bin, { ...runOptions, env, wrap: direct });
             },
           });
         } else {
-          r = await runFlashSh(bin, { ...runOptions, env, wrap: { argv: confinement.argv } });
+          r = await runFlashSh(bin, { ...runOptions, env, wrap: confinement });
         }
         const spawnFailed = isSpawnFailed(r);
         if (spawnFailed && !isUsableWorkdir(cwd)) {
@@ -6600,18 +6744,22 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
         if (spawnFailed) {
           throw new Error("fl_bash: SANDBOX_UNAVAILABLE — could not start the sandbox runner (" + (r.error ?? "spawn failed") + ")");
         }
-        // stderr 和退出码也可能来自已经执行过的命令。只在未确认启动的冷路径提示，
-        // 不自动重试、不宣称命令未运行，更不能凭子进程输出关闭后续会话的沙箱。
+        // 握手前可以确定脚本未发送。否则 stderr 和退出码也可能来自已执行的命令，
+        // 仅在尚未确认隔离成功的冷启动时提示，不自动重试或关闭后续会话的沙箱。
         const stderr = stderrForDiagnostics(r);
-        if (!takenStandby && !sandboxState.confinedOnce && classifyRunnerFailure(r.exitCode, stderr, confinement.runnerFailureRules)) {
-          sandboxState.note("warn", "runner-signature", "possible sandbox runner failure; command execution is uncertain");
+        const unsent = isFrameUnsent(r);
+        if ((unsent || (!takenStandby && !sandboxState.confinedOnce)) && classifyRunnerFailure(r.exitCode, stderr, confinement.runnerFailureRules)) {
+          sandboxState.note("warn", "runner-signature", unsent
+            ? "possible sandbox runner failure before handshake; script not sent"
+            : "possible sandbox runner failure; command execution is uncertain");
+          if (unsent) throw new Error("fl_bash: SANDBOX_UNAVAILABLE — possible sandbox runner failure before handshake; script not sent.");
           throw new Error("fl_bash: SANDBOX_UNAVAILABLE — possible sandbox runner failure. The command may have run; check its effects before retrying.");
         }
-        if (!sandboxState.confinedOnce) {
+        if (!unsent && !sandboxState.confinedOnce) {
           sandboxState.confinedOnce = true;
           if (log) log("info", "running inside the DSH sandbox (mode " + mode + ", enforcement " + confinement.enforcement + "); per-command approval is off except for sensitive-path writes and force-push / publish");
         }
-        if (canSandboxStandby && !exec.signal?.aborted) {
+        if (!unsent && canSandboxStandby && !exec.signal?.aborted) {
           try {
             sandboxStandbyPool.scheduleWarm({ sandbox: route.sandbox, policy: { ...standing, mode }, sessionId: standing.sessionId ?? exec?.agent?.session?.id });
           } catch (error) {}

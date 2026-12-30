@@ -126,7 +126,7 @@ jobs:
           exit 0
 
       # 校验自检脚本在 PS 5.1 / pwsh 7 下的结果与 exe 版本/sha256 一致性
-      - name: 自检脚本第 3 项（pwsh 7 与 PowerShell 5.1）+ 版本一致性（Windows）
+      - name: 平台、引擎执行与版本自检（PowerShell 5.1 和 7）
         if: runner.os == 'Windows' && !cancelled()
         shell: pwsh
         timeout-minutes: 5
@@ -136,15 +136,18 @@ jobs:
           node plugins/flash-sh/test/version.mjs $exe
           if ($LASTEXITCODE -ne 0) { Write-Error "版本不一致"; exit 1 }
           $fail = 0
+          [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+          # 在 DSH 精简环境中，平台和架构环境变量可能没有传给子进程。
+          $env:OS = $env:PROCESSOR_ARCHITECTURE = $env:PROCESSOR_ARCHITEW6432 = $null
           foreach ($host_ in @('pwsh', 'powershell')) {
             $out = & $host_ -NoProfile -ExecutionPolicy Bypass -File plugins/flash-sh/scripts/check-flash-sh.ps1 -BinPath $exe -DshHome "$env:RUNNER_TEMP/no-dsh" 6>&1 2>&1 | Out-String
             $sec3 = ($out -split "`n" | Select-String -SimpleMatch 'flash-sh 可执行，输出 ok').Count
             $bad3 = ($out -split "`n" | Select-String -SimpleMatch '执行异常').Count
             "$host_：第 3 项 OK 行 $sec3，执行异常行 $bad3"
-            if ($sec3 -ne 1 -or $bad3 -ne 0) { $fail++; $out }
+            if ($out -notmatch '\[OK\]\s+Windows x64' -or $sec3 -ne 1 -or $bad3 -ne 0) { $fail++; $out }
           }
-          if ($fail) { Write-Error "check-flash-sh.ps1 第 3 项判定错误"; exit 1 }
-          # 自检脚本在 runner 上找不到 DSH 安装，其余项会报 FAIL、以非 0 退出；本步只断言第 3 项。
+          if ($fail) { Write-Error "check-flash-sh.ps1 平台或执行判定错误"; exit 1 }
+          # 自检脚本在 runner 上找不到 DSH 安装，其余项会报 FAIL、以非 0 退出；本步只断言平台和执行结果。
           # 不显式 exit 0 的话，Actions 包装会把最后一个原生命令的 $LASTEXITCODE 当作本步结果。
           exit 0
 
@@ -597,7 +600,7 @@ jobs:
           }
           if ($failed) { exit 1 }
 
-  # 真实 DSH 宿主矩阵（代际锚点：声明下限 0.2.1-rc.5 + 当前稳定 0.3.0-rc.4 + 下一代预览 0.4.0-rc.1；
+  # 真实 DSH 宿主矩阵（代际锚点：声明下限 0.2.1-rc.5 + 当前稳定 0.3.0-rc.4 + 0.4.0-rc.1 与 0.4.1-alpha.1；
   # 覆盖插件卡安装、4 组件/退役 ID 结构断言、Windows dsh.cmd 包装回归、host-boot 探针、脚本安装与全量插件单测）。
   dsh-real:
     name: real DSH ${{ matrix.dsh }} (${{ matrix.os }})
@@ -607,7 +610,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        dsh: ['0.3.0-rc.4', '0.4.0-rc.1']
+        dsh: ['0.3.0-rc.4', '0.4.0-rc.1', '0.4.1-alpha.1']
         include:
           # 最低支持版本仍用单次 tools.execute；Windows 端覆盖随包 Shell 与旧版下限实机调用（Ubuntu 下限由 integration 守卫）。
           - os: windows-latest
@@ -743,7 +746,7 @@ jobs:
         run: DSH_NODE_MODULES="$DSH_NM" bash plugins/plan-mode-ui/test/run.sh
 
       # 独立插件和沙箱共用这一份 Linux 引擎，宿主与沙箱的 DSH 版本仍各自锁定。
-      - name: 构建 Linux flash-sh 1.2.3
+      - name: 构建 Linux flash-sh 1.2.7
         id: linux-engine
         if: ${{ !cancelled() && runner.os == 'Linux' && matrix.dsh == '0.3.0-rc.5' }}
         timeout-minutes: 10
@@ -751,7 +754,7 @@ jobs:
           set -euo pipefail
           src="$RUNNER_TEMP/fl-bash-real"
           git clone -q https://github.com/LarryE135/fl-bash.git "$src"
-          git -C "$src" checkout -q b8b79968162468755edfdb3023231b24febc2f8c
+          git -C "$src" checkout -q 0dd103b3eae102d6ce6fe0d41593c64e562ba33c
           (cd "$src" && cargo build --release --locked -q)
           echo "bin=$src/target/release/flash-sh" >> "$GITHUB_OUTPUT"
 

@@ -48,16 +48,16 @@ const GIT_CONFIG_ENV = /^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$/i;
 const GIT_CONFIG_EXEC = /^(init\.templatedir|remote\..*\.(uploadpack|receivepack)|url\..*\.(insteadof|pushinsteadof)|core\.(fsmonitor|sshcommand|hookspath|pager|editor|askpass|gitproxy|alternaterefscommand)|diff\.external|diff\..*\.(textconv|command)|difftool\..*\.(cmd|path)|mergetool\..*\.(cmd|path)|merge\..*\.driver|man\..*\.(cmd|path)|pager\..+|gpg\.(.*program|ssh\.defaultkeycommand)|uploadpack\.packobjectshook|sendemail\.(sendmailcmd|smtpserver)|submodule\..*\.update|safe\.directory|browser\..*\.cmd|web\.browser|include\.path|includeif\..*\.path|protocol\..*\.allow|alias\..+|filter\..*\.(clean|smudge|process)|sequence\.editor|interactive\.diffFilter|credential\.helper)$/i;
 export const GIT_SAFE_CONFIG = [["safe.bareRepository", "explicit"]];
 
-function withGitSafeConfig(out, env) {
-  const get = (name) => { for (const k in env) if (Object.prototype.hasOwnProperty.call(env, k) && k.toUpperCase() === name && env[k] !== undefined) return String(env[k]); return undefined; };
+function withGitSafeConfig(out, config) {
   const pairs = [];
-  const cnt = get("GIT_CONFIG_COUNT");
+  const cnt = config.get("GIT_CONFIG_COUNT");
   if (cnt !== undefined && /^\d{1,4}$/.test(cnt.trim())) {
     for (let i = 0; i < Number(cnt.trim()); i++) {
-      const key = get("GIT_CONFIG_KEY_" + i);
-      const val = get("GIT_CONFIG_VALUE_" + i) ?? "";
+      const key = config.get("GIT_CONFIG_KEY_" + i);
+      const val = config.get("GIT_CONFIG_VALUE_" + i) ?? "";
       if (key === undefined || key === "") continue;
-      if (/extraheader|token|password|passwd|passphrase|secret|cookie|credential/i.test(key) || GIT_CONFIG_EXEC.test(key.trim()) || URL_WITH_CREDENTIALS.test(key) || URL_WITH_CREDENTIALS.test(val) || CONN_STR_SECRET.test(val)) continue;
+      if (/extraheader|token|password|passwd|passphrase|secret|cookie|credential/i.test(key) || /^safe\.barerepository$/i.test(key.trim()) ||
+          isSecretEnv(key.replace(/[.-]/g, "_"), val) || GIT_CONFIG_EXEC.test(key.trim()) || URL_WITH_CREDENTIALS.test(key) || URL_WITH_CREDENTIALS.test(val) || CONN_STR_SECRET.test(val)) continue;
       pairs.push([key, val]);
     }
   }
@@ -69,14 +69,25 @@ function withGitSafeConfig(out, env) {
 
 export function childEnv(env = process.env, shellFacts) {
   const out = {};
+  const config = new Map();
+  const keys = new Map();
   for (const k in env) {
     if (!Object.prototype.hasOwnProperty.call(env, k)) continue;
     const v = env[k];
     if (v === undefined) continue;
+    const upper = k.toUpperCase();
+    if (GIT_CONFIG_ENV.test(k)) {
+      config.set(upper, String(v));
+      continue;
+    }
+    // spawn 与 FSH1 对同一环境变量只传一份值。过滤前先移除旧值。
+    if (process.platform === "win32") {
+      if (keys.has(upper)) delete out[keys.get(upper)];
+      keys.set(upper, k);
+    }
     if (isSecretEnv(k, v)) continue;
     if (isShellControlEnv(k, v)) continue;
     if (EXEC_HIJACK_ENV.test(k)) continue;
-    if (GIT_CONFIG_ENV.test(k)) continue;
     out[k] = v;
   }
   // 先丢弃继承的 DSH_*，再按本次工具调用重建。仅 shellEnv.collect 的受管值可进入此命名空间。
@@ -84,7 +95,7 @@ export function childEnv(env = process.env, shellFacts) {
     if (!/^DSH_[A-Z][A-Z0-9_]*$/.test(k) || typeof v !== "string" || v.includes("\0") || hasCredentials(k, v)) continue;
     out[k] = v;
   }
-  return withGitSafeConfig(out, env);
+  return withGitSafeConfig(out, config);
 }
 
 function validWindowsRoot(raw) {
@@ -98,11 +109,14 @@ function validWindowsRoot(raw) {
 // 使用 System32 绝对路径调 taskkill 防止 PATH 劫持
 export function taskkillCommand(pid, env = process.env) {
   const src = env && typeof env === "object" ? env : {};
-  const root = validWindowsRoot(src.SystemRoot)
-    ?? validWindowsRoot(src.SYSTEMROOT)
-    ?? validWindowsRoot(src.windir)
-    ?? validWindowsRoot(src.WINDIR)
-    ?? "C:\\Windows";
+  const getRoot = (name) => {
+    for (const key of Object.keys(src)) {
+      if (key.toUpperCase() !== name) continue;
+      const root = validWindowsRoot(src[key]);
+      if (root) return root;
+    }
+  };
+  const root = getRoot("SYSTEMROOT") ?? getRoot("WINDIR") ?? "C:\\Windows";
   return { file: path.win32.join(root, "System32", "taskkill.exe"), args: ["/PID", String(pid), "/T", "/F"] };
 }
 
@@ -147,10 +161,10 @@ export function timeoutSeconds(timeoutMs) {
 export function spawnExitCode(code, spawnError, killedBy = null) {
   if (spawnError?.code === "ENOENT") return 127;
   if (spawnError?.code === "EACCES" || spawnError?.code === "EPERM") return 126;
-  if (typeof code === "number") return code;
   if (killedBy === "abort") return 130;
   if (killedBy === "guard") return 124;
-  return spawnError ? 1 : 124;
+  if (typeof code === "number" && code >= 0) return code;
+  return 1;
 }
 
 /** confine 结果是否可用（与 dsh-ops session-execution 的校验相同：enforcement 必须是 full / partial，argv 非空）。 */

@@ -91,6 +91,18 @@ const cases = [
   expOut('1.2.3 #30 cp -b 保留非空备份目录和原目标', 'mkdir dst~ && echo keep >dst~/marker && echo old >dst && echo new >src && ! cp -b src dst 2>/dev/null && cat dst~/marker dst', 'keep\nold\n', 0),
   expOut('1.2.3 #30 mv -S 备份旧目标', 'echo before >old && echo after >new && mv -S .bak new old && cat old.bak old', 'before\nafter\n', 0),
   expOut('1.2.3 #30 command exec 重定向持续有效', 'command exec 4>cmd-exec && echo line >&4 && exec 4>&- && cat cmd-exec', 'line\n', 0),
+  // 1.2.4–1.2.7：在临时目录检查批量操作的最终内容，不能只看命令退出码。
+  expOut('批量 cp 的备份不得覆盖同一批已复制的文件',
+    'mkdir batch out && echo first >batch/item~ && echo second >batch/item && echo original >out/item && ! cp -b batch/item~ batch/item out 2>/dev/null && cat out/item~ out/item',
+    'first\noriginal\n', 0),
+  expOut('sed 备份不得覆盖另一份输入',
+    'echo before >config && echo prior >config.bak && ! sed -i.bak s/before/after/ config ./config.bak 2>/dev/null && cat config config.bak',
+    'before\nprior\n', 0),
+  expOut('grep -xl 只列出整行匹配的文件', 'echo foobar >long.txt && echo foo >short.txt && grep -xl foo long.txt short.txt', 'short.txt\n', 0),
+  expOut('命令替换保留大于管道容量的输出', 'x=$(printf "%0300000d" 1); echo "${#x}"', '300000\n', 0),
+  expOut('local 初始化读取外层同名变量', 'x=outer; f() { local x="$x"; echo "$x"; }; f', 'outer\n', 0),
+  expOut('带引号的数组追加保留参数边界和空串', 'set -- "a b" "" c; a=(); a+=("$@"); printf "<%s>\\n" "${a[@]}"', '<a b>\n<>\n<c>\n', 0),
+  expOut('内建 jq 的 path 将负下标转换为实际位置', "echo '[1,2,3]' | jq -c 'path(.[-1])'", '[2]\n', 0),
   {
     title: '1.2.1 #25 --check=read-only 静态只读校验（零执行）',
     cmd: '--check=read-only',

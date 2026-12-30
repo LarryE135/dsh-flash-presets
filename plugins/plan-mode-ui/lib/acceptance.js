@@ -100,6 +100,7 @@ function planRows(markdown) {
         }
       } else if (acceptanceLevel && level > acceptanceLevel) {
         // 验收段包括更深层子标题（#144）。只有同级或更高层级的标题才结束这一段。
+        // 锚定最外层验收标题的层级：内部嵌套出现的验收/测试子标题不得覆盖或收紧 acceptanceLevel。
       } else {
         inTopAcceptance = false;
         if (matches) {

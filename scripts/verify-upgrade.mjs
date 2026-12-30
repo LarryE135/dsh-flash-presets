@@ -26,6 +26,7 @@ const map = loadAliasMap(undefined, { extraFile: null });
 const frame = obj => zlib.zstdCompressSync(Buffer.from(JSON.stringify(obj) + '\n'));
 const env = { ...process.env, PATH: '', DSH_HOME: home };
 delete env.Path;
+delete env.DSH_INSTALL_DIR;
 delete env.DSH_FLASH_PRESETS_ALIAS;
 delete env.DSH_FLASH_PRESETS_ALIAS_EXTRA;
 for (const key of Object.keys(env)) if (key.startsWith('DSH_FLASH_PRESETS_COMPACTION')) delete env[key];
@@ -183,12 +184,12 @@ async function verifyHotUpgrade() {
     'tool-concurrency.js': 'export const installToolConcurrency = () => { throw new Error("stale tool-concurrency"); }; export const sessionTools = () => [];',
   };
   const legacyApis = {
-    'fl-bash.js': [2, 3, 4, 5, 6, 7],
+    'fl-bash.js': [2, 3, 4, 5, 6, 7, 8, 9],
     'fl-bash/approval-ui.js': [2, 3],
     'fl-bash/env.js': [2, 3],
     'fl-bash/runtime-bin.js': [2],
     'fl-bash/spill.js': [2, 3],
-    'fl-bash/standby.js': [2, 3, 4],
+    'fl-bash/standby.js': [2, 3, 4, 5, 6],
     'alias-plugin.js': [2, 3],
     'core.js': [2, 3, 4],
     'index.js': [2, 3, 4, 5, 6, 7, 8],
@@ -216,7 +217,7 @@ async function verifyHotUpgrade() {
   }
   // 单独预热 guidance 的旧版本，避免污染裸模块。
   fs.writeFileSync(path.join(lib, 'guidance.js'), 'export const isHybridGuidanceEnabled = () => false; export default { name: "old-guidance", apply() {} };');
-  for (const ver of [2, 3, 4, 5]) await load('guidance.js', '?api=' + ver);
+  for (const ver of [2, 3, 4, 5, 6, 7]) await load('guidance.js', '?api=' + ver);
   fs.cpSync(path.join(repo, 'lib'), lib, { recursive: true });
   fs.mkdirSync(path.join(dir, 'plan-mode-ui'));
   fs.writeFileSync(path.join(dir, 'plan-mode-ui/state.json'), '{"default":{"tier":"assess"}}');
@@ -286,6 +287,60 @@ try {
   }
   fs.writeFileSync(path.join(profile, 'package.json'), JSON.stringify({ dsh: { profile: { bundles: ['dsh-flash-presets'] } } }));
   fs.writeFileSync(patch, '[]\n');
+  // 无法 dump 时按各代 Web 包的补丁清单推断，不能用 Flash 开关控制宿主内建别名。
+  const webApp = path.join(profile, 'node_modules', '@deepseek-ai', 'dsh-web-app', 'package.json');
+  fs.mkdirSync(path.dirname(webApp), { recursive: true });
+  const webPresets = (...ids) => fs.writeFileSync(webApp, JSON.stringify({
+    dsh: { bundle: { patch: ['standard', 'ptc', 'minimal', ...ids].map(id => './presets/' + id + '.patch.yml') } },
+  }));
+  const chat = session('chat-case', 'chat');
+  const cordis = session('cordis-case', 'cordis');
+  webPresets('cordis');
+  assert.equal(JSON.parse(run('audit-compat', 1, '--json')).orphanBy.chat, 1);
+  webPresets('chat', 'cordis');
+  assert.equal(JSON.parse(run('audit-compat', 0, '--json')).definedBy.chat, 1);
+  assert.equal(JSON.parse(run('audit-align', 0, '--json')).preset.byRunsAs.cordis, 1);
+  webPresets('chat');
+  fs.writeFileSync(patch, '- id: preset-cordis\n  disabled: true\n');
+  assert.equal(JSON.parse(run('audit-compat', 0, '--json', '--no-alias')).aliasedBy.cordis, 1);
+  assert.equal(JSON.parse(run('audit-align', 0, '--json', '--no-alias')).preset.byAlias.cordis.runsAs, 'standard');
+  const hostDump = path.join(home, 'host-dump.yml');
+  const dumpPresets = (...ids) => fs.writeFileSync(hostDump, ids.map(id =>
+    '- id: preset-' + id + "\n  name: '@deepseek-ai/dsh-agent-preset'\n  config:\n    id: " + id + '\n').join(''));
+  const fromDump = ['--json', '--no-alias', '--dump', hostDump];
+  dumpPresets('chat', 'standard');
+  assert.equal(JSON.parse(run('audit-compat', 0, ...fromDump)).aliasedBy.cordis, 1);
+  assert.equal(JSON.parse(run('audit-align', 0, ...fromDump)).preset.byAlias.cordis.runsAs, 'standard');
+  dumpPresets('chat', 'standard', 'cordis');
+  assert.equal(JSON.parse(run('audit-align', 0, ...fromDump)).preset.byRunsAs.cordis, 1);
+  dumpPresets('chat');
+  assert.equal(JSON.parse(run('audit-compat', 1, ...fromDump)).orphanBy.cordis, 1);
+  dumpPresets('chat', 'standard');
+  webPresets('chat', 'cordis');
+  assert.equal(JSON.parse(run('audit-compat', 1, ...fromDump)).orphanBy.cordis, 1);
+  webPresets('chat');
+  fs.writeFileSync(patch, '- id: preset-standard\n  disabled: true\n');
+  assert.equal(JSON.parse(run('audit-compat', 1, '--json')).orphanBy.cordis, 1);
+  fs.writeFileSync(patch, '[]\n');
+  // Desktop/独立安装可只提供 DSH_INSTALL_DIR，PATH 和 profile 都找不到宿主包。
+  const standalone = path.join(home, 'standalone', 'node_modules', '@deepseek-ai');
+  const standaloneManifest = path.join(standalone, 'dsh-web-app', 'package.json');
+  fs.mkdirSync(path.dirname(standaloneManifest), { recursive: true });
+  fs.renameSync(webApp, standaloneManifest);
+  env.DSH_INSTALL_DIR = path.join(standalone, 'dsh');
+  fs.mkdirSync(env.DSH_INSTALL_DIR);
+  assert.equal(JSON.parse(run('audit-compat', 0, '--json')).definedBy.chat, 1);
+  assert.equal(JSON.parse(run('audit-align', 0, ...fromDump)).preset.byAlias.cordis.runsAs, 'standard');
+  delete env.DSH_INSTALL_DIR;
+  const unknown = JSON.parse(run('audit-compat', 1, '--json'));
+  assert.deepEqual(unknown.unresolvedBy, { chat: 1, cordis: 1 });
+  assert.deepEqual(unknown.orphanBy, {});
+  const unknownDump = JSON.parse(run('audit-align', 1, ...fromDump));
+  assert.equal(unknownDump.preset.buckets.unresolved, 1);
+  assert.equal(unknownDump.preset.buckets.orphan, 0);
+  assert.match(run('audit-compat', 1), /DSH_INSTALL_DIR/);
+  for (const file of [chat, cordis]) fs.rmSync(path.dirname(file), { recursive: true });
+  console.log('✓ 离线与 dump 识别不同宿主的 chat 与 cordis，显式定义优先，缺少清单时标为待确认');
   const files = Object.keys(map.aliases).map((preset, i) => {
     const file = i === 7 ? session('文~😀', preset, true, '~6587~007E~D83D~DE00') : session('s' + i, preset, i % 2 === 1);
     return { file, preset, target: aliasCandidates(map, preset)[0], before: fs.readFileSync(file) };
