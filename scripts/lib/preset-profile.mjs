@@ -332,8 +332,8 @@ export function inspectProfile({ home, profile, dumpFile, offline = false, force
   try {
     const entries = [];
     if (dump === null) {
-      // 没有导出配置时只把各代共有的内建项作诊断基线，不能据此授权 --to 写入。
-      for (const id of ['standard', 'minimal', 'ptc', 'cordis'])
+      // 没有导出配置时只把各代内建项作诊断基线（含 0.4+ 的 chat；cordis 在 0.4.1+ 仍由宿主内建别名映射至 standard），不能据此授权 --to 写入。
+      for (const id of ['standard', 'minimal', 'ptc', 'chat', 'cordis'])
         entries.push({ id: 'preset-' + id, name: '@deepseek-ai/dsh-agent-preset', config: { id }, inferred: true });
     }
     for (const file of patchPaths) patches.push(...readItems(read(file)));

@@ -1075,6 +1075,101 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
     c4.hostCtx.fiber.state = 5;
     await p4;
     assert.equal(c4.getMounted(), null, "#186: 异步加载期间 fiber 已释放时不得再挂载 setRoot");
+    // Cordis 4.3.1-alpha.1（DSH 0.4.1-alpha.1）：fiber.isLive === false 同样视为已释放
+    const installPtcDir3 = path.join(dir, "dsh-install-notlive", "node_modules", "@deepseek-ai", "dsh-tool-registry-ptc");
+    fs.mkdirSync(path.join(installPtcDir3, "lib"), { recursive: true });
+    fs.writeFileSync(path.join(installPtcDir3, "package.json"), JSON.stringify({ name: "@deepseek-ai/dsh-tool-registry-ptc", type: "module", main: "./lib/index.js" }));
+    fs.writeFileSync(path.join(installPtcDir3, "lib", "index.js"), fs.readFileSync(path.join(installPtcDir, "lib", "index.js"), "utf8"));
+    const c4Live = makeHostCtx({
+      profileContext: { dir: fakeProfileDir },
+      pluginPackages: { resolution: { entries: [{ name: "@deepseek-ai/dsh-tool-registry-ptc", scope: "installation", packageDir: installPtcDir3 }] } },
+    }, { uid: 10, state: 1, isLive: true });
+    const p4Live = apply(c4Live.hostCtx, {});
+    c4Live.hostCtx.fiber.isLive = false;
+    await p4Live;
+    assert.equal(c4Live.getMounted(), null, "Cordis 4.3.1-alpha.1: fiber.isLive === false 时不得再挂载 setRoot");
+
+    // DSH 0.4.1-alpha.1：dsh-cua 通过 cuaTools 服务挂载 cua_run_code；hybrid 自动消费并在显式已有 cua 时让位
+    {
+      const mountCalls = [];
+      let disposedCuaFork = 0;
+      const cleanups = [];
+      const cuaCtx = {
+        fiber: { uid: 11, isLive: true },
+        tools: { setRoot(r) { cuaCtx.mountedRoot = r; } },
+        systemPrompt: { getSectionOrder: () => 0, section() {} },
+        effect(factory) {
+          for (const cleanup of factory()) if (typeof cleanup === "function") cleanups.push(cleanup);
+        },
+        inject(deps, fn) {
+          assert.deepEqual(deps, ["cuaTools"]);
+          fn({
+            cuaTools: {
+              mount(_scope, exposedTool) {
+                mountCalls.push(exposedTool);
+                cuaCtx.mountedRoot.register({ name: exposedTool });
+              },
+            },
+          });
+          return { dispose() { disposedCuaFork += 1; } };
+        },
+      };
+      apply(cuaCtx, {});
+      cuaCtx.mountedRoot.register({ name: "skill" });
+      assert.deepEqual(mountCalls, ["cua_run_code"], "0.4.1-alpha.1: hybrid 应向 cuaTools 请求挂载 cua_run_code");
+      assert.deepEqual(cuaCtx.mountedRoot.getAll().map((t) => t.name).sort(), ["cua_run_code", "run_code", "skill"]);
+      for (const cleanup of cleanups) cleanup();
+      assert.equal(disposedCuaFork, 1, "0.4.1-alpha.1: effect 释放时应清理 cuaTools 注入分支");
+
+      // 若作用域内已有显式挂载的 cua / cua_run_code，不得重复挂载覆盖用户配置（含预设作用域内的隔离注册）
+      const installScopeDir = path.join(dir, "dsh-install-scope", "node_modules", "@deepseek-ai", "dsh-scope");
+      fs.mkdirSync(path.join(installScopeDir, "lib"), { recursive: true });
+      fs.writeFileSync(path.join(installScopeDir, "package.json"), JSON.stringify({
+        name: "@deepseek-ai/dsh-scope",
+        type: "module",
+        exports: { ".": { default: "./lib/index.js" } },
+      }));
+      fs.writeFileSync(path.join(installScopeDir, "lib", "index.js"), `
+        export const kScope = Symbol("dsh.scope");
+        export function scopeOf(ctx) { return ctx?.[kScope]; }
+      `);
+      const { kScope } = await import(pathToFileURL(path.join(installScopeDir, "lib", "index.js")));
+      const skippedCalls = [];
+      let deferredCuaFn = null;
+      const presetKey = { preset: "custom-cua" };
+      const skipCtx = {
+        fiber: { uid: 12, isLive: true },
+        [kScope]: presetKey,
+        get(k) {
+          return {
+            profileContext: { dir: fakeProfileDir },
+            pluginPackages: {
+              resolution: {
+                entries: [
+                  { name: "@deepseek-ai/dsh-scope", scope: "installation", packageDir: installScopeDir },
+                ],
+              },
+            },
+          }[k];
+        },
+        tools: { setRoot(r) { skipCtx.mountedRoot = r; } },
+        systemPrompt: { getSectionOrder: () => 0, section() {} },
+        effect(factory) { Array.from(factory()); },
+        inject(_deps, fn) { deferredCuaFn = fn; return { dispose() {} }; },
+      };
+      await apply(skipCtx, {});
+      // 仅在 presetKey 作用域内可见 cua，全局作用域（undefined）不可见，验证 scopeOf 正确透传
+      skipCtx.mountedRoot.include({
+        get(name, scope) { return scope === presetKey && name === "cua" ? { name: "cua" } : undefined; },
+        getAll(scope) { return scope === presetKey ? [{ name: "cua" }] : []; },
+      });
+      deferredCuaFn({
+        [kScope]: presetKey,
+        cuaTools: { mount(_scope, exposedTool) { skippedCalls.push(exposedTool); } },
+      });
+      assert.deepEqual(skippedCalls, [], "预设作用域内显式已存在 cua 时不得重复调用 cuaTools.mount");
+      check(true, "hybrid：DSH 0.4.1-alpha.1 cuaTools 自动挂载 cua_run_code、预设作用域显式让位与释放清理");
+    }
     for (const [suffix, source, expected] of [
       ["broken", "throw new Error('host import failed')", /host import failed/],
       ["missing-export", "export const unrelated = 1", /PtcToolRegistry/],

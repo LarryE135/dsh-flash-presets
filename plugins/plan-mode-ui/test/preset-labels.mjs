@@ -91,8 +91,19 @@ const originals = Object.getOwnPropertyDescriptors(remote);
 let active = "en";
 const listeners = new Set();
 function switchLanguage(lang) { active = lang; for (const listener of listeners) listener(); }
+const bundles = new Map();
 const locale = {
-  getLocale: () => ({ active }), register: () => () => {},
+  getLocale: () => ({ active }),
+  register(ns, dicts) {
+    bundles.set(ns, dicts);
+    return () => { if (bundles.get(ns) === dicts) bundles.delete(ns); };
+  },
+  bind: (ns) => (key, vars) => {
+    const dict = bundles.get(ns);
+    let out = dict?.[active]?.[key] ?? dict?.en?.[key] ?? key;
+    if (vars) out = out.replace(/\{([a-zA-Z0-9_]+)\}/g, (m, k) => (vars[k] != null ? String(vars[k]) : m));
+    return out;
+  },
   subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
 };
 const events = [];
@@ -126,7 +137,6 @@ const surfaces = [hero, header, settings, composer].flatMap((name) => {
 // The reads predate plugin activation. Hold them until after several language
 // changes so neither a second read nor any wall-clock delay can fix stale data.
 const pending = surfaces.map(({ face }) => face.load());
-const initialReads = reads;
 const section = surfaces.find(({ name }) => name === settings);
 const viewing = section.face.view(row.id);
 plugin.apply(ctx);
@@ -134,6 +144,10 @@ switchLanguage("zh");
 switchLanguage("ru");
 roster.resolve({ ok: true, value: { presets: [row] } });
 await Promise.all(pending);
+// DSH 0.4.1-alpha.1 将 AgentPresetSectionController.load() 改为微任务异步发起 readRoster，
+// 在全部初次加载完成后锚定基线，确保每次初载不超过位点数且后续语言切换 0 次重载。
+const loadedReads = reads;
+assert.ok(loadedReads >= 1 && loadedReads <= surfaces.length, "initial reads must not exceed surface count");
 detail.resolve({ ok: true, value: { agentPreset: row.id, name: row.name, content: "plugins: []" } });
 await viewing;
 assert.deepEqual(events, [], "plugin activation must not simulate a reconnect");
@@ -150,7 +164,7 @@ for (const [language, expected] of [
   assert.equal(section.entry.component, section.original, "a remount would close the viewer");
   assert.equal(section.face.hooks.agentPresetSection.getSnapshot().rows[0].isDefault, true);
 }
-assert.equal(reads, initialReads, "language changes must not reload the roster");
+assert.equal(reads, loadedReads, "language changes must not reload the roster");
 assert.deepEqual(events, []);
 plugin.dispose();
 assert.equal(section.face.hooks.agentPresetSection.getSnapshot().rows[0], row);
