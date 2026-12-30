@@ -24,8 +24,8 @@ import {
   SANDBOX_STANDBY_MAX_SLOTS, SANDBOX_STANDBY_READY_TIMEOUT_MS, SANDBOX_STANDBY_MAX_FAIL_STREAK,
   encodeStandbyFrame, supportsStandbyVersion, StandbyPool,
   sandboxStandbyEnv, sandboxStandbyKey, SandboxedStandbyPool, runFlashSh, isSpawnFailed,
-  stderrForDiagnostics, needsCommandFrame,
-} from "./fl-bash/standby.js?api=6";
+  stderrForDiagnostics, needsCommandFrame, isFrameUnsent,
+} from "./fl-bash/standby.js?api=7";
 import {
   TOOL_NAME, OWNERS, PRESETS_INTENT_KEY, presetsIntent, setPresetsIntent,
   DEFER, _setDeferTimings, coordinator, SHARED_REGISTRY_KEY, registryKey,
@@ -1282,17 +1282,23 @@ function gitReadOnlyUse(sub, subArgsW) {
     // 只列：带 -l/--list，或者没有位置参数（--contains/--merged/--points-at/--sort/--format 等带值选项的值不算位置参数；
     // --color / --column 只支持 --color=when，不消费下一个位置参数）；
     // 删除 / 强制 / 改名 / 设上游 / 编辑说明等任何写操作选项都不算只读
-    const VAL = sub === "branch" ? /^(--contains|--no-contains|--merged|--no-merged|--points-at|--sort|--format|-u|--set-upstream-to)$/ : /^(--contains|--no-contains|--merged|--no-merged|--points-at|--sort|--format|-m|-F|--message|--file|-u|--local-user|--cleanup)$/;
-    const LIST_OK = sub === "branch"
-      ? /^(-l|--list|-a|--all|-r|--remotes|-v|-vv|--verbose|-q|--quiet|--show-current|--no-color|--no-column|--abbrev(=\d+)?|--no-abbrev|-i|--ignore-case|--omit-empty|(--contains|--no-contains|--merged|--no-merged|--points-at|--sort|--format|--column|--color)(=.*)?)$/
-      : /^(-l|--list|-n\d*|-i|--ignore-case|--no-color|--no-column|--omit-empty|(--contains|--no-contains|--merged|--no-merged|--points-at|--sort|--format|--column|--color)(=.*)?)$/;
-    let p = 0;
+    const VAL = /^(--contains|--no-contains|--merged|--no-merged|--points-at|--sort|--format)$/;
+    const LIST_OK = /^(--list|--ignore-case|--no-color|--no-column|--omit-empty|(--contains|--no-contains|--merged|--no-merged|--points-at|--sort|--format|--column|--color)(=.*)?)$/;
+    const BRANCH_OK = /^(--all|--remotes|--verbose|--quiet|--show-current|--abbrev(=\d+)?|--no-abbrev)$/;
+    const SHORT = sub === "branch" ? /^-[larvqi]+$/ : /^-(?:[li]+|[li]*n\d*)$/;
+    let list = false, hasOperand = false;
     for (let m = 0; m < subArgsW.length; m++) {
       const w = subArgsW[m];
-      if (isFlag(w)) { if (!LIST_OK.test(w.text)) return false; if (VAL.test(w.text)) m += 1; continue; }
-      p += 1;
+      if (!isFlag(w)) { hasOperand = true; continue; }
+      if (SHORT.test(w.text)) {
+        if (w.text.includes("l")) list = true;
+      } else if (LIST_OK.test(w.text)) {
+        if (w.text === "--list") list = true;
+        // --format 等的值也可能恰好是 "-l"，不能据此把后面的名称当作列表筛选条件。
+        if (VAL.test(w.text)) m += 1;
+      } else if (sub !== "branch" || !BRANCH_OK.test(w.text)) return false;
     }
-    return p === 0 || flags.some((x) => /^(-l|--list)$/.test(x));
+    return list || !hasOperand;
   }
   return false;
 }
@@ -2009,7 +2015,14 @@ export function classifyCommand(command, ctx = {}) {
         const discard = target && (target.text === "/dev/null" || /^nul$/i.test(target.text));
         const fdCopy = (t.op === ">&" || t.op === "<&") && target && /^(?:\d+-?|-)$/.test(target.text);
         if (target && !discard && !fdCopy && !t.op.startsWith("<<")) {
-          segRedirections.push([t.fd + t.op, resolvedTargets(target)]);
+          // > 与 1> 指向同一个流。只有紧邻的 2>&1 才在这里合并，反序写法含义不同。
+          let fd = t.fd;
+          if ((fd === "" || fd === "1") && (t.op === ">" || t.op === ">>" || t.op === ">|")) {
+            const next = seg[k + 1];
+            const both = t.op !== ">|" && next?.type === "redir" && next.fd === "2" && next.op === ">&" && seg[k + 2]?.text === "1";
+            fd = both ? "&" : "";
+          }
+          segRedirections.push([fd + t.op, resolvedTargets(target)]);
         }
         if (t.op === "<" || t.op === "<<" || t.op === "<<-" || t.op === "<<<" || t.op === "<>") segHasStdin = true;
         // 只读判定：输入重定向 < 的文件也要在工作区内；<> 读写打开 → 不算只读；<<< 是字面文本
@@ -2795,6 +2808,7 @@ export function classifyCommand(command, ctx = {}) {
       if (isBun && script && /^(eval|repl|x)$/.test(script.text)) inline = true;
       if (inline) why(lc + " with inline code / preloaded modules");
       else if (script === undefined && !onlyInfo) why(lc + " reads its program from stdin or a hidden source");
+      else if (script && !isAwk) checkRead(script, true);
     }
     if (names.some((n) => /^(rm|del|erase|rd|rmdir)$/.test(n))) {
       if (argsW.some(hasArgExpansion)) why(lc + " arguments use shell expansion");
@@ -3028,6 +3042,10 @@ export function classifyCommand(command, ctx = {}) {
       for (let m = 0; m < subArgsW.length; m++) {
         const sa = subArgsW[m].text;
         if (sa === "--") break;
+        // 老版本可能将 --filter 等前缀解析为 --filters。新版的 --filter=<spec> 是对象筛选。
+        if (sub === "cat-file" && gitLongOption(sa, ["--filters"]) && !sa.startsWith("--filter=")) {
+          why("git cat-file may run an external helper");
+        }
         // 这些选项可把下一个 -- 当作值；真正的路径分隔符才结束选项扫描。
         const catValue = sub === "cat-file" && sa.startsWith("--") && ("--path".startsWith(sa) || "--filter".startsWith(sa));
         if (subArgsW[m + 1]?.text === "--" && (catValue || (sub === "grep" ? grepValue : revisionValue).test(sa))) {
@@ -3037,7 +3055,6 @@ export function classifyCommand(command, ctx = {}) {
         const opt = sa.split("=", 1)[0];
         if (opt === "--ext-diff" || opt === "--textconv" ||
             ((sub === "cat-file" && opt.startsWith("--t") || sub === "grep" && opt.startsWith("--textc")) && "--textconv".startsWith(opt)) ||
-            (sub === "cat-file" && opt === "--filters") ||
             (sub === "grep" && (/^-[a-zA-Z]*O/.test(sa) || (opt.startsWith("--op") && "--open-files-in-pager".startsWith(opt))))) {
           why("git " + sub + " may run an external helper");
         }
@@ -3656,6 +3673,9 @@ export function classifyCommand(command, ctx = {}) {
         addWrite();
       }
       const td = parseTargetDir();
+      if (wantReadOnly) {
+        for (const src of td.dir === undefined ? td.pos.slice(0, -1) : td.pos) checkRead(src, true);
+      }
       if (td.noTarget && td.recursive) why(lc + " -T copies a directory's contents whose names are not visible on the command line");
       if (td.dir === null) why(lc + " -t / --target-directory without a directory");
       if (td.dir !== undefined && td.dir !== null) {
@@ -3830,6 +3850,7 @@ export function classifyCommand(command, ctx = {}) {
       addWrite();
     } else if (hasName("tar", "bsdtar", "gtar")) {
       if (argsW.some(hasArgExpansion)) why(lc + " arguments use shell expansion");
+      if (wantReadOnly) for (const src of positional) checkRead(src, true);
       let dirSet = false;
       let creating = false;
       let archiveFile;
@@ -3852,7 +3873,9 @@ export function classifyCommand(command, ctx = {}) {
           } else if (ch === "g") {
             if (argsW[argPos]) addTarget(argsW[argPos]); else why("tar -g without a snapshot file");
             argPos += 1;
-          } else if ("bTXsLVG".includes(ch)) {
+          } else if (ch === "T" || ch === "X") {
+            checkRead(argsW[argPos++], true);
+          } else if ("bsLVG".includes(ch)) {
             argPos += 1;
           }
         }
@@ -3879,6 +3902,8 @@ export function classifyCommand(command, ctx = {}) {
             dirSet = true;
             if (tarHasEq) addTargetText(tarVal);
             else if (argsW[k + 1]) { addTarget(argsW[k + 1]); k += 1; } else why("tar --directory without a directory");
+          } else if (tarPrefix("--files-from", 7) || tarPrefix("--exclude-from", 11)) {
+            checkRead(tarHasEq ? valueWord(tarVal) : argsW[++k], true);
           } else if (tarPrefix("--file", 4)) {
             if (tarHasEq) archiveFile = valueWord(tarVal);
             else { archiveFile = argsW[k + 1]; k += 1; }
@@ -3909,6 +3934,10 @@ export function classifyCommand(command, ctx = {}) {
               why("tar -C without a directory");
             }
             break;
+          } else if (ch === "T" || ch === "X") {
+            const rest = a.slice(j + 1);
+            checkRead(rest ? valueWord(rest) : argsW[++k], true);
+            break;
           } else if (ch === "f") {
             const restF = a.slice(j + 1);
             if (restF) archiveFile = valueWord(restF);
@@ -3926,6 +3955,7 @@ export function classifyCommand(command, ctx = {}) {
       if (creating) {
         if (archiveFile) addTarget(archiveFile);
       } else {
+        if (archiveFile) checkRead(archiveFile, true);
         if (!dirSet) addTargetText(".");
         // 解包类除纯列目录（-t/--list 且无 -x）外一律每次问
         const optLike = (a, idx) => (a.startsWith("-") && !a.startsWith("--")) || (idx === 0 && startIdx === 1);
@@ -3936,6 +3966,7 @@ export function classifyCommand(command, ctx = {}) {
       addWrite();
     } else if (hasName("unzip", "7z", "7za", "7zz", "7zr")) {
       if (argsW.some(hasArgExpansion)) why(lc + " arguments use shell expansion");
+      if (wantReadOnly) for (const src of positional) checkRead(src, true);
       for (let k = 0; k < args.length; k++) {
         if (args[k] === "-d") { if (argsW[k + 1]) addTarget(argsW[k + 1]); else why(lc + " -d without a directory"); }
         else if (/^-d(.+)$/.test(args[k])) addTargetText(args[k].slice(2));
@@ -6713,18 +6744,22 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
         if (spawnFailed) {
           throw new Error("fl_bash: SANDBOX_UNAVAILABLE — could not start the sandbox runner (" + (r.error ?? "spawn failed") + ")");
         }
-        // stderr 和退出码也可能来自已经执行过的命令。只在未确认启动的冷路径提示，
-        // 不自动重试、不宣称命令未运行，更不能凭子进程输出关闭后续会话的沙箱。
+        // 握手前可以确定脚本未发送。否则 stderr 和退出码也可能来自已执行的命令，
+        // 仅在尚未确认隔离成功的冷启动时提示，不自动重试或关闭后续会话的沙箱。
         const stderr = stderrForDiagnostics(r);
-        if (!takenStandby && !sandboxState.confinedOnce && classifyRunnerFailure(r.exitCode, stderr, confinement.runnerFailureRules)) {
-          sandboxState.note("warn", "runner-signature", "possible sandbox runner failure; command execution is uncertain");
+        const unsent = isFrameUnsent(r);
+        if ((unsent || (!takenStandby && !sandboxState.confinedOnce)) && classifyRunnerFailure(r.exitCode, stderr, confinement.runnerFailureRules)) {
+          sandboxState.note("warn", "runner-signature", unsent
+            ? "possible sandbox runner failure before handshake; script not sent"
+            : "possible sandbox runner failure; command execution is uncertain");
+          if (unsent) throw new Error("fl_bash: SANDBOX_UNAVAILABLE — possible sandbox runner failure before handshake; script not sent.");
           throw new Error("fl_bash: SANDBOX_UNAVAILABLE — possible sandbox runner failure. The command may have run; check its effects before retrying.");
         }
-        if (!sandboxState.confinedOnce) {
+        if (!unsent && !sandboxState.confinedOnce) {
           sandboxState.confinedOnce = true;
           if (log) log("info", "running inside the DSH sandbox (mode " + mode + ", enforcement " + confinement.enforcement + "); per-command approval is off except for sensitive-path writes and force-push / publish");
         }
-        if (canSandboxStandby && !exec.signal?.aborted) {
+        if (!unsent && canSandboxStandby && !exec.signal?.aborted) {
           try {
             sandboxStandbyPool.scheduleWarm({ sandbox: route.sandbox, policy: { ...standing, mode }, sessionId: standing.sessionId ?? exec?.agent?.session?.id });
           } catch (error) {}

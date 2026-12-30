@@ -184,12 +184,12 @@ async function verifyHotUpgrade() {
     'tool-concurrency.js': 'export const installToolConcurrency = () => { throw new Error("stale tool-concurrency"); }; export const sessionTools = () => [];',
   };
   const legacyApis = {
-    'fl-bash.js': [2, 3, 4, 5, 6, 7],
+    'fl-bash.js': [2, 3, 4, 5, 6, 7, 8, 9],
     'fl-bash/approval-ui.js': [2, 3],
     'fl-bash/env.js': [2, 3],
     'fl-bash/runtime-bin.js': [2],
     'fl-bash/spill.js': [2, 3],
-    'fl-bash/standby.js': [2, 3, 4],
+    'fl-bash/standby.js': [2, 3, 4, 5, 6],
     'alias-plugin.js': [2, 3],
     'core.js': [2, 3, 4],
     'index.js': [2, 3, 4, 5, 6, 7, 8],
@@ -217,7 +217,7 @@ async function verifyHotUpgrade() {
   }
   // 单独预热 guidance 的旧版本，避免污染裸模块。
   fs.writeFileSync(path.join(lib, 'guidance.js'), 'export const isHybridGuidanceEnabled = () => false; export default { name: "old-guidance", apply() {} };');
-  for (const ver of [2, 3, 4, 5]) await load('guidance.js', '?api=' + ver);
+  for (const ver of [2, 3, 4, 5, 6, 7]) await load('guidance.js', '?api=' + ver);
   fs.cpSync(path.join(repo, 'lib'), lib, { recursive: true });
   fs.mkdirSync(path.join(dir, 'plan-mode-ui'));
   fs.writeFileSync(path.join(dir, 'plan-mode-ui/state.json'), '{"default":{"tier":"assess"}}');

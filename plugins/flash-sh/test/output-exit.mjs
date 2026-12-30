@@ -199,9 +199,10 @@ console.log('fl-bash 输出解码与退出排空回归');
   ok(!complete.error && complete.stdout === 'late' && complete.stderr === 'warning', 'exit 与 close 之间两条流的尾部数据均保留');
 
   // 正常 close：不额外等待（用较大的 grace 证明零额外延迟）。
-  const tNormal = Date.now();
+  // WSL 同步系统时间时墙钟可能回拨。用单调时钟测量排空耗时。
+  const tNormal = performance.now();
   const normal = await runWrap({ exitDrainGraceMs: 1500, wrap: helper("process.stdout.write('DONE\\n'); process.stderr.write('ERR\\n'); process.exitCode = 7;\n") });
-  const normalMs = Date.now() - tNormal;
+  const normalMs = Math.round(performance.now() - tNormal);
   ok(normal.exitCode === 7 && !normal.pipeDrainTruncated && !normal.error && normal.stdout === 'DONE\n' && normal.stderr === 'ERR\n' && normalMs < 900, '正常 close 零额外排空延迟（' + normalMs + 'ms）', JSON.stringify(normal));
 
   const holder = `import { spawn } from 'node:child_process';
@@ -210,21 +211,21 @@ c.unref();
 process.stdout.write('ROOT_DONE\\n');
 process.stderr.write('ROOT_ERR\\n');
 process.exitCode = 7;`;
-  const tDrain = Date.now();
+  const tDrain = performance.now();
   const drain = await runWrap({ wrap: helper(holder) });
-  const drainMs = Date.now() - tDrain;
+  const drainMs = Math.round(performance.now() - tDrain);
   ok(drain.exitCode === 7 && drain.timedOut === false && drain.truncated === false && drain.stdout === 'ROOT_DONE\n' && drain.stderr === 'ROOT_ERR\n', '根进程退出码与输出保留', JSON.stringify(drain));
   ok(drain.pipeDrainTruncated === true && /^pipe_drain_truncated: process exited \(code 7\), output pipes still held open after 400ms grace/.test(drain.error ?? '') && drainMs >= 350 && drainMs < 1300, '默认 400ms 静默排空并标记 pipe_drain_truncated（' + drainMs + 'ms）', JSON.stringify(drain));
 
-  const tCustom = Date.now();
+  const tCustom = performance.now();
   const custom = await runWrap({ exitDrainGraceMs: 100, exitDrainMaxMs: 500, wrap: helper(holder) });
-  const customMs = Date.now() - tCustom;
+  const customMs = Math.round(performance.now() - tCustom);
   ok(custom.exitCode === 7 && custom.pipeDrainTruncated === true && /after 100ms grace/.test(custom.error ?? '') && customMs >= 80 && customMs < 700, '可调整排空宽限（100ms，实测 ' + customMs + 'ms）', JSON.stringify(custom));
 
   const holderShort = holder.replace('1500', '300');
-  const tDisabled = Date.now();
+  const tDisabled = performance.now();
   const disabled = await runWrap({ exitDrainGraceMs: 0, wrap: helper(holderShort) });
-  const disabledMs = Date.now() - tDisabled;
+  const disabledMs = Math.round(performance.now() - tDisabled);
   ok(disabled.exitCode === 7 && !disabled.pipeDrainTruncated && !disabled.error && disabledMs >= 250, '禁用排空（0）时等待真实 close，不截断（' + disabledMs + 'ms）', JSON.stringify(disabled));
 
   // 持续输出：静默宽限有限续期，但不超过绝对上限。
@@ -243,9 +244,9 @@ process.exitCode = 7;`;
     "process.stdout.write('ROOT_START');",
     "process.exit(0);",
   ].join(String.fromCharCode(10));
-  const tSpit = Date.now();
+  const tSpit = performance.now();
   const spit = await runWrap({ exitDrainGraceMs: 150, exitDrainMaxMs: 450, wrap: helper(spitter) });
-  const spitMs = Date.now() - tSpit;
+  const spitMs = Math.round(performance.now() - tSpit);
   ok(spit.exitCode === 0 && spit.timedOut === false && spit.pipeDrainTruncated === true && spitMs >= 300 && spitMs < 1500, '持续输出有限续期，命中绝对上限（实际 ' + spitMs + 'ms）', JSON.stringify(spit));
   ok(spit.stdout.includes('ROOT_START') && /tick \d+/.test(spit.stdout), '绝对上限前保留已排空的续期输出', spit.stdout.slice(0, 300));
 }

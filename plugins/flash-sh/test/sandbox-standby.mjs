@@ -38,6 +38,16 @@ const ws = fs.mkdtempSync(path.join(os.homedir(), "flb-sbs-ws-"));
 const fakeBin = path.join(tmp, "fake-standby-bin.mjs");
 const fakeRunner = path.join(tmp, "fake-standby-runner.mjs");
 
+// 在任何平台模拟 runner 于握手前退出。未收到握手时不能把 0 当成功，也不能覆盖实际的非零码。
+for (const code of [0, 127]) {
+  const r = await mod.runFlashSh(fakeBin, {
+    cwd: ws, command: "echo fixture", timeoutMs: 5000, maxOutputBytes: 1024,
+    wrap: { commandFrame: true, argv: [process.execPath, "-e", "process.exitCode = " + code] },
+  });
+  ok(r.exitCode === (code || 1) && !r.timedOut && /script not sent/.test(r.error),
+    "握手前退出 " + code + " 保留失败状态并标记脚本未发送", JSON.stringify(r));
+}
+
 // 模拟 flash-sh：支持 --version、--standby（FSHR 握手 + FSH1 解码）与 -c 直启
 fs.writeFileSync(fakeBin, `import { readFileSync } from "node:fs";
 const args = process.argv.slice(2);

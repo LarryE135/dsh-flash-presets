@@ -102,7 +102,7 @@ profile 补丁会**整体替换**这一行的 `config`（DSH 的 patch 语义）
 #### 在 DSH 沙箱里运行（默认，`sandbox: auto`）
 
 DSH 有沙箱提供者（`ctx.sandbox`，官方组合里是 `@deepseek-ai/dsh-sandbox-local`：Windows 上是 ACL 受限令牌 runner，Linux 上是 bwrap / Landlock）时，
-fl_bash 先通过 `ctx.sandbox.confine` 应用会话策略，再启动引擎。Windows 长命令在没有可用待命进程时也会启动受限的 `flash-sh --standby`，握手成功后才通过标准输入发送脚本。握手失败不会重放命令。
+fl_bash 先通过 `ctx.sandbox.confine` 应用会话策略，再启动引擎。Windows 长命令在没有可用待命进程时也会启动受限的 `flash-sh --standby`，握手成功后才通过标准输入发送脚本。握手前退出会保留非零退出码供沙箱诊断，脚本不会重放。
 
 沙箱中的简单 Python 输出探针（例如 `python -B -c "print(1)"`）可以携带常用解释器开关。超出简单输出范围的脚本仍按原策略审批。
 
@@ -172,7 +172,8 @@ DSH 的工具管线默认不为任何工具弹审批（审批只用于沙箱升�
   `git lfs install` / `uninstall` / `update` / `migrate`（改 hook / config、重写历史）和不认识的 lfs 子命令每次都问，远程写成 URL / 路径时也每次问；
   只有命令名、操作和已识别的文件目标都匹配时，才会复用此前的确认。例如先后批准过 `npm test` 和 `node a.js`，之后 `node a.js && npm test` 不再问；
   但 `node a.js | npm test` 多了 `|`、`node gen.js > out.txt` 多了 node 的 `>`、`node a.js && rm x` 多了 `rm`，各要再问一次。
-  批准 `echo hi > notes.txt` 后，改写其他文件或换成追加写入仍会询问。读取工作区和临时目录之外的文件不会计入会话记忆。
+  批准 `echo hi > notes.txt` 后，显式使用 `1>` 仍可复用这次批准。改写其他文件、追加写入或改写错误输出时会重新询问。
+  对于能从命令行识别的输入路径，包括复制源文件、归档输入和解释器脚本，若路径位于工作区和临时目录之外，插件不会复用或保存审批。退回模式没有文件隔离，插件无法预判程序运行时自行打开的文件或清单中列出的路径。
   **写到会被别的工具当代码 / 配置执行的路径每次都问、不进记忆**：路径任意一级是 `.git`、`.husky`、`.githooks`、`.vscode`、`node_modules`，
   `.venv`、`venv`、`.cargo`、`.idea`、`.devcontainer`、`.yarn`，
   或在 `.github/workflows`、`.github/actions` 下；文件名是 `package.json`、`.npmrc*`、`.yarnrc*`、`.pnpmfile.[c|m]js`、`.env*`、`Makefile`、`.gitattributes`、`.gitmodules`、`.gitconfig`、

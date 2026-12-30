@@ -410,6 +410,37 @@ ok(mod.needsApproval("read-only", "read-only") === true && mod.needsApproval("re
   }
   for (const cmd of ["echo ${!BASH*}", "echo ${!BASH@}", "echo ${!arr[@]}", "echo ${!arr[*]}"]) ok(!c(cmd).reasons.some((x) => /indirect expansion/.test(x)), "间接展开的列名写法不受影响：" + JSON.stringify(cmd), JSON.stringify(c(cmd)));
   ok(c("ls -la").cacheable && c("ls -la").heads.join() === "ls", "只读命令仍是可记忆的分类结果");
+  for (const cmd of ["git branch -avv", "git branch -rl topic", "git tag -ln3 v1"]) {
+    ok(mod.approvalRules(c(cmd)).join() === "cmd:git", "只读组合短选项 " + cmd);
+  }
+  for (const cmd of ["git branch -av topic", "git branch -vD topic", "git tag -af v1", "git branch --format -l topic"]) {
+    ok(!mod.approvalRules(c(cmd)).includes("cmd:git"), "非列表操作不能借用 git 只读记忆 " + cmd);
+  }
+  for (const opt of ["--fi", "--fil", "--filter", "--filters"]) {
+    const r = c("git cat-file " + opt + " HEAD:notes.txt");
+    ok(!r.cacheable && r.reasons.some(x => x.includes("external helper")), "cat-file 过滤器前缀每次确认 " + opt);
+  }
+  ok(c("git cat-file --batch-check --filter=blob:none").cacheable, "cat-file 对象筛选参数保留普通读取语义");
+  for (const cmd of ["cp ../a b", "cp -t sub a ../a", "install ../a b", "install -D -t sub ../a",
+    "tar -cf out.tar ../src", "tar -tf../out.tar", "tar -cf out.tar -T../list", "tar cfX out.tar ../skip src",
+    "tar -cf out.tar --files-from=../list", "tar -cf out.tar --exclude-from=../skip src",
+    "unzip -l ../out.zip", "node --no-warnings ../test.js", "python -I ../test.py"]) {
+    const r = c(cmd);
+    ok(!r.cacheable && r.readsOutside, "外部输入不可复用本地文件的批准 " + cmd, JSON.stringify(r));
+  }
+  for (const cmd of ["mv ../a b", "ln ../a b"]) ok(!c(cmd).cacheable, "外部源不可记忆 " + cmd);
+  for (const cmd of ["cp ./a b", "cp -t sub a", "tar -cf out.tar src", "tar -cf out.tar -Xskip src",
+    "tar -tf set.tar", "unzip -l set.zip", "node ./test.js"]) {
+    ok(c(cmd).cacheable, "工作区内输入仍可记忆 " + cmd, JSON.stringify(c(cmd)));
+  }
+  const redirRule = suffix => mod.approvalRules(c("echo hi " + suffix)).join();
+  for (const op of [">", ">>"]) {
+    ok(redirRule(op + " out") === redirRule("1" + op + " out"), "默认标准输出与显式 1 等价 " + op);
+    ok(redirRule("&" + op + " out") === redirRule(op + " out 2>&1"), "合并输出与紧邻的描述符复制等价 " + op);
+    ok(redirRule(op + " out") !== redirRule("2" + op + " out") && redirRule(op + " out") !== redirRule("&" + op + " out"),
+      "标准输出、错误输出与合并输出权限分开 " + op);
+  }
+  ok(redirRule("> out") !== redirRule("1>> out") && redirRule("&> out") !== redirRule("2>&1 > out"), "追加和描述符顺序不能合并");
   ok(mod.approvalRules(c("grep x f | sort")).join() === "cmd:grep,cmd:sort,feat:|", "记忆规则按命令名 + 特征拆开");
   ok(mod.approvalRules(c("echo hi > out.txt")).join() === 'cmd:echo,feat:>@echo,redir:["echo",">",["/w/proj/out.txt"]]', "写文件 > 绑定到命令头（>@echo）", mod.approvalRules(c("echo hi > out.txt")).join());
   // 审计 P2-1：> / & 绑定到产生它的命令头
@@ -531,10 +562,23 @@ ok(mod.needsApproval("read-only", "read-only") === true && mod.needsApproval("re
   await run("echo hi > notes.txt", P2, cfg, mP2);
   r = await run("echo bye > ./notes.txt", P2, cfg, mP2);
   ok(asked.length === 1 && !r.asked, "相同目标的等价路径可复用审批");
+  r = await run("echo bye 1> notes.txt", P2, cfg, mP2);
+  ok(asked.length === 1 && !r.asked, "显式标准输出复用同一目标的默认重定向审批");
   r = await run("echo bye > other.txt", P2, cfg, mP2);
   ok(asked.length === 2 && r.asked, "更换重定向目标时重新确认");
   r = await run("echo bye >> other.txt", P2, cfg, mP2);
   ok(asked.length === 3 && r.asked, "切换追加和覆盖时重新确认");
+  {
+    const session = agent("copy-source");
+    const cache = new mod.SessionApprovals();
+    const copy = src => mod.gate({}, cfg, { agent: session }, "cp " + src + " out", W, cache);
+    const local = await copy("./input.txt");
+    const repeat = await copy("./input.txt");
+    const outside = await copy("../input.txt");
+    const again = await copy("../input.txt");
+    ok(local.asked && !repeat.asked && outside.asked && again.asked,
+      "同一目标改用工作区外同名复制源时，既不复用本地审批，也不记忆外部审批");
+  }
   for (const prefix of ["git diff --output=", "git interpret-trailers --in-place ", "git mv input.txt ", "sed -i s/a/b/ ", "cp input.txt "]) {
     const session = agent("target-" + prefix);
     const cache = new mod.SessionApprovals();

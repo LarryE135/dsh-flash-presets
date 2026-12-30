@@ -216,12 +216,15 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
 // Git 只读查询和会写引用、改文件或调用外部程序的操作分开判断。
 {
   const where = { cwd: ws, workspace: ws };
-  for (const command of ["git branch --list", "git tag --list", "git fsck", "git cat-file -p HEAD",
+  for (const command of ["git branch --list", "git branch -av", "git branch -rv", "git branch -avv", "git branch -arv",
+    "git branch -vl topic", "git tag --list", "git tag -ln3", "git tag -il v1", "git fsck", "git cat-file -p HEAD",
+    "git cat-file --batch-check --filter=blob:none",
     "git interpret-trailers --parse notes.txt", "git interpret-trailers --in-place notes.txt"]) {
     ok(mod.sandboxAskReasons(command, where).length === 0, "沙箱内普通 Git 操作 " + command);
   }
   for (const command of ["git branch draft", "git tag draft", "git fsck --lost-found", "git fsck-objects --lost-found",
-    "git cat-file --textconv HEAD:notes.txt", "git cat-file --filters HEAD:notes.txt",
+    "git branch -vf draft", "git branch -av draft", "git tag -af v1", "git tag -ln3d v1",
+    "git cat-file --textconv HEAD:notes.txt", "git cat-file --filters HEAD:notes.txt", "git cat-file --fi HEAD:notes.txt",
     "git interpret-trailers --in-place --parse package.json", "git interpret-trailers --in --trailer subject -- package.json"]) {
     ok(mod.sandboxAskReasons(command, where).length > 0, "Git 操作需要确认 " + command);
   }
@@ -426,6 +429,21 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
 }
 
 // ── 7. runner 失败 → 这次报错不重跑，下次仍隔离 ──
+if (process.platform === "win32") {
+  const sb = fakeSandbox({ sim: "fail" });
+  const h = harness({ sandbox: sb });
+  resetCalls();
+  const long = "# " + "x".repeat(40000) + "\necho fixture";
+  await rejects(h.run(long), /SANDBOX_UNAVAILABLE — possible sandbox runner failure before handshake; script not sent/, "握手前 runner 退出 127 仍识别启动失败");
+  ok(sb.confineCalls.length === 1 && sb.confineCalls[0].argv.includes("--standby") && calls().length === 0,
+    "长命令遇到 runner 启动失败不发送、不重放");
+  await rejects(h.run("echo again"), /SANDBOX_UNAVAILABLE — possible sandbox runner failure/, "握手前退出不算隔离成功");
+  sb.sim = "pass";
+  await h.run("echo ordinary");
+  sb.sim = "fail";
+  await rejects(h.run(long), /before handshake; script not sent/, "已有成功记录时也能确认长脚本尚未发送");
+  ok(calls().length === 1 && sb.confineCalls.length === 4, "只执行成功的短命令，失败的长命令均未重放");
+}
 {
   const sb = fakeSandbox({ sim: "fail" });
   const h = harness({ sandbox: sb });
