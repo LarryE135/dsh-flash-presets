@@ -145,6 +145,7 @@ console.log("fl-bash 沙箱待命池（SandboxedStandbyPool）单元测试");
         head.push("--write-sid", "S-1-4-ws", "--temp-write-sid", "S-1-4-" + sid);
       }
       if (state.banner) head.push("--bad-banner");
+      if (state.padding) head.push("--padding", state.padding);
       return {
         argv: [...head, "--", ...argv],
         enforcement: "partial",
@@ -162,6 +163,35 @@ console.log("fl-bash 沙箱待命池（SandboxedStandbyPool）单元测试");
   const pool = new mod.SandboxedStandbyPool(fakeBin, { enabled: true, isBundled: true, maxSlots: 2 });
   const def = mod.toolDefinition({ get: (n) => services[n] }, mod.resolveConfig({ enabled: true }, {}), fakeBin, { sandboxStandbyPool: pool });
   const exec1 = { agent: { session: { id: "s1", header: { cwd: ws }, cwd: ws } }, callId: "c1" };
+
+  // 长脚本冷启动不能依赖池命中。runner 仍负责隔离，只有一次握手、一次传输。
+  if (process.platform === "win32") {
+    const cold = mod.toolDefinition({ get: (n) => services[n] }, mod.resolveConfig({ enabled: true, maxOutputBytes: 200000 }, {}), fakeBin);
+    const command = "# " + "x".repeat(40000) + "\necho long";
+    const value = await cold.execute({ command }, exec1);
+    const payload = JSON.parse(value.stdout);
+    ok(value.exitCode === 0 && payload.via === "standby" && payload.cmd === command && payload.session === "s1"
+      && payload.tag === "workspace-write|" + tempOf("s1") && payload.temp === tempOf("s1")
+      && confineCalls.length === 1 && confineCalls[0].argv.join("|") === fakeBin + "|--standby",
+      "Windows 长脚本经原沙箱传输，保留完整命令与私有 TEMP");
+    state.banner = true;
+    const bad = await cold.execute({ command }, exec1);
+    ok(bad.exitCode === 1 && !bad.timedOut && bad.stdout === "" && /script not sent.*handshake/.test(bad.error)
+      && confineCalls.length === 2, "坏握手不发送长脚本、不回退重放", bad.error);
+    state.banner = false;
+    confineCalls.length = 0;
+    // 脚本自身的转义长度尚未超限，加上 runner 才越过 CreateProcessW 的上限。
+    state.padding = "x".repeat(600);
+    const quoted = "# " + '"'.repeat(16200) + "\necho quoted";
+    const wrapped = await cold.execute({ command: quoted }, exec1);
+    const framed = JSON.parse(wrapped.stdout);
+    ok(wrapped.exitCode === 0 && framed.via === "standby" && framed.cmd === quoted
+      && framed.tag === "workspace-write|" + tempOf("s1") && framed.temp === tempOf("s1")
+      && confineCalls.at(-1).argv.join("|") === fakeBin + "|--standby",
+      "Windows 引号密集脚本按完整 runner 命令行选择帧传输，保持沙箱与私有 TEMP");
+    delete state.padding;
+    confineCalls.length = 0;
+  }
 
   // 第一次：冷启动走 direct，然后后台预热
   const oldEncoding = process.env.PYTHONIOENCODING;

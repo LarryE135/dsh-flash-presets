@@ -18,7 +18,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { readEffectivePreset, projectKey, sessionDirName, sessionGenerations } from './lib/session-scan.mjs';
-import { inspectProfile } from './lib/preset-profile.mjs';
+import { inspectProfile, presetBucket } from './lib/preset-profile.mjs';
 import { auditDisplay, auditOptions } from './lib/cli-options.mjs';
 
 const opts = auditOptions();
@@ -148,20 +148,20 @@ for (const entry of entries(root) ?? []) {
 const isListed = (row) => workspace.listed.has(row.sid) || workspace.listed.has(row.dirSid);
 const isArchived = (row) => workspace.archived.has(row.sid) || workspace.archived.has(row.dirSid);
 const isVisibleRow = (row) => isListed(row) && !isArchived(row);
-const bucketOf = (id) => {
-  if (id === null) return 'none';
-  if (roster.ids.has(id)) return 'defined';
-  if (Object.prototype.hasOwnProperty.call(targets, id)) return aliasLayer && targets[id] ? 'aliased' : 'unresolved';
-  return 'orphan';
-};
-const runsAs = (id) => (id === null ? 'default' : bucketOf(id) === 'aliased' ? targets[id] : bucketOf(id) === 'defined' ? id : null);
+const bucketOf = id => presetBucket(roster, id);
+function runsAs(id, bucket) {
+  if (bucket === 'none') return 'default';
+  if (bucket === 'defined') return id;
+  if (bucket === 'aliased') return Object.hasOwn(roster.hostAliases, id) ? roster.hostAliases[id] : targets[id];
+  return null;
+}
 const buckets = { none: 0, defined: 0, aliased: 0, unresolved: 0, orphan: 0 };
 const byAlias = Object.create(null);
 const byRunsAs = Object.create(null);
 for (const row of rows) {
   const bucket = bucketOf(row.effective);
   buckets[bucket]++;
-  const target = runsAs(row.effective);
+  const target = runsAs(row.effective, bucket);
   byRunsAs[target === null ? '(不可解析)' : target] = (byRunsAs[target === null ? '(不可解析)' : target] ?? 0) + 1;
   if (bucket !== 'aliased') continue;
   const entry = byAlias[row.effective] ?? { total: 0, visible: 0, hidden: 0, runsAs: target };
@@ -179,6 +179,8 @@ const report = {
   roster: { ids: [...roster.ids].sort(), source: display.source(roster.source) },
   aliasLayer,
   configError: display.configError(roster.error),
+  hostAliases: roster.hostAliases,
+  unconfirmedHostIds: roster.unconfirmedHostIds,
   aliases: targets,
   sessions: rows.length,
   storage,
@@ -222,7 +224,9 @@ if (AS_JSON) {
   console.log('   alias 表：' + Object.keys(targets).length + ' 个历史 id，按可用目标逐项匹配');
   console.log('   分布：defined ' + buckets.defined + '｜aliased ' + buckets.aliased + '｜unresolved ' + buckets.unresolved + '｜none ' + buckets.none + '｜orphan ' + buckets.orphan);
   if (buckets.unresolved > 0) {
-    console.log('   ✗ ' + buckets.unresolved + ' 个历史 id 会话在当前配置下缺少可用别名或目标');
+    const unknown = rows.filter(r => roster.unconfirmedHostIds.includes(r.effective));
+    if (unknown.length) console.log('   ✗ ' + unknown.length + ' 个会话的宿主预设待确认，请设置对应的 DSH_INSTALL_DIR 再检查');
+    if (buckets.unresolved > unknown.length) console.log('   ✗ ' + (buckets.unresolved - unknown.length) + ' 个历史 id 会话缺少可用别名或目标');
   }
   if (buckets.orphan > 0) {
     for (const row of rows.filter((r) => bucketOf(r.effective) === 'orphan').slice(0, LIMIT)) console.log('   ✗ ' + row.sid + ' → ' + row.effective);
@@ -231,8 +235,7 @@ if (AS_JSON) {
   console.log('③ 记录层（打开后头部标签写什么）');
   if (buckets.aliased === 0) console.log('   没有会话通过别名层解析');
   else {
-    console.log('   ! ' + buckets.aliased + ' 个会话记录的是历史 id（' + pct(buckets.aliased) + '），解析靠 alias 兜底，');
-    console.log('     但头部标签是按 roster 查名字的，查不到就直接显示原始 id → 视觉上“没对齐”。');
+    console.log('   ' + buckets.aliased + ' 个会话通过宿主或 Flash 别名解析（' + pct(buckets.aliased) + '），记录里仍保留原始 id。');
     for (const [id, entry] of Object.entries(byAlias).sort((a, b) => b[1].total - a[1].total)) {
       console.log('     ' + String(entry.total).padStart(4) + '  ' + id.padEnd(24) + ' 侧栏可见 ' + String(entry.visible).padStart(3) + '  不可见 ' + String(entry.hidden).padStart(3) + '  → 实际跑 ' + entry.runsAs);
     }

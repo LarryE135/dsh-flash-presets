@@ -189,6 +189,12 @@ if (process.platform === "win32") {
   const previous = process.env.TMPDIR;
   try {
     process.env.TMPDIR = outside;
+    const long = await t(call("# " + "a".repeat(40000) + "\n" + readShellFacts));
+    ok(long.exitCode === 0 && long.sandbox?.mode === "workspace-write" && long.stdout === "1|" + sessionId,
+      "真实沙箱冷启动：超过 Windows 命令行长度的脚本仍保留隔离与会话变量", JSON.stringify(long).slice(0, 400));
+    const quoted = await t(call("# " + '"'.repeat(16200) + "\n" + readShellFacts));
+    ok(quoted.exitCode === 0 && quoted.sandbox?.mode === "workspace-write" && quoted.stdout === "1|" + sessionId,
+      "真实沙箱冷启动：引号密集脚本计入 runner 参数后仍可传输", JSON.stringify(quoted).slice(0, 400));
     const cold = await t(call('f=$(mktemp) && echo cold-ok > "$f" && cat "$f" && echo "$TMPDIR"'));
     ok(cold.exitCode === 0 && cold.stdout.includes("cold-ok") && !cold.stdout.includes(outside),
       "真实插件冷启动：显式 TMPDIR 不覆盖私有临时目录", JSON.stringify(cold).slice(0, 400));

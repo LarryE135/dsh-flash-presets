@@ -41,7 +41,7 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Continue'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 
-$ExpectedSha256 = '13aa7bfd90e2f5c25567abcd6f8551caf0a350bfcda29f73a4ddab45795fad10'
+$ExpectedSha256 = '42a0ee090fe9285324c77d36a0ac6ce94fc19b7b9d711400f7d81ffa69b3ca70'
 $RowId = 'fl-bash-standalone'
 $PackageName = 'fl-bash'
 
@@ -167,7 +167,8 @@ Write-Host 'flash-sh 自检（只读）' -ForegroundColor Cyan
 
 # ── 1. 平台 ─────────────────────────────────────────────────────────────────
 Write-Section '1. 平台'
-$onWindows = ($env:OS -eq 'Windows_NT')
+# DSH 的子进程可能没有继承 OS 和 PROCESSOR_ARCHITECTURE。
+$onWindows = ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT)
 if (-not $onWindows) {
   Write-Bad '不是 Windows：fl_bash 只在 Windows x64 上注册'
 } else {
@@ -179,7 +180,7 @@ if (-not $onWindows) {
   $isArm = ($osArch -eq 'Arm64') -or ($procArch -eq 'ARM64') -or ($wow -eq 'ARM64')
   if ($isArm) {
     Write-Warn2 'ARM64 Windows：插件只在 DSH 进程的 process.arch 为 x64 时注册。DSH 若以 x64 版（模拟）运行则 arch=x64，会注册；若以原生 ARM64 版运行则 arch=arm64，不注册。'
-  } elseif (($procArch -eq 'AMD64') -or ($wow -eq 'AMD64')) {
+  } elseif (($osArch -eq 'X64') -or ($procArch -eq 'AMD64') -or ($wow -eq 'AMD64')) {
     Write-Ok 'Windows x64'
   } else {
     Write-Bad ('不是 x64 Windows（' + $procArch + '）：fl_bash 不会注册')
@@ -285,9 +286,9 @@ if (Test-Path -LiteralPath $BinPath -PathType Leaf) {
     }
     if ($isBundledBin -and $hash -ne $ExpectedSha256) { $verified = $false }
     if ($hash -eq $ExpectedSha256) {
-      Write-Ok '与 fl-bash 1.2.3 发布的 exe 相同'
+      Write-Ok '与 fl-bash 1.2.7 发布的 exe 相同'
     } else {
-      Write-Warn2 ('与 1.2.3 发布的 exe（' + $ExpectedSha256.Substring(0, 12) + '…）不同；自定义 binPath 时可忽略')
+      Write-Warn2 ('与 1.2.7 发布的 exe（' + $ExpectedSha256.Substring(0, 12) + '…）不同；自定义 binPath 时可忽略')
       if (-not $isBundledBin) {
         if ([System.IO.Path]::GetExtension($canonBin) -ine '.exe') {
           $verified = $false

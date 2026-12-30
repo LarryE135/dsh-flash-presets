@@ -815,6 +815,7 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
       const modules = {
         "@deepseek-ai/dsh-tool-registry-ptc": "./" + ptc,
         "@deepseek-ai/dsh-tools/pipeline": "./native.mjs",
+        "@deepseek-ai/dsh-scope": "./scope.mjs",
         "@deepseek-ai/dsh-agent-tool-presentation": "./legacy.mjs",
       };
       const file = "hybrid-" + ptc;
@@ -840,6 +841,7 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
     await assert.rejects(loadHybrid("broken.mjs"), { code: "ERR_MODULE_NOT_FOUND", message: /ptc-internal-dependency/ });
     check(true, "hybrid：0.2 缺少独立 PTC 模块时交给宿主的 ptc 展示插件，内部缺包仍报错");
 
+    write("scope.mjs", "export const scopeOf = ctx => ctx.presetScope;");
     write("native.mjs", `
       export class NativeToolRegistry {
         #tools = new Set();
@@ -1103,23 +1105,40 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
         },
         inject(deps, fn) {
           assert.deepEqual(deps, ["cuaTools"]);
-          fn({
+          let remove;
+          queueMicrotask(() => fn({
             cuaTools: {
               mount(_scope, exposedTool) {
                 mountCalls.push(exposedTool);
-                cuaCtx.mountedRoot.register({ name: exposedTool });
+                remove = cuaCtx.mountedRoot.register({ name: exposedTool });
               },
             },
-          });
-          return { dispose() { disposedCuaFork += 1; } };
+          }));
+          return { dispose() { remove?.(); disposedCuaFork += 1; } };
         },
       };
-      apply(cuaCtx, {});
+      await apply(cuaCtx, {});
       cuaCtx.mountedRoot.register({ name: "skill" });
       assert.deepEqual(mountCalls, ["cua_run_code"], "0.4.1-alpha.1: hybrid 应向 cuaTools 请求挂载 cua_run_code");
       assert.deepEqual(cuaCtx.mountedRoot.getAll().map((t) => t.name).sort(), ["cua_run_code", "run_code", "skill"]);
       for (const cleanup of cleanups) cleanup();
+      assert.deepEqual(cuaCtx.mountedRoot.getAll().map(t => t.name), ["run_code"], "释放后移除桌面工具注册");
       assert.equal(disposedCuaFork, 1, "0.4.1-alpha.1: effect 释放时应清理 cuaTools 注入分支");
+
+      // Cordis 的同级行并行加载。显式声明本身就是选择，禁用时也不能重新挂回。
+      for (const row of [
+        { name: "@deepseek-ai/dsh-tool-cua", disabled: true },
+        { name: "@deepseek-ai/dsh-tool-cua", config: { exposedTool: "cua" } },
+        { group: true, config: [{ name: "@deepseek-ai/dsh-tool-cua", config: { exposedTool: "cua_run_code" } }] },
+        ...["cordis:group", "@cordisjs/group", "@deepseek-ai/cordis-plugin-group"].map(name => ({
+          name, config: [{ name: "@deepseek-ai/dsh-tool-cua", disabled: true }],
+        })),
+      ]) {
+        const parent = { tree: { root: { data: [row] } } };
+        const explicit = { ...cuaCtx, fiber: { uid: 11, isLive: true, entry: { parent } } };
+        await apply(explicit, {});
+        assert.deepEqual(mountCalls, ["cua_run_code"], "已声明桌面工具时自动挂载应让位");
+      }
 
       // 若作用域内已有显式挂载的 cua / cua_run_code，不得重复挂载覆盖用户配置（含预设作用域内的隔离注册）
       const installScopeDir = path.join(dir, "dsh-install-scope", "node_modules", "@deepseek-ai", "dsh-scope");
@@ -1137,6 +1156,7 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
       const skippedCalls = [];
       let deferredCuaFn = null;
       const presetKey = { preset: "custom-cua" };
+      const sibling = { preset: "other" };
       const skipCtx = {
         fiber: { uid: 12, isLive: true },
         [kScope]: presetKey,
@@ -1158,17 +1178,44 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
         inject(_deps, fn) { deferredCuaFn = fn; return { dispose() {} }; },
       };
       await apply(skipCtx, {});
-      // 仅在 presetKey 作用域内可见 cua，全局作用域（undefined）不可见，验证 scopeOf 正确透传
-      skipCtx.mountedRoot.include({
-        get(name, scope) { return scope === presetKey && name === "cua" ? { name: "cua" } : undefined; },
-        getAll(scope) { return scope === presetKey ? [{ name: "cua" }] : []; },
+      // 当前作用域的显式工具应优先，兄弟预设的工具不应影响挂载。
+      for (const name of ["cua", "cua_run_code"]) {
+        const remove = skipCtx.mountedRoot.include({
+          get(_name, scope) { return scope === presetKey && _name === name ? { name } : undefined; },
+          getAll(scope) { return scope === presetKey ? [{ name }] : []; },
+        });
+        const injectCua = key => deferredCuaFn({
+          [kScope]: key,
+          cuaTools: { mount(_scope, exposedTool) { skippedCalls.push(exposedTool); } },
+        });
+        injectCua(presetKey);
+        assert.deepEqual(skippedCalls, [], "预设作用域内已有 " + name + " 时不得重复挂载");
+        injectCua(sibling);
+        assert.deepEqual(skippedCalls.splice(0), ["cua_run_code"]);
+        remove();
+      }
+      // 未声明 installation 时走模块自己的 scopeOf。模拟服务撤销后重新提供，不能沿用旧注册。
+      await apply({ ...skipCtx, get: () => undefined }, {});
+      const root = skipCtx.mountedRoot;
+      let removeProgram;
+      const reinject = () => deferredCuaFn({
+        presetScope: presetKey,
+        cuaTools: { mount(_scope, name) {
+          skippedCalls.push(name);
+          removeProgram = root.include({
+            get(_name, scope) { return scope === presetKey && _name === name ? { name } : undefined; },
+            getAll(scope) { return scope === presetKey ? [{ name }] : []; },
+          });
+        } },
       });
-      deferredCuaFn({
-        [kScope]: presetKey,
-        cuaTools: { mount(_scope, exposedTool) { skippedCalls.push(exposedTool); } },
-      });
-      assert.deepEqual(skippedCalls, [], "预设作用域内显式已存在 cua 时不得重复调用 cuaTools.mount");
-      check(true, "hybrid：DSH 0.4.1-alpha.1 cuaTools 自动挂载 cua_run_code、预设作用域显式让位与释放清理");
+      reinject();
+      reinject();
+      assert.deepEqual(skippedCalls, ["cua_run_code"], "重复提供同一作用域的服务时不能再次注册");
+      removeProgram();
+      reinject();
+      assert.deepEqual(skippedCalls, ["cua_run_code", "cua_run_code"], "提供者恢复后可以重新挂载");
+      removeProgram();
+      check(true, "hybrid：桌面工具分组声明、作用域让位、服务恢复与释放清理");
     }
     for (const [suffix, source, expected] of [
       ["broken", "throw new Error('host import failed')", /host import failed/],
@@ -1183,6 +1230,11 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
       ] } } });
       await assert.rejects(apply(broken.hostCtx, {}), expected);
       assert.equal(broken.getMounted(), null);
+      const badScope = makeHostCtx({ pluginPackages: { resolution: { entries: [
+        { name: "@deepseek-ai/dsh-scope", scope: "installation", packageDir: badDir },
+      ] } } });
+      await assert.rejects(apply(badScope.hostCtx, {}), suffix === "broken" ? expected : /scopeOf/);
+      assert.equal(badScope.getMounted(), null, "已解析的宿主 scope 模块失效时不能混用 profile 副本");
     }
     check(true, "hybrid：#186 宿主 installation 作用域解析（entries / packageOf / installAnchor / 缓存 / 释放守卫）");
   } catch (error) {

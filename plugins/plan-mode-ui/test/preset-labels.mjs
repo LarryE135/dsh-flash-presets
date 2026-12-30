@@ -94,7 +94,9 @@ function switchLanguage(lang) { active = lang; for (const listener of listeners)
 const bundles = new Map();
 const locale = {
   getLocale: () => ({ active }),
+  getSnapshot: () => ({ active }),
   register(ns, dicts) {
+    if (bundles.has(ns)) throw new Error("duplicate locale namespace " + ns);
     bundles.set(ns, dicts);
     return () => { if (bundles.get(ns) === dicts) bundles.delete(ns); };
   },
@@ -136,18 +138,25 @@ const surfaces = [hero, header, settings, composer].flatMap((name) => {
 
 // The reads predate plugin activation. Hold them until after several language
 // changes so neither a second read nor any wall-clock delay can fix stale data.
-const pending = surfaces.map(({ face }) => face.load());
+const pending = [];
+for (const { name, face } of surfaces) {
+  const before = reads;
+  pending.push(face.load());
+  // 0.4.1-alpha.1 的设置页用微任务发出请求。让每个入口单独发起读取，名单仍保持未返回。
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads - before, 1, name + " must read the initial roster exactly once");
+}
+const initialReads = reads;
 const section = surfaces.find(({ name }) => name === settings);
 const viewing = section.face.view(row.id);
 plugin.apply(ctx);
+assert.ok(bundles.has("flash-presets"));
+assert.ok(slots.entries(composer).some(entry => entry.locale === "flash-presets"));
 switchLanguage("zh");
 switchLanguage("ru");
 roster.resolve({ ok: true, value: { presets: [row] } });
 await Promise.all(pending);
-// DSH 0.4.1-alpha.1 将 AgentPresetSectionController.load() 改为微任务异步发起 readRoster，
-// 在全部初次加载完成后锚定基线，确保每次初载不超过位点数且后续语言切换 0 次重载。
-const loadedReads = reads;
-assert.ok(loadedReads >= 1 && loadedReads <= surfaces.length, "initial reads must not exceed surface count");
+assert.equal(reads, initialReads, "language changes during initial load must not reload the roster");
 detail.resolve({ ok: true, value: { agentPreset: row.id, name: row.name, content: "plugins: []" } });
 await viewing;
 assert.deepEqual(events, [], "plugin activation must not simulate a reconnect");
@@ -164,17 +173,22 @@ for (const [language, expected] of [
   assert.equal(section.entry.component, section.original, "a remount would close the viewer");
   assert.equal(section.face.hooks.agentPresetSection.getSnapshot().rows[0].isDefault, true);
 }
-assert.equal(reads, loadedReads, "language changes must not reload the roster");
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(reads, initialReads, "language changes must not reload the roster");
 assert.deepEqual(events, []);
 plugin.dispose();
+assert.equal(bundles.has("flash-presets"), false, "plugin must release its locale namespace");
 assert.equal(section.face.hooks.agentPresetSection.getSnapshot().rows[0], row);
 assert.equal(section.face.hooks.agentPresetSection.getSnapshot().view.title, row.name);
 // A late plugin load must also pick up the already open viewer without closing it.
 switchLanguage("ru");
 plugin.apply(ctx);
+assert.ok(bundles.has("flash-presets"));
+assert.ok(slots.entries(composer).some(entry => entry.locale === "flash-presets"));
 assert.ok(section.render().includes("view · Flash Lean v3.5 (lean-v3.5)"));
 assert.equal(section.entry.component, section.original);
 plugin.dispose();
+assert.equal(bundles.has("flash-presets"), false, "plugin must release its locale namespace");
 assert.equal(section.face.hooks.agentPresetSection.getSnapshot().rows[0], row);
 for (const { entry, original } of surfaces) assert.equal(entry.component, original);
 assert.deepEqual(Object.getOwnPropertyDescriptors(remote), originals);

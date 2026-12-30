@@ -19,7 +19,7 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/LarryE135/dsh-flash-presets?style=flat-square&color=5d6762"></a>
 </p>
 
-<p><sub>Current version: 0.4.5 · Plan Mode 1.0.0 · fl-bash 1.2.3 · Requires DSH &gt;=0.2.1-rc.5</sub></p>
+<p><sub>Current version: 0.4.5 · Plan Mode 1.0.0 · fl-bash 1.2.3 (development branch 1.2.7) · Requires DSH &gt;=0.2.1-rc.5</sub></p>
 
 <p>
   <a href="#whats-included">What's Included</a> ·
@@ -57,7 +57,7 @@ One plugin card adds 4 ready-to-use modules to DSH, keeping the preset picker cl
 | **`lean-v3.5`** (Default preset) | Enabled | Default efficiency preset (13 rules, `25%` compaction): lowest tokens and fastest turnaround for everyday coding and batch work; switches automatically to hybrid tools with Computer Use on, pure PTC otherwise |
 | **`lean-v3.5 balance`** | Enabled | Looser-constraint preset (4 baseline rules, `35%` / ~350K compaction): drops early-stop and turn-cap limits for complex debugging, refactors, and long-context work |
 | **Flash Lean Presets** (`flash-presets`) | Enabled | "Settings → Flash Presets" workbench with per-preset context sliders, assess plan mode, zero-token efficiency/acceptance panels, prefix-cache protection, `glob`/`grep` concurrency, Windows `pwsh` isolation & opt-in delivery gate |
-| **`fl-bash`** (Windows Bash) | Win x64 on | Bundled 3.12 MiB single-binary native Bash (`1.2.3`, no Git Bash/WSL required), running inside the DSH sandbox with a standby pool; skipped gracefully on other platforms |
+| **`fl-bash`** (Windows Bash) | Win x64 on | Bundled 3.26 MiB single-binary native Bash (`1.2.7`, no Git Bash/WSL required), running inside the DSH sandbox with a standby pool; skipped gracefully on other platforms |
 
 > **Profile-wide scope**: read-only `glob`/`grep` concurrency (`DSH_FLASH_PRESETS_CONCURRENCY=0` disables) and the in-memory legacy preset-ID alias layer (`DSH_FLASH_PRESETS_ALIAS=0` disables) apply across the target profile, alongside lightweight input trimming (`tool-skill.catalogDescriptionMaxLength: 60`).
 
@@ -131,7 +131,7 @@ dsh plugin --profile web add ./dsh-flash-presets-0.4.5.tgz
 > [!TIP]
 > - **Web** users can run the commands above and reload the page.
 > - **Desktop** users can paste `github:LarryE135/dsh-flash-presets#v0.4.5` or the absolute path to the downloaded `.tgz` file into **Plugins → Add plugin**. **Quit and restart** the app after installation. The npm CLI for DSH `0.3.0-rc.4` rejects `--profile desktop`.
-> - Always pin exact versions; to upgrade later, re-run `add` with the new version. CI pins 5 DSH versions (`0.2.1-rc.5`, `0.3.0-rc.4`, `0.3.0-rc.5` on Linux and `0.4.0-rc.1` on PRs and main, with `0.2.2-rc.5` on Linux and `0.3.0-rc.5` on Windows in weekly and manual runs, plus non-blocking `latest` canary; `0.3.0+` requires Node `^24.22.3` or `>=26.13.1`).
+> - Pin exact versions and run `add` again with the new version to upgrade. CI pins 6 DSH versions. Pull requests and main cover `0.2.1-rc.5`, `0.3.0-rc.4`, `0.3.0-rc.5` (Linux), `0.4.0-rc.1` and `0.4.1-alpha.1`. Weekly and manual runs add `0.2.2-rc.5` on Linux and `0.3.0-rc.5` on Windows, plus a non-blocking check of `latest`. DSH `0.3.0+` requires Node.js `^24.22.3` or `>=26.13.1`.
 
 > [!WARNING]
 > DSH `0.4.0-alpha.1` rejects a compaction setting in Flash `0.4.4`. If both presets are disabled or existing sessions fail to open, keep the session files, install `0.4.5`, then fully quit and restart Desktop. See [compatibility notes](docs/版本与兼容性.md).
@@ -213,9 +213,9 @@ Click the plan icon next to the composer to open a 4-way adaptive popover (compa
 - **Conditional auto-approve & timeout guard**: `autoApprove` affects only plan review cards, never inquiry prompts; in `assess` mode, activates only after the user answers an inquiry or confirms direction in a follow-up. Also includes a PTC 10-minute review timeout guard (`DSH_FLASH_PRESETS_REVIEW_GUARD=0` disables).
 - **Host-identity auth**: all `/api/plan-mode/*` and `/api/flash-presets/*` routes enforce fail-closed DSH `owner` authentication (`401` / `403` / `503`) plus same-origin and header checks; set `DSH_PLAN_MODE_UI_HEADLESS=off` to disable silently in headless environments.
 
-### 4. `fl-bash 1.2.3` (Built-In Windows x64 Native Bash, On by Default)
+### 4. `fl-bash 1.2.7` (Built-In Windows x64 Native Bash, On by Default)
 
-- **Bundled shell**. This release includes [fl-bash 1.2.3](https://github.com/LarryE135/fl-bash/releases/tag/v1.2.3) (3.12 MiB), which fixes accidental deletion on empty paths, loss of backup directories and self-appending output loops. It includes built-in `readlink`/`expand`, expanded `jq 1.7` (`-f`/`--raw-output0`/`path()`), `awk isarray`, persistent `exec` redirections across control flow/functions, `ln`/`cp`/`mv` file-loss & Windows NTFS symlink fixes, and static `--check=read-only` AST inspection. Command substitution preserves non-UTF-8 bytes. The built-in `grep` accepts byte patterns on the command line and in pattern files. On CP936 systems, `test -f` and `cat` can use Chinese filenames from `cmd.exe /d /c dir /b` directly. The shell runs from a read-only copy under `LOCALAPPDATA` to avoid locking the installed file during upgrades.
+- **Bundled shell**. The development build includes [fl-bash 1.2.7](https://github.com/LarryE135/fl-bash/releases/tag/v1.2.7) (3.26 MiB), which protects earlier outputs in batch copies and fixes quoted array appends and negative indices in the built-in `jq`. It includes built-in `readlink`/`expand`, expanded `jq 1.7` (`-f`/`--raw-output0`/`path()`), `awk isarray`, persistent `exec` redirections across control flow/functions, `ln`/`cp`/`mv` file-loss & Windows NTFS symlink fixes, and static `--check=read-only` AST inspection. Command substitution preserves non-UTF-8 bytes. The built-in `grep` accepts byte patterns on the command line and in pattern files. On CP936 systems, `test -f` and `cat` can use Chinese filenames from `cmd.exe /d /c dir /b` directly. The shell runs from a read-only copy under `LOCALAPPDATA` to avoid locking the installed file during upgrades.
 - **Background jobs and monitoring**. With DSH jobs available, pass `run_in_background: true` to get a `jobId`. Use `job_list` for status, `job_output` for logs and exit codes, or `job_kill` to stop a job. Foreground execution remains the default. Both modes share the same approval, sandbox and timeout settings (120 seconds by default). Active foreground or background `fl_bash` tasks running over 10 seconds appear in the conditional 4th **Monitor** tab for that session (requires both `planMode` and Web UI enabled). [Usage example](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md#dsh-后台任务)
 - **Python and Node paths**. The tool description shows how to pass `"/tmp/a b.txt"` as a separate argument and read it with Python’s `sys.argv[1]`. `flash-sh` converts path arguments and leaves `/tmp/` and `/c/` paths embedded in source code unchanged.
 - **Default `pwsh` isolation**: once `fl_bash` registers on Windows x64, Flash presets hide inherited `pwsh` bindings and reject direct calls; set `DSH_FLASH_PRESETS_PREFER_FL_BASH=0` and restart to restore both shells.
@@ -224,7 +224,7 @@ Click the plan icon next to the composer to open a 4-way adaptive popover (compa
 | Execution Mode | Default Behavior | Always Prompts |
 |---|---|---|
 | **DSH System Sandbox (default `sandbox: auto`)** | Wrapped with `ctx.sandbox.confine` matching native sandbox semantics with zero prompts for normal workspace edits; `SandboxedStandbyPool` measured on 1.0.10 at **11–13 ms (10.8×)** | `sandbox_permissions` escalation retries (once, never remembered); writes to code-executed paths (`.git/`, `package.json`, `.npmrc`, `.env*`, `*.ps1`/`*.sh`, …, including obfuscated `sh -c`/inline-interpreter/`env`/`xargs` writes), build runners such as `make` and `cmake`, compiler response files, sensitive toolchain variables, and force-push / remote-branch deletion / publish commands (`npm publish`, `cargo publish`, `gh release create`, …) |
-| **Fallback without Sandbox (`approval: sandboxed`)** | Fail-closed per-command approval: workspace-contained pure read-only commands skip prompts; safe commands are remembered per session by command name & feature without cross-command borrowing | All sensitive writes above, archive extraction (`tar -x`/`unzip`/`7z x`), `rm -rf`, out-of-workspace/symlink escapes, `eval`/`source`/`. script`, `PATH`/`NODE_OPTIONS` edits, and unparseable syntax |
+| **Fallback without Sandbox (`approval: sandboxed`)** | Read-only commands inside the workspace run without a prompt. Session approvals match the command, operation and identified file targets. Changing a target or switching to append mode prompts again. | All sensitive writes above, archive extraction (`tar -x`/`unzip`/`7z x`), `rm -rf`, out-of-workspace/symlink escapes, `eval`/`source`/`. script`, `PATH`/`NODE_OPTIONS` edits, and unparseable syntax |
 
 - **Environment** Each call reads managed variables such as `DSH_HOME`, `DSH_SHELL` and `DSH_SESSION_ID` from the host's `shellEnv` for the current session. The shell filters inherited `DSH_*`, `AWS_*`, `GITHUB_*`, `NPM_CONFIG_*`, keys, passwords, tokens and URLs containing credentials.
 - **Disabling** Switch off `fl-bash` in Plugins or set `DSH_FL_BASH=0`. Set `DSH_FL_BASH_SANDBOX=0` to use per-command approval.

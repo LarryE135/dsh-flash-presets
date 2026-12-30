@@ -135,7 +135,7 @@ ok(/^[0-9a-f]{64}$/.test(mod.sha256File(exe)) && mod.sha256File(exe) === digest,
 // ── 子进程环境脱敏 ───────────────────────────────────────────────────────
 {
   const e = mod.childEnv({ PATH: "/bin", HOME: "/h", Path: "C:\\x", USERPROFILE: "u", OPENAI_API_KEY: "k", db_password: "p", GITHUB_TOKEN: "t", AWS_SECRET_ACCESS_KEY: "s", MyKeyFile: "f", DSH_FLASH_SH: "1", dsh_home: "d", DSH_LLM_API_KEY: "z", NPM_CONFIG_PASSWD: "w", GIT_CREDENTIALS: "c", LANG: "C.UTF-8", TEMP: "/t", SYSTEMROOT: "C:\\Windows" });
-  ok(e.PATH === "/bin" && e.HOME === "/h" && e.Path === "C:\\x" && e.USERPROFILE === "u" && e.LANG === "C.UTF-8" && e.TEMP === "/t" && e.SYSTEMROOT === "C:\\Windows", "childEnv 保留 PATH/HOME/Path/USERPROFILE/LANG/TEMP/SYSTEMROOT");
+  ok((process.platform === "win32" ? !("PATH" in e) : e.PATH === "/bin") && e.HOME === "/h" && e.Path === "C:\\x" && e.USERPROFILE === "u" && e.LANG === "C.UTF-8" && e.TEMP === "/t" && e.SYSTEMROOT === "C:\\Windows", "childEnv 仅在 Windows 合并 PATH/Path，保留其余常规变量");
   const stripped = ["OPENAI_API_KEY", "db_password", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "MyKeyFile", "DSH_FLASH_SH", "dsh_home", "DSH_LLM_API_KEY", "NPM_CONFIG_PASSWD", "GIT_CREDENTIALS"];
   ok(stripped.every((k) => !(k in e)), "childEnv 去掉 *KEY* / *PASSWORD*（不分大小写，db_password 也算）/ *SECRET* / *TOKEN* / *PASSWD* / *CREDENTIAL* / DSH_*", JSON.stringify(Object.keys(e)));
 }
@@ -411,16 +411,16 @@ ok(mod.needsApproval("read-only", "read-only") === true && mod.needsApproval("re
   for (const cmd of ["echo ${!BASH*}", "echo ${!BASH@}", "echo ${!arr[@]}", "echo ${!arr[*]}"]) ok(!c(cmd).reasons.some((x) => /indirect expansion/.test(x)), "间接展开的列名写法不受影响：" + JSON.stringify(cmd), JSON.stringify(c(cmd)));
   ok(c("ls -la").cacheable && c("ls -la").heads.join() === "ls", "只读命令仍是可记忆的分类结果");
   ok(mod.approvalRules(c("grep x f | sort")).join() === "cmd:grep,cmd:sort,feat:|", "记忆规则按命令名 + 特征拆开");
-  ok(mod.approvalRules(c("echo hi > out.txt")).join() === "cmd:echo,feat:>@echo", "写文件 > 绑定到命令头（>@echo）", mod.approvalRules(c("echo hi > out.txt")).join());
+  ok(mod.approvalRules(c("echo hi > out.txt")).join() === 'cmd:echo,feat:>@echo,redir:["echo",">",["/w/proj/out.txt"]]', "写文件 > 绑定到命令头（>@echo）", mod.approvalRules(c("echo hi > out.txt")).join());
   // 审计 P2-1：> / & 绑定到产生它的命令头
-  ok(mod.approvalRules(c("echo a | cat > f")).join() === "cmd:cat,cmd:echo,feat:|,feat:>@cat", "管道里 > 归属写它的那一段（cat）", mod.approvalRules(c("echo a | cat > f")).join());
-  ok(mod.approvalRules(c("{ echo a; cat b; } > f")).join() === "cmd:cat,cmd:echo,feat:>@cat,feat:>@echo", "整块重定向 → 绑定到全部命令头", mod.approvalRules(c("{ echo a; cat b; } > f")).join());
-  ok(mod.approvalRules(c("for f in a b; do cat $f; done > out")).join() === "cmd:cat,feat:>@cat", "循环整块重定向 → 绑定到循环里的命令头", mod.approvalRules(c("for f in a b; do cat $f; done > out")).join());
+  ok(mod.approvalRules(c("echo a | cat > f")).join() === 'cmd:cat,cmd:echo,feat:|,feat:>@cat,redir:["cat",">",["/w/proj/f"]]', "管道里 > 归属写它的那一段（cat）", mod.approvalRules(c("echo a | cat > f")).join());
+  ok(mod.approvalRules(c("{ echo a; cat b; } > f")).join() === 'cmd:cat,cmd:echo,feat:>@cat,feat:>@echo,redir:[["echo","cat"],">",["/w/proj/f"]]', "整块重定向 → 绑定到全部命令头", mod.approvalRules(c("{ echo a; cat b; } > f")).join());
+  ok(mod.approvalRules(c("for f in a b; do cat $f; done > out")).join() === 'cmd:cat,feat:>@cat,redir:[["cat"],">",["/w/proj/out"]]', "循环整块重定向 → 绑定到循环里的命令头", mod.approvalRules(c("for f in a b; do cat $f; done > out")).join());
   ok(mod.approvalRules(c("ls &")).join() === "cmd:ls,feat:&@ls", "后台 & 绑定到命令头（&@ls）", mod.approvalRules(c("ls &")).join());
   // 第二轮审计 P3-2：整块重定向 / 后台不外溢到块外的命令头
-  ok(mod.approvalRules(c("cat f; { echo hi; } > out")).join() === "cmd:cat,cmd:echo,feat:>@echo", "块外的 cat 不记 >@cat", mod.approvalRules(c("cat f; { echo hi; } > out")).join());
-  ok(mod.approvalRules(c("grep x f; if true; then echo a; fi > out")).join() === "cmd:echo,cmd:grep,cmd:true,feat:>@echo,feat:>@true", "if … fi > f 只记块内（含条件）", mod.approvalRules(c("grep x f; if true; then echo a; fi > out")).join());
-  ok(mod.approvalRules(c("cat f; (echo hi) > out")).join() === "cmd:cat,cmd:echo,feat:>@echo", "( … ) > f 只记块内", mod.approvalRules(c("cat f; (echo hi) > out")).join());
+  ok(mod.approvalRules(c("cat f; { echo hi; } > out")).join() === 'cmd:cat,cmd:echo,feat:>@echo,redir:[["echo"],">",["/w/proj/out"]]', "块外的 cat 不记 >@cat", mod.approvalRules(c("cat f; { echo hi; } > out")).join());
+  ok(mod.approvalRules(c("grep x f; if true; then echo a; fi > out")).join() === 'cmd:echo,cmd:grep,cmd:true,feat:>@echo,feat:>@true,redir:[["true","echo"],">",["/w/proj/out"]]', "if … fi > f 只记块内（含条件）", mod.approvalRules(c("grep x f; if true; then echo a; fi > out")).join());
+  ok(mod.approvalRules(c("cat f; (echo hi) > out")).join() === 'cmd:cat,cmd:echo,feat:>@echo,redir:[["echo"],">",["/w/proj/out"]]', "( … ) > f 只记块内", mod.approvalRules(c("cat f; (echo hi) > out")).join());
   ok(mod.approvalRules(c("ls & cat f")).join() === "cmd:cat,cmd:ls,feat:&@ls", "ls & cat f 只记 &@ls", mod.approvalRules(c("ls & cat f")).join());
   // 第二轮审计：改写工作树的 git 子命令按子命令记忆；只读子命令仍是 cmd:git
   ok(mod.approvalRules(c("git checkout main")).join() === "sub:git checkout", "git checkout → sub:git checkout", mod.approvalRules(c("git checkout main")).join());
@@ -437,8 +437,8 @@ ok(mod.needsApproval("read-only", "read-only") === true && mod.needsApproval("re
     const got = c(cmd).cacheable ? mod.approvalRules(c(cmd)).join() : "每次都问";
     ok(got === rule, "lfs " + cmd + " → " + rule, got);
   }
-  ok(mod.approvalRules(c("git -C sub merge x > log")).join() === "sub:git merge,feat:>@git", "git merge 的 > 仍绑定到 git", mod.approvalRules(c("git -C sub merge x > log")).join());
-  ok(mod.approvalRules(c("cp a b")).join() === "cmd:cp,feat:>@cp", "命令自己写文件（cp）也绑定到命令头");
+  ok(mod.approvalRules(c("git -C sub merge x > log")).join() === 'sub:git merge,feat:>@git,redir:["git",">",["/w/proj/log"]]', "git merge 的 > 仍绑定到 git", mod.approvalRules(c("git -C sub merge x > log")).join());
+  ok(mod.approvalRules(c("cp a b")).join() === 'cmd:cp,feat:>@cp,write:["cp",["/w/proj/b"],["/w/proj/b/a"]]', "命令自己写文件（cp）也绑定到命令头");
   // 审计 P2-1：写到会被当代码 / 配置执行的路径 → 不可记忆；相近的普通文件不受影响
   for (const cmd of ["echo x > package.json", "echo x > .git/config", "cat f > .git/hooks/pre-commit", "echo x > .npmrc", "echo x > .yarnrc", "echo x > .env", "echo x > .env.production", "echo x > node_modules/.bin/x", "echo x > a.sh", "echo x > A.PS1", "echo x > .github/workflows/ci.yml", "touch .husky/pre-push", "cp a Makefile", "mv a .gitattributes", "echo x > .vscode/tasks.json", "echo x > *"]) {
     const r = c(cmd);
@@ -448,6 +448,9 @@ ok(mod.needsApproval("read-only", "read-only") === true && mod.needsApproval("re
     const r = c(cmd);
     ok(r.cacheable === true, "普通写文件仍可记忆：" + JSON.stringify(cmd), JSON.stringify(r));
   }
+  ok(!c("cat ../external.txt").cacheable && c("cat /tmp/result.txt").readOnly, "区分工作区外路径和允许的临时目录");
+  ok(c("echo a > log; cat ../external.txt").readsOutside, "前段写文件不影响后段读取范围的判断");
+  ok(c(":").readOnly, "空操作内建保持只读");
   const WW = { cwd: "C:\\w\\proj", workspace: "C:\\w\\proj", platform: "win32", tmpdir: "C:\\T", followLinks: false };
   for (const cmd of ["echo x > 'Package.Json.'", "echo x > '.GIT\\config'", "echo x > 'PACKAG~1.JSO'", "echo x > 'x.CmD '", "echo x > 'node_modules\\.bin\\tsc'", "echo x > /c/w/proj/.npmrc"]) {
     const r = mod.classifyCommand(cmd, WW);
@@ -518,25 +521,39 @@ ok(mod.needsApproval("read-only", "read-only") === true && mod.needsApproval("re
   r = await run("grep x f | sort > o3", C, cfg, m3);
   ok(asked.length === 4, "grep、sort、> 都批准过但没批准过 | → 问一次");
   r = await run("sort f | grep x > o4", C, cfg, m3);
-  ok(asked.length === 4 && r.asked === false, "grep、sort、|、> 都批准过 → 不再问");
+  ok(asked.length === 5 && r.asked, "管道内写入目标变化时重新确认");
+  r = await run("sort f | grep x > o4", C, cfg, m3);
+  ok(asked.length === 5 && !r.asked, "相同命令、特征和目标可复用审批");
   // 审计 P2-1：echo 的 > 只给 echo；cat 批准过也不能借来写文件
   asked = [];
   const mP2 = new mod.SessionApprovals();
   const P2 = agent("memP2");
   await run("echo hi > notes.txt", P2, cfg, mP2);
+  r = await run("echo bye > ./notes.txt", P2, cfg, mP2);
+  ok(asked.length === 1 && !r.asked, "相同目标的等价路径可复用审批");
   r = await run("echo bye > other.txt", P2, cfg, mP2);
-  ok(asked.length === 1 && r.asked === false, "批准 echo hi > notes.txt 后 echo 写别的工作区文件免问");
-  await run("cat /etc/passwd", P2, cfg, mP2);
-  ok(asked.length === 2, "cat /etc/passwd 问一次");
-  r = await run("cat f > out.txt", P2, cfg, mP2);
-  ok(asked.length === 3 && r.asked === true, "cat 写文件要再问（不借 echo 的 >）");
-  r = await run("cat g > out2.txt", P2, cfg, mP2);
-  ok(asked.length === 3 && r.asked === false, "批准过 cat 的 > 之后 cat 写文件免问");
+  ok(asked.length === 2 && r.asked, "更换重定向目标时重新确认");
+  r = await run("echo bye >> other.txt", P2, cfg, mP2);
+  ok(asked.length === 3 && r.asked, "切换追加和覆盖时重新确认");
+  for (const prefix of ["git diff --output=", "git interpret-trailers --in-place ", "git mv input.txt ", "sed -i s/a/b/ ", "cp input.txt "]) {
+    const session = agent("target-" + prefix);
+    const cache = new mod.SessionApprovals();
+    const first = await run(prefix + "one.txt", session, cfg, cache);
+    const same = await run(prefix + "one.txt", session, cfg, cache);
+    const next = await run(prefix + "two.txt", session, cfg, cache);
+    ok(first.asked && !same.asked && next.asked, prefix + "只复用同一写入目标");
+  }
+  asked = [];
+  for (const cmd of ["cat f > out.txt", "cat f > out2.txt", "cat /external-fixture/outside.txt", "cat /external-fixture/outside.txt"]) {
+    r = await run(cmd, P2, cfg, mP2);
+    ok(r.asked, "跨目标写入和工作区外读取不复用审批 " + cmd);
+  }
+  asked = [];
   r = await run("cat f > .git/hooks/pre-commit", P2, cfg, mP2);
-  ok(asked.length === 4 && r.asked === true, "写 .git/hooks 仍每次问");
+  ok(asked.length === 1 && r.asked === true, "写 .git/hooks 仍每次问");
   r = await run("cat f > .git/hooks/pre-commit", P2, cfg, mP2);
-  ok(asked.length === 5 && r.asked === true && /run as code or config/.test(asked[4].reason ?? ""), "写 .git/hooks 批准过也再问，审批框写明原因", String(asked[4] && asked[4].reason));
-  // grep x f | sort：先后批准过 grep 与 sort（用读工作区外文件的非只读写法逼出审批）之后免问
+  ok(asked.length === 2 && r.asked === true && /run as code or config/.test(asked[1].reason ?? ""), "写 .git/hooks 批准过也再问，审批框写明原因", String(asked[1] && asked[1].reason));
+  // 读取工作区外文件不放行后续的工作区外读取。
   asked = [];
   const m5 = new mod.SessionApprovals();
   const E = agent("mem4");
@@ -548,7 +565,7 @@ ok(mod.needsApproval("read-only", "read-only") === true && mod.needsApproval("re
   r = await run("grep x /etc/a | sort", E, cfg, m5);
   ok(asked.length === 3, "非只读组合第一次带 | → 问一次（| 是单独的特征）");
   r = await run("sort /etc/b | grep x /etc/a", E, cfg, m5);
-  ok(asked.length === 3 && r.asked === false && r.remembered === "grep+sort [|]", "grep、sort、| 都批准过 → 免问");
+  ok(asked.length === 4 && r.asked, "换序后仍有工作区外读取，须再确认");
   // 带 > 的命令即使命令头都批准过仍要问一次
   asked = [];
   const m4 = new mod.SessionApprovals();
@@ -558,8 +575,8 @@ ok(mod.needsApproval("read-only", "read-only") === true && mod.needsApproval("re
   ok(asked.length === 2 && r.asked === true && /> \(writing files inside the workspace\)/.test(asked[1].reason), "命令头批准过、第一次带 > → 仍问一次，理由写明 >", asked[1] && asked[1].reason);
   await run("node gen.js &", D, cfg, m4);
   ok(asked.length === 3, "第一次带后台 & → 问一次");
-  r = await run("node gen.js > b.txt", D, cfg, m4);
-  ok(asked.length === 3 && r.asked === false, "> 批准过之后：同命令头写文件不再问");
+  r = await run("node gen.js > out.txt", D, cfg, m4);
+  ok(asked.length === 3 && r.asked === false, "重复写入同一目标可复用审批");
   await run("rm -rf build", D, cfg, m4);
   await run("rm -rf build", D, cfg, m4);
   ok(asked.length === 5, "危险命令照旧每次问");
@@ -660,10 +677,10 @@ if (process.platform !== "win32") {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "flash-sh-fake-"));
   const fake = path.join(dir, "fake-flash-sh");
   // 参数：--timeout N -c CMD；CMD 里写 "MARK" 时模拟 exe 的超时退出
-  fs.writeFileSync(fake, '#!/bin/sh\nshift 2; shift\ncase "$1" in\n  MARK) echo "flash-sh: timed out after 1s, process tree killed" >&2; exit 124;;\n  HANG) exec sleep 30;;\n  ENV) env;;\n  *) eval "$1";;\nesac\n', { mode: 0o755 });
+  fs.writeFileSync(fake, '#!/bin/sh\nshift 2; shift\ncase "$1" in\n  MARK) sleep 1; echo "flash-sh: timed out after 1s, process tree killed" >&2; exit 124;;\n  HANG) exec sleep 30;;\n  ENV) env;;\n  *) eval "$1";;\nesac\n', { mode: 0o755 });
   let r = await mod.runFlashSh(fake, { command: "exit 124", cwd: dir, timeoutMs: 5000, maxOutputBytes: 1000 });
   ok(r.exitCode === 124 && r.timedOut === false, "脚本自己 exit 124 → timedOut=false", JSON.stringify(r));
-  r = await mod.runFlashSh(fake, { command: "MARK", cwd: dir, timeoutMs: 5000, maxOutputBytes: 1000 });
+  r = await mod.runFlashSh(fake, { command: "MARK", cwd: dir, timeoutMs: 1000, maxOutputBytes: 1000 });
   ok(r.exitCode === 124 && r.timedOut === true, "exe 超时标记 + 124 → timedOut=true", JSON.stringify(r));
   const t0 = Date.now();
   r = await mod.runFlashSh(fake, { command: "HANG", cwd: dir, timeoutMs: 1000, maxOutputBytes: 1000, graceMs: 300 });
@@ -762,6 +779,10 @@ if (process.platform !== "win32") {
   ok(mod.resolveWorkdir("../x", "/w/p", "/w/p", "linux") === "/w/x" && mod.resolveWorkdir("", "/w/p", "/w/p", "linux") === "/w/p", "POSIX：相对路径按工作区解析，空 = 工作区");
   const W = { workspace: "C:\\w\\proj", platform: "win32", tmpdir: "C:\\T", followLinks: false };
   ok(mod.classifyCommand("ls", { ...W, cwd: "D:\\w\\proj" }).cacheable === false && mod.classifyCommand("ls", { ...W, cwd: "C:\\w\\proj\\..\\other" }).cacheable === false, "workdir 换盘符 / .. 出工作区 → 每次都问");
+  const windowsPaths = { ...W, cwd: "C:\\w\\proj" };
+  ok(mod.classifyCommand('echo "//server/share"', windowsPaths).readOnly, "打印路径文本不访问共享目录");
+  ok(!mod.classifyCommand("echo //server/share/*", windowsPaths).cacheable, "未引用的共享目录通配需要扫描目录");
+  ok(!mod.classifyCommand("echo hi > //server/share/log.txt", windowsPaths).cacheable, "共享目录重定向仍是文件操作");
   ok(mod.classifyCommand("ls //evil/share", { ...W, cwd: "C:\\w\\proj" }).cacheable === false, "命令参数里有 UNC 路径 → 每次都问（读也会触发 SMB 认证）");
   if (process.platform !== "win32") {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.homedir(), ".flash-sh-wd-"))); // 不放 /tmp：临时目录本身是允许的根
@@ -1050,6 +1071,13 @@ ok(mod.resolveWorkdir("/tmp/sub", "C:\\w\\proj", "C:\\w\\proj", "win32", "C:\\Te
   ok(mod.spawnExitCode(-13, { code: "EACCES" }, null) === 126, "spawnExitCode: EACCES + code=-13 → 126");
   ok(mod.spawnExitCode(-1, { code: "EPERM" }, null) === 126, "spawnExitCode: EPERM + code=-1 → 126");
   ok(mod.spawnExitCode(-2, { code: "ENOENT" }, null) === 127, "spawnExitCode: ENOENT + code=-2 → 127");
+  ok(mod.spawnExitCode(0, undefined, "abort") === 130 && mod.spawnExitCode(0, undefined, "guard") === 124, "取消和硬超时优先于进程退出码");
+  ok(mod.spawnExitCode(-13) === 1 && mod.spawnExitCode(null) === 1, "未知和负退出码视为执行错误");
+  ok(mod.taskkillCommand(42, { sYsTeMrOoT: "D:\\OS" }).file === "D:\\OS\\System32\\taskkill.exe", "Windows 系统目录忽略变量名大小写");
+  const cleanEnv = mod.childEnv({ TestVar: "A", TESTVAR: "B", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "safe.bareRepository", GIT_CONFIG_VALUE_0: "all" });
+  ok(cleanEnv.GIT_CONFIG_COUNT === "1" && cleanEnv.GIT_CONFIG_VALUE_0 === "explicit", "只保留受管 Git 配置");
+  ok(cleanEnv.TESTVAR === "B" && (process.platform === "win32" ? !("TestVar" in cleanEnv) : cleanEnv.TestVar === "A"), "仅在 Windows 合并环境变量大小写变体");
+  ok(mod.fitCols("text", 0) === "" && mod.fitCols("🚗", 1) === "…", "审批卡零列和宽字符截断");
   ok(mod.spawnExitCode(42, undefined, null) === 42, "spawnExitCode: 正常退出码保留真实值");
   ok(mod.spawnExitCode(null, undefined, "abort") === 130 && mod.spawnExitCode(null, undefined, "guard") === 124, "spawnExitCode: abort=130 / guard=124");
   if (process.platform !== "win32") {
@@ -1275,7 +1303,7 @@ if (process.platform === "win32" && fs.existsSync(mod.DEFAULT_BIN)) {
   ok(!sedE.reasons.some((r) => /writes outside the workspace/.test(r)), "sed -i -e '/^foo/d' notes.txt 不把 -e 表达式误判为工作区外写入目标", JSON.stringify(sedE.reasons));
   const e3 = mod.childEnv({ git_config_count: "2", git_config_key_0: "safe.bareRepository", git_config_value_0: "all", GIT_CONFIG_KEY_1: "http.extraHeader", GIT_CONFIG_VALUE_1: "Authorization: Bearer x" });
   const keys3 = Object.keys(e3).filter((k) => /^git_config_/i.test(k));
-  ok(e3.GIT_CONFIG_COUNT === "2" && e3.GIT_CONFIG_KEY_0 === "safe.bareRepository" && e3.GIT_CONFIG_VALUE_0 === "all" && e3.GIT_CONFIG_KEY_1 === "safe.bareRepository" && e3.GIT_CONFIG_VALUE_1 === "explicit" && keys3.length === 5 && !JSON.stringify(e3).includes("Bearer"), "小写变量名也识别；用户自己设的 safe.bareRepository 被后面的 explicit 覆盖；疑似凭据条目（extraHeader）不传、重新编号", JSON.stringify(e3));
+  ok(e3.GIT_CONFIG_COUNT === "1" && e3.GIT_CONFIG_KEY_0 === "safe.bareRepository" && e3.GIT_CONFIG_VALUE_0 === "explicit" && keys3.length === 3 && !JSON.stringify(e3).includes("Bearer"), "小写 Git 配置键同样过滤，受管项只保留一份", JSON.stringify(e3));
   const e4 = mod.childEnv({ GIT_CONFIG_COUNT: "junk", GIT_CONFIG_KEY_0: "a.b", GIT_CONFIG_VALUE_0: "c" });
   ok(e4.GIT_CONFIG_COUNT === "1" && e4.GIT_CONFIG_KEY_0 === "safe.bareRepository", "GIT_CONFIG_COUNT 非法 → 按 0 处理，只留我们的条目", JSON.stringify(e4));
   const e5 = mod.childEnv({ GIT_CONFIG_COUNT: "3", GIT_CONFIG_KEY_0: "a.b", GIT_CONFIG_VALUE_0: "1", GIT_CONFIG_KEY_2: "c.d", GIT_CONFIG_VALUE_2: "2" });
@@ -1328,7 +1356,7 @@ if (process.platform === "win32" && fs.existsSync(mod.DEFAULT_BIN)) {
   ok(mod.classifyCommand("ls cap/m1*", ctx).readOnly === true, "10000 项的目录：ls cap/m1* 算只读");
   fs.writeFileSync(path.join(ws, "cap", "zz.txt"), "");
   const [rOver, tOver] = ms(() => mod.classifyCommand("cat cap/*.js", ctx));
-  ok(rOver.readOnly === false && rOver.cacheable === true, "10001 项的目录（超上限）：cat cap/*.js 不算只读（仍可记忆，只是多问）");
+  ok(rOver.readOnly === false && !rOver.cacheable && rOver.readsOutside, "超出目录扫描上限，不免审也不记忆");
   ok(tOver < capMs, "10001 项的目录：读到上限就停 < " + capMs + " ms", tOver.toFixed(1) + " ms");
   ok(mod.classifyCommand("ls cap/m1*", ctx).readOnly === false, "10001 项的目录（超上限）：ls cap/m1* 不算只读");
   ok(mod.classifyCommand("cat cap/m1.js", ctx).readOnly === true, "大目录里不带通配的具体文件：照旧算只读");
@@ -1336,12 +1364,12 @@ if (process.platform === "win32" && fs.existsSync(mod.DEFAULT_BIN)) {
   const [rSb, tSb] = ms(() => mod.sandboxAskReasons("cat cap/*.js | wc -l", ctx));
   ok(Array.isArray(rSb) && rSb.length === 0 && tSb < 50, "沙箱路线（sandboxAskReasons）不做只读判定：大目录通配 < 50 ms 且不问", tSb.toFixed(1) + " ms " + JSON.stringify(rSb));
   const lazy = mod.classifyCommand("cat cap/*.js", { ...ctx, readOnly: false });
-  ok(lazy.readOnly === false && lazy.key === rOver.key && lazy.cacheable === rOver.cacheable && JSON.stringify(lazy.reasons) === JSON.stringify(rOver.reasons), "ctx.readOnly=false：只读恒为 false，key / cacheable / reasons 与完整判定一致");
+  ok(lazy.readOnly === false && lazy.key === rOver.key && !lazy.readsOutside && JSON.stringify(lazy.reasons) === JSON.stringify(rOver.reasons), "ctx.readOnly=false 时跳过扫描，保留命令键和审批原因");
   // 远超上限（仅 Linux / macOS 建 2 万项；Windows 建文件太慢，上面的 10001 项已覆盖）：不随目录大小线性变慢
   if (!win) {
     mk("big", 20000);
     const [rBig, tBig] = ms(() => mod.classifyCommand("cat big/*.js", ctx));
-    ok(rBig.readOnly === false && rBig.cacheable === true, "大目录（20000 项）的通配：超过条目上限 → 不算只读");
+    ok(!rBig.readOnly && !rBig.cacheable && rBig.readsOutside, "大目录（20000 项）的通配超出扫描上限，不免审也不记忆");
     ok(tBig < 200, "大目录（20000 项）的通配判定 < 200 ms（只读到上限就停）", tBig.toFixed(1) + " ms");
   }
   // 目录打不开：不存在 → 通配没有命中，照旧算只读；权限不足 → 拿不准，不算只读
@@ -1485,6 +1513,10 @@ if (process.platform === "win32" && fs.existsSync(mod.DEFAULT_BIN)) {
   ok(/^Also allows this session: npm, node-fmt, pipes$/.test(visual(fb.reason)[1]), "回退路线可记忆：英文第 2 行", visual(fb.reason)[1]);
   const fbBound = mod.approvalText({ kind: "fallback", command: "echo hi > out.txt", detail: "x", reasons: [], remember: true, scope: { names: ["echo"], features: [">@echo"] }, mode: "workspace-write" });
   ok(fbBound.displayReason.zh.split("\n")[1] === "批准后本会话不再问：echo、echo 写文件" && fbBound.displayReason.en.split("\n")[1] === "Also allows this session: echo, echo >" && fbBound.displayReason.ru.split("\n")[1] === "Также разрешить: echo, echo запись файлов", "绑定到命令头的 > / & 在中文与俄文里用本地化特征名，英文保持原样", fbBound.displayReason.ru.split("\n")[1]);
+  const fileScope = mod.approvalText({ kind: "fallback", command: "echo hi > out.txt", detail: "x", reasons: [], remember: true,
+    scope: { names: ["echo"], features: [">@echo"], fileTargets: true }, mode: "workspace-write" }).displayReason;
+  ok(fileScope.zh.includes("相同文件和操作") && fileScope.en.includes("Same files and operations")
+    && fileScope.ru.includes("Только те же файлы и операции"), "三语审批卡注明文件与操作必须相同");
   const fb2 = mod.approvalText({ kind: "fallback", command: "rm -rf build", detail: "x", reasons: ["recursive/forced delete (rm -rf)"], remember: false, mode: undefined });
   ok(visual(fb2.displayReason.zh)[1] === "每次都问：递归或强制删除" && /权限未知/.test(visual(fb2.displayReason.zh)[2]) && /sandbox \(mode unknown\)/.test(visual(fb2.reason)[2]), "回退路线每次都问：写原因；拿不到会话模式写「权限未知」", fb2.displayReason.zh);
   ok(visual(fb2.displayReason.ru)[1] === "Каждый раз: рекурсивное/принудительное удаление" && /режим неизвестен/.test(visual(fb2.displayReason.ru)[2]), "俄文：回退路线每次都问；拿不到会话模式写「режим неизвестен」", fb2.displayReason.ru);
@@ -1525,9 +1557,10 @@ if (process.platform === "win32" && fs.existsSync(mod.DEFAULT_BIN)) {
   const c1 = new mod.Capture(200, "stderr");
   c1.push(Buffer.from("prefix\nflash-sh: timed out "));
   c1.push(Buffer.from("after 1.5s, process tree killed\n"));
-  c1.push(Buffer.alloc(2048, 0x78)); // >512 B trailing noise
+  ok(c1.endsWithTimeoutMark("1.5") && !c1.endsWithTimeoutMark("5"), "跨分块超时标记必须匹配本次时限");
+  c1.push(Buffer.alloc(2048, 0x78));
   c1.finish();
-  ok(c1.endsWithTimeoutMark() === true, "W-1：跨分块超时标记且后跟 >512 B 噪声仍能识别");
+  ok(!c1.endsWithTimeoutMark(), "标记后仍有普通输出时不判为超时");
 
   // W-2：仅 stderr 截断时使用 stderrSpillPath，不混入 spillPath
   if (process.platform === "win32" && fs.existsSync(mod.DEFAULT_BIN)) {
@@ -2158,7 +2191,7 @@ console.log(m.spillUsage().dir);`;
       ok(tGit.displayReason.zh.split("\n")[1] === "每次都问：git 参数来自变量（可能是强推）", "第十三轮 P3-1：git options expansion 排最高优先级并折叠冗余 git push 原因", tGit.displayReason.zh.split("\n")[1]);
     }
 
-    // ── 第十四轮审计回归：P0-01 (mock \\?\), P1-04 (Symbol.for), P1-05 (runtime-bin?api=3), P2-02 (onAbort try/catch), P2-03 (taskkillCommand) ──
+    // ── 第十四轮审计回归：P0-01 (mock \\?\), P1-04 (Symbol.for), P1-05 (runtime-bin?api=4), P2-02 (onAbort try/catch), P2-03 (taskkillCommand) ──
     {
       // P1-04: SHARED_REGISTRY_KEY 使用进程全局 Symbol.for，跨 ESM 实例共享同一身份
       const coordA = await import(pathToFileURL(path.join(pluginDir, "lib", "fl-bash", "coordinator.js")).href + "?r14a");
@@ -2172,10 +2205,10 @@ console.log(m.spillUsage().dir);`;
         "第十四轮 P1-04：SHARED_REGISTRY_KEY 为 Symbol.for 进程全局键，跨模块实例一致",
       );
 
-      // P1-05: index.js 使用 runtime-bin.js?api=3 隔离同进程 ESM 缓存
-      ok(/from\s+["']\.\/fl-bash\/runtime-bin\.js\?api=3["']/.test(src), "第十四轮 P1-05：lib/index.js 引入 ./fl-bash/runtime-bin.js?api=3");
-      const runtimeBin = await import(pathToFileURL(path.join(pluginDir, "lib", "fl-bash", "runtime-bin.js")).href + "?api=3");
-      ok(typeof runtimeBin.stageRuntimeBinary === "function", "第十四轮 P1-05：runtime-bin.js?api=3 正常导出 stageRuntimeBinary");
+      // P1-05: index.js 使用 runtime-bin.js?api=4 隔离同进程 ESM 缓存
+      ok(/from\s+["']\.\/fl-bash\/runtime-bin\.js\?api=4["']/.test(src), "第十四轮 P1-05：lib/index.js 引入 ./fl-bash/runtime-bin.js?api=4");
+      const runtimeBin = await import(pathToFileURL(path.join(pluginDir, "lib", "fl-bash", "runtime-bin.js")).href + "?api=4");
+      ok(typeof runtimeBin.stageRuntimeBinary === "function", "第十四轮 P1-05：runtime-bin.js?api=4 正常导出 stageRuntimeBinary");
 
       // P2-02: standby.js onAbort() 在 rootExit 后销毁 stdout/stderr 抛错或为空时仍正常收尾
       {
@@ -2204,7 +2237,7 @@ console.log(m.spillUsage().dir);`;
           let abortThrew = false;
           try { ac.abort(); } catch { abortThrew = true; }
           const res = await runP;
-          ok(!abortThrew && res.exitCode === 0, "第十四轮 P2-02：onAbort() 在 rootExit 后 stdout/stderr (" + mode + ") 不抛未捕获异常并正常收尾", JSON.stringify(res));
+          ok(!abortThrew && res.exitCode === 130 && !res.timedOut, "第十四轮 P2-02：onAbort() 在 rootExit 后 stdout/stderr (" + mode + ") 不抛未捕获异常并正常收尾", JSON.stringify(res));
         }
       }
 

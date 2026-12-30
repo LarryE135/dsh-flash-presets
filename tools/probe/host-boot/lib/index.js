@@ -112,6 +112,7 @@ export function apply(ctx) {
       }
       return results;
     });
+    await step("cuaTools", () => typeof ctx.get("cuaTools")?.mount === "function");
     // #29：run_code 里调 exit_plan_mode 却没给 timeoutMs ≥ 600000 → 宿主管线在派发前拒绝
     // 使用真实挂载的计划模式会话而非假桩对象，以兼容 0.4.1-alpha.1 新增的 dsh-permission-presets Auto 守卫（会读取 session.snapshotEvents）。
     await step("guard29", async () => {
@@ -124,7 +125,9 @@ export function apply(ctx) {
       });
       const agent = created.agent ?? created;
       try {
-        ap.serviceFor?.(agent, "planMode")?.set(agent, true);
+        const planMode = ap.serviceFor(agent, "planMode");
+        planMode.set(agent, true);
+        if (!planMode.loggedActive(agent.session)) throw new Error("guard29 requires an active plan-mode session");
         const code = "await exit_plan_mode({ plan: '# t' })";
         const checkGuard = (ctx.tools.checkGuards ?? ctx.tools.guardReason).bind(ctx.tools);
         const deny = checkGuard({ name: "run_code", callId: "g1", arguments: { code }, agent });
@@ -132,7 +135,7 @@ export function apply(ctx) {
         const reason = deny === undefined ? null : typeof deny === "string" ? deny : String(deny.reason);
         return { denied: reason !== null && reason.includes("timeoutMs"), allowedWith600000: allow === undefined };
       } finally {
-        await created.dispose?.();
+        await created.dispose();
       }
     });
     // 原生计划模式：在 lean-v3.5 预设上建一个会话（不发任何 LLM 请求），走插件依赖的两条通道

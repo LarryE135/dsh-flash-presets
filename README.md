@@ -19,7 +19,7 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/LarryE135/dsh-flash-presets?style=flat-square&color=5d6762"></a>
 </p>
 
-<p><sub>当前版本：v0.4.5 · 计划模式 1.0.0 · 内置 fl-bash 1.2.3 · 要求 DSH &gt;=0.2.1-rc.5</sub></p>
+<p><sub>当前版本：v0.4.5 · 计划模式 1.0.0 · 内置 fl-bash 1.2.3（开发分支 1.2.7） · 要求 DSH &gt;=0.2.1-rc.5</sub></p>
 
 <p>
   <a href="#包含内容">包含内容</a> ·
@@ -57,7 +57,7 @@ dsh plugin --profile web add ./dsh-flash-presets-0.4.5.tgz
 | **`lean-v3.5`**（默认预设） | 开启 | 默认效率预设（13 条强纪律、默认 `25%` 压缩）：日常开发与批量任务最省最快；启用桌面控制时自动切换混合工具，纯编程自动退回纯 PTC |
 | **`lean-v3.5 balance`** | 开启 | 弱约束均衡预设（4 条底线规则、默认 `35%` / ≈ 350K 压缩）：去除早停与轮次限制，适合复杂排障、重构与长上下文任务 |
 | **Flash 精简预设**（`flash-presets`） | 开启 | 「设置 → Flash 预设」工作台与按预设上下文滑块、研判计划模式、零 Token 效率/验收面板、前缀缓存保护、`glob`/`grep` 只读并发、Windows `pwsh` 隔离与可选交付门 |
-| **`fl-bash`**（Windows Bash） | Win x64 开启 | 内置 3.12 MiB 单文件原生 Bash（`1.2.3`，免装 Git Bash / WSL），接入 DSH 系统沙箱与待命池；非 Win x64 自动跳过 |
+| **`fl-bash`**（Windows Bash） | Win x64 开启 | 内置 3.26 MiB 单文件原生 Bash（`1.2.7`，免装 Git Bash / WSL），接入 DSH 系统沙箱与待命池；非 Win x64 自动跳过 |
 
 > **Profile 级增强**：`glob`/`grep` 只读并发（`DSH_FLASH_PRESETS_CONCURRENCY=0` 可关）与旧预设 ID 内存兼容层（`DSH_FLASH_PRESETS_ALIAS=0` 可关）对目标 profile 全局生效，并附带 `tool-skill.catalogDescriptionMaxLength: 60` 等轻量上下文瘦身。
 
@@ -131,7 +131,7 @@ dsh plugin --profile web add ./dsh-flash-presets-0.4.5.tgz
 > [!TIP]
 > - **Web** 使用上面的命令，安装后刷新页面。
 > - **Desktop** 在「插件 → 添加插件」中粘贴 `github:LarryE135/dsh-flash-presets#v0.4.5` 或下载的 `.tgz` 文件的绝对路径，安装后**完全退出并重启**。DSH `0.3.0-rc.4` 的 npm 版 CLI 会拒绝 `--profile desktop`。
-> - 建议始终锁定精确版本；升级时重新执行 `add` 指向新版本即可。CI 钉住 5 个 DSH 版本（每次 PR 与主分支运行 `0.2.1-rc.5` / `0.3.0-rc.4` / `0.3.0-rc.5`（Linux）/ `0.4.0-rc.1`，周检与手动巡检另测 `0.2.2-rc.5`（Linux）和 `0.3.0-rc.5`（Windows），另附非阻断 `latest` canary；`0.3.0+` 宿主需 Node `^24.22.3` 或 `>=26.13.1`）。
+> - 建议锁定精确版本，升级时用新版本号重新执行 `add`。CI 固定验证 6 个 DSH 版本。每次 PR 和主分支运行 `0.2.1-rc.5`、`0.3.0-rc.4`、`0.3.0-rc.5`（Linux）、`0.4.0-rc.1` 和 `0.4.1-alpha.1`。周检和手动巡检另测 `0.2.2-rc.5`（Linux）和 `0.3.0-rc.5`（Windows），并对 `latest` 做非阻断检查。`0.3.0+` 宿主需 Node.js `^24.22.3` 或 `>=26.13.1`。
 
 > [!WARNING]
 > DSH `0.4.0-alpha.1` 会拒绝 Flash 正式包 `0.4.4` 的旧压缩字段。若两张卡变灰或旧会话打不开，请保留会话文件，安装 `0.4.5` 后完全退出并重启 Desktop。详见[兼容性说明](docs/版本与兼容性.md)。
@@ -213,9 +213,9 @@ bash scripts/install.sh --uninstall --profile web
 - **条件自动批准与超时守卫**：`autoApprove` 只作用于计划评审卡，不影响提问卡；研判模式下仅在本轮回答提问或跟进确认后生效，首轮跳过提问直接提交仍弹评审卡。同步内置 PTC 10 分钟评审超时守卫（`DSH_FLASH_PRESETS_REVIEW_GUARD=0` 可关）。
 - **宿主身份鉴权**：所有 `/api/plan-mode/*` 与 `/api/flash-presets/*` 路由均先经 DSH 宿主 `owner` 鉴权（fail-closed：`401` / `403` / `503`）叠加同源与请求头校验；无头环境可用 `DSH_PLAN_MODE_UI_HEADLESS=off` 静默禁用。
 
-### 4. `fl-bash 1.2.3`（Windows x64 原生 Bash，默认开启）
+### 4. `fl-bash 1.2.7`（Windows x64 原生 Bash，默认开启）
 
-- **随包引擎**。本版内置 [fl-bash 1.2.3](https://github.com/LarryE135/fl-bash/releases/tag/v1.2.3)（3.12 MiB）。新版修复空路径误删、备份目录丢失和文件自追加问题。内置 `readlink`/`expand`、`jq 1.7`（含 `-f`/`--raw-output0`/`path()` 等）、`awk isarray`、`exec` 跨控制流/函数重定向持久化、`ln`/`cp`/`mv` 同文件与 NTFS 符号链接保护及静态 `--check=read-only` AST 检查。命令替换 `$(...)` 保留非 UTF-8 字节，内建 `grep` 可从参数或模式文件读取这些字节。在 CP936 环境中，`cmd.exe /d /c dir /b` 返回的中文文件名可直接用于 `test -f` 和 `cat`。运行时从 `LOCALAPPDATA` 下的只读副本启动，避免升级时占用包内文件。
+- **随包引擎**。开发版内置 [fl-bash 1.2.7](https://github.com/LarryE135/fl-bash/releases/tag/v1.2.7)（3.26 MiB）。这次更新保护批量复制时已写入的文件，修正带引号的数组追加和内置 `jq` 的负数下标。内置 `readlink`/`expand`、`jq 1.7`（含 `-f`/`--raw-output0`/`path()` 等）、`awk isarray`、`exec` 跨控制流/函数重定向持久化、`ln`/`cp`/`mv` 同文件与 NTFS 符号链接保护及静态 `--check=read-only` AST 检查。命令替换 `$(...)` 保留非 UTF-8 字节，内建 `grep` 可从参数或模式文件读取这些字节。在 CP936 环境中，`cmd.exe /d /c dir /b` 返回的中文文件名可直接用于 `test -f` 和 `cat`。运行时从 `LOCALAPPDATA` 下的只读副本启动，避免升级时占用包内文件。
 - **后台任务与监控**。宿主提供任务服务时，传入 `run_in_background: true` 会返回 DSH 的 `jobId`。用 `job_list` 查看状态、`job_output` 读取日志及退出码、`job_kill` 停止任务。默认仍在前台执行。前后台均受审批、沙箱和超时设置约束，默认超时 120 秒。当前会话中运行满 10 秒的 `fl_bash` 前后台任务可在浮层第 4 个「监控」页查看日志、进程树与中止（需同时启用 `planMode` 与 Web UI）。[调用示例](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md#dsh-后台任务)
 - **Python 和 Node 路径**。工具说明演示如何将 `"/tmp/a b.txt"` 作为独立参数传入 Python，再用 `sys.argv[1]` 打开。`flash-sh` 会转换命令行路径参数，写进程序源码的 `/tmp/`、`/c/` 路径则保持原样。
 - **默认隔离 `pwsh`**：Windows x64 的 Flash 预设在 `fl_bash` 注册后自动隐藏 `pwsh` 并拦截同名调用；需要双 Shell 时设 `DSH_FLASH_PRESETS_PREFER_FL_BASH=0` 并重启。
@@ -224,7 +224,7 @@ bash scripts/install.sh --uninstall --profile web
 | 运行路线 | 默认行为 | 始终单独确认 |
 |---|---|---|
 | **DSH 系统沙箱（默认 `sandbox: auto`）** | 经 `ctx.sandbox.confine` 跑在原生文件沙箱内，普通读写零弹窗；`SandboxedStandbyPool` 在 1.0.10 实测延迟为 **11–13 ms（10.8×）** | 沙箱越权重试（`sandbox_permissions`，单次不记忆）、写入会被当代码执行的敏感路径（`.git/`、`package.json`、`.npmrc`、`.env*`、`*.ps1`/`*.sh` 等，含 `sh -c`/内联解释器/`env`/`xargs` 隐式写）、构建入口（如 `make`、`cmake`）、编译器响应文件、敏感工具链变量，以及强推 / 删远端分支 / 发布命令（`npm publish`、`cargo publish`、`gh release create` 等） |
-| **无沙箱回退（`approval: sandboxed`）** | fail-closed 按命令分类审批：工作区内纯只读命令免审批；安全写命令按命令名与特性会话内记忆（不跨命令借用） | 同上敏感写、归档解包（`tar -x`/`unzip`/`7z x`）、`rm -rf`、跨工作区/符号链接逃逸、`eval`/`source`/`. 脚本`、修改 `PATH`/`NODE_OPTIONS` 及无法解析语法 |
+| **无沙箱回退（`approval: sandboxed`）** | 工作区内纯只读命令免审批。会话内按命令、操作和已识别的文件目标记忆，换目标或改为追加写入会重新询问 | 同上敏感写、归档解包（`tar -x`/`unzip`/`7z x`）、`rm -rf`、跨工作区/符号链接逃逸、`eval`/`source`/`. 脚本`、修改 `PATH`/`NODE_OPTIONS` 及无法解析语法 |
 
 - **环境变量**　每次执行都从 DSH 的 `shellEnv` 读取当前会话的 `DSH_HOME`、`DSH_SHELL`、`DSH_SESSION_ID` 等受管变量。子进程不会继承父进程的 `DSH_*`、`AWS_*`、`GITHUB_*`、`NPM_CONFIG_*`、密钥、口令或含凭据的 URL。
 - **关闭**　在插件页关闭 `fl-bash` 或设 `DSH_FL_BASH=0`。设 `DSH_FL_BASH_SANDBOX=0` 可退回按命令审批。

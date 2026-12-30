@@ -33,9 +33,9 @@ export function commandPreview(command, max = PREVIEW_MAX_CHARS, lang = "en") {
   return chars.slice(0, headLen).join("") + notice + chars.slice(chars.length - tailLen).join("");
 }
 
-const WIDE_CHAR = /[\u1100-\u115F\u2E80-\u303E\u3041-\u33FF\u3400-\u4DBF\u4E00-\u9FFF\uA000-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6\u{1F300}-\u{1F64F}\u{1F900}-\u{1F9FF}\u{20000}-\u{3FFFD}]/u;
+const WIDE_CHAR = /[\u1100-\u115F\u2E80-\u303E\u3041-\u33FF\u3400-\u4DBF\u4E00-\u9FFF\uA000-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6\u{1F300}-\u{1FAFF}\u{20000}-\u{3FFFD}\p{Emoji_Presentation}]/u;
 // 首行里看不见、会改写显示顺序、或看着像普通空格的字符换成可见的 \uXXXX，免得第一行显示的和实际命令不一样
-const INVISIBLE_CHAR = /[\u0000-\u0008\u000B-\u001F\u007F-\u00A0\u00AD\u034F\u061C\u115F\u1160\u1680\u17B4\u17B5\u180B-\u180F\u2000-\u200F\u2028-\u202F\u205F-\u206F\u2800\u3000\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF9-\uFFFB\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}]/gu;
+const INVISIBLE_CHAR = /[\p{Cf}\u0000-\u0009\u000B-\u001F\u007F-\u00A0\u00AD\u034F\u061C\u115F\u1160\u1680\u17B4\u17B5\u180B-\u180F\u2000-\u200F\u2028-\u202F\u205F-\u206F\u2800\u3000\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF9-\uFFFB\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}]/gu;
 // RTL 字母段后补一个 LRM，防止夹在中间的数字、符号倒序显示
 const RTL_RUN = /[\u0590-\u05FF\u0600-\u06FF\u0700-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFC\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]+/gu;
 
@@ -47,12 +47,13 @@ export function visibleText(text) {
 }
 
 function colsOf(ch) {
-  if (ch === "\u200E" || /^\p{Mn}$/u.test(ch)) return 0;
+  if (/[\p{Mn}\p{Me}\p{Cf}]/u.test(ch)) return 0;
   return WIDE_CHAR.test(ch) ? 2 : 1;
 }
 
 /** 按显示宽度截断（宽字符算 2 列），截断时以 … 结尾。 */
 export function fitCols(text, max) {
+  if (max < 1) return "";
   const chars = Array.from(String(text));
   let w = 0;
   for (let i = 0; i < chars.length; i++) {
@@ -206,6 +207,7 @@ function approvalTextUnsafe({ kind, command, detail, reasons, remember, scope, m
       return "fl_bash запускается вне песочницы DSH (режим сеанса: " + (mode ?? "неизвестен") + "). "
         + (remember
           ? "До конца сеанса без повторного запроса будут разрешены " + (items.length ? "следующие команды и операции: " + items.join(", ") : "похожие команды")
+            + (scope?.fileTargets ? ". Только для тех же файлов и операций" : "")
             + ". Для опасных команд подтверждение требуется каждый раз."
           : "Для этой команды подтверждение требуется каждый раз.")
         + (risks ? " Причина: " + risks + "." : "");
@@ -242,7 +244,9 @@ function approvalTextUnsafe({ kind, command, detail, reasons, remember, scope, m
       }
     } else if (kind === "fallback" && remember) {
       const items = scopeItems(scope, lang);
-      line2 = items.length > 0
+      line2 = scope?.fileTargets
+        ? (zh ? "本会话仅复用相同文件和操作的批准：" : ru ? "только те же файлы и операции в сеансе: " : "same files and operations this session: ") + items.join(zh ? "、" : ", ")
+        : items.length > 0
         ? (zh ? "批准后本会话不再问：" + items.join("、") : ru ? "также разрешить: " + items.join(", ") : "also allows this session: " + items.join(", "))
         : (zh ? "批准后本会话不再问同类命令" : ru ? "похожие команды — без вопросов в этом сеансе" : "approving also allows similar commands");
       line3 = zh ? "在 DSH 沙箱外运行（会话：" + (mode ?? "权限未知") + "）"

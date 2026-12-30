@@ -157,7 +157,9 @@ console.log('fl-bash 输出解码与退出排空回归');
     const small = await raw('process.stdout.write("abc")', { maxOutputBytes: 3 });
     ok(!small.truncated && small.stdout === '' && small.stdoutBytes === 3 && fs.readFileSync(small.spillPath, 'utf8') === 'abc',
        'raw：编码后的正文不能超出 maxOutputBytes');
-    const partial = await raw('process.stderr.write("flash-sh: timed out after 1s, process tree killed"); process.exitCode=124');
+    const synthetic = await raw('process.stderr.write("flash-sh: timed out after 5s, process tree killed"); process.exitCode=124');
+    ok(!synthetic.timedOut && synthetic.exitCode === 124, '过早退出不算超时，即使脚本输出了相同时限的标记');
+    const partial = await raw('setTimeout(() => { process.stderr.write("flash-sh: timed out after 0.25s, process tree killed"); process.exitCode=124; }, 250)', { timeoutMs: 250 });
     ok(partial.timedOut && partial.exitCode === 124, 'raw：真实超时标记仍从原始 stderr 识别');
     ok(partial.timeoutInfo?.stderrBytes > 0 && partial.timeoutInfo.idleMs === partial.timeoutInfo.elapsedMs, '超时诊断不把引擎写入的超时标记算成命令的新输出');
     const deliberate = await raw('process.exitCode=124');

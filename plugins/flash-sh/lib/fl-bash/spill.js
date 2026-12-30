@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { errorText } from "./env.js?api=4";
+import { errorText } from "./env.js?api=5";
 
 export const SPILL_TOTAL_CAP = 64 * 1024 * 1024;
 export const SPILL_MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -13,7 +13,7 @@ export const LEGACY_SPILL_PREFIXES = Object.freeze(["dsh-flash-sh-spill-"]);
 /** 显式 raw 模式和非法 UTF-8 共用同一内联上限及落盘配额。 */
 export const RAW_INLINE_MAX = 2048;
 const ownSpillName = (n) => n.startsWith(SPILL_PREFIX) || LEGACY_SPILL_PREFIXES.some((p) => n.startsWith(p));
-export const TIMEOUT_MARK = /flash-sh: timed out after [0-9.]+s, process tree killed/;
+export const TIMEOUT_MARK = /flash-sh: timed out after (\d+(?:\.\d+)?)s, process tree killed(?:\r?\n)?$/;
 
 // 会话对象只作弱键，目录使用随机名。总容量和淘汰仍按进程计。
 const sessionSpills = new WeakMap();
@@ -412,7 +412,9 @@ export class Capture {
     }
     return lines.join("\n");
   }
-  endsWithTimeoutMark() {
-    return this.label !== "stdout" && TIMEOUT_MARK.test(this.lastBytes.toString("utf8"));
+  endsWithTimeoutMark(seconds) {
+    if (this.label !== "stderr") return false;
+    const match = TIMEOUT_MARK.exec(this.lastBytes.toString("utf8"));
+    return !!match && (seconds === undefined || Number(match[1]) === Number(seconds));
   }
 }

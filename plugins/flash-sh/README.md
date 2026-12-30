@@ -28,14 +28,14 @@ coreutils / grep / sed / awk / diff / find / xargs 都编在 exe 里，与 GNU �
 
 ### 桌面端（推荐：插件页）
 
-1. 把 `fl-bash-1.2.3.tgz` 放到一个**不会被删的固定位置**，例如 `C:\Users\<你>\dsh-plugins\fl-bash-1.2.3.tgz`。
+1. 把 `fl-bash-1.2.7.tgz` 放到一个**不会被删的固定位置**，例如 `C:\Users\<你>\dsh-plugins\fl-bash-1.2.7.tgz`。
 2. 打开 DSH 桌面端 → 侧边栏 **插件** → **添加插件**，填 tgz 的**绝对路径**（插件管理器只接受绝对路径；
-   `C:\...\fl-bash-1.2.3.tgz` 或 `file:C:\...\fl-bash-1.2.3.tgz` 都行）。
+   `C:\...\fl-bash-1.2.7.tgz` 或 `file:C:\...\fl-bash-1.2.7.tgz` 都行）。
 3. 装好后**完全退出并重启**桌面端（桌面 profile 只在启动时应用补丁层）。
 
 > 命令行 `dsh plugin --profile desktop …` 在 npm 装的 `dsh` 上会被拒绝（"profile "desktop" is managed exclusively by the
 > Electron application"），桌面 profile 只能由桌面端自带的管理器改。web / 自定义 profile 可以用
-> `dsh plugin --profile web add C:\...\fl-bash-1.2.3.tgz`。
+> `dsh plugin --profile web add C:\...\fl-bash-1.2.7.tgz`。
 
 ### 手动安装（插件页不可用时）
 
@@ -85,7 +85,7 @@ profile 补丁会**整体替换**这一行的 `config`（DSH 的 patch 语义）
 | `maxOutputBytes` | `30000` | stdout / stderr 各自回传上限：保留开头和结尾各一半（按 UTF-8 字符边界），中间写明省略了多少字节；完整输出写到临时文件并回传路径 |
 | `encoding` | `utf-8` | 控制工具如何返回输出。默认校验 UTF-8，`raw` 返回原始字节。调用时的同名参数优先，只对本次生效 |
 | `approval` | `sandboxed` | 何时请求你审批：`sandboxed`＝会话权限不是「完全访问」时（默认）；`read-only`＝只在会话为只读时；`off`＝从不（风险见下文） |
-| `approvalMemory` | `session` | `session`＝按命令名记忆：同一会话里批准过的命令名与特征（`|` 管道；`>` 写文件、`&` 后台按命令名分别记）不再问，纯只读命令免问（危险命令、写到会被当代码执行的路径除外）；`off`＝每次都问（只读命令也问） |
+| `approvalMemory` | `session` | 退回模式按命令、操作和文件目标记忆。`off` 每次都问，包括只读命令 |
 | `sandbox` | `auto` | `auto`＝有 DSH 沙箱（`ctx.sandbox`）时在沙箱里运行，审批对齐 DSH 原生 shell（见下文）；沙箱不可用时自动退回按命令审批。`off`＝始终按命令审批、不进沙箱。环境变量 `DSH_FL_BASH_SANDBOX=0` / `1` 覆盖 |
 | `exitDrainGraceMs` | `400` | 根进程退出后的静默等待时间，单位为毫秒。收到新数据后重新计时。可用 `DSH_FL_BASH_EXIT_DRAIN_GRACE_MS` 覆盖 |
 | `exitDrainMaxMs` | `2000` | 根进程退出后总共最多等待的毫秒数。可用 `DSH_FL_BASH_EXIT_DRAIN_MAX_MS` 覆盖。两个时间值的范围均为 0 到 600000，任一设为 0 或设置 `DSH_FL_BASH_EXIT_DRAIN=0` 时恢复原有的 `close` 等待机制 |
@@ -102,7 +102,9 @@ profile 补丁会**整体替换**这一行的 `config`（DSH 的 patch 语义）
 #### 在 DSH 沙箱里运行（默认，`sandbox: auto`）
 
 DSH 有沙箱提供者（`ctx.sandbox`，官方组合里是 `@deepseek-ai/dsh-sandbox-local`：Windows 上是 ACL 受限令牌 runner，Linux 上是 bwrap / Landlock）时，
-fl_bash 每次执行都先用 `ctx.sandbox.confine([flash-sh, --timeout, 秒, -c, 命令], 会话沙箱策略)` 包一层再启动，和原生 pwsh 工具的做法相同。边界与审批因此和原生一致：
+fl_bash 先通过 `ctx.sandbox.confine` 应用会话策略，再启动引擎。Windows 长命令在没有可用待命进程时也会启动受限的 `flash-sh --standby`，握手成功后才通过标准输入发送脚本。握手失败不会重放命令。
+
+沙箱中的简单 Python 输出探针（例如 `python -B -c "print(1)"`）可以携带常用解释器开关。超出简单输出范围的脚本仍按原策略审批。
 
 | 会话权限 | 文件效果 | 什么时候问你 |
 |---|---|---|
@@ -157,7 +159,7 @@ DSH 的工具管线默认不为任何工具弹审批（审批只用于沙箱升�
   没有审批渠道、**审批调用本身出错**，一律不执行。只有 `allowed-once` 放行。
 - **会话内记住（`approvalMemory: session`，默认）**：DSH 0.2.1-rc.5 – 0.2.2-rc.x 的审批接口只有「允许一次 / 拒绝 / 取消 / 不可用」四种结果，
   会话策略只有 `ask` / `never`，**没有**「本会话记住」或「始终允许」（查过 `@deepseek-ai/dsh-user-approval` 与审批卡片的源码）。
-  所以本插件自己记，**按单个命令名和特征分别记**：批准一条命令后，记下它的每个命令名（原样）、`|` 管道，以及**绑定到命令名**的 `>` 写文件和 `&` 后台
+  本插件按**命令名、操作和已识别的文件目标**分别记忆。批准一条命令后，记下它的每个命令名（原样）、`|` 管道，以及**绑定到命令名**的 `>` 写文件和 `&` 后台
   （记成「echo 的 `>`」「sleep 的 `&`」；管道里谁写文件就记谁，`{ …; } > f`、`done > f`、`fi > f`、`( … ) > f` 这类整块重定向只记到块里的命令名，块外的命令不沾光；
   `&` 记到被放到后台的那段列表里的命令名，`ls & cat f` 只记 ls 的 `&`）；
   **git 按白名单记**：只有明确只读的子命令共用「git」这一个命令名（`status` `log` `diff` `show` `blame` `ls-files` `ls-tree` `rev-parse` `rev-list` `cat-file` `describe` `shortlog` `grep`
@@ -168,9 +170,9 @@ DSH 的工具管线默认不为任何工具弹审批（审批只用于沙箱升�
   （`git co` / `git st` 这类别名，`git flow` 等 PATH 里的 `git-<名>` 外部程序）；
   **`git lfs` 按 lfs 子命令分别记**（`sub:git lfs pull`、`sub:git lfs push` …，`pull` `push` `fetch` `checkout` `ls-files` `status` `track` `untrack` `prune` `env` `version` `fsck` `locks` `lock` `unlock`，互不借用），
   `git lfs install` / `uninstall` / `update` / `migrate`（改 hook / config、重写历史）和不认识的 lfs 子命令每次都问，远程写成 URL / 路径时也每次问；
-  之后一条命令只要**全部命令名和全部特征**都批准过就不再问。例如先后批准过 `npm test` 和 `node a.js`，之后 `node a.js && npm test` 不再问；
+  只有命令名、操作和已识别的文件目标都匹配时，才会复用此前的确认。例如先后批准过 `npm test` 和 `node a.js`，之后 `node a.js && npm test` 不再问；
   但 `node a.js | npm test` 多了 `|`、`node gen.js > out.txt` 多了 node 的 `>`、`node a.js && rm x` 多了 `rm`，各要再问一次。
-  批准 `echo hi > notes.txt` 之后只有 `echo` 写工作区内文件免问，`cat f > out` 即使批准过 `cat` 也要再问（写文件的权限不能被别的命令借用）。
+  批准 `echo hi > notes.txt` 后，改写其他文件或换成追加写入仍会询问。读取工作区和临时目录之外的文件不会计入会话记忆。
   **写到会被别的工具当代码 / 配置执行的路径每次都问、不进记忆**：路径任意一级是 `.git`、`.husky`、`.githooks`、`.vscode`、`node_modules`，
   `.venv`、`venv`、`.cargo`、`.idea`、`.devcontainer`、`.yarn`，
   或在 `.github/workflows`、`.github/actions` 下；文件名是 `package.json`、`.npmrc*`、`.yarnrc*`、`.pnpmfile.[c|m]js`、`.env*`、`Makefile`、`.gitattributes`、`.gitmodules`、`.gitconfig`、
@@ -264,7 +266,7 @@ UTF-8 日志随进程写入逐段可读。程序自身缓冲区里的内容需�
 
 ## 内置命令的已知差异
 
-随包版本为 [`flash-sh` 1.2.3](https://github.com/LarryE135/fl-bash/releases/tag/v1.2.3)（Windows x64，3,276,800 字节 / 3.12 MiB）。支持按行解析、动态文件描述符（`exec {fd}>file`，1.0.5 起）、`shopt -s expand_aliases`、`-s` 流式标准输入、`grep -P` 后顾断言、`sed` 的 `l [WIDTH]`、内置 `expand`（1.1.8 起）、GNU `readlink`（1.1.9 起，1.2.0 补 `-n`）、`printf '%()T'`（1.2.0 起）、`exec` 跨控制流/函数重定向持久化与 `ln`/`cp`/`mv` 同文件/锁保护（1.2.1 起）、静态 `--check=read-only` / `--inspect` 只读 AST 判定接口（1.2.1 起）以及 Windows NTFS 符号链接目标 `/`→`\` 规范化（1.2.2 起）。1.2.3 修复空路径误指向当前目录、备份目录可能被删除和输入输出指向同一文件时持续追加的问题（[上游 #30](https://github.com/LarryE135/fl-bash/issues/30)）。
+随包版本为 [`flash-sh` 1.2.7](https://github.com/LarryE135/fl-bash/releases/tag/v1.2.7)（Windows x64，3,413,504 字节 / 3.26 MiB）。支持按行解析、动态文件描述符（`exec {fd}>file`，1.0.5 起）、`shopt -s expand_aliases`、`-s` 流式标准输入、`grep -P` 后顾断言、`sed` 的 `l [WIDTH]`、内置 `expand`（1.1.8 起）、GNU `readlink`（1.1.9 起，1.2.0 补 `-n`）、`printf '%()T'`（1.2.0 起）、`exec` 跨控制流/函数重定向持久化与 `ln`/`cp`/`mv` 同文件/锁保护（1.2.1 起）、静态 `--check=read-only` / `--inspect` 只读 AST 判定接口（1.2.1 起）以及 Windows NTFS 符号链接目标 `/`→`\` 规范化（1.2.2 起）。1.2.3 修复空路径误指向当前目录、备份目录可能被删除和输入输出指向同一文件时持续追加的问题（[上游 #30](https://github.com/LarryE135/fl-bash/issues/30)）。1.2.4–1.2.7 进一步修复批量备份、Windows 路径解析、数组展开与内置 `jq` 的下标处理。
 Windows 程序（`git`、`node`、`python`…）按 PATH 调用，不在此列。
 
 **awk**（POSIX 语言 + 常用 gawk 扩展：`length(arr)`、`tolower`、`-v`、正则 FS / RS 与 `RT`（1.0.5 起）、空 `FS=""` 逐字符切分、`printf %c`、`ENVIRON`、`getline` 各种形式、
@@ -345,9 +347,9 @@ Windows x64 的 `test/read-regress.mjs` 用脚本文件和 `-c` 两种方式各�
 
 ### 与 bash / Git Bash 的其他已知差异
 
-以下是从 0.1.2 的实机对照（Windows 11 + DSH 0.2.2-rc.5，对照 Git Bash 5.2.37，108 个用例）延续跟踪的常见差异。1.0.4 另修正了 UTF-8 的 `read -n/-N`、`mapfile` 回调和 `sed` 的零地址范围。其他边界测试和已知限制见[上游发布说明](https://github.com/LarryE135/fl-bash/releases/tag/v1.2.3)。
+以下是从 0.1.2 的实机对照（Windows 11 + DSH 0.2.2-rc.5，对照 Git Bash 5.2.37，108 个用例）延续跟踪的常见差异。1.0.4 另修正了 UTF-8 的 `read -n/-N`、`mapfile` 回调和 `sed` 的零地址范围。其他边界测试和已知限制见[上游发布说明](https://github.com/LarryE135/fl-bash/releases/tag/v1.2.7)。
 
-| 项 | flash-sh 1.2.3 | bash / Git Bash | 说明 |
+| 项 | flash-sh 1.2.7 | bash / Git Bash | 说明 |
 | --- | --- | --- | --- |
 | `sh`、`bash` | **0.1.4 起可用**：`sh -c …`、`sh 脚本`、`bash -c …`、`bash 脚本` 都用 flash-sh 自己执行（Windows 上一律如此，不会调到 PATH 里的 Git Bash 或 System32 的 WSL `bash.exe`） | `/usr/bin/sh` | 行为等同 `bash`（不是 dash / POSIX 模式）。审批上 `sh -c` 与 `bash -c` 同等对待：每次都问 |
 | `cmp`、`nproc` | **0.1.4 起内置**（`cmp -s / -l / -b`；`nproc --all / --ignore`，认 `OMP_NUM_THREADS`） | 有 | |
