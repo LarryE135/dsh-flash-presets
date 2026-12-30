@@ -2094,7 +2094,8 @@ console.log(m.spillUsage().dir);`;
 
     // P2-2: runtime-bin.js 在 cleanup(dir) 失败时保留 exit 监听，成功后才 process.off("exit", onExit)
     {
-      const rtRoot = fs.mkdtempSync(path.join(os.tmpdir(), "flb-rt-p22-"));
+      // macOS 的 TMPDIR 可能经过 /var → /private/var。只为正常用例解析测试目录，运行时仍须拒绝链接。
+      const rtRoot = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "flb-rt-p22-"));
       const srcBin = path.join(rtRoot, "src.exe");
       fs.writeFileSync(srcBin, "MZ-dummy-runtime-binary");
       const srcDigest = mod.sha256File(srcBin);
@@ -2113,6 +2114,14 @@ console.log(m.spillUsage().dir);`;
         fs.unlinkSync(blocker);
         staged1.release();
         ok(!fs.existsSync(stageDir1) && process.listenerCount("exit") === beforeCount, "P2-2：cleanup 成功后删除目录并移除 exit 监听");
+
+        const link = path.join(rtRoot, "linked-stage");
+        fs.symlinkSync(stageBase, link, process.platform === "win32" ? "junction" : "dir");
+        let linkError;
+        try { runtimeMod.stageRuntimeBinary(srcBin, srcDigest, path.join(link, "child")); }
+        catch (error) { linkError = error; }
+        ok(linkError?.message === "Invalid runtime directory" && !fs.existsSync(path.join(stageBase, "child")),
+          "P2-2：运行目录的父级是链接时拒绝创建子目录", linkError);
       } finally {
         fs.rmSync(rtRoot, { recursive: true, force: true });
       }
