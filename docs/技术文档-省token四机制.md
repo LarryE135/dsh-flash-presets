@@ -25,7 +25,7 @@
 
 两个预设的 `compaction-basic` 均使用 `!!js` 动态表达式按「环境变量 > 面板设置（`$DSH_HOME/flash-presets/settings.json`）> `flash-presets.config.compaction` > 顶层手写 `compaction-basic` > 各卡默认值」解析（由 `lib/compaction-config.js` 定义规范口径并通过 `verify-yaml.mjs` 双向校验），`v3.5` 默认 0.25，`v3.5 balance` 默认 0.35（1M 窗口 ≈ 350k）。手动配置优先。
 
-| 档位（`mode` / `DSH_FLASH_PRESETS_COMPACTION`） | `auto` | `thresholdRatio` | `retainTokens` | 适用场景 |
+| 档位（`mode` / `DSH_FLASH_PRESETS_COMPACTION`） | `auto` | `thresholdRatio` | 原文模式下的 `retainTokens` | 适用场景 |
 |---|---:|---:|---:|---|
 | **`eager`（v3.5 默认）** | `true` | **`0.25`**（1M 窗口约 250k） | `20000` | 默认口径：常规任务零触发、重任务尽早压低上下文峰值 |
 | `late` | `true` | `0.9`（受窗口与 `headroomTokens` 封顶） | `20000` | 超长开发会话：避免过早摘要打断缓存，同时保留 `maxOverflowRetries` 溢出救援 |
@@ -44,7 +44,7 @@ retainTokens    = config.retainTokens ?? floor(messageBudgetTokens × retainRati
 if (retainTokens >= thresholdTokens) throw 配置错误
 ```
 
-- 到达阈值后，宿主将较早轮次交给模型摘要，近期原文的默认保留预算为 `retainTokens: 20000`。DSH `0.4.0-alpha.1` 需要显式开启 `retainTail` 才会使用这项预算。组合包检查压缩引擎的配置定义，仅在引擎支持时传入这个字段，并尊重顶层手动设置的 `retainTail: false`。
+- DSH `0.4.0-rc.2` 默认保留最近 20,000 token 的原文。从 `0.4.1`（含 `0.4.1-alpha.1`）起，支持摘录的宿主默认使用 `compact_quote`，摘录上限为 5,000 token。手动设置 `retainTokens` 会启用原文保留。显式指定的 `retainTail` 和 `quoteTokens` 优先。宿主版本未知或缺少摘录字段时，沿用原文策略。纯 YAML 安装切换宿主版本后请重新运行安装脚本。
 - 重试由宿主管理。DSH `0.3.0-rc.4` 默认重试一次，`0.4.0-alpha.1` 会拒绝旧字段 `compactionRetries`。
 - **为什么 v3.5 默认保持 `0.25` 并提供 `late (0.9)` 档及手动覆写保留**：
   - 在 109 次常规基准运行中，上下文峰值中位 20k、最大 126.5k（见 [实测证据](实测证据.md)），默认 `0.25`（250k）在普通任务中几乎不触发，同时能在普通重任务中守住上下文预算上限；

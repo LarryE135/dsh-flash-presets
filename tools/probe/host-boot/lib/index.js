@@ -98,7 +98,7 @@ export function apply(ctx) {
         // 0.4 可以成功挂载却忽略 retainTokens。读取实际挂载的隔离引擎，不能只看 dump。
         const cfg = ap.serviceFor?.(agent, "compaction")?.config;
         if (cfg) result.compaction = {
-          thresholdRatio: cfg.thresholdRatio, retainTokens: cfg.retainTokens, retainTail: cfg.retainTail,
+          thresholdRatio: cfg.thresholdRatio, retainTokens: cfg.retainTokens, retainTail: cfg.retainTail, quoteTokens: cfg.quoteTokens,
         };
         if (typeof agent.ctx.tools.getAll === "function") {
           result.top = agent.ctx.tools.getAll(agent).map(t => t.name);

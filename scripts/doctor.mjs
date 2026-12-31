@@ -637,7 +637,7 @@ if (flag('--fix')) {
       new TextDecoder('utf-8', { fatal: true }).decode(origBytes);
       const host = /^v?(\d+)\.(\d+)\./.exec(version ?? '');
       const supportsRetainTail = Boolean(host && (Number(host[1]) > 0 || Number(host[2]) >= 4));
-      resolvedText = resolvePlatformTags(raw, process.platform, process.env, standaloneCompaction(raw), supportsRetainTail);
+      resolvedText = resolvePlatformTags(raw, process.platform, process.env, standaloneCompaction(raw), supportsRetainTail && version);
       readItems(resolvedText, { allowEmpty: false });
     } catch (err) {
       bad('解析 !!js 失败（未改动原文件也未生成空备份）：' + String(err && err.message || err));

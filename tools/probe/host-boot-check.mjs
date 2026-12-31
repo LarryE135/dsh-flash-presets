@@ -10,6 +10,7 @@
 //     registered 行已打开且在 Windows x64 上 → 注册一次，并经真实管线执行成功
 // 退出码：0 全部通过 · 1 有失败 · 2 报告读不了
 import fs from "node:fs";
+import { compactionRetention } from "../../lib/compaction-config.js";
 import { DESCRIPTION } from "../../lib/fl-bash.js";
 
 const [file, ...rest] = process.argv.slice(2);
@@ -84,9 +85,12 @@ for (const id of [legacy.canonical, 'flash-lean-ptc-v3-5-balance', ...Object.key
     id + ' 释放后可从存储重新打开，挂载与会话头正确', JSON.stringify(actual));
   const cfg = actual?.compaction;
   const ratio = expected === "flash-lean-ptc-v3-5-balance" ? 0.35 : 0.25;
-  const needsTail = r.runtimeVersion?.startsWith("0.4.") || cfg?.retainTail !== undefined;
-  check(cfg?.thresholdRatio === ratio && cfg?.retainTokens === 20000 && (!needsTail || cfg.retainTail === true),
-    id + ' 隔离引擎的阈值为 ' + ratio + '，保留近期原文 20K', JSON.stringify(cfg));
+  const policy = compactionRetention(r.runtimeVersion, false);
+  const budgetOk = policy.retainTail
+    ? cfg?.retainTail === true && cfg.retainTokens === 20000
+    : cfg?.retainTail === false && cfg.quoteTokens === 5000;
+  check(cfg?.thresholdRatio === ratio && budgetOk,
+    id + ' 隔离引擎的阈值为 ' + ratio + (policy.retainTail ? '，保留近期原文 20K' : '，摘录上限 5K'), JSON.stringify(cfg));
   if (r.cuaTools || (expectsCuaService && ["win32", "linux"].includes(r.platform))) {
     const top = r.cuaTools ? ["cua_run_code", "run_code", "skill"] : ["run_code"];
     check(JSON.stringify(actual?.top?.slice().sort()) === JSON.stringify(top),

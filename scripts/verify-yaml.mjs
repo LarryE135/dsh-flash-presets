@@ -157,7 +157,7 @@ const makeLoaderCtx = (compaction, basicCfg = undefined, opts = {}) => {
       if (opts.include) throw new Error('cannot get property "root" without inject');
       return { get: (name) => (name === 'loader' ? loader : undefined) };
     },
-    get: (name) => (name === 'loader' ? loader : undefined),
+    get: (name) => name === 'loader' ? loader : name === 'profileContext' ? { runtimeVersion: opts.version } : undefined,
   };
 };
 
@@ -254,6 +254,7 @@ function checkPatchFile(file, exp) {
   check(canonical, '压缩配置使用预设对应的规范 !!js 表达式，按宿主支持的字段组装');
   if (canonical) {
     const modern = { fiber: { runtime: { Config: { dict: { retainTail: {} } } } } };
+    const full = { fiber: { runtime: { Config: { dict: { retainTail: {}, quoteTokens: {} } } } } };
     const defaults = { thresholdRatio: exp.thresholdRatio, retainTokens: exp.retainTokens, auto: true };
     for (const [label, schema, basic, extra] of [
       ['旧版无 schema', {}, undefined, {}],
@@ -267,6 +268,31 @@ function checkPatchFile(file, exp) {
       const installed = flatten(parseYaml(literal)[0].insert[0].config.plugins).find(p => p.id === 'compaction-basic');
       check(isDeepStrictEqual(installed?.config, got), label + '，脚本配置与组合包一致');
     }
+    const quoted = { retainTail: false, quoteTokens: 5000 };
+    for (const [version, basic, extra, env = {}] of [
+      ['0.4.0-rc.2', undefined, { retainTail: true }],
+      ['0.4.0-rc.2', { retainTail: false, quoteTokens: 0 }, { retainTail: false, quoteTokens: 0 }],
+      ['0.4.1-alpha.1', undefined, quoted],
+      ['0.4.1', { thresholdRatio: 0.42 }, { ...quoted, thresholdRatio: 0.42 }],
+      ['0.4.10-rc.2', { retainTail: true }, { retainTail: true }],
+      ['0.5.0', { retainTokens: 20000 }, { retainTail: true }],
+      ['1.0.0', { retainTail: false, quoteTokens: 3100, retainTokens: 12000 },
+        { retainTail: false, quoteTokens: 3100, retainTokens: 12000 }],
+      ['0.4.1-alpha.1', undefined, { retainTail: true, retainTokens: 0 }, { DSH_FLASH_PRESETS_COMPACTION_RETAIN: '0' }],
+      ['0.4.1-alpha.1', undefined, quoted, { DSH_FLASH_PRESETS_COMPACTION_RETAIN: 'invalid' }],
+      ['unknown', undefined, { retainTail: true }],
+    ]) {
+      const got = evalJsTag(expr, { ...makeLoaderCtx({}, basic, { version }), ...full }, env);
+      const literal = resolvePlatformTags(rawText, process.platform, env, basic, version);
+      const installed = flatten(parseYaml(literal)[0].insert[0].config.plugins).find(p => p.id === 'compaction-basic');
+      check(isDeepStrictEqual(got, { ...defaults, ...extra }) && isDeepStrictEqual(installed?.config, got),
+            version + ' 的摘录和原文配置在插件与脚本安装中一致 ' + JSON.stringify(extra));
+    }
+    const alpha = makeLoaderCtx({}, undefined, { version: '0.4.1-alpha.1' });
+    check(evalJsTag(expr, { ...alpha, ...modern }, {}).retainTail === true, '摘录字段缺失时保留原文');
+    const customProfile = makeLoaderCtx({ retainTail: false, quoteTokens: 900 }, { retainTail: true }, { version: '0.4.1' });
+    check(isDeepStrictEqual(evalJsTag(expr, { ...customProfile, ...full }, {}), { ...defaults, retainTail: false, quoteTokens: 900 }),
+          '预设手动指定摘录模式及预算时优先于顶层配置');
     for (const [env, ratio] of [
       [{}, exp.thresholdRatio],
       [{ DSH_FLASH_PRESETS_COMPACTION: 'eager' }, 0.25],

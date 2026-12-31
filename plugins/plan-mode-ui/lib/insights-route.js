@@ -17,7 +17,8 @@ function compactionView(live, preset) {
   const view = { live: !!live, sources: {}, modelPolicies: !!live?.modelPolicies?.length };
   // 宿主的比例与预设的固定预算是两种保留策略，不能拼成同时生效的两个配置。
   const retention = Number.isFinite(live?.retainTokens) || Number.isFinite(live?.retainRatio) ? live : preset;
-  for (const field of ["auto", "thresholdRatio", "retainTokens", "retainRatio"]) {
+  const budgets = settings.retainTail === false ? ["quoteTokens"] : ["retainTokens", "retainRatio"];
+  for (const field of ["auto", "thresholdRatio", ...budgets]) {
     const value = field === "retainTokens" || field === "retainRatio" ? retention?.[field] : settings[field];
     if (field === "auto" ? typeof value !== "boolean" : !Number.isFinite(value)) continue;
     view[field] = value;

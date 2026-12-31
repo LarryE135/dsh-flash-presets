@@ -10,7 +10,7 @@
  * 没有 dsh 时退出码 2（跳过）—— 调用方应把它当「跳过」而不是「通过」。
  */
 import fs from 'node:fs';
-import { dumpConfig } from './lib/run-dsh.mjs';
+import { dumpConfig, tryDshVersion } from './lib/run-dsh.mjs';
 import { standaloneCompaction } from './platform-tags.mjs';
 import { readItems } from './lib/patch-yaml.mjs';
 import { aliasRuntime, composedRows, presetDefinitions } from './lib/preset-profile.mjs';
@@ -48,6 +48,7 @@ const isBundleDump = !forceStandalone && rows.some(r => ['flash-presets', 'flash
 if (isBundleDump) check(aliasRuntime(rows) && process.env.DSH_FLASH_PRESETS_ALIAS !== '0', '运行时插件与历史别名已启用');
 // 只以顶层配置和安装环境推算脚本安装期的字面量，绝不以待检预设本身作为预期。
 const manual = !isBundleDump && !argv.includes('--defaults') ? standaloneCompaction(dump) : null;
+const hostVersion = !isBundleDump && tryDshVersion({ timeout: 10000 });
 const SHIPPED = new Set(Object.keys(EXPECT).filter((id) => isBundleDump || !BUNDLE_ONLY.has(id)));
 
 console.log('dump 来源: ' + (arg || 'dsh --dump-config') + '（' + Buffer.byteLength(dump) + ' 字节，模式: ' + (isBundleDump ? '组合包' : '独立脚本') + '）');
@@ -67,13 +68,13 @@ for (const name of SHIPPED) {
   const compact = plugin('compaction-basic');
   check(compact?.name === '@deepseek-ai/dsh-compaction-basic', '压缩插件已启用');
   const actual = compact?.config ?? {};
-  const cfg = resolveCompactionConfig(null, argv.includes('--defaults') ? {} : process.env, manual, name);
+  const cfg = resolveCompactionConfig(null, argv.includes('--defaults') ? {} : process.env, manual, name, null, hostVersion || 'unknown');
   if (!isBundleDump) {
     check(!cfg.warnings.length, '手动压缩参数合法' + (cfg.warnings.length ? ' ' + cfg.warnings.join('，') : ''));
     check(actual.auto === cfg.auto, '自动压缩 ' + cfg.auto);
     if (nativePtc) {
-      const retainTail = manual?.retainTail !== false;
-      check(actual.retainTail === retainTail, '近期原文保留开关 ' + retainTail);
+      check(actual.retainTail === cfg.retainTail, '近期原文保留开关 ' + cfg.retainTail);
+      check(actual.quoteTokens === cfg.quoteTokens, '摘录预算符合宿主版本与手动配置');
       check(!Object.hasOwn(actual, 'compactionRetries'), '不写入已移除的 compactionRetries');
     }
   }
