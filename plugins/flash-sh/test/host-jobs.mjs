@@ -37,6 +37,72 @@ async function call(name, args = {}, signal = new AbortController().signal) {
   if (name === "job_output") lastJobContent = r.content.map(block => block.text).join("");
   return r.value ?? r.structured ?? r.output ?? r.result;
 }
+
+// FLASH_SH_PROMOTION_LONG=1 runs #197 at the original 30 / 120 / 130 second
+// boundaries. The normal host matrix exercises the same handoff in milliseconds.
+async function checkPromotion(long) {
+  const before = ctx.jobs.list(owner).length;
+  const fast = await call("fl_bash", { command: "echo SHORT; echo ERR >&2; exit 7", workdir: dir });
+  assert.equal(fast.exitCode, 7);
+  assert.equal(fast.stdout, "SHORT\n");
+  assert.equal(fast.stderr, "ERR\n");
+  assert.equal(ctx.jobs.list(owner).length, before);
+
+  const start = performance.now();
+  const controller = new AbortController();
+  const task = await call("fl_bash", { workdir: dir,
+    command: "echo ONCE >> starts.txt; echo START; sleep " + (long ? 130 : 2) + "; echo END >&2; exit 7" }, controller.signal);
+  const elapsed = () => Math.round(performance.now() - start);
+  const handedOff = elapsed();
+  assert.equal(task.kind, "background");
+  assert.ok(task.jobId);
+  assert.equal(ctx.jobs.list(owner).length, before + 1);
+  controller.abort(); // The original tool call no longer owns the job.
+  const job_id = task.jobId;
+  assert.throws(() => ctx.jobs.read(job_id, "session-B"));
+  const part = await call("job_output", { job_id });
+  assert.equal(part.job.status, "running");
+  assert.match(part.text, /START/);
+  assert.match(JSON.stringify(await call("job_list")), new RegExp(job_id));
+  if (long) {
+    assert.ok(handedOff >= 29900 && handedOff < 40000, String(handedOff));
+    await delay(Math.max(0, 121000 - elapsed()));
+    assert.equal(ctx.jobs.get(job_id, owner).status, "running");
+    console.log("promotion:", job_id, "still running at", elapsed(), "ms");
+  }
+  await ctx.jobs.wait(job_id, long ? 30000 : 6000, owner);
+  const finish = await call("job_output", { job_id, wait: true });
+  assert.match(finish.text, /END/);
+  assert.doesNotMatch(finish.text, /START/);
+  assert.match(finish.job.detail, /exit code: 7/);
+  assert.equal(fs.readFileSync(path.join(dir, "starts.txt"), "utf8").trim(), "ONCE");
+  console.log("promotion: PASS", job_id, "handoff", handedOff, "ms, completed", elapsed(), "ms, single launch, both streams, exit 7");
+}
+
+async function checkPromotionStops() {
+  const before = ctx.jobs.list(owner).length;
+  const controller = new AbortController();
+  const args = { workdir: dir, command: "echo ACTIVE; sleep 30" };
+  const stopped = assert.rejects(ctx.tools.get("fl_bash").execute(args, { agent, signal: controller.signal }), /abort/i);
+  for (let i = 0; i < 50 && ctx.jobs.list(owner).length === before; i++) await delay(5);
+  const hidden = ctx.jobs.list(owner).find(job => job.attached);
+  controller.abort();
+  await stopped;
+  assert.ok(hidden, "the foreground command was registered before abort");
+  assert.equal(ctx.jobs.list(owner).length, before, "aborting before promotion leaves no job");
+
+  const task = await call("fl_bash", args);
+  assert.equal(task.kind, "background");
+  await call("job_kill", { job_id: task.jobId });
+  assert.equal((await ctx.jobs.wait(task.jobId, 5000, owner)).status, "killed");
+
+  const limited = await call("fl_bash", { ...args, timeoutMs: 1600 });
+  assert.equal(limited.kind, "background");
+  const end = await call("job_output", { job_id: limited.jobId, wait: true });
+  assert.match(end.job.detail, /exit code: 124 \(timed out\)/);
+  console.log("promotion: PASS abort before handoff, job_kill after handoff, explicit hard timeout");
+}
+
 try {
   if (SystemPrompt.inject?.includes("sessionProjections")) {
     await ctx.plugin((await load("dsh-session-data-persisted")).default);
@@ -58,8 +124,9 @@ try {
     ctx.provide("sandboxPolicy", { resolve: () => policy });
     ctx.provide("approval", { request: async req => { approvals.push(req); return "denied"; } });
   }
-  const install = (extra = {}) => ctx.plugin(mod, { enabled: true, binPath: process.env.FLASH_SH_TEST_BIN || mod.DEFAULT_BIN,
-    approval: acl ? "sandboxed" : "off", allowNonWindows: true, ...extra });
+  let shell;
+  const install = (config = {}) => shell = ctx.plugin(mod, { enabled: true, binPath: process.env.FLASH_SH_TEST_BIN || mod.DEFAULT_BIN,
+    approval: acl ? "sandboxed" : "off", allowNonWindows: true, ...config });
   const late = !!process.env.FLASH_SH_JOBS_LATE;
   if (late) {
     await install();
@@ -240,6 +307,22 @@ try {
     }
   }
   console.log("host-jobs: PASS raw value/content, cursor, both spill files, partial, unavailable and 1-byte limit");
+  const long = process.env.FLASH_SH_PROMOTION_LONG === "1";
+  await shell.dispose();
+  await install({ promoteOnTimeout: true, ...(long ? {} : { foregroundWaitMs: 750, timeoutMs: 1000, maxTimeoutMs: 10000 }) });
+  await delay(10);
+  if (typeof ctx.jobs.detach === "function" && typeof ctx.jobs.remove === "function") {
+    await checkPromotion(long);
+    if (!long) await checkPromotionStops();
+  } else {
+    assert(!long, "The long acceptance test requires DSH attached jobs");
+    const count = ctx.jobs.list(owner).length;
+    const ordinary = await call("fl_bash", { command: "sleep 3", workdir: dir });
+    assert.equal(ordinary.timedOut, true);
+    assert.equal(ordinary.jobId, undefined);
+    assert.equal(ctx.jobs.list(owner).length, count);
+    console.log("promotion: PASS legacy host retains foreground timeout");
+  }
   ctx.registry.delete(local);
   await delay(20);
   assert.equal(ctx.tools.get("fl_bash").parameters.properties.run_in_background, undefined);

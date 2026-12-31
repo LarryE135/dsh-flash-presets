@@ -200,7 +200,7 @@ async function loadHotUpgrade(dir) {
     'tool-concurrency.js': 'export const installToolConcurrency = () => { throw new Error("stale tool-concurrency"); }; export const sessionTools = () => [];',
   };
   const legacyApis = {
-    'fl-bash.js': [2, 3, 4, 5, 6, 7, 8, 9, 10],
+    'fl-bash.js': [2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     'fl-bash/approval-ui.js': [2, 3],
     'fl-bash/env.js': [2, 3],
     'fl-bash/runtime-bin.js': [2],
@@ -224,12 +224,12 @@ async function loadHotUpgrade(dir) {
     'insights-route.js': [2, 3, 4, 5],
     'insights.js': [2, 3],
     'prompt-cache.js': [2],
-    'fl-bash/coordinator.js': [2],
-    'fl-bash/jobs.js': [2],
+    'fl-bash/coordinator.js': [2, 3],
+    'fl-bash/jobs.js': [2, 3],
     'plan-store.js': [2],
     'review-guard.js': [2],
     'acceptance.js': [2],
-    'shell-preference.js': [2],
+    'shell-preference.js': [2, 3],
     'compaction-budget.js': [2],
     'plan-copy.js': [2],
   };
@@ -241,7 +241,7 @@ async function loadHotUpgrade(dir) {
   }
   // 单独预热 guidance 的旧版本，避免污染裸模块。
   fs.writeFileSync(path.join(lib, 'guidance.js'), 'export const isHybridGuidanceEnabled = () => false; export default { name: "old-guidance", apply() {} };');
-  for (const ver of [2, 3, 4, 5, 6, 7, 8]) await load('guidance.js', '?api=' + ver);
+  for (const ver of [2, 3, 4, 5, 6, 7, 8, 9]) await load('guidance.js', '?api=' + ver);
   fs.cpSync(path.join(repo, 'lib'), lib, { recursive: true });
   fs.mkdirSync(path.join(dir, 'plan-mode-ui'));
   fs.writeFileSync(path.join(dir, 'plan-mode-ui/state.json'), '{"default":{"tier":"assess"}}');
@@ -291,6 +291,8 @@ async function loadHotUpgrade(dir) {
   assert.equal(typeof shell.cleanupSessionSpill, 'function');
   assert.equal(typeof shell.diagnoseCommand, 'function');
   assert.equal(shell.DEFAULTS.exitDrainGraceMs, 400);
+  assert.equal(shell.DEFAULTS.promoteOnTimeout, false);
+  assert.equal(shell.DEFAULTS.foregroundWaitMs, 30000);
   assert.equal(typeof shell.Capture.finishAll, 'function');
   assert.ok(shell.configDiff({ encoding: 'utf-8' }, { encoding: 'raw' }).some(s => s.startsWith('encoding ')), '热更新不应命中旧 fl-bash/coordinator.js 缓存');
   assert.equal(typeof (await load('guidance.js')).apply, 'function');

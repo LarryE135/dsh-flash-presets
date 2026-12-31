@@ -85,6 +85,12 @@ const v = mod.Config["~standard"].validate(undefined);
 ok(v.value && v.value.enabled === false && v.value.timeoutMs === 120000 && v.value.approval === "sandboxed" && v.value.approvalMemory === "session", "无 config → 默认值", JSON.stringify(v));
 ok(mod.validateConfig({ enabled: "yes" }).issues?.length === 1, "enabled 非布尔 → issue");
 ok(mod.validateConfig({ timeoutMs: 0 }).issues?.length === 1, "timeoutMs=0 → issue");
+ok(v.value?.promoteOnTimeout === false && v.value.foregroundWaitMs === 30000, "#197：默认关闭自动转后台，等待窗口 30 秒");
+ok(mod.validateConfig({ promoteOnTimeout: "true" }).issues?.length === 1, "#197：只有布尔开关能启用自动转后台");
+ok([0, -1, 1.5, "500", 86400001].every(foregroundWaitMs =>
+  mod.validateConfig({ foregroundWaitMs }).issues?.length === 1), "#197：等待窗口为 1 到 86400000 的整数");
+ok(mod.configDiff(mod.DEFAULTS, { ...mod.DEFAULTS, promoteOnTimeout: true, foregroundWaitMs: 5000 }).length === 2,
+  "#197：独立行与组合包的等待策略冲突可见");
 ok(mod.validateConfig({ approval: "always" }).issues?.length === 1, "approval 非法 → issue");
 ok(mod.validateConfig({ approvalMemory: "forever" }).issues?.length === 1, "approvalMemory 非法 → issue");
 ok(mod.validateConfig({ enabled: true, binPath: "C:\\x\\flash-sh.exe" }).value?.binPath === "C:\\x\\flash-sh.exe", "binPath 透传");
@@ -1917,10 +1923,10 @@ console.log(m.spillUsage().dir);`;
     const runtimeMod = await import(pathToFileURL(path.join(pluginDir, "lib", "fl-bash", "runtime-bin.js")).href);
     const monitorMod = await import(pathToFileURL(path.join(pluginDir, "lib", "fl-bash", "monitor.js")).href);
     const envMod = await import(pathToFileURL(path.join(pluginDir, "lib", "fl-bash", "env.js")).href);
-    const coordMod = await import(pathToFileURL(path.join(pluginDir, "lib", "fl-bash", "coordinator.js")).href + "?api=3");
+    const coordMod = await import(pathToFileURL(path.join(pluginDir, "lib", "fl-bash", "coordinator.js")).href + "?api=4");
 
-    // P3-4: index.js 使用协调器的新缓存版本
-    ok(/from\s+["']\.\/fl-bash\/coordinator\.js\?api=3["']/.test(src), "P3-4：lib/index.js 引入 ./fl-bash/coordinator.js?api=3");
+    // P3-4: index.js 与测试导入同一版 coordinator。
+    ok(/from\s+["']\.\/fl-bash\/coordinator\.js\?api=4["']/.test(src), "P3-4：lib/index.js 引入 ./fl-bash/coordinator.js?api=4");
 
     // P3-5: spawn 失败没有可终止的进程，异步和同步回收都不得向空句柄发送信号。
     for (const badPid of [0, -1, Number.NaN, 1.5, undefined]) {
@@ -2009,6 +2015,35 @@ console.log(m.spillUsage().dir);`;
       try { jobsMod.startBackground({ start() {} }, exec, opts, "", null, async () => ({ exitCode: 0, stdout: "", stderr: "" }), helpers); }
       catch (e) { missingKillErr = e.message; }
       ok(/job_kill/.test(missingKillErr), "P2-1：startBackground 拒绝缺少 kill() 的 jobs 对象", missingKillErr);
+
+      // A failed wait or handoff has no caller-visible id. Stop the original
+      // producer, remove its hidden record and preserve the host's error.
+      for (const failure of ["wait", "detach"]) {
+        let hooks, removed, aborted, error, launches = 0, waits = 0;
+        const broken = {
+          start(spec) { hooks = spec.run({ id: "hidden", append() {} }); return "hidden"; },
+          kill() {},
+          wait() {
+            if (waits++) return hooks.done;
+            if (failure === "wait") throw new Error("wait failed");
+            return { status: "running" };
+          },
+          detach() { throw new Error("detach failed"); },
+          remove(id, owner) { removed = id === "hidden" && owner === exec.agent.id; },
+        };
+        const run = ({ signal }) => new Promise(resolve => {
+          launches++;
+          signal.addEventListener("abort", () => {
+            aborted = true;
+            resolve({ exitCode: 130, stdout: "", stderr: "" });
+          }, { once: true });
+        });
+        try {
+          await jobsMod.startBackground(broken, exec, opts, "", null, run, { ...helpers, foregroundWaitMs: 100 });
+        } catch (e) { error = e.message; }
+        ok(error === failure + " failed" && launches === 1 && aborted && removed,
+          "#197：" + failure + " 失败时中止原进程并清理隐藏作业，不重试");
+      }
 
       // stopJob 同步抛错 → 回退 cancel.abort
       {
