@@ -3,13 +3,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 bin=${1:?需要 flash-sh 路径}
-version=${SANDBOX_DSH_VERSION:?需要沙箱版本}
+version=${DSH_VERSION:?需要沙箱版本}
 : "${RUNNER_TEMP:?需要 runner 临时目录}"
 root="${RUNNER_TEMP//\\//}/fl-bash-sandbox"
 
 "$bin" --version
 bash .github/scripts/npm-retry.sh install --prefix "$root" --prefer-offline --ignore-scripts --no-audit --no-fund \
-  "@deepseek-ai/dsh-sandbox-local@$version" "@deepseek-ai/dsh-shell-env@$version" '@deepseek-ai/cordis@~4.2.1'
+  "@deepseek-ai/dsh-sandbox-local@$version" "@deepseek-ai/dsh-shell-env@$version" '@deepseek-ai/cordis@4.3.0'
 
 export DSH_HOST_NM="$root/node_modules" FLASH_SH_TEST_BIN="$bin"
 export SANDBOX_REQUIRE=1 SANDBOX_REPORT="$root/sandbox-real.json"

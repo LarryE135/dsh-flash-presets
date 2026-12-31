@@ -9,6 +9,7 @@ import { readItems } from './lib/patch-yaml.mjs';
 import { stripBlock } from './lib/managed-block.mjs';
 import { composedRows, presetDefinitions, readProfileBundles } from './lib/preset-profile.mjs';
 import { resolveCompactionConfig } from '../lib/compaction-config.js';
+import { tryDshVersion } from './lib/run-dsh.mjs';
 
 // 必须用 fileURLToPath，避免 Windows 下 URL.pathname 生成 /D:/...
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -307,6 +308,7 @@ if (bundleInstalled === undefined) {
   check(scriptBlock, 'profile 补丁里有托管块标记');
   try {
     const manual = standaloneCompaction(text);
+    const hostVersion = tryDshVersion({ timeout: 10000 }) || 'unknown';
     const definitions = presetDefinitions(composedRows(readItems(text), {
       patch: true, honorDelete: false, skipDisabledGroups: false,
     }), { includeDisabled: true });
@@ -324,7 +326,7 @@ if (bundleInstalled === undefined) {
       const suffix = plugin('persona')?.config?.suffix;
       const nums = [...String(suffix || '').matchAll(/^\s*(\d+)\. /gm)].map(m => Number(m[1]));
       check(nums.length >= exp.rules, '规则条数合计 ' + nums.length + '（期望 ≥ ' + exp.rules + '）');
-      const expected = resolveCompactionConfig(null, process.env, manual, name);
+      const expected = resolveCompactionConfig(null, process.env, manual, name, null, hostVersion);
       const cfg = plugin('compaction-basic')?.config;
       check(!expected.warnings.length, '手动压缩参数合法', expected.warnings.join('，'));
       check(cfg?.thresholdRatio === expected.thresholdRatio, '压缩阈值 ' + expected.thresholdRatio);
@@ -338,7 +340,8 @@ if (bundleInstalled === undefined) {
       const modern = ptc?.name === '@deepseek-ai/dsh-tool-registry-ptc';
       check(!ptc?.disabled && (modern || (ptc?.name === '@deepseek-ai/dsh-agent-tool-presentation' && ptc.config?.mode === 'ptc')),
             '宿主原生 PTC 展示层');
-      if (modern) check(cfg?.retainTail === (manual?.retainTail !== false), '实际保留开关符合手动配置');
+      if (modern) check(cfg?.retainTail === expected.retainTail && cfg?.quoteTokens === expected.quoteTokens,
+            '实际保留开关和摘录预算符合宿主版本与手动配置');
       check(!/\/(home|Users)\/[^ ]*\/\.dsh\//.test(JSON.stringify(preset)), '已装预设里未写入本机 DSH_HOME 绝对路径');
     }
   } catch (error) { check(false, '无法核实安装配置：' + error.message); }

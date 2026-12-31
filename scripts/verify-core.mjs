@@ -2206,6 +2206,21 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
         const [id, balance] = Object.keys(byId);
         const cfg = ratio => ({ auto: true, thresholdRatio: ratio, retainTokens: 20000 });
         const make = (agentPreset, compaction) => ({ ctx: { compaction }, session: { header: { agentPreset } } });
+        const quoteEngine = { config: { ...cfg(0.25), retainTail: true, quoteTokens: 32768 } };
+        const quoteAgent = make(id, quoteEngine);
+        let panel = { thresholdRatio: 0.42 };
+        const quoteSync = sr.createCompactionSynchronizer({ agents: { list: () => [quoteAgent] } }, {
+          getPresetCompactionById: () => ({ [id]: cc.resolveCompactionConfig({}, {}, {}, id, panel, '0.4.1-alpha.1') }),
+        });
+        for (const [saved, tail] of [[panel, false], [{ retainTokens: 20000 }, true], [null, false]]) {
+          panel = saved;
+          const status = quoteSync.syncAll();
+          assert.equal(status.syncedAgents, 1);
+          assert.equal(status.presets[id].retainTail, tail);
+          assert.equal(quoteEngine.config.retainTail, tail);
+          if (!tail) assert.equal(quoteEngine.config.quoteTokens, 5000);
+        }
+        check(true, "settings-route：只改阈值保持摘录，显式 20K 切换原文，重置恢复摘录");
         const shared = { config: cfg(0.61) };
         const agents = [make(id, shared), make(balance, shared)];
         const sync = sr.createCompactionSynchronizer({ agents: { list: () => agents } }, { getPresetCompactionById: () => byId });

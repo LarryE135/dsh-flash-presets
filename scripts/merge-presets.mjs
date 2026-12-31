@@ -64,10 +64,11 @@ function detectEol(s) {
   return crlf > lf ? '\r\n' : '\n';
 }
 
-// 独立安装只能写普通 YAML。0.4 起宿主移除了旧展示层，同时需要显式开启 retainTail。
+// 独立安装只能写普通 YAML。保留完整宿主版本，用于选择展示层和压缩策略。
 // 只在安装器运行时查询一次 CLI，离线合并和未安装 CLI 时沿用旧格式。
-const host = opts.installer && !opts.remove && /^v?(\d+)\.(\d+)\./.exec(tryDshVersion({ timeout: 10000 }) ?? '');
-const modern = Boolean(host && (Number(host[1]) > 0 || Number(host[2]) >= 4));
+const version = opts.installer && !opts.remove && tryDshVersion({ timeout: 10000 });
+const host = /^v?(\d+)\.(\d+)\./.exec(version ?? '');
+const modern = host && (Number(host[1]) > 0 || Number(host[2]) >= 4) ? version : false;
 function standaloneBody(source, userBasicCfg, modernHost = modern) {
   const body = resolvePlatformTags(source, process.platform, process.env, userBasicCfg, modernHost);
   return body.replace(
@@ -163,7 +164,7 @@ const INSTALLER_IDS = new Set([
 ]);
 // 比较解析后的完整行，包括数组顺序、规则正文和布尔开关。认领与生成采用独立版本选择。
 function knownInstallerRows(userBasicCfg) {
-  return [false, true].flatMap(modern => {
+  return [false, '0.4.0', '0.4.1'].flatMap(modern => {
     const block = buildBlock('\n', { modern, legacyV3: true, legacyLite: true, legacyBalance: true, userBasicCfg });
     return readItems(block)[0].insert;
   });

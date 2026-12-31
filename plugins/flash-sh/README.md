@@ -22,7 +22,7 @@ coreutils / grep / sed / awk / diff / find / xargs 都编在 exe 里，与 GNU �
   装错了平台用 `dsh plugin --profile <p> remove fl-bash` 清理即可。
 - 包内无运行时依赖、无安装脚本（不会触发 pnpm 的 `allowBuilds` 拦截）。
 
-版本要求：DSH `>=0.2.1-rc.5`（`engines.dsh`，与 dsh-flash-presets 相同）。
+版本要求：DSH `>=0.4.0-rc.2`（`engines.dsh`，与 dsh-flash-presets 相同）。
 
 ## 安装
 
@@ -80,8 +80,10 @@ profile 补丁会**整体替换**这一行的 `config`（DSH 的 patch 语义）
 |---|---|---|
 | `enabled` | `false` | 总开关 |
 | `binPath` | 包内 `vendor/win32-x64/flash-sh.exe` | 换用别的 flash-sh 可执行文件（也可用环境变量 `DSH_FL_BASH_BIN`）。相对路径在解析配置时按宿主工作目录转为绝对路径 |
-| `timeoutMs` | `120000` | 单次调用默认超时；到点整棵进程树被杀，退出码 124 |
-| `maxTimeoutMs` | `600000` | 模型可请求的最大超时 |
+| `timeoutMs` | `120000` | 普通前台和显式后台的默认总时限（毫秒）。到期终止进程树，退出码 124 |
+| `maxTimeoutMs` | `600000` | 总时限上限，也是自动转后台模式下未指定单次 `timeoutMs` 时的总时限 |
+| `promoteOnTimeout` | `false` | 允许 DSH 在前台等待到期时接管仍在运行的命令 |
+| `foregroundWaitMs` | `30000` | 自动模式下等待前台结果的毫秒数，取值为 1 到 86400000 的整数 |
 | `maxOutputBytes` | `30000` | stdout 和 stderr 各自的预览预算，最小 1 字节。按 UTF-8 边界保留头尾，省略提示另计。超出预算的原文按配额写入临时文件 |
 | `encoding` | `utf-8` | 控制工具如何返回输出。默认校验 UTF-8，`raw` 返回原始字节。调用时的同名参数优先，只对本次生效 |
 | `approval` | `sandboxed` | 何时请求你审批：`sandboxed`＝会话权限不是「完全访问」时（默认）；`read-only`＝只在会话为只读时；`off`＝从不（风险见下文） |
@@ -254,6 +256,33 @@ const result = await tools.job_output({ job_id: task.jobId, wait: true })
 后台返回 `{ kind: "background", jobId, cwd }`。用 `job_list` 查看状态，`job_output` 读取增量日志和最终退出码，`job_kill({ job_id })` 请求停止。在 `run_code` 内调用 `await tools.job_output({ job_id: task.jobId, wait: true })` 会受当前 `run_code` 超时（默认 120 秒）约束；耗时超过 2 分钟的任务应先以 `wait: false` 轮询、在后续回合等待，或为 `run_code` 显式传入更大的 `timeoutMs`。审批、隔离和超时与前台一致。任务额度用尽或控制器拒绝时会报错，命令不会重跑。注销会话或卸载插件会取消仍在执行的进程。
 
 UTF-8 日志随进程写入逐段可读。程序自身缓冲区里的内容需等它刷新。选择 `encoding: "raw"` 时在结束后获取 Base64 或文件路径。无效 UTF-8 也会在结束后给出字节恢复信息。
+
+### 耗时难以预估时自动转后台
+
+在插件页打开 `fl-bash` 的 `promoteOnTimeout`，或在 profile 的 `cordis.patch.yml` 中给现有 `fl-bash` 行合并下面的配置。保留这一行中原有的其他设置。
+
+```yaml
+- id: fl-bash
+  config:
+    enabled: true
+    promoteOnTimeout: true
+    foregroundWaitMs: 30000
+```
+
+调用时省略 `run_in_background`。DSH 从启动时就跟踪该命令。30 秒内结束的命令照常返回 `stdout`、`stderr` 和 `exitCode`，任务列表里不会留下记录。仍在运行时，工具返回 `{ kind: "background", jobId, cwd }`，命令只启动一次。用同一个 `jobId` 读取交接前后的日志和最终退出码，或用 `job_kill` 停止任务。
+
+```js
+const result = await tools.fl_bash({ command: "npm test" })
+if (result.kind === "background") {
+  inspect(await tools.job_output({ job_id: result.jobId, wait: false }))
+} else {
+  inspect(result)
+}
+```
+
+等待窗口和总执行时限分别计时。自动模式下默认总时限为 `maxTimeoutMs`（10 分钟）。单次调用指定的 `timeoutMs` 从命令启动时算起，转后台时不会重置，且受 `maxTimeoutMs` 限制。总时限不大于等待窗口时，命令全程在前台执行。等待期间取消调用会停止命令，交接完成后由 DSH 管理任务。
+
+显式传 `run_in_background: true` 会立即返回任务，传 `false` 会一直在前台等待。两者都沿用原来的默认超时。宿主缺少托管前台任务的接口时，省略该参数仍按普通前台执行。自动模式也占用 DSH 的任务额度，登记被拒绝时不会启动命令。
 
 ### 查看运行中的命令
 

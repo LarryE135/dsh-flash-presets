@@ -72,7 +72,7 @@ const ok = (cond, msg, detail = "") => {
     ["plan-copy.js", "./plan-copy.js?api=3"],
     ["plan-bridge.js", "./plan-bridge.js?api=7"],
     ["plan-routes.js", "./plan-routes.js?api=9"],
-    ["insights-route.js", "./insights-route.js?api=6"],
+    ["insights-route.js", "./insights-route.js?api=7"],
     ["tool-concurrency.js", "./tool-concurrency.js?api=5"],
   ]);
   const mismatches = [];

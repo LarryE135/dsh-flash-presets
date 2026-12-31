@@ -3,7 +3,7 @@
 // 开关：DSH_FL_BASH（兼容 DSH_FLASH_SH）> config.enabled > 默认 false；安全面均为 fail-closed（见 README）。
 import fs from "node:fs";
 import { stageRuntimeBinary } from "./fl-bash/runtime-bin.js?api=4";
-import { BACKGROUND_SCHEMA, startBackground } from "./fl-bash/jobs.js?api=3";
+import { BACKGROUND_SCHEMA, startBackground } from "./fl-bash/jobs.js?api=4";
 import os from "node:os";
 import path from "node:path";
 // 同进程升级时与旧版 ESM 缓存隔离。待命池必须和入口共用同一份输出、环境模块。
@@ -30,7 +30,7 @@ import {
   TOOL_NAME, OWNERS, PRESETS_INTENT_KEY, presetsIntent, setPresetsIntent,
   DEFER, _setDeferTimings, coordinator, SHARED_REGISTRY_KEY, registryKey,
   claimTool, lookup, elect, claimsSnapshot, presetsRowHint, configDiff,
-} from "./fl-bash/coordinator.js?api=3";
+} from "./fl-bash/coordinator.js?api=4";
 
 export {
   envOf, sha256File, isSecretEnv, isShellControlEnv, childEnv, EXEC_HIJACK_ENV, GIT_SAFE_CONFIG,
@@ -56,6 +56,8 @@ export const DEFAULTS = Object.freeze({
   enabled: false,
   timeoutMs: 120000,
   maxTimeoutMs: 600000,
+  promoteOnTimeout: false,
+  foregroundWaitMs: 30000,
   maxOutputBytes: 30000,
   encoding: "utf-8",
   allowNonWindows: false,
@@ -80,6 +82,8 @@ function buildSchemasteryConfig(Schema) {
     binPath: Schema.string().description("自定义 flash-sh 可执行文件路径（默认用本包 vendor/win32-x64/flash-sh.exe；空字符串 = 未设置）"),
     timeoutMs: Schema.natural().min(1).max(MAX_TIMEOUT_MS).default(DEFAULTS.timeoutMs).description("单次调用默认超时（毫秒）"),
     maxTimeoutMs: Schema.natural().min(1).max(MAX_TIMEOUT_MS).default(DEFAULTS.maxTimeoutMs).description("模型可请求的最大超时（毫秒）"),
+    promoteOnTimeout: Schema.boolean().default(DEFAULTS.promoteOnTimeout).description("前台等待到期后将原命令转为 DSH 后台任务。需宿主支持。自动模式下未传 timeoutMs 时，以 maxTimeoutMs 为总上限"),
+    foregroundWaitMs: Schema.natural().min(1).max(MAX_TIMEOUT_MS).default(DEFAULTS.foregroundWaitMs).description("开启自动转后台后，前台等待的毫秒数（默认 30000）"),
     maxOutputBytes: Schema.natural().min(1).default(DEFAULTS.maxOutputBytes).description("stdout / stderr 各自回传给模型的最大字节数（保留头尾）"),
     encoding: Schema.union(OUTPUT_ENCODINGS).default(DEFAULTS.encoding).description("默认用 UTF-8 显示输出。raw 以 Base64 或临时文件返回原始字节，可由单次调用覆盖"),
     allowNonWindows: Schema.boolean().default(DEFAULTS.allowNonWindows).description("仅供开发验证：允许在非 Windows x64 上注册（需同时给 binPath）"),
@@ -96,6 +100,8 @@ const FIELD_TYPES = {
   binPath: "string",
   timeoutMs: "count",
   maxTimeoutMs: "count",
+  promoteOnTimeout: "boolean",
+  foregroundWaitMs: "count",
   maxOutputBytes: "count",
   encoding: "encoding",
   allowNonWindows: "boolean",
@@ -123,7 +129,7 @@ export function validateConfig(input) {
     let ok;
     if (kind === "boolean") ok = typeof v === "boolean";
     else if (kind === "string") ok = typeof v === "string";
-    else if (kind === "count") ok = typeof v === "number" && Number.isInteger(v) && v >= 1 && ((key !== "timeoutMs" && key !== "maxTimeoutMs") || v <= MAX_TIMEOUT_MS);
+    else if (kind === "count") ok = typeof v === "number" && Number.isInteger(v) && v >= 1 && (key === "maxOutputBytes" || v <= MAX_TIMEOUT_MS);
     else if (kind === "duration") ok = typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= MAX_EXIT_DRAIN_MS;
     else if (kind === "encoding") ok = OUTPUT_ENCODINGS.includes(v);
     else if (kind === "approval") ok = APPROVAL_MODES.includes(v);
@@ -208,6 +214,8 @@ export function resolveConfig(config, env = process.env) {
   if (sbFlag === "0") merged.sandbox = "off";
   if (sbFlag === "1") merged.sandbox = "auto";
   if (!SANDBOX_MODES.includes(merged.sandbox)) merged.sandbox = DEFAULTS.sandbox;
+  merged.promoteOnTimeout = merged.promoteOnTimeout === true;
+  if (!Number.isInteger(merged.foregroundWaitMs) || merged.foregroundWaitMs < 1 || merged.foregroundWaitMs > MAX_TIMEOUT_MS) merged.foregroundWaitMs = DEFAULTS.foregroundWaitMs;
   if (!Number.isInteger(merged.exitDrainGraceMs) || merged.exitDrainGraceMs < 0 || merged.exitDrainGraceMs > MAX_EXIT_DRAIN_MS) merged.exitDrainGraceMs = DEFAULTS.exitDrainGraceMs;
   if (!Number.isInteger(merged.exitDrainMaxMs) || merged.exitDrainMaxMs < 0 || merged.exitDrainMaxMs > MAX_EXIT_DRAIN_MS) merged.exitDrainMaxMs = DEFAULTS.exitDrainMaxMs;
   const drainGraceEnv = envOf(env, "_EXIT_DRAIN_GRACE_MS");
@@ -6547,8 +6555,23 @@ export function isUsableWorkdir(p) {
 
 const hasJobsApi = (j) => typeof j?.start === "function" && typeof j?.kill === "function";
 
+// The registry can be global while a preset omits or restricts its job tools.
+// Only hand off work that this agent can still inspect and cancel.
+function canPromote(ctx, exec, jobs) {
+  const agent = exec.agent;
+  if (typeof agent?.id !== "string" || !agent.id || !hasJobsApi(jobs)
+    || !["wait", "detach", "remove"].every(key => typeof jobs[key] === "function")) return false;
+  const tools = serviceOf(ctx, exec, "tools");
+  try {
+    return !!(tools?.get?.("job_output", agent) && tools.get("job_kill", agent));
+  } catch {
+    return false;
+  }
+}
+
 export function toolDefinition(ctx, cfg, bin, opts = {}) {
   const supportsJobs = opts.supportsJobs ?? hasJobsApi(serviceOf(ctx, null, "jobs"));
+  const promote = supportsJobs && cfg.promoteOnTimeout === true;
   const known = ["command", "workdir", "timeoutMs", "encoding", "description", "sandbox_permissions", "justification", "run_in_background"];
   const memory = opts.memory ?? new SessionApprovals();
   const log = opts.log;
@@ -6568,8 +6591,12 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
       properties: {
         command: { type: "string", description: "Bash command or multi-line script to run." },
         workdir: { type: "string", description: "Working directory (absolute, or relative to the session workspace). Defaults to the workspace." },
-        ...(supportsJobs ? { run_in_background: { type: "boolean", description: "Return a DSH jobId immediately. Use job_output, job_list or job_kill. Same timeout. Raw streams appear on completion." } } : {}),
-        timeoutMs: { type: "number", description: "Timeout in ms (default " + cfg.timeoutMs + ", max " + cfg.maxTimeoutMs + "); the whole process tree is killed on expiry." },
+        ...(supportsJobs ? { run_in_background: { type: "boolean", description: promote
+          ? "True starts a job immediately, false waits in the foreground. Omit to wait " + cfg.foregroundWaitMs + " ms then return the same running command's jobId on supported hosts. Use job_output or job_kill."
+          : "Return a DSH jobId immediately. Use job_output, job_list or job_kill. Same timeout. Raw streams appear on completion." } } : {}),
+        timeoutMs: { type: "number", description: promote
+          ? "Total execution limit in ms, including time in the background. Default and cap in automatic mode: " + cfg.maxTimeoutMs + ". Otherwise defaults to " + cfg.timeoutMs + "."
+          : "Timeout in ms (default " + cfg.timeoutMs + ", max " + cfg.maxTimeoutMs + "); the whole process tree is killed on expiry." },
         encoding: { type: "string", enum: [...OUTPUT_ENCODINGS], description: "Output only (default " + cfg.encoding + "). raw returns base64 in stdout/stderr or original bytes at spillPath/stderrSpillPath." },
         description: { type: "string", description: "Optional short human-readable description." },
         sandbox_permissions: { type: "string", enum: [...ESCALATION_TARGETS], description: "The narrowest wider sandbox mode for a one-shot retry of the exact command the sandbox just denied; the retry asks the user for approval." },
@@ -6608,9 +6635,15 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
       if (!(route.kind !== "fallback" && a.sandbox_permissions !== undefined && a.sandbox_permissions === route.policy.mode && justification === undefined)) {
         validateEscalationArgs(a.sandbox_permissions, justification);
       }
-      let timeoutMs = a.timeoutMs === undefined ? cfg.timeoutMs : a.timeoutMs;
+      // Choose the hard deadline before building the sandbox argv or standby frame.
+      // Only the DSH wait expires at foregroundWaitMs. Never restart the command.
+      const automatic = promote && a.run_in_background === undefined && canPromote(ctx, exec, serviceOf(ctx, exec, "jobs"));
+      const defaultTimeout = automatic ? cfg.maxTimeoutMs : cfg.timeoutMs;
+      let timeoutMs = a.timeoutMs === undefined ? defaultTimeout : a.timeoutMs;
       if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error("fl_bash: timeoutMs must be a positive number");
       timeoutMs = Math.min(timeoutMs, cfg.maxTimeoutMs);
+      const foregroundWaitMs = automatic && cfg.foregroundWaitMs < timeoutMs ? cfg.foregroundWaitMs : undefined;
+      const managed = background || foregroundWaitMs !== undefined;
       if (opts.signalFor) {
         const signal = opts.signalFor(exec.agent, exec.signal);
         signal.throwIfAborted();
@@ -6644,9 +6677,12 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
       // refusal must never cause a foreground retry or consume a standby slot.
       const dispatch = run => {
         exec.signal?.throwIfAborted();
-        return background
-          ? startBackground(serviceOf(ctx, exec, "jobs"), exec, runOptions, a.description, opts.signalFor, run, { resultMarks, renderRawStream })
-          : run(runOptions);
+        if (!managed) return run(runOptions);
+        const jobs = serviceOf(ctx, exec, "jobs");
+        if (!background && !canPromote(ctx, exec, jobs)) {
+          throw new Error("fl_bash: not run — DSH job controls changed while preparing the command");
+        }
+        return startBackground(jobs, exec, runOptions, a.description, opts.signalFor, run, { resultMarks, renderRawStream, foregroundWaitMs });
       };
       if (route.kind === "fallback") {
         // ── 退回：沙箱不可用，先按命令分类器审批再校 workdir（P3-2：未审批前不暴露工作区外目录是否存在；sandbox_permissions 忽略）──
@@ -6776,7 +6812,7 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
           return r;
         });
       }
-      const canSandboxStandby = !background && !preparedConfinement && sandboxStandbyPool !== null && mode === standing.mode && canWarm() && sandboxStandbyPool.canUse();
+      const canSandboxStandby = !managed && !preparedConfinement && sandboxStandbyPool !== null && mode === standing.mode && canWarm() && sandboxStandbyPool.canUse();
       let confinement;
       let takenStandby = null;
       let standbyEnv = env;
@@ -6828,6 +6864,7 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
         catch (error) { return fallbackAfterConfine(error); }
         runOptions.cwd = await confinedCwd(confinement);
       }
+      if (preparedConfinement || managed) checkPreparedPolicy();
       return dispatch(runConfined);
 
       async function runConfined(runOptions) {

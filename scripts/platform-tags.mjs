@@ -113,7 +113,7 @@ export function extractUserCompactionBasic(rawText, { replaceConfig = false } = 
     if (replaceConfig) result = null;
     const cfg = row.config;
     if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) continue;
-    for (const key of ['thresholdRatio', 'retainTokens', 'auto', 'retainTail']) {
+    for (const key of ['thresholdRatio', 'retainTokens', 'auto', 'retainTail', 'quoteTokens']) {
       const value = cfg[key];
       if (value == null || typeof value === 'object') continue;
       const parsed = key === 'auto' || key === 'retainTail' ? parseYamlBool(String(value)) : Number(value);
@@ -125,7 +125,7 @@ export function extractUserCompactionBasic(rawText, { replaceConfig = false } = 
 
 export const standaloneCompaction = text => extractUserCompactionBasic(text, { replaceConfig: true });
 
-export function resolvePlatformTags(text, platform = process.platform, env = process.env, userBasicCfg = null, supportsRetainTail = false) {
+export function resolvePlatformTags(text, platform = process.platform, env = process.env, userBasicCfg = null, hostVersion = false) {
   const compaction = resolveCompactionConfig(null, env, userBasicCfg);
   // 逐行替换时跳过块标量正文（suffix: |- 等），避免误改多行字符串里的字面文本
   const rawLines = String(text).split(/(?<=\n)/);
@@ -142,10 +142,11 @@ export function resolvePlatformTags(text, platform = process.platform, env = pro
     const tag = /^([ \t]*)config: !!js (.+)$/.exec(line);
     const preset = tag && compactionTags.get(tag[2].trimEnd());
     if (preset) {
-      const cfg = resolveCompactionConfig(null, env, userBasicCfg, preset);
+      const cfg = resolveCompactionConfig(null, env, userBasicCfg, preset, null, hostVersion);
       const indent = tag[1];
       const fields = ['thresholdRatio: ' + cfg.thresholdRatio, 'retainTokens: ' + cfg.retainTokens, 'auto: ' + cfg.auto];
-      if (supportsRetainTail) fields.push('retainTail: ' + (userBasicCfg?.retainTail !== false));
+      if (cfg.retainTail !== undefined) fields.push('retainTail: ' + cfg.retainTail);
+      if (cfg.quoteTokens !== undefined) fields.push('quoteTokens: ' + cfg.quoteTokens);
       return [indent + 'config:', ...fields.map(s => indent + '  ' + s)].join(eol || '\n') + eol;
     }
     let next = line;

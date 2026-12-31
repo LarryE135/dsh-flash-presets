@@ -38,11 +38,15 @@ const dshRange = pkg.engines?.dsh;
 check(typeof dshRange === "string" && dshRange.startsWith(">=") && SEMVER.test(dshRange.slice(2)), "主包只声明 DSH 最低版本", dshRange);
 const checkRange = (field, value) => check(value === dshRange, field + " = " + dshRange, value);
 const checkPeers = (file, manifest) => {
-  for (const name of ["@deepseek-ai/dsh-llm", "@deepseek-ai/dsh-tools"]) {
+  for (const name of ["@deepseek-ai/dsh-llm", "@deepseek-ai/dsh-tools", "@deepseek-ai/dsh-tool-registry-ptc"]) {
     checkRange(file + " peer " + name, manifest.peerDependencies?.[name]);
   }
 };
 checkPeers("package.json", pkg);
+const verifyWorkflow = read(".github/workflows/verify.yml");
+const ciPins = [...verifyWorkflow.matchAll(/^  DSH_VERSION: '([^']+)'$/gm)];
+check(ciPins.length === 1 && ">=" + ciPins[0][1] === dshRange, "CI 固定验证 DSH 声明下限 " + dshRange);
+checkRange("计划模式 peer dsh-llm", json("plugins/plan-mode-ui/package.json").peerDependencies?.["@deepseek-ai/dsh-llm"]);
 for (const dir of ["plan-mode-ui", "flash-sh"]) {
   const file = "plugins/" + dir + "/package.json";
   checkRange(file + " engines.dsh", json(file).engines?.dsh);
@@ -71,6 +75,7 @@ for (const file of readmeFiles) {
   check(body.length > 0 && pkg.files.includes(file), file + " 存在且列入 package.json files");
   check(line.startsWith(prefix + base + " ·"), file + " 顶部版本 = " + base, line);
   check(line.includes(" " + plugin + " ·"), file + " 版本行含插件版本 " + plugin, line);
+  check(line.includes("DSH " + dshRange.replace(">", "&gt;") + "</sub>"), file + " 标明 DSH 下限 " + dshRange, line);
   const missing = readmeFiles.filter((other) => other !== file && !body.includes('href="' + other + '"'));
   check(!missing.length, file + " 包含其他语言的入口", missing.join(", "));
 }

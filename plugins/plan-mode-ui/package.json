@@ -39,10 +39,10 @@
   ],
   "engines": {
     "node": ">=22.15",
-    "dsh": ">=0.2.1-rc.5"
+    "dsh": ">=0.4.0-rc.2"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-llm": "*"
+    "@deepseek-ai/dsh-llm": ">=0.4.0-rc.2"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-llm": {

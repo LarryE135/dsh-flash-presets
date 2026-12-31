@@ -4,10 +4,10 @@
 
 | 预设 | id | 规则 | 何时用 |
 | --- | --- | --- | --- |
-| 精简·混合 v3.5（lean-v3.5） | `flash-lean-ptc-v3-5` | 13 条 | 默认效率预设（0.25 / 20k）：日常开发与批量任务最省最快，保留 3+ 批量折叠，有桌面直调 `skill`/`cua_run_code` + R2b 纠错，无桌面自动退回纯 PTC |
-| 精简·混合 v3.5 balance（自适应 + R2b） | `flash-lean-ptc-v3-5-balance` | 4 条 | 弱约束均衡预设（0.35 / 20k）：去除早停与轮次限制，适合复杂排障、重构与长上下文，有桌面直调 `skill`/`cua_run_code` + R2b 纠错，无桌面自动退回纯 PTC |
+| 精简·混合 v3.5（lean-v3.5） | `flash-lean-ptc-v3-5` | 13 条 | 默认效率预设（0.25）：日常开发与批量任务最省最快，保留 3+ 批量折叠，有桌面直调 `skill`/`cua_run_code` + R2b 纠错，无桌面自动退回纯 PTC |
+| 精简·混合 v3.5 balance（自适应 + R2b） | `flash-lean-ptc-v3-5-balance` | 4 条 | 弱约束均衡预设（0.35）：去除早停与轮次限制，适合复杂排障、重构与长上下文，有桌面直调 `skill`/`cua_run_code` + R2b 纠错，无桌面自动退回纯 PTC |
 
-在新会话中选择预设。两张卡默认都保留 20k。压缩优先级：环境变量 > 「设置 → Flash 预设 → 上下文管理」面板（写入 `$DSH_HOME/flash-presets/settings.json`）> `flash-presets.config.compaction` > 顶层 `compaction-basic` > 预设默认。显式 `eager` 会让两张卡都采用 0.25。旧效率轨 `v3`（及更早 5 条历史 id）由运行时别名无感映射至 `v3.5`；原 `v3.7` / `v3 balance` / `v3.6` 映射至 `v3.5 balance`（缺少混合注册表时使用宿主原生 PTC，仅当目标不可用时回落 `v3.5`），不在 GUI 与插件页重复建卡。
+在新会话中选择预设。DSH `0.4.0-rc.2` 默认保留最近 20,000 token 的原文。从 `0.4.1`（含 `0.4.1-alpha.1`）起，支持摘录的宿主默认使用 `compact_quote`，摘录上限为 5,000 token。手动设置 `retainTokens` 会启用原文保留。显式指定的 `retainTail` 和 `quoteTokens` 优先。压缩优先级：环境变量 > 「设置 → Flash 预设 → 上下文管理」面板（写入 `$DSH_HOME/flash-presets/settings.json`）> `flash-presets.config.compaction` > 顶层 `compaction-basic` > 预设默认。显式 `eager` 会让两张卡都采用 0.25。旧效率轨 `v3`（及更早 5 条历史 id）由运行时别名无感映射至 `v3.5`；原 `v3.7` / `v3 balance` / `v3.6` 映射至 `v3.5 balance`（缺少混合注册表时使用宿主原生 PTC，仅当目标不可用时回落 `v3.5`），不在 GUI 与插件页重复建卡。
 
 ### 运行时组件（组件列表里的「Flash 精简预设」一行）
 

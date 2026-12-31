@@ -97,6 +97,7 @@ function harness(opts = {}) {
   const services = {
     sandbox,
     jobs: opts.jobs,
+    tools: opts.tools ?? { get: name => opts.jobs && ["job_output", "job_kill"].includes(name) ? { name } : undefined },
     sandboxPolicy: policy ? { resolve: ({ session: s, mode: m } = {}) => ({ mode: m ?? state.mode, workspaceRoot: ws, ...(s ? { sessionId: s.id } : {}) }) } : undefined,
     approval: approvalSvc ? { request: async (req) => { asked.push(req); if (state.onAsk) state.onAsk(req); return state.outcomes ? state.outcomes.shift() : outcome; } } : undefined,
   };
@@ -153,6 +154,78 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   const outcome = await hooks.done;
   ok(handle.kind === "background" && handle.jobId === "j1" && specs[0].owner === "sess-1" && specs[0].toolCall.rootCallId === "call-1", "返回 DSH id 并绑定 owner 与调用");
   ok(h.sandbox.confineCalls.length === 1 && outcome.exitCode === 1 && /sandbox denied/.test(outcome.detail) && logs.some(([line, chan]) => chan === "stderr" && line.includes("sandbox:")), "后台沿用隔离、拒绝诊断和 stderr");
+  resetCalls();
+}
+
+// #197: use the real sandbox dispatch and a deterministic DSH wait boundary.
+{
+  resetCalls();
+  const cfg = { promoteOnTimeout: true, foregroundWaitMs: 500, timeoutMs: 3000, maxTimeoutMs: 9000 };
+  const command = "echo ok";
+  const specs = [], waits = [], removed = [], detached = [], chunks = [];
+  let hooks, expired = false;
+  const jobs = {
+    start(spec) {
+      specs.push(spec);
+      const id = "job-" + specs.length;
+      hooks = spec.run({ id, append: line => chunks.push(line) });
+      return id;
+    },
+    kill() {},
+    wait(id, ms, owner) {
+      waits.push([id, ms, owner]);
+      return expired ? { status: "running" } : hooks.done;
+    },
+    remove(id, owner) { removed.push([id, owner]); },
+    detach(id, owner) { detached.push([id, owner]); },
+  };
+  const denied = harness({ cfg, jobs, outcome: "denied" });
+  await rejects(denied.run("echo no > package.json"), /approval/, "#197：审批拒绝先于任务登记");
+  const changed = harness({ cfg, jobs });
+  changed.state.onAsk = () => { changed.services.tools = { get: () => undefined }; };
+  await rejects(changed.run("echo no > package.json"), /job controls changed/, "#197：审批期间任务控制工具消失时不启动命令");
+  const full = harness({ cfg, jobs: { ...jobs, start() { throw Error("job limit"); } } });
+  await rejects(full.run(command), /job limit/, "#197：拒绝登记时禁止重跑");
+  ok(!specs.length && !calls().length, "#197：拒绝路径从未执行脚本");
+  const h = harness({ cfg, jobs });
+  const short = await h.run(command);
+  ok(short.exitCode === 0 && short.stdout === "ran:echo ok\n" && short.sandbox?.mode === "workspace-write"
+    && !short.jobId && specs[0].attached && waits[0].join() === "job-1,500,sess-1"
+    && removed[0].join() === "job-1,sess-1" && !detached.length, "#197：窗口内返回完整前台结果且移除隐藏任务");
+  ok(h.sandbox.confineCalls[0].argv[2] === "9", "#197：沙箱的硬上限使用 maxTimeoutMs");
+  expired = true;
+  const ac = new AbortController();
+  const ticket = await h.run({ command, timeoutMs: 6500 }, { ...h.exec, signal: ac.signal });
+  ac.abort();
+  const result = await hooks.done;
+  ok(ticket.kind === "background" && ticket.jobId === "job-2" && detached[0].join() === "job-2,sess-1"
+    && waits[1][1] === 500 && h.sandbox.confineCalls[1].argv[2] === "6.5" && result.exitCode === 0,
+    "#197：交接后保留显式总上限，原调用取消不影响任务");
+  ok(calls().length === 2 && chunks.join("").split("ran:echo ok").length === 3, "#197：每条命令和输出都只有一次");
+  const explicit = await h.run({ command, run_in_background: true });
+  await hooks.done;
+  ok(explicit.jobId === "job-3" && !specs[2].attached && waits.length === 2 && h.sandbox.confineCalls[2].argv[2] === "3",
+    "#197：显式后台沿用原超时且立即返回");
+  await h.run({ command, run_in_background: false });
+  await h.run({ command, timeoutMs: 500 });
+  ok(h.sandbox.confineCalls[3].argv[2] === "3" && h.sandbox.confineCalls[4].argv[2] === "0.5" && specs.length === 3,
+    "#197：显式前台或硬上限不大于等待窗口时无需登记");
+  for (const legacy of [undefined, { start: jobs.start, kill: jobs.kill }]) {
+    const old = harness({ cfg, jobs: legacy });
+    const r = await old.run(command);
+    ok(r.exitCode === 0 && old.sandbox.confineCalls[0].argv[2] === "3" && specs.length === 3,
+      "#197：没有 jobs 或缺少前台托管能力时保留原超时");
+  }
+  for (const hidden of ["job_output", "job_kill"]) {
+    const restricted = harness({ cfg, jobs, tools: { get: (name, agent) => name !== hidden && agent?.id === "sess-1" } });
+    const r = await restricted.run(command);
+    ok(r.exitCode === 0 && restricted.sandbox.confineCalls[0].argv[2] === "3" && specs.length === 3,
+      "#197：本会话缺少 " + hidden + " 时按普通前台执行");
+  }
+  const failed = harness({ cfg, jobs, sandbox: fakeSandbox({ sim: "fail" }) });
+  expired = false;
+  await rejects(failed.run(command), /SANDBOX_UNAVAILABLE/, "#197：窗口内失败保留沙箱运行器诊断");
+  ok(removed.at(-1).join() === "job-4,sess-1", "#197：失败也移除隐藏任务");
   resetCalls();
 }
 

@@ -19,7 +19,7 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/LarryE135/dsh-flash-presets?style=flat-square&color=5d6762"></a>
 </p>
 
-<p><sub>当前版本：v0.4.6-alpha1 · 计划模式 1.0.0 · 内置 fl-bash 1.2.7 · 要求 DSH &gt;=0.2.1-rc.5</sub></p>
+<p><sub>当前版本：v0.4.6-alpha1 · 计划模式 1.0.0 · 内置 fl-bash 1.2.7 · 要求 DSH &gt;=0.4.0-rc.2</sub></p>
 
 <p>
   <a href="#包含内容">包含内容</a> ·
@@ -132,7 +132,7 @@ dsh plugin --profile web add ./dsh-flash-presets-0.4.6-alpha1.tgz
 > - **Web** 使用上面的命令，安装后刷新页面。
 > - **Desktop** 在「插件 → 添加插件」中粘贴 `github:LarryE135/dsh-flash-presets#v0.4.6-alpha1` 或下载的 `.tgz` 文件的绝对路径，安装后**完全退出并重启**。DSH `0.3.0-rc.4` 的 npm 版 CLI 会拒绝 `--profile desktop`。
 > - 本版在 npm 使用 `next`。要安装 `0.4.6-alpha1`，请保留上面命令中的版本号。
-> - 建议锁定精确版本，升级时用新版本号重新执行 `add`。CI 固定验证 6 个 DSH 版本。每次 PR 和主分支运行 `0.2.1-rc.5`、`0.3.0-rc.4`、`0.3.0-rc.5`（Linux）、`0.4.0-rc.1` 和 `0.4.1-alpha.1`。周检和手动巡检另测 `0.2.2-rc.5`（Linux）和 `0.3.0-rc.5`（Windows），并对 `latest` 做非阻断检查。`0.3.0+` 宿主需 Node.js `^24.22.3` 或 `>=26.13.1`。
+> - 建议锁定精确版本，升级时用新版本号重新执行 `add`。当前源码要求 DSH `>=0.4.0-rc.2`。CI 只验证 `0.4.0-rc.2`，覆盖 Linux 和 Windows。该宿主要求 Node.js `^24.22.3` 或 `>=26.13.1`。
 
 > [!WARNING]
 > DSH `0.4.0-alpha.1` 会拒绝 Flash 正式包 `0.4.4` 的旧压缩字段。若两张卡变灰或旧会话打不开，请保留会话文件，安装 `0.4.5` 或更高版本后完全退出并重启 Desktop。详见[兼容性说明](docs/版本与兼容性.md)。
@@ -190,10 +190,12 @@ bash scripts/install.sh --uninstall --profile web
 
 | 预设 | ID | 默认压缩 | 适用场景 |
 |---|---|---|---|
-| **精简·混合 v3.5（`lean-v3.5`）** | `flash-lean-ptc-v3-5` | `25%` / 20K | **默认**。日常编程、脚本与批量任务（13 条强纪律，Token 与耗时最低） |
-| **精简·混合 v3.5 balance** | `flash-lean-ptc-v3-5-balance` | `35%` / 20K | 弱约束均衡预设，面向复杂排障、重构与长上下文（4 条底线规则，去除早停限制，[详见说明](docs/lean-v3.7-hybrid.md)） |
+| **精简·混合 v3.5（`lean-v3.5`）** | `flash-lean-ptc-v3-5` | `25%` | **默认**。日常编程、脚本与批量任务（13 条强纪律，Token 与耗时最低） |
+| **精简·混合 v3.5 balance** | `flash-lean-ptc-v3-5-balance` | `35%` | 弱约束均衡预设，面向复杂排障、重构与长上下文（4 条底线规则，去除早停限制，[详见说明](docs/lean-v3.7-hybrid.md)） |
 
-通过插件管理器安装并使用 DSH 官方压缩引擎时，如果目标模型的实际压缩阈值不超过默认保留量 20,000 Token，插件会仅在本次请求中把默认保留量降到该阈值的一半（向下取整）。手动配置保持原值，超限时提示可用范围。纯 YAML 安装没有这项运行时调整，遇到同类报错时请将 `retainTokens` 设为小于实际阈值的非负整数。
+DSH `0.4.0-rc.2` 默认保留最近 20,000 token 的原文。从 `0.4.1`（含 `0.4.1-alpha.1`）起，支持摘录的宿主默认使用 `compact_quote`，摘录上限为 5,000 token。手动设置 `retainTokens` 会启用原文保留。显式指定的 `retainTail` 和 `quoteTokens` 优先。
+
+**原文保留模式**下，通过插件管理器安装的预设会检查 DSH 内置引擎的实际压缩阈值。如果阈值不超过 20,000 token，插件会将本次请求的默认保留量降至阈值的一半（向下取整）。手动配置保持原值，超限时提示可用范围。纯 YAML 安装没有这项运行时调整，遇到同类报错时请将 `retainTokens` 设为小于实际阈值的非负整数。
 
 - **四套省 Token 机制**：自动轮次压缩（支持面板滑块与 `eager`/`late`/`off` 三档）+ 工具输出裁剪（`8192` 阈值，留头 `4096` / 尾 `1024`）+ 停用 6 个低频插件 + 精简行为纪律（`v3.5` 13 条 / `balance` 4 条，源码解析见 [省 Token 四机制](docs/技术文档-省token四机制.md)）。
 - **自适应混合 + 零开销纠错**：启用 Computer Use 时顶层直调 `skill` 与 `cua_run_code`，仅在误用工具作用域时于原错误后附一句提示；无桌面或老宿主自动退回纯 PTC，常规路径 **0 额外 Token**。
@@ -218,6 +220,7 @@ bash scripts/install.sh --uninstall --profile web
 
 - **随包引擎**。内置 [fl-bash 1.2.7](https://github.com/LarryE135/fl-bash/releases/tag/v1.2.7)（3.26 MiB）。这次更新保护批量复制时已写入的文件，修正带引号的数组追加和内置 `jq` 的负数下标。内置 `readlink`/`expand`、`jq 1.7`（含 `-f`/`--raw-output0`/`path()` 等）、`awk isarray`、`exec` 跨控制流/函数重定向持久化、`ln`/`cp`/`mv` 同文件与 NTFS 符号链接保护及静态 `--check=read-only` AST 检查。命令替换 `$(...)` 保留非 UTF-8 字节，内建 `grep` 可从参数或模式文件读取这些字节。在 CP936 环境中，`cmd.exe /d /c dir /b` 返回的中文文件名可直接用于 `test -f` 和 `cat`。运行时从 `LOCALAPPDATA` 下的只读副本启动，避免升级时占用包内文件。
 - **后台任务与监控**。宿主提供任务服务时，传入 `run_in_background: true` 会返回 DSH 的 `jobId`。用 `job_list` 查看状态、`job_output` 读取日志及退出码、`job_kill` 停止任务。默认仍在前台执行。前后台均受审批、沙箱和超时设置约束，默认超时 120 秒。当前会话中运行满 10 秒的 `fl_bash` 前后台任务可在浮层第 4 个「监控」页查看日志、进程树与中止（需同时启用 `planMode` 与 Web UI）。[调用示例](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md#dsh-后台任务)
+- **自动转后台（默认关闭）**。在 `fl-bash` 的配置里开启 `promoteOnTimeout`，调用时省略 `run_in_background`。支持此功能的 DSH 会先等 `foregroundWaitMs`（默认 30 秒），超时仍在运行就返回原任务的 `jobId`。用 `job_output` 读取交接前后的日志。总时限从启动时算起，未传 `timeoutMs` 时使用 `maxTimeoutMs`（默认 10 分钟）。
 - **Python 和 Node 路径**。工具说明演示如何将 `"/tmp/a b.txt"` 作为独立参数传入 Python，再用 `sys.argv[1]` 打开。`flash-sh` 会转换命令行路径参数，写进程序源码的 `/tmp/`、`/c/` 路径则保持原样。
 - **默认隔离 `pwsh`**：Windows x64 的 Flash 预设在 `fl_bash` 注册后自动隐藏 `pwsh` 并拦截同名调用；需要双 Shell 时设 `DSH_FLASH_PRESETS_PREFER_FL_BASH=0` 并重启。
 - **安全与审批边界**（610 条对抗用例，Windows 与 Linux 双路线沙箱检查，另有 50 项待命池检查。覆盖编译器、数据库、密钥与转换工具的写入目标，以及长命令首尾预览，详见 [`plugins/flash-sh/README.md`](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md) 与 [SECURITY.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/SECURITY.md)）：

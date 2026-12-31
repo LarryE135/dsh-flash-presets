@@ -841,7 +841,7 @@ const v35Bare = (v35 === null ? "" : v35[1]).replace(/^    /gm, "");
     command && repair.status === 0 && backup && readFileSync(join(root, backup), 'utf8') === original &&
     script('verify-runtime', patch).status === 0, command + ' ' + repair.stderr);
   check('INSTALL-06 安装器将无标记旧行升级为现代 PTC', managedBlock(installed) &&
-    installed.includes('@deepseek-ai/dsh-tool-registry-ptc') && installed.includes('retainTail: true') &&
+    installed.includes('@deepseek-ai/dsh-tool-registry-ptc') && installed.includes('retainTail: false') && installed.includes('quoteTokens: 5000') &&
     !installed.includes('dsh-agent-tool-presentation'));
   if (managedBlock(installed)) {
     const result = run(managedBlock(installed), ['--installer', '--remove'], 'modern-unmarked');

@@ -19,7 +19,7 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/LarryE135/dsh-flash-presets?style=flat-square&color=5d6762"></a>
 </p>
 
-<p><sub>Current version: 0.4.6-alpha1 · Plan Mode 1.0.0 · fl-bash 1.2.7 · Requires DSH &gt;=0.2.1-rc.5</sub></p>
+<p><sub>Current version: 0.4.6-alpha1 · Plan Mode 1.0.0 · fl-bash 1.2.7 · Requires DSH &gt;=0.4.0-rc.2</sub></p>
 
 <p>
   <a href="#whats-included">What's Included</a> ·
@@ -132,7 +132,7 @@ dsh plugin --profile web add ./dsh-flash-presets-0.4.6-alpha1.tgz
 > - **Web** users can run the commands above and reload the page.
 > - **Desktop** users can paste `github:LarryE135/dsh-flash-presets#v0.4.6-alpha1` or the absolute path to the downloaded `.tgz` file into **Plugins → Add plugin**. **Quit and restart** the app after installation. The npm CLI for DSH `0.3.0-rc.4` rejects `--profile desktop`.
 > - This version uses the `next` tag on npm. Keep the version number in the command above to install `0.4.6-alpha1`.
-> - Pin exact versions and run `add` again with the new version to upgrade. CI pins 6 DSH versions. Pull requests and main cover `0.2.1-rc.5`, `0.3.0-rc.4`, `0.3.0-rc.5` (Linux), `0.4.0-rc.1` and `0.4.1-alpha.1`. Weekly and manual runs add `0.2.2-rc.5` on Linux and `0.3.0-rc.5` on Windows, plus a non-blocking check of `latest`. DSH `0.3.0+` requires Node.js `^24.22.3` or `>=26.13.1`.
+> - Pin an exact version and run `add` again to upgrade. The source tree requires DSH `>=0.4.0-rc.2`. CI tests only `0.4.0-rc.2` on Linux and Windows. This host requires Node.js `^24.22.3` or `>=26.13.1`.
 
 > [!WARNING]
 > DSH `0.4.0-alpha.1` rejects a compaction setting in Flash `0.4.4`. If both presets are disabled or existing sessions fail to open, keep the session files, install `0.4.5` or later, then fully quit and restart Desktop. See [compatibility notes](docs/版本与兼容性.md).
@@ -190,10 +190,12 @@ Since `v0.4.4`, **Settings → Plan Mode** is upgraded into an extensible three-
 
 | Preset | ID | Default Compaction | Best For |
 |---|---|---|---|
-| **Lean Hybrid v3.5 (`lean-v3.5`)** | `flash-lean-ptc-v3-5` | `25%` / 20K | **Default.** Everyday coding, scripting, and batch workflows (13 rules — lowest tokens & fastest wall time) |
-| **Lean Hybrid v3.5 balance** | `flash-lean-ptc-v3-5-balance` | `35%` / 20K | Looser-constraint preset for complex debugging, refactors, and long-context work (4 baseline rules, no early-stop cap, [details](docs/lean-v3.7-hybrid.md)) |
+| **Lean Hybrid v3.5 (`lean-v3.5`)** | `flash-lean-ptc-v3-5` | `25%` | **Default.** Everyday coding, scripting, and batch workflows (13 rules — lowest tokens & fastest wall time) |
+| **Lean Hybrid v3.5 balance** | `flash-lean-ptc-v3-5-balance` | `35%` | Looser-constraint preset for complex debugging, refactors, and long-context work (4 baseline rules, no early-stop cap, [details](docs/lean-v3.7-hybrid.md)) |
 
-With the Plugin Manager installation and DSH's built-in compaction engine, a target model with an effective threshold of 20,000 tokens or less uses half that threshold (rounded down) for default retention on that request. Explicit settings stay unchanged and the error reports the valid range. For YAML-only installations, set `retainTokens` manually to a nonnegative integer below the effective threshold.
+DSH `0.4.0-rc.2` keeps the most recent 20,000 tokens by default. Starting with `0.4.1` (including `0.4.1-alpha.1`), supported hosts use `compact_quote` with a 5,000-token cap. Setting `retainTokens` enables recent message retention. Explicit `retainTail` and `quoteTokens` settings take precedence.
+
+**When retaining recent messages**, presets installed through Plugin Manager check the effective threshold of DSH's built-in compaction engine. At 20,000 tokens or less, the default retention budget for that request drops to half the threshold, rounded down. Explicit settings stay unchanged and the error reports the valid range. For YAML-only installations, set `retainTokens` manually to a nonnegative integer below the effective threshold.
 
 - **Four token-saving mechanisms**: auto turn compaction (via Settings sliders or `eager`/`late`/`off` modes) + tool output trimming (`8192` threshold, `4096` head / `1024` tail) + 6 rarely used plugins disabled + concise operating rules (`v3.5`: 13 rules / `balance`: 4 baseline rules; [technical write-up](docs/技术文档-省token四机制.md), Chinese).
 - **Adaptive hybrid + zero-overhead recovery**: exposes top-level `skill` and `cua_run_code` when Computer Use is active and appends targeted guidance only on tool-scope errors; collapses automatically to pure PTC when CUA is off or on older hosts (**0 extra tokens** on clean paths).
@@ -218,6 +220,7 @@ Click the plan icon next to the composer to open a 4-way adaptive popover (compa
 
 - **Bundled shell**. The package includes [fl-bash 1.2.7](https://github.com/LarryE135/fl-bash/releases/tag/v1.2.7) (3.26 MiB), which protects earlier outputs in batch copies and fixes quoted array appends and negative indices in the built-in `jq`. It includes built-in `readlink`/`expand`, expanded `jq 1.7` (`-f`/`--raw-output0`/`path()`), `awk isarray`, persistent `exec` redirections across control flow/functions, `ln`/`cp`/`mv` file-loss & Windows NTFS symlink fixes, and static `--check=read-only` AST inspection. Command substitution preserves non-UTF-8 bytes. The built-in `grep` accepts byte patterns on the command line and in pattern files. On CP936 systems, `test -f` and `cat` can use Chinese filenames from `cmd.exe /d /c dir /b` directly. The shell runs from a read-only copy under `LOCALAPPDATA` to avoid locking the installed file during upgrades.
 - **Background jobs and monitoring**. With DSH jobs available, pass `run_in_background: true` to get a `jobId`. Use `job_list` for status, `job_output` for logs and exit codes, or `job_kill` to stop a job. Foreground execution remains the default. Both modes share the same approval, sandbox and timeout settings (120 seconds by default). Active foreground or background `fl_bash` tasks running over 10 seconds appear in the conditional 4th **Monitor** tab for that session (requires both `planMode` and Web UI enabled). [Usage example](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md#dsh-后台任务)
+- **Automatic background jobs (off by default).** Enable `promoteOnTimeout` in the `fl-bash` settings and omit `run_in_background` when calling the tool. On supported hosts, DSH waits for `foregroundWaitMs` (30 seconds by default). If the command is still running, it returns the same job’s `jobId`. Use `job_output` to read logs from before and after the handoff. The total time limit starts at launch and defaults to `maxTimeoutMs` (10 minutes) when you omit `timeoutMs`.
 - **Python and Node paths**. The tool description shows how to pass `"/tmp/a b.txt"` as a separate argument and read it with Python’s `sys.argv[1]`. `flash-sh` converts path arguments and leaves `/tmp/` and `/c/` paths embedded in source code unchanged.
 - **Default `pwsh` isolation**: once `fl_bash` registers on Windows x64, Flash presets hide inherited `pwsh` bindings and reject direct calls; set `DSH_FLASH_PRESETS_PREFER_FL_BASH=0` and restart to restore both shells.
 - **Security & approval boundaries** (610 adversarial cases, sandbox checks on Windows and Linux, and 50 standby checks). Coverage includes output paths for compilers, databases, key generators and converters, plus previews of both ends of long commands. See [`plugins/flash-sh/README.md`](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md) & [SECURITY.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/SECURITY.md).

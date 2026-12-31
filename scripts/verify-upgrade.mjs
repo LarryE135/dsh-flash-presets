@@ -200,7 +200,7 @@ async function loadHotUpgrade(dir) {
     'tool-concurrency.js': 'export const installToolConcurrency = () => { throw new Error("stale tool-concurrency"); }; export const sessionTools = () => [];',
   };
   const legacyApis = {
-    'fl-bash.js': [2, 3, 4, 5, 6, 7, 8, 9, 10],
+    'fl-bash.js': [2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     'fl-bash/approval-ui.js': [2, 3],
     'fl-bash/env.js': [2, 3],
     'fl-bash/runtime-bin.js': [2],
@@ -208,10 +208,10 @@ async function loadHotUpgrade(dir) {
     'fl-bash/standby.js': [2, 3, 4, 5, 6, 7],
     'alias-plugin.js': [2, 3, 4],
     'core.js': [2, 3, 4, 5],
-    'index.js': [2, 3, 4, 5, 6, 7, 8, 9],
+    'index.js': [2, 3, 4, 5, 6, 7, 8, 9, 10],
     'delivery-gate.js': [2, 3, 4, 5, 6, 7],
     'package-integrity.js': [2, 3],
-    'settings-route.js': [2, 3, 4, 5],
+    'settings-route.js': [2, 3, 4, 5, 6],
     'settings-store.js': [2, 3],
     'preset-alias.js': [2, 3, 4],
     'row-overrides.js': [2, 3],
@@ -221,15 +221,16 @@ async function loadHotUpgrade(dir) {
     'plan-paths.js': [2, 3],
     'plan-bridge.js': [2, 3, 4, 5, 6],
     'plan-routes.js': [2, 3, 4, 5, 6, 7, 8],
-    'insights-route.js': [2, 3, 4, 5],
+    'insights-route.js': [2, 3, 4, 5, 6],
     'insights.js': [2, 3],
     'prompt-cache.js': [2],
-    'fl-bash/coordinator.js': [2],
-    'fl-bash/jobs.js': [2],
+    'fl-bash/coordinator.js': [2, 3],
+    'fl-bash/jobs.js': [2, 3],
     'plan-store.js': [2],
     'review-guard.js': [2],
     'acceptance.js': [2],
-    'shell-preference.js': [2],
+    'shell-preference.js': [2, 3],
+    'compaction-config.js': [2],
     'compaction-budget.js': [2],
     'plan-copy.js': [2],
   };
@@ -241,7 +242,7 @@ async function loadHotUpgrade(dir) {
   }
   // 单独预热 guidance 的旧版本，避免污染裸模块。
   fs.writeFileSync(path.join(lib, 'guidance.js'), 'export const isHybridGuidanceEnabled = () => false; export default { name: "old-guidance", apply() {} };');
-  for (const ver of [2, 3, 4, 5, 6, 7, 8]) await load('guidance.js', '?api=' + ver);
+  for (const ver of [2, 3, 4, 5, 6, 7, 8, 9]) await load('guidance.js', '?api=' + ver);
   fs.cpSync(path.join(repo, 'lib'), lib, { recursive: true });
   fs.mkdirSync(path.join(dir, 'plan-mode-ui'));
   fs.writeFileSync(path.join(dir, 'plan-mode-ui/state.json'), '{"default":{"tier":"assess"}}');
@@ -291,6 +292,8 @@ async function loadHotUpgrade(dir) {
   assert.equal(typeof shell.cleanupSessionSpill, 'function');
   assert.equal(typeof shell.diagnoseCommand, 'function');
   assert.equal(shell.DEFAULTS.exitDrainGraceMs, 400);
+  assert.equal(shell.DEFAULTS.promoteOnTimeout, false);
+  assert.equal(shell.DEFAULTS.foregroundWaitMs, 30000);
   assert.equal(typeof shell.Capture.finishAll, 'function');
   assert.ok(shell.configDiff({ encoding: 'utf-8' }, { encoding: 'raw' }).some(s => s.startsWith('encoding ')), '热更新不应命中旧 fl-bash/coordinator.js 缓存');
   assert.equal(typeof (await load('guidance.js')).apply, 'function');
@@ -953,9 +956,11 @@ try {
   const installFor = version => {
     fs.writeFileSync(cli, win ? '@echo ' + version + '\r\n' : '#!/bin/sh\necho ' + version + '\n', { mode: 0o755 });
     env.PATH = bin;
-    try { run('merge-presets', 0, '--patch', patch, '--installer'); }
+    try {
+      run('merge-presets', 0, '--patch', patch, '--installer');
+      run('verify-runtime', 0, patch);
+    }
     finally { env.PATH = ''; }
-    run('verify-runtime', 0, patch);
     return fs.readFileSync(patch, 'utf8');
   };
   fs.writeFileSync(patch, '[]\n');
@@ -971,6 +976,12 @@ try {
   fs.writeFileSync(patch, alpha.replace(/^( +)retainTail: true/m, '$1compactionRetries: 1\n$&'));
   run('verify-runtime', 1, patch);
   assert.equal(installFor('0.3.0-rc.4'), rc4);
+  const rc2 = installFor('0.4.0-rc.2');
+  assert.match(rc2, /retainTail: true/);
+  assert.doesNotMatch(rc2, /quoteTokens:/);
+  const quoted = installFor('0.4.1-alpha.1');
+  assert.match(quoted, /retainTail: false\n +quoteTokens: 5000/);
+  assert.equal(installFor('0.4.0-rc.2'), rc2);
   const optOut = '- id: compaction-basic\n  config: {retainTail: false}\n';
   fs.writeFileSync(patch, optOut + rc4);
   const custom = installFor('0.4.0-alpha.1');

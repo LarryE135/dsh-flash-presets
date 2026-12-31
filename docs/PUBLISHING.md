@@ -106,9 +106,9 @@ npm version patch --no-git-tag-version      # package.json
 准备正式发布时运行 `node scripts/sync-published-version.mjs`。它会更新 `publishedVersion`、市场清单、安装命令，以及 `README.md`、`README.en.md` 和 `README.ru.md` 顶部的主包版本。同步后核对三份版本行，计划模式和 fl-bash 的版本按实际依赖填写。
 
 ```html
-<p><sub>当前版本：vX.Y.Z · 计划模式 1.0.0 · 内置 fl-bash A.B.C · 要求 DSH &gt;=0.2.1-rc.5</sub></p>
-<p><sub>Current version: X.Y.Z · Plan Mode 1.0.0 · fl-bash A.B.C · Requires DSH &gt;=0.2.1-rc.5</sub></p>
-<p><sub>Текущая версия: X.Y.Z · Режим планирования 1.0.0 · fl-bash A.B.C · Требуется DSH &gt;=0.2.1-rc.5</sub></p>
+<p><sub>当前版本：vX.Y.Z · 计划模式 1.0.0 · 内置 fl-bash A.B.C · 要求 DSH &gt;=0.4.0-rc.2</sub></p>
+<p><sub>Current version: X.Y.Z · Plan Mode 1.0.0 · fl-bash A.B.C · Requires DSH &gt;=0.4.0-rc.2</sub></p>
+<p><sub>Текущая версия: X.Y.Z · Режим планирования 1.0.0 · fl-bash A.B.C · Требуется DSH &gt;=0.4.0-rc.2</sub></p>
 ```
 
 `verify-versions.mjs` 会核对三份 README 的版本和语言导航。`selftest.sh` 和发布脚本仍从中文 `README.md` 读取版本。CI 在解包后逐一比对三份文件。
