@@ -406,6 +406,8 @@ for (const [tier, entered, left] of [
     assert.ok(before.debug.section !== null);
     assert.ok(before.debug.planCheck !== null);
     for (const d of cleanups) d();
+    assert.equal((await getState()).ok, false, "已卸载路由不能继续读取运行态");
+    mod.default.apply(ctx, {});
     const after = await getState();
     assert.equal(after.autoFires, 0, "P3-13: dispose 清空 autoFires");
     assert.equal(after.debug.section, null, "P3-13: dispose 清空 sectionProbe");

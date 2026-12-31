@@ -94,3 +94,18 @@ export function tryDshVersion(options = {}) {
     return null;
   }
 }
+
+// 未安装与导出失败是不同结果。CLI 已被定位后，超时、非零退出和空输出都不能转成离线成功。
+export function dumpConfig(profile, { home, timeout = 120000 } = {}) {
+  if (resolveDsh().how.endsWith('-fallback'))
+    throw Object.assign(new Error('未安装 dsh CLI'), { code: 'DSH_NOT_FOUND' });
+  const result = runDshCapture(['--profile', profile, '--dump-config'], {
+    timeout, maxBuffer: 64 * 1024 * 1024, windowsHide: true,
+    env: home ? { ...process.env, DSH_HOME: home } : process.env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (result.error || result.status !== 0 || !result.stdout?.trim())
+    throw new Error('dsh --dump-config 失败（' + (result.error?.code ?? result.signal ??
+      (result.status === 0 ? '输出为空' : '退出码 ' + result.status)) + '）');
+  return result.stdout;
+}

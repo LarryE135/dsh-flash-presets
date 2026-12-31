@@ -11,6 +11,7 @@
  * 组合包安装时由 DSH 加载器在运行期动态求值（支持环境变量与 profile 层 `id: flash-presets` 覆写），
  * 脚本安装与医生工具在写盘前调用本模块，把 !!js 定型为普通 YAML 字面量。
  */
+import { readItems, parseYamlBool } from './lib/patch-yaml.mjs';
 import { PRESET_IDS, defaultRatioFor } from '../lib/preset-catalog.js';
 import { autoExpression, compactionExpression, resolveCompactionConfig, retainTokensExpression, thresholdRatioExpression } from '../lib/compaction-config.js';
 
@@ -101,55 +102,28 @@ export function nonScalarStructureLines(text) {
   return out;
 }
 
-function parseCompactionKv(key, rawVal, target) {
-  const val = rawVal.trim().replace(/^['"]|['"]$/g, '');
-  if (val.startsWith('!!js')) return;
-  if (key === 'auto' || key === 'retainTail') {
-    if (val === 'true') target[key] = true;
-    else if (val === 'false') target[key] = false;
-  } else {
-    const num = Number(val);
-    if (Number.isFinite(num)) target[key] = num;
+// 旧工具允许从一组片段逐字段提取参数。实际安装与校验必须按 Cordis 的
+// config 整段替换语义读取，只有 disabled 而没有 config 的行不会清空参数。
+export function extractUserCompactionBasic(rawText, { replaceConfig = false } = {}) {
+  if (typeof rawText !== 'string' || !rawText.includes('compaction-basic')) return null;
+  let result = null;
+  for (const row of readItems(rawText)) {
+    if (row.id !== 'compaction-basic' || row.insert ||
+        (row.name && row.name !== '@deepseek-ai/dsh-compaction-basic') || !Object.hasOwn(row, 'config')) continue;
+    if (replaceConfig) result = null;
+    const cfg = row.config;
+    if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) continue;
+    for (const key of ['thresholdRatio', 'retainTokens', 'auto', 'retainTail']) {
+      const value = cfg[key];
+      if (value == null || typeof value === 'object') continue;
+      const parsed = key === 'auto' || key === 'retainTail' ? parseYamlBool(String(value)) : Number(value);
+      if (typeof parsed === 'boolean' || Number.isFinite(parsed)) (result ??= {})[key] = parsed;
+    }
   }
+  return result;
 }
 
-// 从用户 profile 补丁顶层抽取 `- id: compaction-basic` 的字面量配置（合并多块、后写覆盖前写；支持 BOM 与单行流式 config: {...}；跳过缩进嵌套行与 !!js）。
-export function extractUserCompactionBasic(rawText) {
-  if (typeof rawText !== 'string' || !rawText.includes('compaction-basic')) return null;
-  const lines = rawText.replace(/^\uFEFF+/, '').replace(/\r\n/g, '\n').split('\n');
-  let merged = null;
-  for (let i = 0; i < lines.length; i++) {
-    const m = /^-\s+id:\s*['"]?compaction-basic['"]?\s*(?:#.*)?$/.exec(lines[i]);
-    if (!m) continue;
-    let inConfig = false;
-    let cfgIndent = -1;
-    const found = {};
-    for (let j = i + 1; j < lines.length; j++) {
-      const l = lines[j];
-      if (l.trim() === '' || l.trimStart().startsWith('#')) continue;
-      const ind = l.length - l.trimStart().length;
-      if (ind === 0) break;
-      if (!inConfig) {
-        const flow = /^\s+config:\s*\{([^}]*)\}\s*(?:#.*)?$/.exec(l);
-        if (flow) {
-          for (const part of flow[1].split(',')) {
-            const fkv = /^\s*['"]?(thresholdRatio|retainTokens|retainTail|auto)['"]?\s*:\s*(.+?)\s*$/.exec(part);
-            if (fkv) parseCompactionKv(fkv[1], fkv[2], found);
-          }
-          continue;
-        }
-        if (/^\s+config:\s*(?:#.*)?$/.test(l)) { inConfig = true; cfgIndent = ind; }
-        continue;
-      }
-      if (ind <= cfgIndent) { inConfig = false; continue; }
-      const kv = /^\s+(thresholdRatio|retainTokens|retainTail|auto):\s*([^\n#]+?)\s*(?:#.*)?$/.exec(l);
-      if (!kv) continue;
-      parseCompactionKv(kv[1], kv[2], found);
-    }
-    if (Object.keys(found).length > 0) merged = { ...(merged || {}), ...found };
-  }
-  return merged;
-}
+export const standaloneCompaction = text => extractUserCompactionBasic(text, { replaceConfig: true });
 
 export function resolvePlatformTags(text, platform = process.platform, env = process.env, userBasicCfg = null, supportsRetainTail = false) {
   const compaction = resolveCompactionConfig(null, env, userBasicCfg);

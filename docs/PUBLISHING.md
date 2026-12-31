@@ -164,7 +164,9 @@ node scripts/verify-published.mjs --version "${tag#v}" --tarball "dist/dsh-flash
 
 npm 复核通过后，准备说明文件并运行 `RELEASE_NOTES=/path/to/notes.md bash scripts/publish.sh`。Windows 可执行 `.\scripts\publish.ps1 -NotesFile notes.md`。请把说明文件放在工作区外，保持检出干净。两种脚本都重新打包比对，使用 registry 原包作为安装附件，并为它和 Git 标签 ZIP 生成 `SHA256SUMS.txt`。ZIP 由 `git archive` 生成，按 `.gitattributes` 排除了 `plugins/`。查看完整源码和测试请检出标签。
 
-特殊情况下仅制作 GitHub Release 可显式使用 `ALLOW_MISSING_NPM=1`。它跳过 npm 上线、证明和包比对检查。`ALLOW_RELEASE_DIFF=1` 只跳过附件比对，`ALLOW_UNKNOWN_CI=1` 放行缺失或未完成的 CI 记录。发布脚本会将启用的例外附到 Release 正文，保留原始说明文件。这些选项无法授权工作流上传 npm。
+若 npm 上线后主线已有新提交，可在对应标签的干净检出中补建 GitHub Release。脚本要求该提交仍在 `origin/main` 历史中，远端标签指向同一提交，并复核 npm 上该版本的 `gitHead` 和来源证明。补建时渠道可以已经前进，显式传入的 `NPM_DIST_TAG` 仍须匹配。
+
+当标签仍在主线顶端时，仅制作 GitHub Release 可显式使用 `ALLOW_MISSING_NPM=1`。它跳过 npm 上线、证明和包比对检查。`ALLOW_RELEASE_DIFF=1` 只跳过附件比对，`ALLOW_UNKNOWN_CI=1` 放行缺失或未完成的 CI 记录。发布脚本会将启用的例外附到 Release 正文，保留原始说明文件。这些选项无法授权工作流上传 npm。
 
 ### 插件（`dsh-plan-mode-ui`）不单独建 Release
 

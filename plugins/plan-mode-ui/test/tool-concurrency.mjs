@@ -95,6 +95,66 @@ await check("自定义与 MCP 工具需要明确的只读声明，扫描与动�
   assert.equal(defs[unknown.at(-1)].isConcurrencySafe, undefined);
 }));
 
+await check("SHELL-13：显式只读声明不能使推进游标的 job_output 并发，job_list 仍可单独选择", () => quiet(() => {
+  const names = ["job_output", "JOB_OUTPUT", "job_list"];
+  const optIn = new Set(names);
+  assert.deepEqual(__internals.parseTargets(names, optIn), ["job_list"]);
+  assert.deepEqual(__internals.parseTargets(["job_list"]), []);
+  const defs = Object.fromEntries(names.map(name => [name, { name }]));
+  const tools = { ...makeTools(defs), executable: name => ({ name }) };
+  const scanned = markConcurrencySafe(tools, names, undefined, undefined, optIn);
+  assert.deepEqual(scanned.rejected, names.slice(0, 2));
+  assert.deepEqual(scanned.marked, ["job_list"]);
+  const unhook = __internals.installExecutableHook(tools, new Set(names), undefined, optIn);
+  try {
+    for (const name of names) {
+      const allowed = name === "job_list" ? true : undefined;
+      assert.equal(defs[name].isConcurrencySafe?.(), allowed);
+      assert.equal(tools.executable(name).isConcurrencySafe?.(), allowed);
+    }
+  } finally { unhook(); }
+}));
+
+await check("SHELL-14：原生工具接管、惰性定义和混合代理只统计当前可见标记", () => quiet(() => {
+  const original = { name: "glob" };
+  const native = () => true;
+  const root = { glob: original };
+  const a = { id: "a" }, b = { id: "b" };
+  const scoped = { a: {}, b: {} };
+  const tools = { ...makeTools(root, scoped), executable: name => ({ name }) };
+  const handlers = {};
+  let dispose, status;
+  const child = { tools, agents: { list: () => [a, b] }, on(name, fn) { handlers[name] = fn; } };
+  installToolConcurrency({ inject(_n, fn) { fn(child); }, effect(fn) { dispose = fn(); } },
+    { tools: ["glob"], onStatus(s) { status = s; } });
+  const scan = () => handlers["agent/created"]({ agent: a });
+  try {
+    assert.equal(status.mode, "patched");
+    const transient = tools.executable("glob");
+    root.glob = { name: "glob", isConcurrencySafe: native };
+    scan();
+    assert.equal(status.mode, "native");
+    assert.equal(original.isConcurrencySafe, undefined);
+    assert.equal(transient.isConcurrencySafe, undefined);
+    const lazy = tools.executable("glob");
+    scoped.a.glob = new Proxy(lazy, {});
+    scoped.b.glob = root.glob;
+    scan();
+    assert.equal(status.scopes, 2);
+    assert.equal(status.mode, "patched");
+    lazy.isConcurrencySafe = () => false;
+    scan();
+    assert.equal(status.scopes, 1);
+    assert.equal(status.mode, "native");
+    delete root.glob;
+    delete scoped.b.glob;
+    scan();
+    assert.equal(status.mode, "inactive");
+    assert.equal(lazy.isConcurrencySafe(), false);
+  } finally { dispose(); }
+  assert.equal(scoped.a.glob.isConcurrencySafe(), false);
+}));
+
 await check("L-06：拒绝将已知写/执行类工具标为并发安全（大小写无关，覆盖 parseTargets / markConcurrencySafe / installExecutableHook）", async () => {
   const dangerous = [
     "write", "EDIT", "Multi_Edit", "apply_patch", "patch", "bash", "FL_BASH",

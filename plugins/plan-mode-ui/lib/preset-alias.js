@@ -73,6 +73,8 @@ export function loadAliasMap(packageRoot, { extraFile = process.env.DSH_FLASH_PR
     }
     const extra = typeof extraFile === 'string' ? extraFile.trim() : extraFile;
     if (typeof extra === 'string' && extra !== '') {
+      // 个人表可以引用内置别名，但不能把现役目标改成另一条别名。
+      const reserved = new Set([canonical, ...Object.values(clean).flatMap(entry => [entry.target, entry.fallback])]);
       if (!existsSync(extra)) {
         try { console.warn('[preset-alias] DSH_FLASH_PRESETS_ALIAS_EXTRA 指向的文件不存在，已忽略：' + extra); } catch (e) {}
       } else {
@@ -81,7 +83,7 @@ export function loadAliasMap(packageRoot, { extraFile = process.env.DSH_FLASH_PR
           const map = local && typeof local === 'object' && !Array.isArray(local) ? (local.aliases && typeof local.aliases === 'object' && !Array.isArray(local.aliases) ? local.aliases : local) : null;
           if (map && typeof map === 'object' && !Array.isArray(map)) {
             for (const key of Object.keys(map)) {
-              if (key === canonical || key.startsWith('$') || key === '__proto__' || key === 'constructor' || key === 'prototype' || key in clean) continue;
+              if (reserved.has(key) || key.startsWith('$') || key === '__proto__' || key === 'constructor' || key === 'prototype' || key in clean) continue;
               const norm = normalizeEntry(map[key], canonical);
               if (norm.target === key) continue;
               if (norm.fallback === key) norm.fallback = undefined;
@@ -136,42 +138,25 @@ const MAX_ALIAS_STEPS = 64;
 
 // 运行时、离线诊断与手动迁移共用同一优先级。迁移只写首选目标，绝不固化临时回退。
 // 支持多跳链式别名（如 DSH_FLASH_PRESETS_ALIAS_EXTRA 指向已有历史别名），带环路检测与步数上限。
-export function aliasCandidates(map, id) {
+export function aliasCandidates(map, id, isDefined = () => false) {
   if (typeof id !== 'string' || !map?.aliases || !Object.hasOwn(map.aliases, id)) return [];
   const out = [];
-  const seenOut = new Set();
-  const visited = new Set([id]);
+  const visited = new Set();
   const stack = [id];
   let steps = 0;
   while (stack.length > 0 && steps < MAX_ALIAS_STEPS) {
     const cur = stack.pop();
-    if (cur !== id && !Object.hasOwn(map.aliases, cur)) {
-      if (!seenOut.has(cur)) {
-        seenOut.add(cur);
-        out.push(cur);
-      }
-      continue;
-    }
+    // 访问时才去重，避免尚在栈底的 fallback 抢占主链的汇合点。
+    if (visited.has(cur)) continue;
+    visited.add(cur);
+    const alias = Object.hasOwn(map.aliases, cur);
+    if (cur !== id && (!alias || isDefined(cur) !== false)) out.push(cur);
+    if (!alias) continue;
     steps += 1;
     const entry = map.aliases[cur];
     const primary = typeof entry?.target === 'string' && entry.target !== '' ? entry.target : map.canonical;
-    const hops = [];
-    if (typeof primary === 'string' && primary !== '' && primary !== cur) hops.push(primary);
-    if (typeof entry?.fallback === 'string' && entry.fallback !== '' && entry.fallback !== cur && entry.fallback !== primary) {
-      hops.push(entry.fallback);
-    }
-    for (let i = hops.length - 1; i >= 0; i -= 1) {
-      const next = hops[i];
-      if (next === id) continue;
-      if (Object.hasOwn(map.aliases, next)) {
-        if (!visited.has(next)) {
-          visited.add(next);
-          stack.push(next);
-        }
-      } else if (!seenOut.has(next)) {
-        stack.push(next);
-      }
-    }
+    if (typeof entry?.fallback === 'string' && entry.fallback) stack.push(entry.fallback);
+    if (typeof primary === 'string' && primary) stack.push(primary);
   }
   return out;
 }
@@ -206,7 +191,7 @@ export function installPresetAliases(ctx, service, map, options) {
     }, 'preset-alias-handoff');
     return { installed: false, reason: 'already-installed', aliases: 0 };
   }
-  const candidatesOf = (id) => aliasCandidates(map, id);
+  const candidatesOf = (id) => aliasCandidates(map, id, isDefinedSync);
   const defaultId = () => {
     try { const d = raw.defaultId; return typeof d === 'string' && d !== '' ? d : undefined; } catch (e) { return undefined; }
   };
@@ -258,6 +243,36 @@ export function installPresetAliases(ctx, service, map, options) {
     return undefined;
   };
   const isPromise = (v) => v !== null && typeof v === 'object' && typeof v.then === 'function';
+  // 部分宿主的定义未标 broken，直到 retain/mount 才抛 invalid。投影沿用真正成功的
+  // 候选。每次调用仍从主目标试起，主目标恢复或定义重载后不沿用旧回退。
+  const resolved = new Map();
+  let mounted = new WeakMap();
+  const definition = id => {
+    try { return raw.definitions?.get?.(id); } catch { return undefined; }
+  };
+  const beginChoice = (id, candidates, session) => {
+    const scoped = session && typeof session === 'object';
+    const choices = scoped ? mounted : resolved;
+    const key = scoped ? session : id;
+    const records = candidates.map(key => {
+      const record = definition(key);
+      return { key, record, broken: isBrokenResolve('resolve', record) };
+    });
+    // 以发起次序为准。旧挂载迟到的成功回调不能覆盖同一会话更新的选择。
+    const choice = { id, records };
+    choices.set(key, choice);
+    return (target, owner) => {
+      if (choices.get(key) !== choice) return;
+      choice.target = target;
+      // 一个会话对象可跨 Agent 生命周期复用。旧 Agent 的释放也不能清掉后一次重挂。
+      try {
+        const scope = typeof owner?.effect === 'function' ? owner : owner?.ctx;
+        scope?.effect?.(() => () => {
+          if (choices.get(key) === choice) choices.delete(key);
+        }, 'preset-alias.binding');
+      } catch { /* 旧宿主没有可挂接的 Agent 生命周期。 */ }
+    };
+  };
   // 「先按原 id 调，只有 not-found 才按 target → fallback 重试」：同步走同步、异步走异步，绝不改变返回形态。
   // 当 target 在旧版 DSH 上不可用（not-found / agent-preset/invalid / resolve().broken）且配置了 fallback 时自动回落。
   const wrapRetry = (original, kind, methodName) => function (...args) {
@@ -265,6 +280,10 @@ export function installPresetAliases(ctx, service, map, options) {
     const callArgs = isSilentProbe ? args.slice(0, -1) : args;
     const wanted = kind === 'id2' ? (callArgs.length > 1 ? callArgs[1] : undefined) : wantedOf(callArgs);
     const cands = candidatesOf(wanted);
+    const epoch = generation;
+    if (!cands.length || isDefinedSync(wanted) === true) return original.apply(this, callArgs);
+    const remember = !isSilentProbe && methodName !== 'read' && methodName !== 'readDocument'
+      ? beginChoice(wanted, cands) : null;
     const withId = (target) => { const a = callArgs.slice(); a[kind === 'id2' ? 1 : 0] = target; return a; };
     let asyncCall = false;
     const tryCandidate = (idx) => {
@@ -272,7 +291,10 @@ export function installPresetAliases(ctx, service, map, options) {
       const hasNext = idx + 1 < cands.length;
       const finish = (res) => {
         if (hasNext && isBrokenResolve(methodName, res)) return tryCandidate(idx + 1);
-        if (!isSilentProbe) note(wanted, target);
+        if (!isSilentProbe && epoch === generation && !isBrokenResolve(methodName, res)) {
+          remember?.(target);
+          note(wanted, target);
+        }
         return res;
       };
       const invoke = () => {
@@ -310,10 +332,10 @@ export function installPresetAliases(ctx, service, map, options) {
     try {
       result = original.apply(this, callArgs);
     } catch (error) {
-      if (cands.length === 0 || !isNotFound(error)) throw error;
+      if (!isNotFound(error)) throw error;
       return tryCandidate(0);
     }
-    if (cands.length === 0 || !isPromise(result)) return result;
+    if (!isPromise(result)) return result;
     asyncCall = true;
     return result.catch((error) => {
       if (!isNotFound(error)) throw error;
@@ -325,7 +347,15 @@ export function installPresetAliases(ctx, service, map, options) {
     const rawId = args.length > 1 ? args[1] : undefined;
     const id = rawId !== undefined ? rawId : defaultId();
     const cands = candidatesOf(id);
+    const epoch = generation;
+    let session;
+    try { session = unwrapCordis(args[0]?.session ?? args[0]?.agent?.session); } catch { /* 无会话的挂载上下文 */ }
+    if (session && typeof session === 'object') mounted.delete(session);
     if (cands.length === 0) return original.apply(this, args);
+    resolved.delete(id);
+    const known = isDefinedSync(id);
+    if (known === true) return original.apply(this, args);
+    const remember = beginChoice(id, cands, session);
     const runCandidates = (idx) => {
       const target = cands[idx];
       const hasNext = idx + 1 < cands.length;
@@ -338,14 +368,19 @@ export function installPresetAliases(ctx, service, map, options) {
         if (hasNext && isUnavailable(error)) return runCandidates(idx + 1);
         throw error;
       }
-      if (!isPromise(res)) { note(id, target); return res; }
-      return res.then((v) => { note(id, target); return v; }, (error) => {
+      const finish = value => {
+        if (epoch === generation) {
+          remember(target, args[0]);
+          note(id, target);
+        }
+        return value;
+      };
+      if (!isPromise(res)) return finish(res);
+      return res.then(finish, (error) => {
         if (hasNext && isUnavailable(error)) return runCandidates(idx + 1);
         throw error;
       });
     };
-    const known = isDefinedSync(id);
-    if (known === true) return original.apply(this, args);
     if (known === false) return runCandidates(0);
     // definitions 拿不到：用未打补丁的 resolve 探一次，形态与原函数保持一致
     if (baseResolve === null) return original.apply(this, args);   // 无从判定 → 不乱动
@@ -367,9 +402,16 @@ export function installPresetAliases(ctx, service, map, options) {
     patch(name, (original) => wrapMount(original));
   }
   // #147 下游按会话投影选择已挂载的服务。每次查询当前注册表，保留原始会话与同名自定义预设。
-  const projectPreset = id => {
+  const projectPreset = (id, session) => {
     if (typeof id !== 'string' || isDefinedSync(id) !== false) return id;
-    for (const target of candidatesOf(id)) {
+    const candidates = candidatesOf(id);
+    const binding = mounted.get(unwrapCordis(session));
+    const choice = binding?.id === id ? binding : resolved.get(id);
+    if (choice?.target && isDefinedSync(choice.target) === true && choice.records.length === candidates.length &&
+        choice.records.every(({ key, record, broken }, i) => candidates[i] === key &&
+          definition(key) === record && isBrokenResolve('resolve', record) === broken) &&
+        !isBrokenResolve('resolve', definition(choice.target))) return choice.target;
+    for (const target of candidates) {
       if (isDefinedSync(target) !== true) continue;
       try {
         if (!isBrokenResolve('resolve', raw.definitions.get?.(target))) return target;
@@ -379,7 +421,8 @@ export function installPresetAliases(ctx, service, map, options) {
   };
   patch('presetForSession', original => function (...args) {
     const result = original.apply(this, args);
-    return isPromise(result) ? result.then(projectPreset) : projectPreset(result);
+    const project = id => projectPreset(id, args[0]);
+    return isPromise(result) ? result.then(project) : project(result);
   });
   const methods = restored.map(([n]) => n);
   const missing = REQUIRED.filter((name) => !methods.includes(name));
@@ -401,6 +444,8 @@ export function installPresetAliases(ctx, service, map, options) {
     map = owner.map;
     verbose = owner.verbose;
     noted.clear();
+    resolved.clear();
+    mounted = new WeakMap();
     status.aliases = Object.keys(map.aliases).length;
     status.selfCheck = 'pending';
     const ctx = owner.ctx;
@@ -468,6 +513,8 @@ export function installPresetAliases(ctx, service, map, options) {
       if (!owners.delete(owner) || active !== owner) return;
       if (owners.size) return activate([...owners].at(-1));
       generation++;
+      resolved.clear();
+      mounted = new WeakMap();
       for (const [name, ownDesc, replacement] of restored) {
         try {
           if (raw[name] === replacement) {

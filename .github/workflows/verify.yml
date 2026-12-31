@@ -44,7 +44,7 @@ jobs:
         with:
           node-version: '24'   # Node 20 已 EOL；lib/ 用到 zstdDecompressSync（22.15+）
 
-      # js-yaml 必须早于安装步骤：安装器会调用 verify-yaml，缺依赖时它会返回 2（跳过）。
+      # 仓库全量校验需要 js-yaml。独立安装器缺依赖时也能校验支持的块状补丁。
       - name: Install js-yaml
         shell: bash
         timeout-minutes: 6
@@ -66,11 +66,12 @@ jobs:
           node plugins/flash-sh/test/sandbox-standby.mjs
           node plugins/flash-sh/test/sandbox.mjs
           node plugins/flash-sh/test/output-exit.mjs
+          node plugins/flash-sh/test/audit-shell.mjs
 
-      - name: first-call 基准脚本、协议与宿主就绪单测
+      - name: 基准脚本、历史兼容与宿主就绪单测
         shell: bash
         timeout-minutes: 5
-        run: node --test benchmarks/first-call/test.mjs benchmarks/first-call/*.test.mjs tools/probe/host-boot-ready.test.mjs
+        run: node --test benchmarks/first-call/test.mjs benchmarks/first-call/*.test.mjs tools/probe/host-boot-ready.test.mjs scripts/test-audit-guards.mjs
 
       - name: flash-sh.exe 命令替换、路径与 grep 字节回归（Windows）
         if: runner.os == 'Windows' && !cancelled()
@@ -135,6 +136,8 @@ jobs:
           $env:FLASH_SH_REQUIRE_BIN = '1'
           node plugins/flash-sh/test/version.mjs $exe
           if ($LASTEXITCODE -ne 0) { Write-Error "版本不一致"; exit 1 }
+          node plugins/flash-sh/test/check-flash-sh.mjs
+          if ($LASTEXITCODE -ne 0) { Write-Error "Shell 自检回归失败"; exit 1 }
           $fail = 0
           [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
           # 在 DSH 精简环境中，平台和架构环境变量可能没有传给子进程。
@@ -472,7 +475,11 @@ jobs:
           bash "$P/install.sh" --profile web
           grep -q 'preset-flash-lean-ptc-v3-5' "$DSH_HOME/profiles/web/cordis.patch.yml"
           bash "$P/install.sh" --profile web --uninstall
-          ! grep -q 'preset-flash-lean-ptc-v3-5' "$DSH_HOME/profiles/web/cordis.patch.yml"
+          if grep -q 'preset-flash-lean-ptc-v3-5' "$DSH_HOME/profiles/web/cordis.patch.yml"; then
+            echo "::error::卸载后仍含预设行"; exit 1
+          else
+            test "$?" = 1 || exit 1
+          fi
           # 这个环境里 doctor 必然有 problems（没装 dsh，dump-config 跑不起来），退出码应为非 0（R3-8）
           if node "$P/doctor.mjs" --profile web --all > /tmp/doctor.out 2>&1; then
             echo "::error::doctor 有 problems 却退出 0"; cat /tmp/doctor.out; exit 1
@@ -488,8 +495,12 @@ jobs:
           node "$P/diag-preset-load.mjs" --help > /dev/null
           mkdir -p "$DSH_HOME/profiles/desktop/node_modules"
           cp -R /tmp/pkg/x/package "$DSH_HOME/profiles/desktop/node_modules/dsh-flash-presets"
-          node "$P/diag-preset-load.mjs" --dsh-home "$DSH_HOME" --profile desktop > /tmp/diag.out
+          # 此环境没有 DSH，静态注册检查应通过，实际加载必须明确标记为未验证。
+          diag_rc=0
+          node "$P/diag-preset-load.mjs" --dsh-home "$DSH_HOME" --profile desktop > /tmp/diag.out || diag_rc=$?
+          test "$diag_rc" = 1
           grep -q '客户端注册 id = 包名' /tmp/diag.out
+          grep -q 'dsh --dump-config 未完成' /tmp/diag.out
           rm -rf "$DSH_HOME/profiles/desktop"
           # 解包直跑也有只读扫描器，旧会话没有对应定义和别名时必须明确报告。
           mkdir -p "$DSH_HOME/sessions/project/s1"
@@ -536,6 +547,8 @@ jobs:
       - name: 从解包目录跑用户侧脚本（Windows：install.ps1 / doctor / tune-runtime / audit-compat / diag / verify-presets）
         shell: pwsh
         run: |
+          # 合并原生 stdout/stderr 时按 Node 的 UTF-8 解码，避免本机代码页损坏后续中文断言。
+          [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
           $pkg = Join-Path $env:RUNNER_TEMP 'pkg\x\package'
           $p = Join-Path $pkg 'scripts'
           $homeDir = Join-Path $env:RUNNER_TEMP 'pkg-home'
@@ -694,8 +707,8 @@ jobs:
           done
           node scripts/tune-runtime.mjs --check --profile web > "$T/tune-win-cli.log" 2>&1
           head -5 "$T/tune-win-cli.log"
-          node scripts/audit-compat.mjs --dsh-home "$T/nohome" --profile web > "$T/audit-win-cli.log" 2>&1
-          head -5 "$T/audit-win-cli.log"
+          node scripts/audit-compat.mjs --dsh-home "$DSH_HOME" --profile web --json > "$T/audit-win-cli.json"
+          node -e 'const r = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); if (r.configError || !r.rosterSource?.includes("--dump-config")) throw Error("未从 CLI 获取实际配置 " + r.rosterSource)' "$T/audit-win-cli.json"
 
       - name: 路径 A：真实宿主默认配置与启动探针
         timeout-minutes: 3
@@ -710,6 +723,7 @@ jobs:
         run: |
           bash .github/scripts/test-host-boot.sh off
           bash .github/scripts/test-host-boot.sh env-off
+          bash .github/scripts/test-host-boot.sh fallback
 
       - &windows-host-tests
         name: fl-bash 宿主管线集成测试（Windows）
@@ -736,6 +750,7 @@ jobs:
           node scripts/verify-presets.mjs
           node scripts/verify-yaml.mjs "$DSH_HOME/profiles/web/cordis.patch.yml"
           node scripts/doctor.mjs --profile web --all
+          bash .github/scripts/test-host-boot.sh standalone
 
       # Ubuntu 同版插件全量测试由 plugin-tests (24) 执行。此处仍跑该宿主的所有安装、启动和开关回归。
       - name: plan-mode-ui 全量测试（宿主包 = 这一版 DSH）

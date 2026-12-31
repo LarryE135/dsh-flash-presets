@@ -65,19 +65,25 @@ if (tags.length === 0) {
 
 const git = (...a) => execFileSync('git', a, { cwd: repo, encoding: 'utf8' }).trim();
 const history = new Map();
+const unreadable = [];
 for (const t of tags) {
   let files = [];
   try {
     files = git('ls-tree', '-r', '--name-only', t).split('\n').filter((f) => f === 'cordis.patch.yml' || /^presets\/.*\.ya?ml$/.test(f));
-  } catch { continue; }
+  } catch { unreadable.push(t); continue; }
   for (const f of files) {
     let text = '';
-    try { text = git('show', t + ':' + f); } catch { continue; }
+    try { text = git('show', t + ':' + f); } catch { unreadable.push(t + ':' + f); continue; }
     for (const id of idsInText(text)) {
       if (!history.has(id)) history.set(id, []);
       history.get(id).push(t);
     }
   }
+}
+
+if (unreadable.length) {
+  console.error('✖ 历史定义读取不完整，无法判定兼容性\n' + unreadable.join('\n'));
+  process.exit(2);
 }
 
 // 「有定义」必须是「随包发出去的定义」：仓库里放一份不随包的 yml，用户装上照样解析不到（第六轮 U2-3）。

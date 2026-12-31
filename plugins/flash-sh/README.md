@@ -79,10 +79,10 @@ profile 补丁会**整体替换**这一行的 `config`（DSH 的 patch 语义）
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `enabled` | `false` | 总开关 |
-| `binPath` | 包内 `vendor/win32-x64/flash-sh.exe` | 换用别的 flash-sh 可执行文件（也可用环境变量 `DSH_FL_BASH_BIN`） |
+| `binPath` | 包内 `vendor/win32-x64/flash-sh.exe` | 换用别的 flash-sh 可执行文件（也可用环境变量 `DSH_FL_BASH_BIN`）。相对路径在解析配置时按宿主工作目录转为绝对路径 |
 | `timeoutMs` | `120000` | 单次调用默认超时；到点整棵进程树被杀，退出码 124 |
 | `maxTimeoutMs` | `600000` | 模型可请求的最大超时 |
-| `maxOutputBytes` | `30000` | stdout / stderr 各自回传上限：保留开头和结尾各一半（按 UTF-8 字符边界），中间写明省略了多少字节；完整输出写到临时文件并回传路径 |
+| `maxOutputBytes` | `30000` | stdout 和 stderr 各自的预览预算，最小 1 字节。按 UTF-8 边界保留头尾，省略提示另计。超出预算的原文按配额写入临时文件 |
 | `encoding` | `utf-8` | 控制工具如何返回输出。默认校验 UTF-8，`raw` 返回原始字节。调用时的同名参数优先，只对本次生效 |
 | `approval` | `sandboxed` | 何时请求你审批：`sandboxed`＝会话权限不是「完全访问」时（默认）；`read-only`＝只在会话为只读时；`off`＝从不（风险见下文） |
 | `approvalMemory` | `session` | 退回模式按命令、操作和文件目标记忆。`off` 每次都问，包括只读命令 |
@@ -218,7 +218,7 @@ DSH 的工具管线默认不为任何工具弹审批（审批只用于沙箱升�
   照常传的只有：`FLASH_SH_JQ=builtin`（强制内置 jq）、`FLASH_SH_READ_BYTES`（逐字节读，排查用）、`FLASH_SH_NO_INPROC` / `FLASH_SH_NO_OUTBUF`（只影响性能 / 缓冲）。
   插件自己不设任何 `FLASH_SH_*`。在 DSH 进程环境里设别的 `FLASH_SH_*` 对 fl_bash 不再生效；直接在命令行运行 `flash-sh.exe` 时照旧生效。
 - **大输出**：内存里只留头尾；完整输出流式写到临时目录下 `fl-bash-spill-*`（`mkdtemp` 新建、0700；文件名是 128 位随机数，`O_EXCL` 0600 新建），
-  单个 DSH 进程累计上限 64 MB，超过就停写并在结果里注明。启动时清理 24 小时以前的残留目录：只删名字对、是真目录（不跟符号链接 / 联接点）、
+  同一进程内的独立版和组合包共享 64 MiB 配额。空间不足时先淘汰最早写完的文件，仍不足时停止写入并在结果中注明。启动时清理 24 小时以前的残留目录：只删名字对、是真目录（不跟符号链接 / 联接点）、
   POSIX 上属主是自己、且里面只有 spill 日志文件的目录，逐个删文件再删空目录，不做递归删除。
   stdout 和 stderr 分别做流式 UTF-8 校验，覆盖跨块字符和被截去的中段。合法的 U+FFFD 正常显示。无效流带有 `stdoutInvalidUtf8` 或 `stderrInvalidUtf8` 标记，并给出错误位置和字节总数。原文不超过 2048 字节且 Base64 能放进输出预算时直接返回 Base64。其余原文按上述配额落盘，即使 `truncated` 为 false 也会返回路径。只写入一部分或无法保存时会有明确提示。
 - **原始字节**。如果外部程序的输出恰好也是合法 UTF-8，校验无法识别它原本使用的码页。调用时可传 `encoding: "raw"`。此时结果带有 `encoding: "raw"`、`stdoutBytes` 和 `stderrBytes`，字节数按编码前实际收到的数据计算。短输出的 `stdout` 和 `stderr` 分别是可直接解码的 Base64 字符串，超过上述内联上限时对应字符串为空，原始文件路径分别见 `spillPath` 和 `stderrSpillPath`。使用前检查 `error` 和 `pipeDrainTruncated`，部分文件的长度可能小于收到的字节数。该选项不改变子进程的码页或命令替换行为。
@@ -246,6 +246,10 @@ const task = await tools.fl_bash({ command: "npm test", run_in_background: true,
 // 长任务建议先用 wait: false 轮询、在后续回合再等待，或提高外层 run_code 的 timeoutMs。
 const result = await tools.job_output({ job_id: task.jobId, wait: true })
 ```
+
+在 Windows 上，以 `/tmp` 为工作目录时，沙箱调用使用运行器的私有临时目录，普通调用使用宿主临时目录。后台任务返回的 `cwd` 与命令实际所在目录一致。
+
+`job_output` 读取后会推进游标。两路原始输出和状态行无法一同显示时，先保存原始字节，再返回文件位置。进程未能启动、脚本未发送或输出流读取失败时任务标为失败。脚本已执行时仍以退出码判断命令是否成功。
 
 后台返回 `{ kind: "background", jobId, cwd }`。用 `job_list` 查看状态，`job_output` 读取增量日志和最终退出码，`job_kill({ job_id })` 请求停止。在 `run_code` 内调用 `await tools.job_output({ job_id: task.jobId, wait: true })` 会受当前 `run_code` 超时（默认 120 秒）约束；耗时超过 2 分钟的任务应先以 `wait: false` 轮询、在后续回合等待，或为 `run_code` 显式传入更大的 `timeoutMs`。审批、隔离和超时与前台一致。任务额度用尽或控制器拒绝时会报错，命令不会重跑。注销会话或卸载插件会取消仍在执行的进程。
 

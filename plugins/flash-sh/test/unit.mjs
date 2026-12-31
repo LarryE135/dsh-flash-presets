@@ -1917,10 +1917,10 @@ console.log(m.spillUsage().dir);`;
     const runtimeMod = await import(pathToFileURL(path.join(pluginDir, "lib", "fl-bash", "runtime-bin.js")).href);
     const monitorMod = await import(pathToFileURL(path.join(pluginDir, "lib", "fl-bash", "monitor.js")).href);
     const envMod = await import(pathToFileURL(path.join(pluginDir, "lib", "fl-bash", "env.js")).href);
-    const coordMod = await import(pathToFileURL(path.join(pluginDir, "lib", "fl-bash", "coordinator.js")).href + "?api=2");
+    const coordMod = await import(pathToFileURL(path.join(pluginDir, "lib", "fl-bash", "coordinator.js")).href + "?api=3");
 
-    // P3-4: index.js 使用 coordinator.js?api=2
-    ok(/from\s+["']\.\/fl-bash\/coordinator\.js\?api=2["']/.test(src), "P3-4：lib/index.js 引入 ./fl-bash/coordinator.js?api=2");
+    // P3-4: index.js 使用协调器的新缓存版本
+    ok(/from\s+["']\.\/fl-bash\/coordinator\.js\?api=3["']/.test(src), "P3-4：lib/index.js 引入 ./fl-bash/coordinator.js?api=3");
 
     // P3-5: spawn 失败没有可终止的进程，异步和同步回收都不得向空句柄发送信号。
     for (const badPid of [0, -1, Number.NaN, 1.5, undefined]) {

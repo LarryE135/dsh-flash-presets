@@ -45,11 +45,13 @@ const text = (e) => String((e && (e.stack || e.message)) || e).split("\n").slice
 export function apply(ctx) {
   const out = process.env.DSH_HOST_PROBE_OUT;
   if (!out) return;
+  const mode = process.env.DSH_HOST_PROBE_MODE;
+  const singlePreset = mode === "standalone" ? "flash-lean-ptc-v3-5" : mode === "fallback" ? "flash-lean-ptc-v3-7" : null;
   const r = { pid: process.pid, platform: process.platform, arch: process.arch, node: process.version };
   setTimeout(async () => {
     const start = performance.now();
     try {
-      r.inventory = await waitForHost(ctx);
+      r.inventory = await waitForHost(ctx, 15_000, mode === "standalone");
       r.readyMs = Math.round(performance.now() - start);
     } catch (error) {
       console.error(text(error));
@@ -75,7 +77,7 @@ export function apply(ctx) {
       for (const id of ["flash-lean-ptc-v3-5", "flash-lean-ptc-v3-5-balance", "flash-lean-ptc-v3", "flash-lean-ptc-v3-7", "flash-lean-ptc-v3-balance", "flash-lean-ptc-v3-6", "flash-lean-ptc-v3-lite", "flash-lean-ptc-v1", "flash-lean-ptc-v2", "flash-lean-ptc", "flash-lean"]) {
         try { o[id] = (await ap.resolve(id)).id; } catch (error) { o[id] = "ERR " + String((error && error.code) || "") + " " + text(error).slice(0, 120); }
       }
-      return o;
+      return singlePreset ? { [singlePreset]: o[singlePreset] } : o;
     });
     // 新建真实测试会话，逐个比对预设解析、文档、挂载与会话投影。只在探针用的临时 DSH_HOME 中运行。
     await step("presetMounts", async () => {
@@ -112,6 +114,31 @@ export function apply(ctx) {
       }
       return results;
     });
+    if (singlePreset) {
+      fs.writeFileSync(out, JSON.stringify(r, null, 2));
+      process.exit(0);
+    }
+    if (!mode || mode === "default") {
+      await step("selection", async () => {
+        const ap = ctx.get("agentPresets");
+        const id = "flash-lean-ptc-v3-5";
+        const created = await ctx.get("agents").create({
+          sessionId: "session-host-boot-selection-" + Date.now(),
+          meta: { cwd: os.tmpdir(), agentPreset: id },
+          agentOptions: { provider: "deepseek", model: "deepseek-chat" },
+          setup: async agentCtx => { await ap.mount(agentCtx, id); },
+        });
+        const session = (created.agent ?? created).session;
+        const sid = session.id;
+        // 模拟旧会话切换后留下的历史 ID，验证重开优先使用最后一次选择。
+        session.append("agent-preset/selected", { agentPreset: "flash-lean-ptc-v3" });
+        session.append("agent-preset/selected", { agentPreset: "flash-lean-ptc-v3-7" });
+        await created.dispose();
+        const resumed = await ctx.get("sessionController").resolveAgent(sid);
+        if (resumed.error) throw resumed.error;
+        return { header: resumed.agent.session.header.agentPreset, reopened: ap.composedPreset(resumed.agent.ctx) };
+      });
+    }
     await step("cuaTools", () => typeof ctx.get("cuaTools")?.mount === "function");
     // #29：run_code 里调 exit_plan_mode 却没给 timeoutMs ≥ 600000 → 宿主管线在派发前拒绝
     // 使用真实挂载的计划模式会话而非假桩对象，以兼容 0.4.1-alpha.1 新增的 dsh-permission-presets Auto 守卫（会读取 session.snapshotEvents）。
@@ -246,6 +273,14 @@ export function apply(ctx) {
           out.authGetCoreOk = gCore.json?.ok === true;
           out.authGetSettings = gSet.status;
           out.authGetSettingsContext = gSet.json?.capabilities?.context === true;
+          const runtime = gSet.json?.runtime;
+          out.runtime = {
+            preferFlBash: runtime?.preferFlBash,
+            shellPreferenceConfigured: runtime?.shellPreferenceConfigured,
+            shellIsolation: runtime?.shellIsolation,
+            deliveryGateEnabled: runtime?.deliveryGateEnabled,
+            promptCacheEnabled: runtime?.promptCacheEnabled,
+          };
           out.authGetSettingsPresets = Array.isArray(gSet.json?.context?.presets) ? gSet.json.context.presets.length : 0;
           out.authPostSettings = pSet.status;
           out.authPostSettingsV35 = pSet.json?.context?.presets?.find((x) => x.id === "flash-lean-ptc-v3-5")?.effective?.thresholdRatio;

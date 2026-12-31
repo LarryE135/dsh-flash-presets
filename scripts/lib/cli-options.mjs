@@ -27,7 +27,7 @@ export function auditDisplay(includePrivate) {
 }
 
 export function auditOptions() {
-  const opts = readOptions(['dsh-home', 'profile', 'dump', 'limit'], ['json', 'no-alias', 'alias-layer', 'include-private']);
+  const opts = readOptions(['dsh-home', 'profile', 'dump', 'limit'], ['json', 'offline', 'no-alias', 'alias-layer', 'include-private']);
   const limit = Number(opts.limit ?? 8);
   if (!Number.isSafeInteger(limit) || limit < 0 || (opts['no-alias'] && opts['alias-layer'])) {
     console.error('请指定非负整数 --limit，--no-alias 与 --alias-layer 不能同时使用');

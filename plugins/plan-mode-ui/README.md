@@ -118,7 +118,7 @@ dsh plugin --profile web add /absolute/path/to/dsh-plan-mode-ui
 
 ## 与 DSH 原生计划模式的关系
 
-- **原生桥接**：通过 `scope` 门控后，`light` 与 `assess` 优先使用 `planMode.set`，服务不可用时尝试 `/plan`。原生计划进行中，插件不另发执行指令。`autoApprove` 只控制原生计划评审卡，普通提问仍须用户作答。
+- **原生桥接**：通过 `scope` 门控后，`light` 与 `assess` 优先使用 `planMode.set`，服务不可用时尝试 `/plan`。原生计划进行中，插件不另发执行指令。`autoApprove` 只控制原生计划评审卡，普通提问仍须用户作答。研判模式只接受当前计划的有效回答或明确的跟进确认。仍有提问待答时暂停自动批准和续跑。即使全局档位关闭，也可以撤销单独启用计划的会话所继承的自动批准。
 - **未桥接的回合**：`assess` 使用两阶段系统提示；`light` 不注入该系统段，但两档共用同一个停步判定。只有检测到本轮 `.plan-mode/` 下的计划产物，且尚未执行、未检测到等待用户或交付信号，才会自动发送一次 `PHASE 2`。没有计划或无法确定工作目录时，读取文件、调用 `run_code` 都不会自动转执行。提前编辑仍可能收到一次补计划提醒。
 - **交还控制权（#109）**：末尾问句（含常见 Markdown 和引号）、明确等待确认、交付结论、全勾选清单或本轮待办已全部完成时，不再催办。文本识别是启发式的，不是审批机制。兜底提示的 `source.kind` 为 `plan-mode-ui`，不代表用户授权。
 
@@ -161,7 +161,7 @@ checks:
 - `GET  /api/plan-mode/state?session=<id>` → `{ok, tier, scope, max, autoApprove, settings{source,overrides,default}, updatedAt, phase, session, phases[], longTasks, planning, indicator, native, headless, debug{plan, auto{approved,skipped,failed}, …}}`（`longTasks` 为当前会话运行满 10 秒的 `fl_bash` 任务数，驱动按钮角标与条件显示的第 4 个「监控」页）
 - `POST /api/plan-mode/state?session=<id>` body `{tier?, scope?, max?, autoApprove?}` → 同上（带 `?session` 写会话覆盖，不带写全局默认；`{reset:true}` 删掉该会话行回到跟随全局）
 - `POST /api/plan-mode/state?session=<id>` body `{action:"plan-off"}` 请求退出。已退出返回 200，等待原生提交返回 202 和 `pending: true`，缺少可用通道返回 409。以 `native` 判断当前生效的状态。
-- `GET  /api/flash-presets/monitor?session=<id>[&processes=<taskId>]` 需提供 `x-plan-mode-client: 1`，仅限当前宿主已加载的主会话。返回 `{ok, session, tasks[]}`（最多 32 个当前会话内运行满 10 秒的 `fl_bash` 任务快照，含耗时、静默时长、超时上限与流末尾 4 KiB）；传入 `processes=<taskId>` 时在 Windows 上按需触发一次性进程树采样（3 秒缓存、10 秒超时、64 节点上限，不接受外部 PID、剥离命令行与路径），为选中任务附加 `processes` 与 `degraded`。参数非法返回 400，会话不可用返回 404，监控不可用返回 503。
+- `GET  /api/flash-presets/monitor?session=<id>[&offset=<n>][&processes=<taskId>]` 需提供 `x-plan-mode-client: 1`，仅限当前宿主已加载的主会话。返回 `{ok, session, total, offset, tasks[]}`。以返回的 `offset` 为准，选中的任务在页外时会切换到它所在的页（每页最多 32 个当前会话内运行满 10 秒的 `fl_bash` 任务快照，含耗时、静默时长、超时上限与流末尾 4 KiB）；传入 `processes=<taskId>` 时在 Windows 上按需触发一次性进程树采样（3 秒缓存、10 秒超时、64 节点上限，不接受外部 PID、剥离命令行与路径），为选中任务附加 `processes` 与 `degraded`。参数非法返回 400，会话不可用返回 404，监控不可用返回 503。
 - `POST /api/flash-presets/monitor/abort?session=<id>` 需提供 `x-plan-mode-client: 1` 与 `application/json` body `{taskId}`，停止所选长任务并返回 `202 {ok: true, session}`。参数非法返回 400，非 JSON 返回 415，超大返回 413，会话或任务不可用返回 404。
 - `/state.native` 和 `/progress.plan.native` 都优先读取宿主投影，再读原生服务，两者均不可用时才根据会话事件判断。`planned` 记录是否已规划过，`approved` 表示本轮收到成功的 `exit_plan_mode` 批准回执且宿主已提交退出。超时、空输出、口头同意和手动关闭均不能替代这份回执。
 

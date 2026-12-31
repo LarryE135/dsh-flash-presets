@@ -4,7 +4,7 @@
 import { randomBytes } from "node:crypto";
 import { writeFileSync, mkdirSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
-import { dshHome, withLock, mergeSessionMap, renameAtomicSync } from "./fs-lock.js";
+import { dshHome, withLock, mergeSessionMap, renameAtomicSync } from "./fs-lock.js?api=2";
 import { readFileRetrySync } from "./fs-retry.js";
 
 export const TIERS = new Set(["off", "light", "assess"]);
@@ -36,13 +36,13 @@ export function sessionKey(session) {
 }
 
 export function createPlanStore() {
-  const dirPath = () => join(dshHome(), "plan-mode-ui");
-  const storePath = () => join(dirPath(), "state.json");
-  const sessionsPath = () => join(dirPath(), "sessions.json");
+  const dirPath = join(dshHome(), "plan-mode-ui");
+  const storePath = () => join(dirPath, "state.json");
+  const sessionsPath = () => join(dirPath, "sessions.json");
   let tmpSeq = 0;
 
   function writeJsonAtomic(target, data) {
-    mkdirSync(dirPath(), { recursive: true, mode: 0o700 });
+    mkdirSync(dirPath, { recursive: true, mode: 0o700 });
     tmpSeq += 1;
     const tmp = target + "." + process.pid + "." + Date.now() + "." + tmpSeq + "." + randomBytes(6).toString("hex") + ".tmp";
     try {
@@ -63,7 +63,10 @@ export function createPlanStore() {
     const fallback = { default: { tier: "off", scope: "auto", max: false, autoApprove: false }, sessions: Object.create(null), updatedAt: null };
     try {
       const raw = JSON.parse(readFileRetrySync(storePath(), "utf8"));
-      if (raw === null || typeof raw !== "object") return fallback;
+      if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+        if (opts.refresh) throw new TypeError("invalid plan settings");
+        return fallback;
+      }
       const dfltRaw = raw.default !== null && typeof raw.default === "object" ? raw.default : raw; // v1 兼容
       const sessions = Object.create(null);
       if (raw.sessions !== null && typeof raw.sessions === "object") {
@@ -99,12 +102,18 @@ export function createPlanStore() {
       };
     } catch (error) {
       // 写锁内仅对文件不存在（ENOENT）或损坏 JSON（SyntaxError）回退空表；瞬态 I/O 错误（EBUSY/EPERM 等）向上抛错中止写回
-      if (strict && error && error.code !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
+      if (strict && error && error.code !== "ENOENT" && (opts.refresh || !(error instanceof SyntaxError))) throw error;
       return fallback;
     }
   }
 
   let state = load();
+
+  // 批准前必须读到共享设置的当前版本。读取故障时保留运行配置，但本次不能代答。
+  function refresh() {
+    try { state = load({ strict: true, refresh: true }); return true; }
+    catch { return false; }
+  }
 
   function save(targetState = state, touched = null) {
     // 整数键枚举时会自动升序。把写入顺序独立落盘，旧文件首次按原有键序迁移。
@@ -128,7 +137,7 @@ export function createPlanStore() {
 
   // state.json 的锁沿用 ./fs-lock.js 提供的 withLock
   function withStateLock(fn) {
-    mkdirSync(dirPath(), { recursive: true, mode: 0o700 });
+    mkdirSync(dirPath, { recursive: true, mode: 0o700 });
     return withLock(storePath() + ".lock", fn);
   }
 
@@ -171,18 +180,33 @@ export function createPlanStore() {
   const plannedSessions = loadSessionField("planned");
   // 落盘记录本插件开启的原生计划模式归属（重启后切 off 仍可收回）
   const bridgeOwned = loadSessionField("bridged");
+  // 暂时不能落盘的撤销在下次提交时重试。不能用过时的本地快照覆盖其他实例的新归属。
+  const pendingPlannedDeletes = new Map();
+  const pendingOwnedDeletes = new Map();
+
+  function applyDeletes(disk, pending) {
+    for (const [key, at] of pending) if (disk.get(key) <= at) disk.delete(key);
+  }
 
   function savePlanned(mutation = {}) {
+    if (mutation.plannedDel !== undefined) pendingPlannedDeletes.set(mutation.plannedDel, Date.now());
+    if (mutation.ownedDel !== undefined) pendingOwnedDeletes.set(mutation.ownedDel, Date.now());
+    if (mutation.plannedSet) pendingPlannedDeletes.delete(mutation.plannedSet[0]);
+    if (mutation.ownedSet) pendingOwnedDeletes.delete(mutation.ownedSet[0]);
     try {
-      mkdirSync(dirPath(), { recursive: true, mode: 0o700 });
+      mkdirSync(dirPath, { recursive: true, mode: 0o700 });
       // 跨进程锁内重读合并写回，避免多实例覆写 planned / bridged
       withLock(sessionsPath() + ".lock", () => {
         const now = Date.now();
         const diskPlanned = loadSessionField("planned", { strict: true });
         const diskOwned = loadSessionField("bridged", { strict: true });
-        const planned = mergeSessionMap(diskPlanned, plannedSessions, mutation.plannedSet, mutation.plannedDel, now, PLANNED_TTL_MS, PLANNED_MAX);
-        const bridged = mergeSessionMap(diskOwned, bridgeOwned, mutation.ownedSet, mutation.ownedDel, now, PLANNED_TTL_MS, PLANNED_MAX);
+        applyDeletes(diskPlanned, pendingPlannedDeletes);
+        applyDeletes(diskOwned, pendingOwnedDeletes);
+        const planned = mergeSessionMap(diskPlanned, plannedSessions, mutation.plannedSet, undefined, now, PLANNED_TTL_MS, PLANNED_MAX);
+        const bridged = mergeSessionMap(diskOwned, bridgeOwned, mutation.ownedSet, undefined, now, PLANNED_TTL_MS, PLANNED_MAX);
         writeJsonAtomic(sessionsPath(), { version: 1, planned, bridged });
+        pendingPlannedDeletes.clear();
+        pendingOwnedDeletes.clear();
       });
     } catch (error) {
       console.error("[plan-mode-ui] persist sessions failed:", error);
@@ -220,6 +244,7 @@ export function createPlanStore() {
 
   return {
     load,
+    refresh,
     save,
     withStateLock,
     getState: () => state,

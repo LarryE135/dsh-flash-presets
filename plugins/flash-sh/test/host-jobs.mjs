@@ -26,6 +26,7 @@ ctx.provide("agents", { get: id => id === owner ? agent : undefined });
 const stopForeground = new AbortController();
 let foreground;
 let seq = 0;
+let lastJobContent;
 async function call(name, args = {}, signal = new AbortController().signal) {
   const callId = "c-" + ++seq;
   // DSH 0.2.1 executes one call directly. Newer runtimes delegate batches to a registry or executor.
@@ -33,6 +34,7 @@ async function call(name, args = {}, signal = new AbortController().signal) {
     ? (await ctx.tools.execute({ calls: [{ name, id: callId, arguments: JSON.stringify(args) }], agent, signal })).results[0].result
     : await ctx.tools.execute({ agent, callId, name, arguments: args, signal });
   assert(!r.isError, JSON.stringify(r));
+  if (name === "job_output") lastJobContent = r.content.map(block => block.text).join("");
   return r.value ?? r.structured ?? r.output ?? r.result;
 }
 try {
@@ -56,8 +58,8 @@ try {
     ctx.provide("sandboxPolicy", { resolve: () => policy });
     ctx.provide("approval", { request: async req => { approvals.push(req); return "denied"; } });
   }
-  const install = () => ctx.plugin(mod, { enabled: true, binPath: process.env.FLASH_SH_TEST_BIN || mod.DEFAULT_BIN,
-    approval: acl ? "sandboxed" : "off", allowNonWindows: true });
+  const install = (extra = {}) => ctx.plugin(mod, { enabled: true, binPath: process.env.FLASH_SH_TEST_BIN || mod.DEFAULT_BIN,
+    approval: acl ? "sandboxed" : "off", allowNonWindows: true, ...extra });
   const late = !!process.env.FLASH_SH_JOBS_LATE;
   if (late) {
     await install();
@@ -163,9 +165,81 @@ try {
     assert.equal(approvals.length, 1);
     assert.equal(ctx.jobs.list(owner).length, before);
     assert(!fs.existsSync(path.join(dir, "package.json")));
+    if (process.platform === "win32") {
+      policy.mode = "workspace-write";
+      const handle = await call("fl_bash", { ...bg, command: "pwd; cd /tmp; pwd", workdir: "/tmp" });
+      const pwd = await call("job_output", { job_id: handle.jobId, wait: true });
+      const lines = pwd.text.trim().split(/\r?\n/);
+      assert.equal(lines.length, 2, pwd.text);
+      assert.equal(lines[0], lines[1]);
+      assert.equal(mod.resolveWorkdir(lines[0], dir).toLowerCase(), handle.cwd.toLowerCase());
+      assert.notEqual(handle.cwd.toLowerCase(), os.tmpdir().toLowerCase());
+      console.log("ACL: PASS workspace-write private /tmp matches job cwd, pwd and cd /tmp");
+    }
     policy.mode = "danger-full-access";
     console.log("ACL: PASS background read, enforced write denial, sensitive write refused before job admission");
   }
+  // SHELL-11：真实宿主在推进游标后才按 outputLimitBytes 截 content。
+  // 必须分别检查结构化结果、模型看到的文字和两份文件的原始内容。
+  const withBudget = async maxOutputBytes => {
+    ctx.registry.delete(mod);
+    await delay(20);
+    await install({ maxOutputBytes });
+    await delay(10);
+  };
+  const rawJob = async n => {
+    const pair = { stdout: "A".repeat(n), stderr: "B".repeat(n) };
+    const { jobId } = await call("fl_bash", { ...bg, encoding: "raw",
+      command: "printf " + pair.stdout + "; printf " + pair.stderr + " >&2" });
+    const read = await call("job_output", { job_id: jobId, wait: true });
+    assert.equal(read.job.status, "completed");
+    assert.ok(Buffer.byteLength(lastJobContent) <= 256, lastJobContent);
+    assert.ok(lastJobContent.includes(read.text), lastJobContent);
+    assert.doesNotMatch(lastJobContent, /\[output truncated\]/);
+    const second = await call("job_output", { job_id: jobId });
+    assert.equal(second.text, "");
+    assert.match(lastJobContent, /no new output/);
+    return { pair, text: read.text };
+  };
+  await withBudget(1);
+  const tiny = await rawJob(2);
+  assert.doesNotMatch(tiny.text, /base64|unavailable/);
+  assert.match(tiny.text, /\.stdout\.log/);
+  assert.match(tiny.text, /\.stderr\.log/);
+  mod.cleanupSessionSpill(agent.session);
+  await withBudget(256);
+  const small = await rawJob(18);
+  for (const sample of Object.values(small.pair)) assert.ok(small.text.includes(Buffer.from(sample).toString("base64")));
+  for (const room of [mod.SPILL_TOTAL_CAP, 173, 0]) {
+    mod.cleanupSessionSpill(agent.session);
+    mod._resetSpill({ used: mod.SPILL_TOTAL_CAP - room });
+    try {
+      const { pair, text } = await rawJob(150);
+      if (!room) {
+        assert.match(text, /unavailable/);
+        assert.doesNotMatch(text, /full output|\.log/);
+        continue;
+      }
+      if (room === 173) assert.match(text, /partial/);
+      else assert.doesNotMatch(text, /partial|unavailable/);
+      const [header, ...names] = text.split("\n");
+      const dir = header.match(/ in (.*):$/)?.[1];
+      assert.equal(names.length, 2, text);
+      let total = 0;
+      for (const channel of ["stdout", "stderr"]) {
+        const file = names.find(f => f.endsWith("." + channel + ".log"));
+        assert.ok(file, text);
+        const bytes = fs.readFileSync(dir ? path.join(dir, file) : file);
+        assert.deepEqual(bytes, Buffer.from(pair[channel]).subarray(0, bytes.length));
+        total += bytes.length;
+      }
+      assert.equal(total, Math.min(300, room));
+    } finally {
+      mod.cleanupSessionSpill(agent.session);
+      mod._resetSpill();
+    }
+  }
+  console.log("host-jobs: PASS raw value/content, cursor, both spill files, partial, unavailable and 1-byte limit");
   ctx.registry.delete(local);
   await delay(20);
   assert.equal(ctx.tools.get("fl_bash").parameters.properties.run_in_background, undefined);

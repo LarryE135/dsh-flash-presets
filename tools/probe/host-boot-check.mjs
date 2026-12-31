@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // 断言 tools/probe/host-boot 探针在真实 DSH 宿主里采到的报告。CI 的 dsh-real job 用。
-//   node tools/probe/host-boot-check.mjs <report.json> [--fl-bash default|off|env-off|skipped|registered]
+//   node tools/probe/host-boot-check.mjs <report.json> [--fl-bash default|off|env-off|skipped|registered|standalone|fallback]
+//     standalone 独立安装后验证主预设
+//     fallback   禁用 balance 后验证旧 ID 的回退目标
 //     default    不传时：原样安装（0.3.4 起 fl-bash 行默认 enabled:true）→ Windows x64 上注册一次，其他平台优雅跳过
 //     off        行被关掉（enabled:false）→ fl_bash 不注册
 //     env-off    行保持 enabled:true，DSH_FL_BASH=0 → fl_bash 不注册
@@ -12,7 +14,7 @@ import { DESCRIPTION } from "../../lib/fl-bash.js";
 
 const [file, ...rest] = process.argv.slice(2);
 const flBash = rest.includes("--fl-bash") ? rest[rest.indexOf("--fl-bash") + 1] : "default";
-if (!["default", "off", "env-off", "skipped", "registered"].includes(flBash)) { console.error("--fl-bash 只认 default / off / env-off / skipped / registered"); process.exit(2); }
+if (!["default", "off", "env-off", "skipped", "registered", "standalone", "fallback"].includes(flBash)) { console.error("未知探针模式", flBash); process.exit(2); }
 let r;
 try { r = JSON.parse(fs.readFileSync(file, "utf8")); } catch (error) { console.error("读不了探针报告 " + file + "：" + error.message); process.exit(2); }
 
@@ -22,6 +24,19 @@ const rows = new Map((r.loaderRows || []).map((x) => [x.id, x]));
 const errs = Object.keys(r).filter((k) => k.endsWith("Error"));
 console.log("宿主 " + r.platform + "-" + r.arch + " / node " + r.node + " / 等待就绪 " + r.readyMs + " ms");
 check(errs.length === 0, "探针各步无异常", errs.map((k) => k + ": " + r[k]).join("; "));
+if (flBash === "standalone" || flBash === "fallback") {
+  const expected = "flash-lean-ptc-v3-5";
+  const id = flBash === "fallback" ? "flash-lean-ptc-v3-7" : expected;
+  const m = r.presetMounts?.[id];
+  check(r.resolveLegacy?.[id] === expected && m?.document === expected && m.mount === expected
+    && m.header === id && m.reopened === expected && m.reopenedHeader === id
+    && (r.runtimeVersion === "0.2.1-rc.5" || m.projected === expected)
+    && m.compaction?.thresholdRatio === 0.25 && m.compaction?.retainTokens === 20000,
+    flBash + " 解析、挂载、投影与重开一致", JSON.stringify(m));
+  process.exit(bad ? 1 : 0);
+}
+if (flBash === "default") check(r.selection?.header === "flash-lean-ptc-v3-5"
+  && r.selection.reopened === "flash-lean-ptc-v3-5-balance", "重开优先采用最后一次选择并保留原始会话头", JSON.stringify(r.selection));
 
 // 插件页：本包 = 2 个现役预设行（v3.5 + v3.5 balance）+ flash-presets 一行 + fl-bash 一行；退役/旧行不应出现
 for (const id of ["preset-flash-lean-ptc-v3-5", "preset-flash-lean-ptc-v3-5-balance", "flash-presets", "fl-bash"]) {
@@ -32,7 +47,9 @@ for (const id of ["preset-flash-lean-ptc-v3", "preset-flash-lean-ptc-v3-7", "pre
 }
 for (const id of ["flash-presets-core", "plan-mode-ui", "flash-presets-alias", "delivery-gate"]) check(!rows.has(id), "旧运行时行 " + id + " 不在");
 check(rows.get("fl-bash")?.config?.enabled === (flBash !== "off"), "fl-bash 行 config.enabled = " + (flBash !== "off"), JSON.stringify(rows.get("fl-bash")?.config));
-check(rows.get("flash-presets")?.config?.deliveryGate?.enabled === false, "交付门默认关闭");
+const gate = rows.get("flash-presets")?.config?.deliveryGate;
+if (flBash === "off") check(gate?.enabled === true && gate.maxRounds === 0, "零轮次交付门已配置");
+else check(gate?.enabled === false, "交付门默认关闭");
 const inv = new Map((r.inventory || []).map((e) => [e.moduleName, e]));
 for (const m of ["dsh-flash-presets", "dsh-flash-presets/fl-bash"]) {
   const e = inv.get(m);
@@ -107,6 +124,14 @@ check(ha.unauthGetSettings === 401 && ha.unauthPostSettings === 401, "无 Cookie
 check(ha.badHostPostState === 403, "伪造 Host 访问 POST /state 返回 403", ha.badHostPostState);
 check(ha.hasAuthenticatedUrl === true && ha.authCookieAvailable === true, "通过 Web 入口取得宿主签名 Cookie");
 if (ha.authCookieAvailable === true) {
+  const rt = ha.runtime;
+  const windows = r.platform === "win32" && r.arch === "x64";
+  check(rt?.shellPreferenceConfigured === windows && rt.preferFlBash === r.flBashRegistered
+    && rt.shellIsolation?.registered === r.flBashRegistered
+    && (r.flBashRegistered ? rt.shellIsolation.isolatedAgents > 0 : rt.shellIsolation.isolatedAgents === 0),
+    "设置页区分 Shell 偏好、实际注册和隔离对话", JSON.stringify(rt));
+  check(rt?.deliveryGateEnabled === false && rt.promptCacheEnabled === (flBash !== "off"),
+    "设置页按可执行轮次和实际开关报告交付门与前缀缓存", JSON.stringify(rt));
   check(ha.authGetState === 200 && ha.authGetStateOk === true, "携带真实 DSH 签名 Cookie 读取 /state → 200", JSON.stringify({ st: ha.authGetState, ok: ha.authGetStateOk }));
   check(ha.authPostState === 200 && ha.authPostStateTier === "light", "携带真实 DSH 签名 Cookie 写入 /state → 200 且生效", JSON.stringify({ st: ha.authPostState, tier: ha.authPostStateTier }));
   check(ha.authCrossOriginPost === 403 && ha.authNoClientHdrPost === 403, "带 Cookie 但跨源 Origin 或缺客户端头仍拒 403", JSON.stringify({ origin: ha.authCrossOriginPost, noHdr: ha.authNoClientHdrPost }));

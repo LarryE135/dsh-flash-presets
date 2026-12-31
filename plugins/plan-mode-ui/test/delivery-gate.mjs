@@ -953,5 +953,36 @@ if (process.platform === "win32") {
   }
 }
 
+// GATE：同一回合里其它停止监听器可能让模型继续编辑。
+{
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), "dg-same-turn-")));
+  try {
+    const handlers = {}, steers = [];
+    const agent = { session: { id: "gate-same-turn", cwd }, steer: msg => steers.push(msg) };
+    const script = process.platform === "win32" ? "verify.ps1" : "verify.sh";
+    dg.apply({
+      effect: fn => fn(), on: (event, fn) => { handlers[event] = fn; }, systemPrompt: { section() {} },
+    }, { enabled: true, maxRounds: 2, scripts: [script] });
+    const emit = (type, name) => handlers["session/event"](agent.session, { type, data: { turn: 1, name } });
+    const stop = () => handlers["agent/turn-stopping"]({ agent, turn: 1 });
+    emit("turn/start");
+    emit("tool/call", "edit");
+    writeFileSync(join(cwd, script), "exit 0\n");
+    await stop();
+    writeFileSync(join(cwd, script), "exit 7\n");
+    await stop();
+    ok("GATE 重复停止未新增变更时沿用上一次通过结果", steers.length === 0);
+    emit("tool/ptc-dispatch-start", "edit");
+    await stop();
+    ok("GATE 同回合后续 PTC 编辑立即重验并反馈失败", steers.length === 1);
+    emit("tool/call", "edit");
+    await stop();
+    await stop();
+    ok("GATE 失败后允许立即重试且受每回合轮数限制", steers.length === 2);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}
+
 console.log(`delivery-gate: passed ${passed}, failed ${failed}`);
 if (failed > 0) process.exit(1);

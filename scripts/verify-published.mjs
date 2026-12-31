@@ -21,7 +21,7 @@ import { compareTgz, downloadNpmTarball } from "./tar-parity.mjs";
 const IS_WIN = process.platform === "win32";
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 const pkg = JSON.parse(readFileSync(join(REPO, "package.json"), "utf8"));
-const opts = readOptions(["version", "tag", "timeout", "tarball", "commit"], ["quiet"]);
+const opts = readOptions(["version", "tag", "timeout", "tarball", "commit"], ["quiet", "historical"]);
 const want = opts.version ?? pkg.version;
 const wantTag = opts.tag ?? (want.includes("-") ? "next" : "latest");
 if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(String(want))) {
@@ -78,7 +78,8 @@ const started = Date.now();
 const deadline = started + budget * 1000;
 let last = null;
 let tagVal = null;
-const requireTag = want === pkg.version || opts.tag !== undefined;
+// 补建历史 Release 时渠道可能已前进。显式指定的渠道仍需匹配，来源和提交始终复核。
+const requireTag = (want === pkg.version && !opts.historical) || opts.tag !== undefined;
 
 // npm 可见后立即比对已上传的内容，不依赖后续是否创建 GitHub Release。
 async function verifyTarball(localFile, dist) {
@@ -131,7 +132,7 @@ while (true) {
   const published = view(pkg.name + "@" + want, "version", "gitHead", "dist");
   last = published?.version;
   if (last === want) {
-    tagVal = view(pkg.name, "dist-tags." + wantTag);
+    if (requireTag) tagVal = view(pkg.name, "dist-tags." + wantTag);
     if (!requireTag || tagVal === want) {
       if (published.gitHead && published.gitHead !== commit) {
         console.error("✖ npm gitHead 与标签提交不符，请勿重复发布。");
@@ -151,7 +152,7 @@ while (true) {
             process.exit(1);
           }
         }
-        say("✓ registry 已生效：" + pkg.name + "@" + want + "（" + wantTag + " = " + String(tagVal) + "）");
+        say("✓ registry 已生效：" + pkg.name + "@" + want + (requireTag ? "（" + wantTag + " = " + String(tagVal) + "）" : ""));
         process.exit(0);
       }
     }

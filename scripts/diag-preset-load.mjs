@@ -8,6 +8,8 @@ import path from 'node:path';
 import os from 'node:os';
 
 import { runDshCapture, resolveDsh } from './lib/run-dsh.mjs';
+import { composedRows, presetDefinitions } from './lib/preset-profile.mjs';
+import { readItems } from './lib/patch-yaml.mjs';
 import { readOptions } from './lib/cli-options.mjs';
 const args = process.argv.slice(2);
 // 崩溃日志独立于当前安装环境。即使参数有误也不回退到会输出本机路径的 profile 扫描。
@@ -188,7 +190,10 @@ if (fs.existsSync(client)) {
   if (r.status === 0) {
     const out = String(r.stdout || '');
     const err = String(r.stderr || '');
-    const rows = (out.match(/id: preset-flash-lean-ptc-v[\w-]+/g) || []);
+    let rows = [];
+    try {
+      rows = [...presetDefinitions(composedRows(readItems(out), { patch: false })).keys()].filter(id => id.startsWith('flash-lean-ptc-v'));
+    } catch (error) { bad('无法核实合成配置：' + error.message); }
     if (rows.length === 0) {
       bad('--dump-config 解析成功，但未发现任何本包预设行（预设行 0 条）');
     } else {
@@ -202,7 +207,7 @@ if (fs.existsSync(client)) {
       bad('dsh --dump-config 报告配置解析失败。' + msg);
       say('    运行 node scripts/doctor.mjs --profile ' + profile + ' 检查补丁文件和 UTF-8 BOM。');
     } else {
-      say('  · dsh --dump-config 未完成，无法验证实际加载情况。' + msg);
+      bad('dsh --dump-config 未完成，无法验证实际加载情况。' + msg);
     }
   }
 }

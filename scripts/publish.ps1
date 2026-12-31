@@ -182,8 +182,8 @@ try {
 
   $null = Invoke-NativeQuiet { git fetch -q origin main }
   if ($LASTEXITCODE -ne 0) { throw '取不到远端 main（git fetch origin main 失败）：检查网络/凭据后重试' }
-  $null = Invoke-NativeQuiet { git merge-base --is-ancestor origin/main HEAD }
-  if ($LASTEXITCODE -ne 0) { throw '远端 main 有本地没有的提交：先 git pull --rebase origin main 再重试' }
+  $mainSha = (git rev-parse origin/main).Trim()
+  if ($LASTEXITCODE -ne 0) { throw '无法读取 origin/main' }
   $ahead = ((Invoke-NativeQuiet { git rev-list --count 'origin/main..HEAD' }) -join '').Trim()
   if ($LASTEXITCODE -ne 0) { throw 'git rev-list origin/main..HEAD 失败' }
   if ($ahead -ne '0') {
@@ -200,6 +200,9 @@ try {
     throw "无法查询远端标签 $Tag（网络或权限问题）—— 查不到就不敢发"
   }
   $nonEmpty = @($remoteLines | Where-Object { $_ -and $_.Trim().Length -gt 0 })
+  if ($mainSha -ne $headSha -and ($nonEmpty.Count -eq 0 -or $AllowMissingNpm)) {
+    throw '远端 main 已前进，补建 Release 需要已有远端标签及 npm 上线复核'
+  }
   if ($nonEmpty.Count -gt 0) {
     $peeled = $nonEmpty | Where-Object { $_ -match '\^\{\}$' } | Select-Object -First 1
     $pick = if ($peeled) { $peeled } else { $nonEmpty[0] }
@@ -217,6 +220,7 @@ try {
       throw '找不到 node，无法复核 npm 上是否已生效（确实不发 npm 请传 -AllowMissingNpm）'
     }
     $verifyArgs = @('scripts/verify-published.mjs', '--version', $pkgVer, '--timeout', '30', '--quiet')
+    if ($mainSha -ne $headSha) { $verifyArgs += '--historical' }
     if ($DistTag) { $verifyArgs += @('--tag', $DistTag) }
     $null = Invoke-NativeQuiet { & node @verifyArgs }
     if ($LASTEXITCODE -ne 0) {

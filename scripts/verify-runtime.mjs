@@ -10,8 +10,10 @@
  * 没有 dsh 时退出码 2（跳过）—— 调用方应把它当「跳过」而不是「通过」。
  */
 import fs from 'node:fs';
-import { runDsh } from './lib/run-dsh.mjs';
-import { extractUserCompactionBasic } from './platform-tags.mjs';
+import { dumpConfig } from './lib/run-dsh.mjs';
+import { standaloneCompaction } from './platform-tags.mjs';
+import { readItems } from './lib/patch-yaml.mjs';
+import { aliasRuntime, composedRows, presetDefinitions } from './lib/preset-profile.mjs';
 import { compactionExpression, resolveCompactionConfig } from '../lib/compaction-config.js';
 import { BUNDLE_ONLY_PRESET_IDS } from '../lib/preset-catalog.js';
 const EXPECT = {
@@ -22,22 +24,19 @@ const BUNDLE_ONLY = new Set(BUNDLE_ONLY_PRESET_IDS);
 const argv = process.argv.slice(2);
 const forceStandalone = argv.includes('--standalone');
 const arg = argv.find((a) => !a.startsWith('--'));
-let dump = '';
-if (arg) {
-  dump = fs.readFileSync(arg, 'utf8');
-} else {
-  const profile = process.env.DSH_PROFILE || 'web';
-  try {
-    dump = runDsh( ['--profile', profile, '--dump-config'], {
-      encoding: 'utf8', timeout: 120000, stdio: ['ignore', 'pipe', 'pipe'],
-    });
-  } catch (error) {
-    console.log('skip: 没有可用的 dsh CLI（' + (error.code || error.message) + '）');
-    console.log('退出码 2 = 跳过，不等于通过。');
+let dump, rows, definitions;
+try {
+  dump = arg ? fs.readFileSync(arg, 'utf8') : dumpConfig(process.env.DSH_PROFILE || 'web');
+  rows = composedRows(readItems(dump));
+  definitions = presetDefinitions(rows);
+} catch (error) {
+  if (error.code === 'DSH_NOT_FOUND') {
+    console.log('skip: 未安装 dsh CLI，退出码 2 = 跳过。');
     process.exit(2);
   }
+  console.error('✖ 无法核实运行时合成配置：' + error.message);
+  process.exit(1);
 }
-dump = dump.replace(/\r\n/g, '\n');
 
 let failed = 0;
 const check = (cond, msg) => {
@@ -45,82 +44,55 @@ const check = (cond, msg) => {
   if (!cond) failed++;
 };
 
-const sliceOf = (name) => {
-  const m = new RegExp('^([ \\t]*)- id: preset-' + name + '[ \\t]*$', 'm').exec(dump);
-  if (!m) return '';
-  const indent = m[1].length;
-  const after = m.index + m[0].length;
-  const lines = dump.slice(after).split('\n');
-  let off = 0;
-  for (let i = 1; i < lines.length; i++) {
-    off += lines[i - 1].length + 1;
-    const line = lines[i];
-    const t = line.trim();
-    if (t === '' || t.startsWith('#')) continue;
-    const ind = line.length - line.trimStart().length;
-    if (ind <= indent) return dump.slice(m.index, after + off);
-  }
-  return dump.slice(m.index);
-};
-
-const fieldBlock = (text, key) => {
-  const m = new RegExp('^([ \\t]*)' + key + ':[ \\t]*([^\\n]*)(?:\\n((?:\\1[ \\t]+[^\\n]*\\n?)*))?', 'm').exec(text);
-  return m ? (m[2] + ' ' + (m[3] || '')) : '';
-};
-
-// 检测是否为组合包安装（存在 id: flash-presets 运行时行）；独立脚本安装不含 BUNDLE_ONLY 预设（如 v3.7）
-const isBundleDump = !forceStandalone && /^[ \t]*- id: flash-presets[ \t]*$/m.test(dump);
+const isBundleDump = !forceStandalone && rows.some(r => ['flash-presets', 'flash-presets-alias'].includes(r.id));
+if (isBundleDump) check(aliasRuntime(rows) && process.env.DSH_FLASH_PRESETS_ALIAS !== '0', '运行时插件与历史别名已启用');
 // 只以顶层配置和安装环境推算脚本安装期的字面量，绝不以待检预设本身作为预期。
-const manual = !isBundleDump && !argv.includes('--defaults') ? extractUserCompactionBasic(dump) : null;
+const manual = !isBundleDump && !argv.includes('--defaults') ? standaloneCompaction(dump) : null;
 const SHIPPED = new Set(Object.keys(EXPECT).filter((id) => isBundleDump || !BUNDLE_ONLY.has(id)));
 
-console.log('dump 来源: ' + (arg || 'dsh --dump-config') + '（' + dump.length + ' 字节，模式: ' + (isBundleDump ? '组合包' : '独立脚本') + '）');
-for (const [name, exp] of Object.entries(EXPECT)) {
-  const slice = sliceOf(name);
+console.log('dump 来源: ' + (arg || 'dsh --dump-config') + '（' + Buffer.byteLength(dump) + ' 字节，模式: ' + (isBundleDump ? '组合包' : '独立脚本') + '）');
+for (const name of SHIPPED) {
+  const exp = EXPECT[name];
+  const preset = definitions.get(name)?.config;
   console.log('\n[' + name + ']');
-  check(slice !== '' || !SHIPPED.has(name), SHIPPED.has(name) ? '进入合成结果' : '未安装（仅组合包提供，脚本安装默认跳过）');
-  if (!slice) continue;
-  check(new RegExp('^\\s*order: ' + exp.order + '$', 'm').test(slice), 'order = ' + exp.order);
+  check(Boolean(preset), '已注册且启用');
+  if (!preset) continue;
+  check(preset.order === exp.order, 'order = ' + exp.order);
+  let plugins;
+  try { plugins = composedRows(preset.plugins, { patch: false }); }
+  catch (error) { check(false, '预设插件结构无效：' + error.message); continue; }
+  const plugin = id => plugins.find(p => p.id === id && !p.disabled);
+  const presentation = plugin('tool-presentation');
+  const nativePtc = presentation?.name === '@deepseek-ai/dsh-tool-registry-ptc';
+  const compact = plugin('compaction-basic');
+  check(compact?.name === '@deepseek-ai/dsh-compaction-basic', '压缩插件已启用');
+  const actual = compact?.config ?? {};
   const cfg = resolveCompactionConfig(null, argv.includes('--defaults') ? {} : process.env, manual, name);
-  const nativePtc = slice.includes('@deepseek-ai/dsh-tool-registry-ptc');
   if (!isBundleDump) {
     check(!cfg.warnings.length, '手动压缩参数合法' + (cfg.warnings.length ? ' ' + cfg.warnings.join('，') : ''));
-    exp.thr = cfg.thresholdRatio;
-    exp.retain = cfg.retainTokens;
-    check(fieldBlock(slice, 'auto').trim() === String(cfg.auto), '自动压缩 ' + cfg.auto);
-    // 0.4 的独立补丁即使漏掉 retainTail 也能加载，但不会使用保留预算。
+    check(actual.auto === cfg.auto, '自动压缩 ' + cfg.auto);
     if (nativePtc) {
       const retainTail = manual?.retainTail !== false;
-      check(fieldBlock(slice, 'retainTail').trim() === String(retainTail), '近期原文保留开关 ' + retainTail);
-      check(!/^\s*compactionRetries:/m.test(slice), '不写入已移除的 compactionRetries');
+      check(actual.retainTail === retainTail, '近期原文保留开关 ' + retainTail);
+      check(!Object.hasOwn(actual, 'compactionRetries'), '不写入已移除的 compactionRetries');
     }
   }
-  const thrVal = fieldBlock(slice, 'thresholdRatio').trim();
-  const retVal = fieldBlock(slice, 'retainTokens').trim();
-  const thrNumOk = thrVal !== '' && Number.isFinite(Number(thrVal)) && Number(thrVal) === Number(exp.thr);
-  const retNumOk = retVal !== '' && Number.isFinite(Number(retVal)) && Number(retVal) === Number(exp.retain);
-  // 0.2 导出 !!js >- 块标量，0.3+ 直接按空格折行。核对压缩行的完整表达式。
-  const compact = slice.indexOf('- id: compaction-basic');
-  const expr = compact === -1 ? '' : fieldBlock(slice.slice(compact), 'config')
-    .trim().replace(/^!!js\s+>-?\s+/, '!!js ').replace(/\s+/g, ' ');
-  const dynamic = isBundleDump && expr === '!!js ' + compactionExpression(name);
-  check(dynamic || thrNumOk, '压缩阈值 ' + exp.thr);
-  check(dynamic || retNumOk, '保留预算 ' + exp.retain);
-  const rules = [...slice.matchAll(/^\s+(\d{1,2})\. /gm)].map((m) => Number(m[1]))
-    .filter((n, i, all) => all.indexOf(n) === i);
-  check(rules.length === exp.rules, '规则条数 ' + rules.length + '（期望 ' + exp.rules + '）');
-  const expectHybrid = Boolean(exp.hybrid && isBundleDump);
-  check(expectHybrid ? /dsh-flash-presets\/hybrid/.test(slice) : nativePtc || /mode: ptc/.test(slice),
-        expectHybrid ? '自适应混合展示层 dsh-flash-presets/hybrid' : '宿主原生 PTC 展示层');
+  const dynamic = isBundleDump && actual.__jsExpr?.replace(/\s+/g, ' ').trim() === compactionExpression(name);
+  const threshold = isBundleDump ? Number(exp.thr) : cfg.thresholdRatio;
+  const retain = isBundleDump ? Number(exp.retain) : cfg.retainTokens;
+  check(dynamic || actual.thresholdRatio === threshold, '压缩阈值 ' + threshold);
+  check(dynamic || actual.retainTokens === retain, '保留预算 ' + retain);
+  const suffix = plugin('persona')?.config?.suffix;
+  const rules = [...String(suffix || '').matchAll(/^\s*(\d{1,2})\. /gm)].map(m => Number(m[1]));
+  check(rules.length === exp.rules && rules.every((n, i) => n === i + 1), '规则条数 ' + rules.length + '（期望 ' + exp.rules + '）');
+  check(isBundleDump ? presentation?.name === 'dsh-flash-presets/hybrid' :
+      nativePtc || (presentation?.name === '@deepseek-ai/dsh-agent-tool-presentation' && presentation.config?.mode === 'ptc'),
+    isBundleDump ? '自适应混合展示层 dsh-flash-presets/hybrid' : '宿主原生 PTC 展示层');
 }
-const installedIds = [...dump.matchAll(/^[ \t]*- id: preset-(flash-lean-ptc-v[\w-]*)[ \t]*$/gm)].map((m) => m[1]);
+const installedIds = [...definitions.keys()].filter(id => id.startsWith('flash-lean-ptc-v'));
 const compatAllowed = new Set(isBundleDump ? [] : ['flash-lean-ptc-v3', 'flash-lean-ptc-v3-lite', 'flash-lean-ptc-v3-balance']);
-const compatIds = installedIds.filter((id) => !SHIPPED.has(id) && compatAllowed.has(id) && /^\s*order: 99$/m.test(sliceOf(id)));
-const unexpectedIds = installedIds.filter((id) => !SHIPPED.has(id) && !compatIds.includes(id));
-check(
-  unexpectedIds.length === 0 && installedIds.length === SHIPPED.size + compatIds.length && new Set(installedIds).size === installedIds.length,
-  '预设行数 ' + installedIds.length + '（现役 ' + [...SHIPPED].join(' / ') + (compatIds.length ? ' + 兼容行 order:99 ' + compatIds.join(' / ') : '') + '；期望 ' + (SHIPPED.size + compatIds.length) + '）',
-);
+const unexpected = installedIds.filter(id => !SHIPPED.has(id) && !(compatAllowed.has(id) && definitions.get(id).config.order === 99));
+check(unexpected.length === 0, '已启用的预设：' + installedIds.join(' / ') + (unexpected.length ? '，未知行：' + unexpected.join(' / ') : ''));
 
 console.log('');
 if (failed === 0) { console.log('运行时合成断言通过'); process.exit(0); }

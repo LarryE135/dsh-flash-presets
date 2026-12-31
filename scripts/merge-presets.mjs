@@ -1,16 +1,19 @@
 #!/usr/bin/env node
 // 跨平台 profile 补丁托管块合并器（install.sh 与 install.ps1 共用；--patch / --remove / --check；exit 3=非块状数组）。
-import { BUNDLE_ONLY_PRESET_IDS, PRESET_IDS, STANDALONE_PRESET_IDS } from '../lib/preset-catalog.js';
+import { BUNDLE_ONLY_PRESET_IDS, STANDALONE_PRESET_IDS } from '../lib/preset-catalog.js';
+import { BEGIN, END, assertEquivalent, stripBlock } from './lib/managed-block.mjs';
 import { readOptions } from './lib/cli-options.mjs';
 import { tryDshVersion } from './lib/run-dsh.mjs';
 import { backupPatch, replacePatch } from './lib/patch-file.mjs';
 import { withoutRuntimeBlock } from './lib/runtime-block.mjs';
 import { spawnSync } from 'node:child_process';
-import { presetRows } from './lib/preset-profile.mjs';
+import { isDeepStrictEqual } from 'node:util';
+import { readItems } from './lib/patch-yaml.mjs';
+import { composedRows, PRESET_PLUGIN, presetDefinitions, readProfileBundles } from './lib/preset-profile.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { extractUserCompactionBasic, nonScalarStructureLines, resolvePlatformTags } from './platform-tags.mjs';
+import { standaloneCompaction, resolvePlatformTags } from './platform-tags.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url)); // never URL.pathname on Windows
 const pkgInstallSpec = (() => {
@@ -22,8 +25,6 @@ const pkgInstallSpec = (() => {
     return 'dsh-flash-presets';
   }
 })();
-const BEGIN = '# >>> dsh-flash-presets: managed block (0.1.7+ plugin-row presets) >>>';
-const END = '# <<< dsh-flash-presets: managed block <<<';
 const ALL_FILES = STANDALONE_PRESET_IDS.map(id => id + '.patch.yml');
 const BUNDLE_ONLY_SET = new Set(BUNDLE_ONLY_PRESET_IDS);
 // --only a,b：只合并指定预设（不传时安装全部独立纯 YAML 预设；v3.5 balance 仅随插件包安装，不走脚本合并）
@@ -67,24 +68,24 @@ function detectEol(s) {
 // 只在安装器运行时查询一次 CLI，离线合并和未安装 CLI 时沿用旧格式。
 const host = opts.installer && !opts.remove && /^v?(\d+)\.(\d+)\./.exec(tryDshVersion({ timeout: 10000 }) ?? '');
 const modern = Boolean(host && (Number(host[1]) > 0 || Number(host[2]) >= 4));
-function standaloneBody(source, userBasicCfg) {
-  const body = resolvePlatformTags(source, process.platform, process.env, userBasicCfg, modern);
+function standaloneBody(source, userBasicCfg, modernHost = modern) {
+  const body = resolvePlatformTags(source, process.platform, process.env, userBasicCfg, modernHost);
   return body.replace(
     /^([ \t]*)- id: tool-presentation\n\1  name: 'dsh-flash-presets\/hybrid'\s*$/m,
-    modern
+    modernHost
       ? "$1- id: tool-presentation\n$1  name: '@deepseek-ai/dsh-tool-registry-ptc'"
       : "$1- id: tool-presentation\n$1  name: '@deepseek-ai/dsh-agent-tool-presentation'\n$1  config:\n$1    mode: ptc",
   );
 }
 
 // 脚本安装无别名层：升级检测到旧 v3 / -lite / -balance 时追加 order:99 兼容行，全新安装不写
-function buildCompatBody(id, name, desc, userBasicCfg = null) {
+function buildCompatBody(id, name, desc, userBasicCfg, modernHost) {
   const src = path.join(presetsDir, 'flash-lean-ptc-v3-5.patch.yml');
   if (!fs.existsSync(src)) throw new Error('缺少兼容行源文件: ' + src);
   const text = fs.readFileSync(src, 'utf8').replace(/^\uFEFF+/, '').replace(/\r\n/g, '\n');
   const m = /^- insert:\n/m.exec(text);
   if (!m) throw new Error('flash-lean-ptc-v3-5.patch.yml: 找不到行首的 - insert: 条目');
-  let body = standaloneBody(text.slice(m.index + m[0].length).replace(/\s+$/, ''), userBasicCfg);
+  let body = standaloneBody(text.slice(m.index + m[0].length).replace(/\s+$/, ''), userBasicCfg, modernHost);
   const before = body;
   body = body.replace(/^(\s*)- id: preset-flash-lean-ptc-v3-5\s*$/m, '$1- id: preset-' + id);
   body = body.replace(/^(\s*)id: flash-lean-ptc-v3-5\s*$/m, '$1id: ' + id);
@@ -94,28 +95,28 @@ function buildCompatBody(id, name, desc, userBasicCfg = null) {
   if (body === before || !body.includes(id)) throw new Error('兼容行生成失败：v3.5 源文件的结构变了（' + id + '）');
   return body;
 }
-function buildV3CompatBody(userBasicCfg = null) {
+function buildV3CompatBody(userBasicCfg, modernHost) {
   return buildCompatBody(
     'flash-lean-ptc-v3',
     '兼容行 · 旧 v3 会话（flash-lean-ptc-v3，勿选）',
     '兼容行：只为了让脚本安装用户的旧 v3 会话还能打开，规则与 精简·混合 v3.5（纯 PTC 版）相同；新建会话请选「精简·混合 v3.5（lean-v3.5）」。',
-    userBasicCfg,
+    userBasicCfg, modernHost,
   );
 }
-function buildLiteCompatBody(userBasicCfg = null) {
+function buildLiteCompatBody(userBasicCfg, modernHost) {
   return buildCompatBody(
     'flash-lean-ptc-v3-lite',
     '兼容行 · 旧 lite 会话（flash-lean-ptc-v3-lite，勿选）',
     '兼容行：只为了让旧 lite 会话还能打开，规则与 精简·混合 v3.5（纯 PTC 版）相同；新建会话请选「精简·混合 v3.5（lean-v3.5）」。',
-    userBasicCfg,
+    userBasicCfg, modernHost,
   );
 }
-function buildBalanceCompatBody(userBasicCfg = null) {
+function buildBalanceCompatBody(userBasicCfg, modernHost) {
   return buildCompatBody(
     'flash-lean-ptc-v3-balance',
     '兼容行 · 旧 balance 会话（flash-lean-ptc-v3-balance，勿选）',
     '兼容行：只为了让脚本安装用户的旧 balance 会话还能打开，规则与 精简·混合 v3.5（纯 PTC 版）相同；建议换用插件包以获得 v3.5 balance 混合工具与无感别名兼容。',
-    userBasicCfg,
+    userBasicCfg, modernHost,
   );
 }
 
@@ -136,347 +137,89 @@ function buildBlock(eol = '\n', opts = {}) {
     const m = /^- insert:\n/m.exec(text);            // 只认行首的 - insert:（注释里也有这个词）
     if (!m) throw new Error(name + ': 找不到行首的 - insert: 条目');
     // 落盘前把 !!js 平台标签解成布尔，并将混合展示层转为宿主原生 PTC：用户机器上的独立补丁必须是普通 YAML
-    return standaloneBody(text.slice(m.index + m[0].length).replace(/\s+$/, ''), userBasicCfg);
+    return standaloneBody(text.slice(m.index + m[0].length).replace(/\s+$/, ''), userBasicCfg, opts.modern);
   }).filter((body) => !skip.has(idOfBody(body)));
   if (opts.legacyV3 === true) {
-    const v3 = buildV3CompatBody(userBasicCfg);
+    const v3 = buildV3CompatBody(userBasicCfg, opts.modern);
     if (!skip.has(idOfBody(v3))) bodies.push(v3);
   }
   if (opts.legacyLite === true) {
-    const lite = buildLiteCompatBody(userBasicCfg);
+    const lite = buildLiteCompatBody(userBasicCfg, opts.modern);
     if (!skip.has(idOfBody(lite))) bodies.push(lite);
   }
   if (opts.legacyBalance === true) {
-    const bal = buildBalanceCompatBody(userBasicCfg);
+    const bal = buildBalanceCompatBody(userBasicCfg, opts.modern);
     if (!skip.has(idOfBody(bal))) bodies.push(bal);
   }
   if (bodies.length === 0) return '';   // 全被 skipIds 跳过：不写空块，写出来是 insert: null
   return (BEGIN + '\n- insert:\n' + bodies.join('\n') + '\n' + END + '\n').replace(/\n/g, eol);
 }
 
-function stripBlock(raw) {
-  let skip = false;
-  let insertSeen = false;
-  const out = [];
-  for (const line of raw.split(/(?<=\n)/)) {
-    if (line.trimEnd() === BEGIN) {
-      if (skip) throw new Error('托管块嵌套或重复：BEGIN 标记出现两次且未闭合');
-      insertSeen = false;
-      skip = true;
-      continue;
-    }
-    if (line.trimEnd() === END) {
-      if (!skip) throw new Error('托管块存在孤儿结束标记（' + END + '），已中止，请先检查补丁文件');
-      skip = false;
-      continue;
-    }
-    if (skip && /^[^\s#]/.test(line)) {
-      if (insertSeen || !/^-\s+insert:\s*(?:#.*)?$/.test(line.trimEnd()))
-        throw new Error('托管块中存在其他顶层配置，取消写入以免误删。');
-      insertSeen = true;
-    }
-    if (!skip) out.push(line);
-  }
-  if (skip) throw new Error('托管块缺少结束标记（' + END + '），已中止，避免误删文件其余内容');
-  return out.join('');
-}
-
-// 仅认领本脚本安装器产出的独立行（v3.5 及升级期 v3 / -lite / -balance 兼容行），不动用户自加的行或仅组合包预设
 const INSTALLER_IDS = new Set([
   ...STANDALONE_PRESET_IDS.map(id => 'preset-' + id),
   'preset-flash-lean-ptc-v3',
   'preset-flash-lean-ptc-v3-lite',
   'preset-flash-lean-ptc-v3-balance',
 ]);
-
-// 去行尾空白、去空行、抹掉公共缩进：用户复制粘贴常改缩进，语义一样就不该算「改过」。
-function normalizeEntry(text) {
-  const lines = String(text).replace(/\r\n/g, '\n').split('\n')
-    .map((l) => l.replace(/\s+$/, ''))
-    .filter((l) => l.trim() !== '');
-  let min = Infinity;
-  for (const l of lines) min = Math.min(min, l.match(/^(\s*)/)[1].length);
-  if (!Number.isFinite(min)) return '';
-  return lines.map((l) => l.slice(min)).join('\n');
-}
-
-// 按「- id: preset-xxx」切条目（indent 是条目行的缩进），返回 [{ id, text }]。
-function splitEntries(lines, indent) {
-  const out = [];
-  for (let i = 0; i < lines.length; i++) {
-    const m = lines[i].match(/^(\s*)-\s*id:\s*(\S+)\s*(?:#.*)?$/);
-    if (!m || m[1].length !== indent) continue;
-    const chunks = [lines[i]];
-    let j = i + 1;
-    while (j < lines.length && (lines[j].trim() === '' || lines[j].match(/^(\s*)/)[1].length > indent)) {
-      chunks.push(lines[j]);
-      j++;
-    }
-    out.push({ id: m[2], text: chunks.join('\n') });
-    i = j - 1;
-  }
-  return out;
-}
-
-// 逐行认领：条目所有行必须均为安装器已知行（保留用户手改/增删过的预设行）
-let installerEntries = null;
-let installerEntriesKey = null;
-function installerEntryMap(userBasicCfg = null) {
-  const cacheKey = JSON.stringify(userBasicCfg ?? null);
-  if (installerEntries !== null && installerEntriesKey === cacheKey) return installerEntries;
-  const map = new Map();
-  const block = buildBlock('\n', {
-    legacyV3: keepLegacyV3 === true,
-    legacyLite: keepLegacyLite === true,
-    legacyBalance: keepLegacyBalance === true,
-    userBasicCfg,
+// 比较解析后的完整行，包括数组顺序、规则正文和布尔开关。认领与生成采用独立版本选择。
+function knownInstallerRows(userBasicCfg) {
+  return [false, true].flatMap(modern => {
+    const block = buildBlock('\n', { modern, legacyV3: true, legacyLite: true, legacyBalance: true, userBasicCfg });
+    return readItems(block)[0].insert;
   });
-  for (const e of splitEntries(block.split('\n'), 4)) map.set(e.id, normalizeEntry(e.text));
-  installerEntries = map;
-  installerEntriesKey = cacheKey;
-  return map;
 }
 
-function unquoteId(raw) {
-  const s = String(raw).trim();
-  if (s.length >= 2 && ((s[0] === "'" && s[s.length - 1] === "'") || (s[0] === '"' && s[s.length - 1] === '"'))) {
-    return s.slice(1, -1);
-  }
-  return s;
-}
-
-const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-function isTopLevelPresetDef(entryText, expectedId = '') {
-  const norm = String(entryText).replace(/\r\n/g, '\n');
-  const rawLines = norm.split('\n');
-  const struct = nonScalarStructureLines(norm);
-  const m0 = /^(\s*)-\s+id:\s*(\S+)\s*(?:#.*)?$/.exec(rawLines[0] || '');
-  const propIndent = m0 ? rawLines[0].indexOf('id:', m0[1].length) : 2;
-  const bareId = (expectedId || (m0 ? unquoteId(m0[2]) : '')).replace(/^preset-/, '');
-  if (!bareId) return false;
-  const idValRe = new RegExp('^\\s+id:\\s*([\'"]?)' + escapeRe(bareId) + '\\1\\s*(?:#.*)?$');
-  const flowIdRe = new RegExp('(?:^|,)\\s*[\'"]?id[\'"]?\\s*:\\s*([\'"]?)' + escapeRe(bareId) + '\\1(?:\\s*,|\\s*$)');
-  let hasName = false;
-  let hasConfigId = false;
-  let inConfig = false;
-  let cfgChildIndent = -1;
-  for (let idx = 1; idx < rawLines.length; idx++) {
-    if (!struct[idx] || !struct[idx].trim()) continue;
-    const l = rawLines[idx];
-    const ind = l.length - l.trimStart().length;
-    if (ind === propIndent) {
-      inConfig = false;
-      cfgChildIndent = -1;
-      if (/^\s+name:\s*(['"]?)@deepseek-ai\/dsh-agent-preset\1\s*(?:#.*)?$/.test(l)) hasName = true;
-      else if (/^\s+config:\s*(?:#.*)?$/.test(l)) inConfig = true;
-      else {
-        const flow = /^\s+config:\s*\{([^}]*)\}\s*(?:#.*)?$/.exec(l);
-        if (flow && flowIdRe.test(flow[1])) hasConfigId = true;
-      }
-    } else if (inConfig && ind > propIndent) {
-      if (cfgChildIndent < 0) cfgChildIndent = ind;
-      if (ind === cfgChildIndent && idValRe.test(l)) hasConfigId = true;
-    }
-  }
-  return hasName && hasConfigId;
-}
-
-// 两层判据：结构匹配 + 条目每行均属于安装器已知行集 + 含根级与嵌套子插件 disabled 状态栈精确一致
-function entryLineSet(text) {
-  return new Set(normalizeEntry(text).split('\n').map((l) =>
-    l.replace(/\s+/g, ' ').replace(/^( ?(?:-\s*)?(?:id|name): )(['"])([^'"\\]+)\2$/, '$1$3')
-  ));
-}
-
-function pluginDisabledMap(text) {
-  const map = new Map();
-  const lines = normalizeEntry(text).split('\n');
-  // 维护 (indent, propIndent, id) 栈：同时捕获顶层预设 disabled: true 与任意列对齐（2/3/4 空格）的子插件 disabled: true
-  const stack = [];
-  for (const line of lines) {
-    const ind = (line.match(/^(\s*)/) || ['', ''])[1].length;
-    while (stack.length > 0 && ind <= stack[stack.length - 1].indent) stack.pop();
-    const mId = /^(\s*)-\s+id:\s*(\S+)\s*(?:#.*)?$/.exec(line);
-    if (mId) {
-      const id = unquoteId(mId[2]);
-      const propIndent = line.indexOf('id:', mId[1].length);
-      stack.push({ indent: mId[1].length, propIndent, id });
-      if (!map.has(id)) map.set(id, null);
-      continue;
-    }
-    const mDis = /^\s*disabled:\s*(.+?)\s*(?:#.*)?$/.exec(line);
-    if (mDis && stack.length > 0) {
-      // 只有挂在某 - id: 直接子级缩进（与 id: 列对齐）的 disabled 才属于该插件/预设条目
-      for (let s = stack.length - 1; s >= 0; s--) {
-        if (ind === stack[s].propIndent) {
-          map.set(stack[s].id, mDis[1]);
-          break;
-        }
-      }
-    }
-  }
-  return map;
-}
-
-function isInstallerEntry(id, text, userBasicCfg = null) {
-  if (!INSTALLER_IDS.has(id)) return false;
-  const bare = id.replace(/^preset-/, '');
-  const body = String(text);
-  if (!/^\s*name:\s*['"]?@deepseek-ai\/dsh-agent-preset['"]?\s*$/m.test(body)) return false;
-  if (!new RegExp('^\\s*id:\\s*[\'"]?' + bare + '[\'"]?\\s*$', 'm').test(body)) return false;
-  const expect = installerEntryMap(userBasicCfg).get(id);
-  if (expect === undefined) return false;
-  const theirs = entryLineSet(expect);
-  const bodyLines = entryLineSet(body);
-  for (const line of bodyLines) if (!theirs.has(line)) return false;
-  const bodyPlugins = pluginDisabledMap(body);
-  const expectPlugins = pluginDisabledMap(expect);
-  // 根预设自身的 disabled 状态必须一致（防用户给整个预设加 disabled: true 被覆盖）
-  if ((bodyPlugins.get(id) ?? null) !== (expectPlugins.get(id) ?? null)) return false;
-  // 除 4 行精简存根（无 plugins/suffix/disabled）外，完整条目必须与安装器子插件数和行集完全一致，
-  // 避免用户删掉某个 disabled: true 插件或删掉部分规则后被静默认领覆盖。
-  const isMinimalStub = bodyPlugins.size <= 1 && !/^\s*(?:plugins|suffix|disabled|description):/m.test(body);
-  if (!isMinimalStub) {
-    if (bodyPlugins.size !== expectPlugins.size) return false;
-    for (const [pid, dis] of bodyPlugins) {
-      if (!expectPlugins.has(pid) || expectPlugins.get(pid) !== dis) return false;
-    }
-    if (bodyLines.size !== theirs.size) return false;
-  }
-  return true;
-}
-
-const lead = (s) => (s.match(/^\s*/) || [''])[0].length;
-const isCommentLine = (s) => s.trimStart().startsWith('#');
-
-// 按缩进归零判定条目末行（内部可能含空行，如 suffix: |-）
-function entryRange(lines, start, indent) {
-  let end = start;
-  let j = start + 1;
-  while (j < lines.length) {
-    const raw = lines[j].replace(/\r?\n$/, '');
-    if (raw.trim() === '') {
-      let k = j + 1;
-      while (k < lines.length && lines[k].trim() === '') k++;
-      if (k < lines.length && lead(lines[k].replace(/\n$/, '')) > indent) { j = k; continue; }
-      break;
-    }
-    if (lead(raw) <= indent) break;
-    end = j;
-    j++;
-  }
-  return end;
-}
-
-// 逐条认领托管块外的历史残留预设行（按缩进算边界，保留同数组内其他条目与注释）
-function adoptForeignRows(text, userBasicCfg = null) {
+function adoptForeignRows(text, anchor, userBasicCfg) {
   const lines = text.split(/(?<=\n)/);
-  // 去掉行尾的 CRLF/LF 再匹配：CRLF 文件里 \r 会让 (?:#.*)?$ 失配，带行尾注释的包装行就漏认，
-  // 结果是同 id 两份（第五轮审计 P1-1，Windows 用户直接命中）。
-  const bare = (i) => lines[i].replace(/\r?\n$/, '');
-  const drop = new Set();
-  const removed = [];
-  const kept = [];
-  const adoptOne = (start, indent, rawId) => {
-    const id = unquoteId(rawId);
-    const end = entryRange(lines, start, indent);
-    const entryText = lines.slice(start, end + 1).join('');
-    if (!isInstallerEntry(id, entryText, userBasicCfg)) {
-      if (/^preset-flash-lean-ptc/.test(id) && (indent > 0 || isTopLevelPresetDef(entryText, id))) {
-        kept.push(id);
-      }
-      return false;
-    }
-    removed.push(id);
-    for (let k = start; k <= end; k++) drop.add(k);
-    return true;
-  };
-  let i = 0;
-  while (i < lines.length) {
-    const line = bare(i);
-    const isInsertHead = /^-\s+insert:\s*(?:#.*)?$/.test(line);
-    const isAnchorHead = /^-\s+(?:before|after):\s*.+$/.test(line);
-    const isGroupInsertHead = !isInsertHead && !isAnchorHead && /^-\s+id:\s*\S+\s*(?:#.*)?$/.test(line) && (() => {
-      const keyInd = lead(line.replace(/^-/, ' '));
-      for (let k = i + 1; k < lines.length; k++) {
-        const bk = bare(k);
-        if (bk.trim() === '' || isCommentLine(bk)) continue;
-        const ind = lead(bk);
-        if (ind === 0) break;
-        if (ind === keyInd && /^\s*insert:\s*(?:#.*)?$/.test(bk)) return true;
-      }
-      return false;
-    })();
-    if (isInsertHead || isAnchorHead || isGroupInsertHead) {
-      let j = i + 1;
-      const bodyIdx = [];
-      // 仅收集属于当前顶层 - insert: / - before: / - after: / - id: <group>\n  insert: 项的缩进行/空行/注释；遇顶层非注释非空行（含裸 `-`）停止
-      while (j < lines.length) {
-        const b = bare(j);
-        if (b.trim() !== '' && !isCommentLine(b) && lead(b) === 0) break;
-        bodyIdx.push(j);
-        j++;
-      }
-      // 分离属于 insert 序列的条目 vs 同级兄弟键（如 before: / after: / id:，与 insert 同级缩进）
-      const keyIndent = lead(line.replace(/^-/, ' '));
-      const starts = [];
-      let hasSiblingKey = isAnchorHead || isGroupInsertHead;
-      let inInsertSeq = isInsertHead;
-      const seqIdx = [];
-      for (const k of bodyIdx) {
-        const bk = bare(k);
-        if (bk.trim() !== '' && !isCommentLine(bk) && lead(bk) === keyIndent && !/^\s*-/.test(bk)) {
-          if (/^\s*insert:\s*(?:#.*)?$/.test(bk)) {
-            inInsertSeq = true;
-          } else {
-            hasSiblingKey = true;
-            inInsertSeq = false;
-          }
-          continue;
-        }
-        if (inInsertSeq) {
-          seqIdx.push(k);
-          if (/^\s*-\s+id:\s*\S+/.test(bk)) starts.push(k);
-        }
-      }
-      if (starts.length > 0) {
-        const minIndent = Math.min(...starts.map((k) => lead(bare(k))));
-        let touched = false;
-        for (const k of starts) {
-          if (lead(bare(k)) !== minIndent) continue;
-          const m = bare(k).match(/^\s*-\s+id:\s*(\S+)\s*(?:#.*)?$/);
-          if (m && adoptOne(k, minIndent, m[1])) touched = true;
-        }
-        const survives = seqIdx.filter((k) => !drop.has(k) && bare(k).trim() !== '');
-        if (touched && !survives.some((k) => /^\s*-(?:\s|$)/.test(bare(k)))) {
-          if (hasSiblingKey) {
-            // 若 - insert: 带 before:/after: 等同级键，仅在整块都无残留时一并删掉整个 wrapper，避免留下无 insert 的残缺对象
-            for (const k of [i, ...bodyIdx]) {
-              if (!isCommentLine(bare(k))) drop.add(k);
-              else lines[k] = bare(k).trimStart() + eol;
-            }
-          } else {
-            // 数组里只剩注释（或什么都不剩）：摘掉 - insert: 行本身；注释提到顶层，不连坐删除
-            drop.add(i);
-            for (const k of survives) {
-              if (isCommentLine(bare(k))) lines[k] = bare(k).trimStart() + eol;
-            }
-          }
-        }
-      }
-      i = j;
-      continue;
-    }
-    const m = /^-\s*id:\s*(\S+)\s*(?:#.*)?$/.exec(line);
-    if (m) {
-      adoptOne(i, 0, m[1]);
-      i = entryRange(lines, i, 0) + 1;
-      continue;
-    }
-    i++;
+  const ranges = new WeakMap();
+  const doc = readItems(text, { ranges });
+  const drop = new Set(), removed = [], expected = [];
+  let known;
+  function installerRow(row, inInsert) {
+    if (!INSTALLER_IDS.has(row?.id) || row.name !== PRESET_PLUGIN || row.id !== 'preset-' + row.config?.id) return false;
+    // 仅 insert 内的历史四行存根是定义。顶层仅凭 name/config.id 不能区分条件覆盖。
+    if (inInsert && isDeepStrictEqual(row, { id: row.id, name: row.name, config: { id: row.config.id } })) return true;
+    known ??= knownInstallerRows(userBasicCfg);
+    return known.some(other => isDeepStrictEqual(row, other));
   }
-  return { text: lines.filter((_, k) => !drop.has(k)).join(''), removed, kept };
+  function erase(item) {
+    const range = ranges.get(item);
+    if (!range || !/^\s*-(?:\s|$)/.test(lines[range[0]])) throw new Error('无法确定历史安装行的源范围，取消写入。');
+    const [start, after] = range;
+    // 不吞掉相邻条目的独立注释。删除后的结构还要与预期节点逐项比对。
+    for (let i = start; i < Math.min(after, lines.length); i++) {
+      if (lines[i].trimStart().startsWith('#')) continue;
+      drop.add(i);
+    }
+  }
+  for (const patch of doc) {
+    if (Array.isArray(patch.insert)) {
+      const mine = patch.insert.filter(row => installerRow(row, true));
+      if (mine.length) {
+        anchor ??= ranges.get(patch)?.[0];
+        removed.push(...mine.map(row => row.id));
+        if (mine.length === patch.insert.length) {
+          if (Object.keys(patch).some(key => !['id', 'before', 'after', 'insert'].includes(key)))
+            throw new Error('历史安装行含未知包装字段，取消写入。');
+          erase(patch);
+        } else {
+          mine.forEach(erase);
+          expected.push({ ...patch, insert: patch.insert.filter(row => !mine.includes(row)) });
+        }
+        continue;
+      }
+    } else if (installerRow(patch, false)) {
+      anchor ??= ranges.get(patch)?.[0];
+      removed.push(patch.id);
+      erase(patch);
+      continue;
+    }
+    expected.push(patch);
+  }
+  const rest = lines.filter((_, i) => !drop.has(i)).join('');
+  assertEquivalent(rest, expected);
+  const pos = anchor === undefined ? undefined : lines.slice(0, anchor).filter((_, i) => !drop.has(i)).join('').length;
+  return { text: rest, removed, pos, expected };
 }
 
 const original = fs.existsSync(patchPath) ? fs.readFileSync(patchPath) : null;
@@ -486,7 +229,22 @@ try {
   // 第六轮审计 P1-C10 + P2-21：先剥离全部前导 UTF-8 BOM（\uFEFF），确保 withoutRuntimeBlock 与缩进判定均不受多重 BOM 干扰。
   raw = raw.replace(/^\uFEFF+/, '');
   // 两个安装器共用。先在内存中撤常驻块，再撤预设块，任何一步失败都不碰原文件。
-  if (opts.installer && opts.remove) raw = withoutRuntimeBlock(raw);
+  if (opts.installer && !opts.remove) readProfileBundles(path.dirname(path.resolve(patchPath)));
+  if (opts.installer && opts.remove) {
+    const cleaned = withoutRuntimeBlock(raw);
+    if (cleaned !== raw) {
+      const before = readItems(raw);
+      const after = readItems(cleaned);
+      const marker = { id: 'ptc-runtime', config: { executionMode: 'persistent-in-memory' } };
+      let j = 0;
+      for (const item of before) {
+        if (isDeepStrictEqual(item, after[j])) j++;
+        else if (!isDeepStrictEqual(item, marker)) throw new Error('撤销常驻块会改变用户配置');
+      }
+      if (j !== after.length) throw new Error('撤销常驻块会改变用户配置');
+    }
+    raw = cleaned;
+  }
 } catch (error) {
   console.error('✖ 无法处理原补丁，未写入。' + error.message);
   process.exit(1);
@@ -494,15 +252,23 @@ try {
 const eol = detectEol(raw);
 // 旧托管块 / 旧裸行里出现过 -lite 或 -balance → 这次升级要带一行 order:99 兼容行（除非显式 --no-legacy-* 或 --remove）
 const legacyDefinitions = new Set();
+let previous;
 try {
-  for (const row of presetRows(raw)) {
-    if (row.name === '@deepseek-ai/dsh-agent-preset' && row.config?.id && row.id === 'preset-' + row.config.id)
-      legacyDefinitions.add(row.config.id);
+  const first = raw.split(/\r?\n/).find(l => l.trim() && !l.trimStart().startsWith('#'));
+  if (first && !/^-(?:\s|$)/.test(first) && !/^\[ *\](?:\s*#.*)?$/.test(first)) {
+    console.error('✖ 该补丁文件不是「块状数组」形式，未写入。');
+    process.exit(3);
   }
-} catch {
-  // 其它插件可能使用额外 YAML 标签。仍只匹配已知预设行的直接子字段。
-  for (const m of raw.matchAll(/^([ \t]*)- id: ['"]?preset-(flash-lean[\w-]+)['"]?[ \t]*(?:#.*)?\r?\n\1  name: ['"]?@deepseek-ai\/dsh-agent-preset['"]?[ \t]*\r?\n\1  config:\s*\r?\n\1    id: ['"]?\2['"]?[ \t]*\r?$/gm))
-    legacyDefinitions.add(m[2]);
+  previous = stripBlock(raw);
+  for (const row of previous.managed ?? []) legacyDefinitions.add(row.config.id);
+  for (const row of readItems(previous.text)) {
+    for (const item of row.insert ?? [])
+      if (item.name === PRESET_PLUGIN && item.id === 'preset-' + item.config?.id)
+        legacyDefinitions.add(item.config.id);
+  }
+} catch (error) {
+  console.error('✖ 无法安全解析原补丁，未写入。' + error.message);
+  process.exit(1);
 }
 const hadLegacyV3 = legacyDefinitions.has('flash-lean-ptc-v3');
 const keepLegacyV3 = hadLegacyV3 && !flag('--no-legacy-v3');
@@ -554,12 +320,10 @@ let out;
 let adopted = [];
 let keptCustom = [];
 try {
-  raw = stripBlock(raw);
-  const userBasicCfg = extractUserCompactionBasic(raw);
-  const adopt = adoptForeignRows(raw, userBasicCfg);
+  const userBasicCfg = standaloneCompaction(previous.text);
+  const adopt = adoptForeignRows(previous.text, previous.anchor, userBasicCfg);
   raw = adopt.text;
   adopted = adopt.removed;
-  keptCustom = adopt.kept;
   if (flag('--remove')) {
     const body = raw.split(/\r?\n/).filter(l => l.trim() && !l.trimStart().startsWith('#'));
     if (body.length === 0) {
@@ -570,6 +334,9 @@ try {
     }
   } else {
     const body = raw.split(/\r?\n/).filter(l => l.trim() && !l.trimStart().startsWith('#'));
+    const registrations = composedRows(adopt.expected, { patch: true, skipDisabledGroups: false, honorDelete: false });
+    const existing = presetDefinitions(registrations, { includeDisabled: true });
+    keptCustom = [...existing.keys()].filter(id => id.startsWith('flash-lean-ptc')).map(id => 'preset-' + id);
     const block = buildBlock(eol, {
       legacyV3: keepLegacyV3,
       legacyLite: keepLegacyLite,
@@ -577,7 +344,9 @@ try {
       skipIds: new Set(keptCustom),
       userBasicCfg,
     });
-    if (body.length === 0 || (body.length === 1 && isEmptyArray(body[0]))) {
+    if (adopt.pos !== undefined && block && !body.some(isEmptyArray)) {
+      out = raw.slice(0, adopt.pos) + block + raw.slice(adopt.pos);
+    } else if (body.length === 0 || (body.length === 1 && isEmptyArray(body[0]))) {
       const kept = raw.split(/\r?\n/).filter(l => !isEmptyArray(l)).join(eol).replace(/\s+$/, '');
       if (block === '') {
         // 全被跳过或空块时必须保留合法空数组 []，避免写出纯注释（js-yaml 解析为 undefined）
@@ -592,6 +361,16 @@ try {
       console.error('✖ 该补丁文件不是「块状数组」形式（可能是 [{...}] 之类的流式写法）。');
       console.error('  请先把这个文件改回块状数组（形如 `[]` 或 `- ...` 开头），再跑一次。');
       process.exit(3);
+    }
+  }
+  // 安装与卸载均在写盘前重新解析，确认只改了已认领节点，缺少 js-yaml 时同样执行。
+  assertEquivalent(stripBlock(out).text, adopt.expected);
+  if (!opts.remove) {
+    const result = composedRows(readItems(out), { patch: true, honorDelete: false, skipDisabledGroups: false });
+    const installed = presetDefinitions(result, { includeDisabled: true });
+    for (const file of FILES) {
+      const id = file.replace(/\.patch\.yml$/, '');
+      if (!installed.has(id)) throw new Error('无法确认插入预设：' + id);
     }
   }
 } catch (e) {
@@ -632,7 +411,7 @@ if (opts.installer) {
   if (!opts.remove) {
     const check = spawnSync(process.execPath, [path.join(here, 'verify-yaml.mjs'), '-', '--expect=' + FILES.join(',')],
       { input: out, encoding: 'utf8', windowsHide: true });
-    if (check.status === 2) console.warn('⚠ YAML 校验已跳过（未安装 js-yaml）。');
+    if (check.status === 2) console.warn('⚠ 外部 YAML 校验已跳过，候选补丁已通过合并器的结构检查。');
     else if (check.status !== 0) {
       console.error('✖ YAML 校验未通过，未写入。', check.error?.message || '', check.stdout || '', check.stderr || '');
       process.exit(1);
