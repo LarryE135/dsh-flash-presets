@@ -230,7 +230,8 @@ if ([string]::IsNullOrEmpty($BinPath)) {
 }
 $bundledIntegrity = $false
 if (Test-Path -LiteralPath $BinPath -PathType Leaf) {
-  $size = (Get-Item -LiteralPath $BinPath).Length
+  $binFile = Get-Item -LiteralPath $BinPath
+  $size = $binFile.Length
   Write-Ok ('flash-sh.exe 存在：' + $BinPath + '（' + $size + ' 字节）')
   $verified = $false
   $hash = $null
@@ -241,7 +242,18 @@ if (Test-Path -LiteralPath $BinPath -PathType Leaf) {
   try { $bundledStandalone = [System.IO.Path]::GetFullPath((Join-Path $pkgDir 'vendor\win32-x64\flash-sh.exe')) } catch { }
   try { $bundledPresets = [System.IO.Path]::GetFullPath((Join-Path $presetsDir 'vendor\win32-x64\flash-sh.exe')) } catch { }
   $isBundledBin = ($null -ne $bundledStandalone -and $canonBin -ieq $bundledStandalone) -or ($null -ne $bundledPresets -and $canonBin -ieq $bundledPresets)
-  try { $hash = (Get-FileHash -LiteralPath $BinPath -Algorithm SHA256).Hash.ToLowerInvariant() } catch { Write-Bad ('无法计算 sha256：' + $_.Exception.Message) }
+  # pwsh 经 Node 启动 Windows PowerShell 5.1 时，继承的 PSModulePath 可能使 Get-FileHash 不可用。
+  $stream = $null
+  $sha256 = $null
+  try {
+    $stream = $binFile.OpenRead()
+    $sha256 = [System.Security.Cryptography.SHA256]::Create()
+    $hash = [BitConverter]::ToString($sha256.ComputeHash($stream)).Replace('-', '').ToLowerInvariant()
+  } catch { Write-Bad ('无法计算 sha256：' + $_.Exception.Message) }
+  finally {
+    if ($null -ne $stream) { $stream.Dispose() }
+    if ($null -ne $sha256) { $sha256.Dispose() }
+  }
   if ($null -ne $hash) {
     $shaFile = Read-TextFile ($BinPath + '.sha256')
     if ($null -ne $shaFile) {

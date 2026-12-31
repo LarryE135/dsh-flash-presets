@@ -37,7 +37,7 @@
     "lib/package-integrity.js": "5abfbdebb7936b27a94ec62a16ec0866dadd0cfe1c73cf6ee83176d928471404",
     "lib/plan-bridge.js": "95ab4903a2ce30f48ec2205c09dae85a401f6544703362fc38deef18a724535d",
     "lib/plan-copy.js": "d0d3e87fd291567f8beea3d509cc6782edcc9cf3ec21163fea9b8e7f585b84b5",
-    "lib/plan-paths.js": "034cc0fb44305dcec4cb206e7ffc596a45b0b6f3ad140f46d6e1acf5453fb05c",
+    "lib/plan-paths.js": "080d151be949c410744faabbfcb371fd7d4442411061652e8bc4bd68f29e9b2e",
     "lib/plan-routes.js": "d3f723d5e63809e13b5ab153b3b3b068fb1e01b8b16ed08e50327074a472eb91",
     "lib/plan-store.js": "9fd7cb537e264d122bd7de4552a98720f66858f5ced48c0e2f3f0a41455fc83c",
     "lib/preset-alias.js": "8da09ca377e96fdc7a4d5c62d70993dbdf8ec45b0fbecb7ae1f218b19e8db39e",

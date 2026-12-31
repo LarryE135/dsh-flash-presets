@@ -2,13 +2,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, after } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { createMonitorHandler } from "../lib/monitor-route.js";
+import { createSessionInspector } from "../lib/plan-paths.js";
 
 const root = mkdtempSync(join(tmpdir(), "plan-a66e498-"));
 const originalHome = process.env.DSH_HOME;
@@ -496,6 +497,23 @@ test("PLAN-25 无头三档均注入一次 MAX MODE，重载后 lagTurns 从环�
   }
 });
 
+test("SHELL-09 路径中的 RUNNER~1 是字面目录名，开头的 ~ 和变量仍不能作为写入证据", () => {
+  const cwd = join(root, "RUNNER~1");
+  mkdirSync(cwd, { recursive: true });
+  const { isPlanArtifactWrite, workspaceOf } = createSessionInspector();
+  const session = { cwd };
+  const target = ".plan-mode/plan.md";
+  const recognized = (workdir, dest = target) => isPlanArtifactWrite("fl_bash", { command: "echo plan > " + dest, workdir }, session);
+  assert.equal(recognized(cwd), true);
+  assert.equal(recognized(".", "../RUNNER~1/" + target), true);
+  for (const dynamic of ["~", "$HOME"]) {
+    assert.equal(recognized(dynamic + "/.."), false);
+    assert.equal(recognized(".", dynamic + "/../" + target), false);
+  }
+  assert.equal(recognized(".."), false);
+  assert.equal(workspaceOf(session), workspaceOf({ cwd: realpathSync.native(cwd) }));
+});
+
 test("SHELL-09 Windows /c/ 写入路径和工作目录在直调与 PTC 下都可归属", { skip: process.platform !== "win32" }, async () => {
   const bin = fileURLToPath(new URL("../../flash-sh/vendor/win32-x64/flash-sh.exe", import.meta.url));
   const drive = p => p.replaceAll("\\", "/").replace(/^([A-Za-z]):/, (_, d) => "/" + d.toLowerCase());
@@ -516,7 +534,7 @@ test("SHELL-09 Windows /c/ 写入路径和工作目录在直调与 PTC 下都可
     const write = engine ? () => run((workdir ? "cd '" + cwd + "' && " : "") + args.command) : undefined;
     writePlan(h, { ptc, id: "drive", value: success, args, write });
     await h.stop();
-    assert.match(h.notices[0], /PHASE 2/);
+    assert.match(h.notices[0], /PHASE 2/, JSON.stringify({ ptc, args }));
   }
 });
 

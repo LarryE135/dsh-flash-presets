@@ -25,7 +25,7 @@ try {
   fs.mkdirSync(path.dirname(bin), { recursive: true });
   fs.copyFileSync(DEFAULT_BIN, bin);
   for (const shell of ["powershell.exe", "pwsh.exe"]) {
-    const run = (first, second, expected, status = 0) => {
+    const run = (first, second, expected, { status = 0, execute = true } = {}) => {
       write(path.join(profile, "cordis.patch.yml"), first);
       write(path.join(home, "cordis.patch.yml"), second);
       const r = spawnSync(shell, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-DshHome", home],
@@ -34,14 +34,20 @@ try {
       assert.equal(r.status, status, String(r.error ?? "") + r.stdout + r.stderr);
       assert.equal(r.stderr, "");
       assert.match(r.stdout, new RegExp("fl-bash 组件 enabled=" + expected));
-      assert.match(r.stdout, /flash-sh 可执行，输出 ok/);
+      if (execute) assert.match(r.stdout, /flash-sh 可执行，输出 ok/);
+      else {
+        assert.match(r.stdout, /未通过 SHA-256 校验，已跳过执行/);
+        assert.doesNotMatch(r.stdout, /flash-sh 可执行，输出 ok|满足插件注册所需/);
+      }
       return r.stdout;
     };
     fs.rmSync(bin + ".sha256", { force: true });
-    const missing = run("", "", true, 1);
+    const missing = run("", "", true, { status: 1 });
     if (!missing) continue;
     assert.match(missing, /flash-sh.exe.sha256，插件会拒绝注册/);
     assert.doesNotMatch(missing, /满足插件注册所需|无失败项|组件会注册/);
+    write(bin + ".sha256", "0".repeat(64) + "\n");
+    assert.match(run("", "", true, { status: 1, execute: false }), /sha256 不一致/);
     fs.copyFileSync(DEFAULT_BIN + ".sha256", bin + ".sha256");
     const legacy = "- id: flash-sh\n  config: { enabled: false }\n";
     const modern = "- id: fl-bash\n  config: { enabled: true }\n";
@@ -55,6 +61,6 @@ try {
     run(section, "- id: flash-presets\n  disabled: false\n", false);
     run("- id: flash-sh\n  disabled: true\n", "- id: flash-sh\n  disabled: false\n", true);
     run("- id: flash-presets\n  config: { flashSh: { enabled: false } }\n", "", false);
-    console.log(shell + ": PASS missing digest, config replacement and legacy overrides");
+    console.log(shell + ": PASS missing and mismatched digests, config replacement and legacy overrides");
   }
 } finally { fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
