@@ -59,20 +59,21 @@ const ok = (cond, msg, detail = "") => {
 // ── 1. P1-9: ?api= 缓存破坏一致性 ──
 {
   const expected = new Map([
-    ["review-guard.js", "./review-guard.js?api=2"],
+    ["fs-lock.js", "./fs-lock.js?api=2"],
+    ["review-guard.js", "./review-guard.js?api=3"],
     ["host-auth.js", "./host-auth.js?api=3"],
-    ["plan-paths.js", "./plan-paths.js?api=3"],
-    ["plan-store.js", "./plan-store.js?api=2"],
+    ["plan-paths.js", "./plan-paths.js?api=4"],
+    ["plan-store.js", "./plan-store.js?api=3"],
     ["composition-check.js", "./composition-check.js?api=2"],
-    ["acceptance.js", "./acceptance.js?api=2"],
-    ["insights.js", "./insights.js?api=3"],
-    ["preset-alias.js", "./preset-alias.js?api=4"],
-    ["monitor-route.js", "./monitor-route.js?api=3"],
-    ["plan-copy.js", "./plan-copy.js?api=2"],
-    ["plan-bridge.js", "./plan-bridge.js?api=6"],
-    ["plan-routes.js", "./plan-routes.js?api=8"],
-    ["insights-route.js", "./insights-route.js?api=5"],
-    ["tool-concurrency.js", "./tool-concurrency.js?api=4"],
+    ["acceptance.js", "./acceptance.js?api=3"],
+    ["insights.js", "./insights.js?api=4"],
+    ["preset-alias.js", "./preset-alias.js?api=5"],
+    ["monitor-route.js", "./monitor-route.js?api=4"],
+    ["plan-copy.js", "./plan-copy.js?api=3"],
+    ["plan-bridge.js", "./plan-bridge.js?api=7"],
+    ["plan-routes.js", "./plan-routes.js?api=9"],
+    ["insights-route.js", "./insights-route.js?api=6"],
+    ["tool-concurrency.js", "./tool-concurrency.js?api=5"],
   ]);
   const mismatches = [];
   for (const file of readdirSync(libDir).filter((f) => f.endsWith(".js"))) {
@@ -90,7 +91,7 @@ const ok = (cond, msg, detail = "") => {
 
 // ── 2. P1-10: zstd bomb maxOutputLength + ZSTD_MAGIC 碰撞重试上限 ──
 {
-  const { firstFrameText, createSessionInspector } = await import("../lib/plan-paths.js?api=3");
+  const { firstFrameText, createSessionInspector } = await import("../lib/plan-paths.js?api=4");
   const { headerPresetOf } = await import("../lib/composition-check.js?api=2");
   const home = mkdtempSync(join(tmpdir(), "pmui-a13-zstd-"));
   const oldHome = process.env.DSH_HOME;
@@ -141,7 +142,7 @@ const ok = (cond, msg, detail = "") => {
 
 // ── 3. P1-11: isSubagent 正向指标优先 ──
 {
-  const { createSessionInspector } = await import("../lib/plan-paths.js?api=3");
+  const { createSessionInspector } = await import("../lib/plan-paths.js?api=4");
   const { isSubagent } = createSessionInspector();
   ok(isSubagent({ delegationDepth: 0, origin: "subagent" }) === true,
     "P1-11: delegationDepth=0 + origin=subagent 识别为子代理");
@@ -161,7 +162,7 @@ const ok = (cond, msg, detail = "") => {
 
 // ── 4. P2-7 & P3-9: acceptance.js 多 H1 计划 + 行内三反引号代码片段 ──
 {
-  const { createChecklist } = await import("../lib/acceptance.js?api=2");
+  const { createChecklist } = await import("../lib/acceptance.js?api=3");
   const APPROVED = "Plan approved — plan mode exited; carry out the plan starting with your next step.";
   const extract = (plan) => {
     const cl = createChecklist();
@@ -252,7 +253,7 @@ const ok = (cond, msg, detail = "") => {
 
 // ── 6. P2-6, P2-8, P3-12: monitor-route.js 预销毁 res / 400 close / ctx.get 抛错回退 ──
 {
-  const { createMonitorHandler, longTaskCount } = await import("../lib/monitor-route.js?api=3");
+  const { createMonitorHandler, longTaskCount } = await import("../lib/monitor-route.js?api=4");
   const TASK_SYM = Symbol.for("dsh-flash-sh/active-tasks@1");
   const prevGlobal = globalThis[TASK_SYM];
   try {
@@ -353,7 +354,7 @@ const ok = (cond, msg, detail = "") => {
 
 // ── 7. P3-11: preset-alias 自检识别 result.broken ──
 {
-  const { installPresetAliases } = await import("../lib/preset-alias.js?api=4");
+  const { installPresetAliases } = await import("../lib/preset-alias.js?api=5");
   const brokenOnly = {
     definitions: new Map([["target-only", { id: "target-only", broken: "missing plugin" }]]),
     resolve(id) {
@@ -391,7 +392,7 @@ const ok = (cond, msg, detail = "") => {
 
 // ── 8. P3-8: plan-store 临时文件加固与失败清理 ──
 {
-  const { createPlanStore } = await import("../lib/plan-store.js?api=2");
+  const { createPlanStore } = await import("../lib/plan-store.js?api=3");
   const storeSrc = readFileSync(join(libDir, "plan-store.js"), "utf8");
   ok(storeSrc.includes("0o700") && storeSrc.includes("0o600") && storeSrc.includes('flag: "wx"') && storeSrc.includes("randomBytes(6)") && storeSrc.includes("unlinkSync"),
     "P3-8: plan-store 使用 0o700/0o600/wx/randomBytes(6) 与 unlinkSync 清理");

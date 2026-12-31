@@ -24,7 +24,7 @@ const UNSAFE_TOOLS = Object.freeze(new Set([
   "team_task_create", "team_task_update", "team_task_delete", "team_send_message", "team_create", "team_delete",
   "compact", "session_send_message", "send_message", "interrupt_agent",
   "update_goal", "create_goal", "delete_goal",
-  "job_kill", "job_stop", "job_cancel",
+  "job_kill", "job_stop", "job_cancel", "job_output", // job_output 会推进读取游标
   "enter_worktree", "exit_worktree", "change_host", "load_workspace_dependencies",
   "plugin_manager", "plugin_market", "timeline", "timeline_pull", "timeline_reply", "timeline_tasks", "timeline_tree",
   "subagent", "present", "skill",
@@ -227,7 +227,7 @@ export function sessionTools(tools, agent) {
   };
 }
 
-function witnessAcross(tools, targets, agentList) {
+function witnessAcross(tools, targets, agentList, visible = new Set()) {
   const verdicts = new Map();
   let activeAgents = 0;
   let anyTrue = false;
@@ -242,7 +242,9 @@ function witnessAcross(tools, targets, agentList) {
       }
       if (def == null) continue;
       try {
-        if (def.isConcurrencySafe?.(PROBE) === true) {
+        const check = def.isConcurrencySafe;
+        if (check?.call(def, PROBE) === true) {
+          if (isOwnMarker(check)) visible.add(check);
           verdicts.set(name, "true");
           anyTrue = true;
           active = true;
@@ -328,11 +330,26 @@ export function installToolConcurrency(ctx, options) {
       added += markScope(tools, agent).marked.length;
     }
     if (!quiet) {
-      const agg = witnessAcross(tools, targets, list);
+      // 用本轮实际可见的判定函数去重。一个定义可能同时被多个代理或会话引用。
+      const visible = new Set();
+      const agg = witnessAcross(tools, targets, list, visible);
+      for (const [scope, entries] of state.marked) {
+        for (const [name, entry] of entries) {
+          if (visible.has(entry.marker)) continue;
+          revoke(entry);
+          entries.delete(name);
+        }
+        if (!entries.size) state.marked.delete(scope);
+      }
+      for (const entry of state.lazy) {
+        if (visible.has(entry.marker)) continue;
+        revoke(entry);
+        state.lazy.delete(entry);
+      }
       const witness = agg.witness;
       const active = agg.anyTrue;
       const totalScopes = agg.activeAgents; // 已记住的旧标记不是当前可见的作用域
-      const patchedAny = state.marked.size > 0 || state.lazy.size > 0;
+      const patchedAny = visible.size > 0;
       const mode = active ? (patchedAny ? "patched" : "native") : (agg.anyFound ? "inactive" : "standby");
       const reason = active ? null : (agg.anyFound ? "not-marked" : "awaiting-session");
       report({ active, mode, reason, witness, scopes: totalScopes });

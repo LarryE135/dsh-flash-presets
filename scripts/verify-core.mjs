@@ -184,6 +184,18 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
   assert.equal(ro.collectRowOverrides([{ id: "flash-presets-core", config: { toolConcurrency: { enabled: false } } },
     { id: "flash-presets-core", disabled: null }]).legacy.toolConcurrency.enabled, false);
   check(true, "row-overrides：清空 config/disabled 复位，省略 config 保留旧值");
+  {
+    const matching = { id: "flash-presets", name: "dsh-flash-presets", config: { alias: { enabled: true } } };
+    const cfg = ro.collectRowOverrides([
+      { id: "flash-presets-alias", disabled: true }, matching,
+      { ...matching, name: "wrong-package", config: { alias: { enabled: false } } },
+      { id: "compaction-basic", config: { retainTokens: 17000 } },
+      { id: "compaction-basic", name: "wrong-package", config: null },
+    ]);
+    assert.equal(ro.effectiveConfig({}, cfg).alias.enabled, true);
+    assert.equal(cfg.compactionBasic.retainTokens, 17000);
+    check(true, "NAME 错名条件行不覆盖前层，正确名称仍优先于兼容行");
+  }
 
   const protoHit = ro.collectRowOverrides([
     { id: "toString", disabled: true, config: { enabled: false } },
@@ -1477,6 +1489,17 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
   // fl-bash-row 回归：id: fl-bash 仅改 timeoutMs 时保留旧行 enabled:false 且剥离旧行 !!js
   {
     const fbr = await import("../lib/fl-bash-row.js");
+    const shell = patch => fbr.effective({ enabled: true, timeoutMs: 120000 }, [
+      { id: "flash-sh", config: { enabled: false } },
+      { id: "fl-bash", name: fbr.name, config: { timeoutMs: 34567 } },
+      { id: "fl-bash", ...patch },
+    ]).cfg;
+    assert.equal(shell({ disabled: false }).timeoutMs, 34567);
+    assert.equal(shell({ name: "obsolete", config: null }).timeoutMs, 34567);
+    assert.deepEqual(shell({ config: null }), shell({ config: {} }));
+    assert.equal(shell({ config: null }).timeoutMs, 120000);
+    assert.equal(shell({ config: null }).enabled, false);
+    check(true, "SHELL-10 仅命中目标的显式 config 重置前层，保留旧行独立开关");
     const expr = fbr.effective({ approval: "sandboxed" }, [
       { id: "flash-sh", config: { enabled: false, approval: "off" } },
       { id: "fl-bash", config: { approval: { __jsExpr: "approvalMode" } } },
@@ -2076,6 +2099,23 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
       const rGet = await callRoute("GET", undefined, { peer: { principal: { kind: "owner" } } });
       check(rGet.status === 200 && rGet.body?.ok === true && rGet.body?.capabilities?.context === true && rGet.body?.context?.presets?.length === 2,
         "settings-route：GET 返回完整 capabilities 与动态预设列表", JSON.stringify(rGet.body?.capabilities));
+      {
+        const file = store.filePath(), original = fs.readFileSync(file);
+        const active = store.getState();
+        const get = () => callRoute("GET", undefined, { peer: { principal: { kind: "owner" } } });
+        for (const mode of ["directory", "broken-json"]) {
+          fs.unlinkSync(file);
+          if (mode === "directory") fs.mkdirSync(file);
+          else fs.writeFileSync(file, "{");
+          assert.equal((await get()).status, 503);
+          assert.equal(store.getState(), active);
+          assert.equal(byId["flash-lean-ptc-v3-5"].thresholdRatio, 0.48);
+          if (mode === "directory") fs.rmdirSync(file);
+          fs.writeFileSync(file, original);
+        }
+        assert.equal((await get()).status, 200);
+        check(true, "PLAN-15 设置不可读时不发布空快照，恢复后继续同步");
+      }
 
       // 第十四轮 P1-11：buildSettingsSnapshot 输出 fallback / fallbackRatio（清掉 panel 层后的真实回退值）
       {
@@ -2161,6 +2201,48 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
       });
       check(partialSync.syncAgent(partialAgent) === "readonly" && partialCfg.auto === true && partialCfg.thresholdRatio === 0.25 && partialCfg.retainTokens === 20000,
         "settings-route：部分只读 compaction.config 失败时完整回滚已改字段", JSON.stringify(partialCfg));
+
+      {
+        const [id, balance] = Object.keys(byId);
+        const cfg = ratio => ({ auto: true, thresholdRatio: ratio, retainTokens: 20000 });
+        const make = (agentPreset, compaction) => ({ ctx: { compaction }, session: { header: { agentPreset } } });
+        const shared = { config: cfg(0.61) };
+        const agents = [make(id, shared), make(balance, shared)];
+        const sync = sr.createCompactionSynchronizer({ agents: { list: () => agents } }, { getPresetCompactionById: () => byId });
+        assert.equal(sync.syncAgent(agents[0]), "conflict");
+        for (const second of [shared, { config: shared.config }]) {
+          agents[1] = make(balance, second);
+          const status = sync.syncAll();
+          assert.equal(status.syncedAgents, 0);
+          assert.ok(status.presets[id].conflict && status.presets[balance].conflict);
+          assert.equal(shared.config.thresholdRatio, 0.61);
+        }
+        agents[1] = make(balance, { config: cfg(0.66), updateConfig() {} });
+        const unchanged = sync.syncAll();
+        assert.equal(unchanged.syncedAgents, 1);
+        assert.equal(unchanged.presets[balance].matchesSaved, false);
+        assert.equal(shared.config.thresholdRatio, 0.25);
+        agents[1] = make(balance, { config: cfg(0.66), async updateConfig() { throw new Error('write rejected'); } });
+        assert.equal(sync.syncAgent(agents[1]), "unconfirmed");
+        const deferred = sync.syncAll();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(deferred.syncedAgents, 1);
+        assert.equal(deferred.presets[balance].matchesSaved, false);
+        let writes = 0;
+        shared.updateConfig = next => { writes++; Object.assign(shared.config, next); };
+        agents[1] = make(id, shared);
+        assert.equal(sync.syncAll().syncedAgents, 2);
+        assert.equal(writes, 1);
+        check(true, "PLAN-16 共享配置冲突拒写，相同策略只写一次，按实际读回值报告");
+
+        shared.config.thresholdRatio = 0.81;
+        agents[1] = make(id, { config: Object.freeze(cfg(0.25)) });
+        const first = sync.inspectLive().presets[id];
+        agents.reverse();
+        assert.deepEqual(sync.inspectLive().presets[id], first);
+        assert.ok(first.mixed && first.readonly && !first.matchesSaved && !Object.hasOwn(first, "thresholdRatio"));
+        check(true, "LIVE 多个会话实际值不一致时不依赖枚举顺序");
+      }
 
       // disposed 后拒绝写入（503）
       const disposedHandler = sr.createSettingsHandler({

@@ -4,9 +4,7 @@
  *
  *   node scripts/test-merge-presets.mjs
  *
- * 只用 Node 内置模块 + 仓库里的 node scripts/verify-yaml.mjs，不依赖 js-yaml 之外的包：
- * 重复卡片靠「缩进的 id: 行」计数判断，不靠 YAML 解析。机器上没有 js-yaml 时
- * verify-yaml 会 exit 2（跳过校验），这里按「跳过」而不是「失败」处理。
+ * 指定文件时即使未安装 js-yaml 也会执行内置解析与注册表校验。
  *
  * 覆盖的是真实踩过的坑：
  *   ① 裸行完整条目（199 行）以前被截成 13 行 → 判成「安装器写的」→ 删头留尾、写出坏 YAML；
@@ -21,7 +19,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { withoutRuntimeBlock } from "./lib/runtime-block.mjs";
-import { blockRows, resolveProfileRow } from "./lib/preset-profile.mjs";
+import { isDeepStrictEqual } from "node:util";
+import { readItems } from "./lib/patch-yaml.mjs";
+import { blockRows, composedRows, presetDefinitions, resolveProfileRow } from "./lib/preset-profile.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const REPO = join(here, "..");
@@ -29,6 +29,11 @@ const MERGE = join(here, "merge-presets.mjs");
 const VERIFY = join(here, "verify-yaml.mjs");
 const PRESETS = join(REPO, "presets");
 const dir = mkdtempSync(join(tmpdir(), "merge-presets-test-"));
+process.env.DSH_HOME = dir;
+process.env.DSH_PROFILE = "web";
+for (const key of Object.keys(process.env)) if (key.startsWith('DSH_FLASH_PRESETS_')) delete process.env[key];
+const effective = text => presetDefinitions(composedRows(readItems(text), { patch: true }));
+const insertRow = text => '- insert:\n' + text.replace(/^(?=.)/gm, '    ');
 // 临时目录必须自己收：以前只建不删，CI（自托管 runner）与本地每跑一次漏一个目录
 process.on("exit", () => { try { rmSync(dir, { recursive: true, force: true }); } catch (error) {} });
 let seq = 0;
@@ -36,8 +41,7 @@ const rows = [];
 const check = (name, cond, extra) => rows.push({ name, ok: !!cond, extra: extra === undefined ? "" : String(extra).slice(0, 120) });
 
 // 同一张卡的重复：config.id 是缩进行，包装行是 "- id: preset-…"，两者都在同一文件里各出现一次
-// verify-yaml 在没有 js-yaml 的机器上 exit 2 = 跳过校验，不能当成失败（第五轮审计 P2-2）
-const verifyOk = (v) => v === 0 || v === 2;
+const verifyOk = (v) => v === 0;
 const idCount = (text, id) => [...text.matchAll(new RegExp("^[ \\t]+id: " + id + "$", "gm"))].length;
 const managedBlock = (text) => {
   const m = /# >>> dsh-flash-presets[^\n]*\n([\s\S]*?)# <<< dsh-flash-presets/.exec(text);
@@ -356,16 +360,16 @@ const v35Bare = (v35 === null ? "" : v35[1]).replace(/^    /gm, "");
 {
   // C-P0-2a: 给根预设加 disabled: true 绝不被误认领覆盖
   const v35Disabled = v35Bare.replace(/^- id: preset-flash-lean-ptc-v3-5\n/, "- id: preset-flash-lean-ptc-v3-5\n  disabled: true\n");
-  const rDis = run(v35Disabled, [], "root-disabled");
+  const rDis = run(insertRow(v35Disabled), [], "root-disabled");
   check("C-P0-2 根预设 disabled: true 保留不被覆盖",
-    rDis.code === 0 && /^\s*disabled:\s*true$/m.test(rDis.after) && idCount(rDis.after, "flash-lean-ptc-v3-5") === 1,
+    rDis.code === 0 && rDis.after === insertRow(v35Disabled) && !effective(rDis.after).has("flash-lean-ptc-v3-5") && idCount(rDis.after, "flash-lean-ptc-v3-5") === 1,
     rDis.err);
 
   // C-P0-2b: 用户从完整条目中删掉某个插件行，绝不被子集判据误认领覆盖
-  const v35Trimmed = v35Bare.replace(/\n\s*- id: tool-bash\n\s*disabled:.*\n/, "\n");
+  const v35Trimmed = insertRow(v35Bare.replace(/^\s*- id: tool-bash\n\s*name: .*\n\s*disabled:.*\n/m, "\n"));
   const rTrim = run(v35Trimmed, [], "removed-plugin");
   check("C-P0-2 完整条目删掉子插件后被保留而不覆盖",
-    rTrim.code === 0 && idCount(rTrim.after, "flash-lean-ptc-v3-5") === 1 && !/preset-flash-lean-ptc-v3-5[\s\S]*tool-bash/.test(rTrim.after.split("# >>>")[0]),
+    rTrim.code === 0 && rTrim.after === v35Trimmed && !rTrim.after.includes("- id: tool-bash"),
     rTrim.err);
 
   // C-P1-1: 空 --only 拒绝（exit 2）
@@ -573,7 +577,7 @@ const v35Bare = (v35 === null ? "" : v35[1]).replace(/^    /gm, "");
     const customDis = `-${gap}id: preset-flash-lean-ptc-v3-5\n${pad}disabled: true\n${pad}name: '@deepseek-ai/dsh-agent-preset'\n${pad}config:\n${pad}  id: flash-lean-ptc-v3-5\n`;
     const r = run(customDis, [], "prop-indent-" + pad.length);
     check("R14 P1-16 " + label + " - id: + 同列 disabled: true 被保留不覆写",
-      r.code === 0 && verifyOk(r.verifyCode) && /^\s+disabled:\s*true$/m.test(r.after) && managedBlock(r.after) === null,
+      r.code === 0 && verifyOk(r.verifyCode) && r.after.startsWith(customDis) && effective(r.after).has("flash-lean-ptc-v3-5"),
       "code=" + r.code + " " + r.err);
   }
 
@@ -603,11 +607,11 @@ const v35Bare = (v35 === null ? "" : v35[1]).replace(/^    /gm, "");
       condDoc.slice(0, 260));
 
     // P2-13: 引号包裹的真实块外残留定义仍被 doctor 检出
-    writeFileSync(join(condProf, "cordis.patch.yml"), '- id: "preset-flash-lean-ptc-v3-5"\n  name: "@deepseek-ai/dsh-agent-preset"\n  config:\n    id: \'flash-lean-ptc-v3-5\'\n');
+    writeFileSync(join(condProf, "cordis.patch.yml"), insertRow('- id: "preset-flash-lean-ptc-v3-5"\n  name: "@deepseek-ai/dsh-agent-preset"\n  config:\n    id: \'flash-lean-ptc-v3-5\'\n'));
     const strayDoc = execFileSync(process.execPath, [join(here, "doctor.mjs"), "--profile", "web", "--warn-only"], {
       encoding: "utf8", env: { ...process.env, DSH_HOME: condHome }, stdio: ["ignore", "pipe", "pipe"],
     });
-    check("R14 P1-17+P2-13 doctor 检出带引号的顶层完整残留预设定义",
+    check("R14 P1-17+P2-13 doctor 检出带引号的完整插入预设定义",
       strayDoc.includes("块外残留 1 份"),
       strayDoc.slice(0, 260));
   }
@@ -630,7 +634,11 @@ const v35Bare = (v35 === null ? "" : v35[1]).replace(/^    /gm, "");
       "code=" + rGrpStub.code + " count=" + idCount(rGrpStub.after, "flash-lean-ptc-v3-5"));
 
     const groupCustom = "- id: custom-group\n  insert:\n    - id: preset-flash-lean-ptc-v3-5\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: flash-lean-ptc-v3-5\n        order: 77\n";
-    const rGrpCustom = run(groupCustom, [], "group-insert-custom");
+    const missing = run(groupCustom, [], "group-insert-missing");
+    check("INSTALL-05 缺失组中的条件插入原样保留，补充一份真正生效的定义",
+      missing.code === 0 && missing.after.startsWith(groupCustom) && effective(missing.after).get("flash-lean-ptc-v3-5")?.config.order === 27,
+      missing.err);
+    const rGrpCustom = run("- insert:\n    - id: custom-group\n      group: true\n" + groupCustom, [], "group-insert-custom");
     check("R14 P2-15 - id: <group> + insert: 用户自定义预设保留且不重复写入",
       rGrpCustom.code === 0 && verifyOk(rGrpCustom.verifyCode)
       && idCount(rGrpCustom.after, "flash-lean-ptc-v3-5") === 1
@@ -711,6 +719,166 @@ const v35Bare = (v35 === null ? "" : v35[1]).replace(/^    /gm, "");
         "status=" + r.status + " stderr=" + String(r.stderr || "").trim());
     }
   }
+}
+
+// INSTALL-01 / 04 / 05 / 06：比较解析后的节点和注册表，不把标量中的 YAML 当作代码。
+{
+  const id = 'flash-lean-ptc-v3-5';
+  const row = "- id: preset-" + id + "\n  name: '@deepseek-ai/dsh-agent-preset'\n  config:\n    id: " + id + "\n";
+  const template = insertRow(row);
+  const mixed = "- insert:\n    - name: other\n      id: keep\n" + template.slice('- insert:\n'.length);
+  const example = "- insert:\n    - name: other\n      config:\n        text: |+\n" + row.replace(/^(?=.)/gm, '          ') + '\n';
+  for (const [name, input] of [
+    ['同级注释', mixed + '    # user note\n        order: 98\n'],
+    ['非 id 首键及多行标量', example],
+    ['紧接用户插件', mixed + '    - name: plugin-b\n      id: other\n      config:\n        text: |\n          keep\n'],
+  ]) {
+    const result = run(input, ['--installer', '--remove'], 'uninstall-safe');
+    const expected = readItems(input);
+    if (name === '紧接用户插件') expected[0].insert.splice(1, 1);
+    check('INSTALL-01 卸载后保留 ' + name, result.code === 0 && result.verifyCode === 0 &&
+      isDeepStrictEqual(readItems(result.after), expected), result.err);
+    check('INSTALL-01 内置解析器保留 ' + name,
+      isDeepStrictEqual(readItems(input, { blockOnly: true }), readItems(input)));
+  }
+  const invalid = mixed + '   malformed: [\n';
+  const rejected = run(invalid, ['--installer', '--remove'], 'unsafe-uninstall');
+  check('INSTALL-01 无法解析时拒写', rejected.code !== 0 && rejected.after === invalid, rejected.err);
+  const extra = base.after.replace('# <<< dsh-flash-presets',
+    template.slice('- insert:\n'.length).replaceAll(id, 'flash-lean-private') + '# <<< dsh-flash-presets');
+  const embedded = '- id: example\n  config:\n    notes: |\n' + base.after.replace(/^(?=.)/gm, '      ');
+  const exampleResult = run(embedded, ['--installer', '--remove'], 'embedded-block');
+  check('INSTALL-01 标量中的完整标记和示例不属于安装器',
+    exampleResult.code === 0 && exampleResult.after === embedded && exampleResult.verifyCode === 0, exampleResult.err);
+  for (const [name, input] of [
+    ['不可解析的插入行', '- insert:\n    - not-a-row\n'],
+    ['不完整的插入层', '- insert:\n'],
+    ['行内注释后的非法续行', '- id: sample\n  config: value # end\n    stray\n'],
+    ['前缀相同的用户预设', base.after.replaceAll(id, 'flash-lean-ptc-private')],
+    ['夹在已知托管行之后的未知行', extra],
+    ['不匹配的行 ID', base.after.replace('preset-' + id, 'user-owned')],
+    ['非预设插件', base.after.replace('@deepseek-ai/dsh-agent-preset', 'some-other-plugin')],
+  ]) {
+    for (const args of [['--installer'], ['--installer', '--remove']]) {
+      const result = run(input, args, 'unknown-managed-row');
+      check('INSTALL-01 ' + name + ' 在' + (args.length === 1 ? '重装' : '卸载') + '时拒写',
+        input !== base.after && result.code !== 0 && result.after === input && result.verifyCode === 1, result.err);
+    }
+  }
+  for (const text of [invalid, extra]) {
+    const path = join(dir, 'invalid-doctor.yml');
+    const original = text + "- id: sample\n  disabled: !!js process.platform === 'win32'\n";
+    writeFileSync(path, original);
+    const doctor = spawnSync(process.execPath, [join(here, 'doctor.mjs'), '--patch', path, '--fix'], { encoding: 'utf8' });
+    check('INSTALL-01 doctor --fix 对损坏补丁和未知托管预设也拒写',
+      doctor.status === 1 && readFileSync(path, 'utf8') === original && !readdirSync(dir).some(f => f.startsWith('invalid-doctor.yml.bak-')));
+  }
+
+  const head = '- id: keep\n';
+  for (const [key, after] of [
+    ['disabled', '- id: preset-' + id + '\n  disabled: true\n'],
+    ['delete', '- delete: preset-' + id + '\n'],
+    ['config', row + '    order: 42\n'],
+  ]) {
+    const input = head + base.after + after;
+    const result = run(input, ['--installer'], 'reinstall-' + key);
+    check('INSTALL-04 重装后 ' + key + ' 覆盖顺序、结果不变',
+      result.code === 0 && result.after.startsWith(head) && result.after.endsWith(after) &&
+      isDeepStrictEqual(effective(result.after), effective(input)), result.err);
+  }
+  const duplicate = base.after + head + base.after;
+  const refused = run(duplicate, ['--installer'], 'duplicate-block');
+  check('INSTALL-04 重复托管块按原文拒写', refused.code !== 0 && refused.after === duplicate);
+
+  const override = row + '    order: 42\n';
+  const overrideOnly = run(override + override, ['--installer'], 'conditional-override');
+  check('INSTALL-05 重复条件覆盖不能阻断实际定义',
+    overrideOnly.code === 0 && overrideOnly.after.startsWith(override + override) &&
+    effective(overrideOnly.after).get(id)?.config.order === 27, overrideOnly.err);
+  const verifyText = input => spawnSync(process.execPath, [VERIFY, '-', '--expect=' + id], { input, encoding: 'utf8' });
+  check('INSTALL-05 verify-yaml 不把条件覆盖计为插入', verifyText(override).status === 1);
+  const custom = insertRow(row.replace('preset-' + id, 'custom-row') + '    order: 42\n');
+  const kept = run(custom, ['--installer'], 'custom-row');
+  check('INSTALL-05 不同插件行 ID 注册相同 config.id 时不增加第二份',
+    kept.code === 0 && kept.after === custom && effective(kept.after).get(id)?.id === 'custom-row', kept.err);
+  check('INSTALL-05 verify-yaml 接受自定义行 ID，拒绝重复预设 ID',
+    verifyText(custom).status === 0 && verifyText(custom + template).status === 1);
+
+  const unmarked = managedBlock(base.after);
+  const reordered = unmarked.replace(/(          - id: tool-bash\n[\s\S]+?)(          - id: tool-pwsh\n[\s\S]+?)(?=          - id: tool-fs\n)/, '$2$1');
+  const remove = run(reordered, ['--installer', '--remove'], 'reordered');
+  check('INSTALL-06 只修改子插件顺序也保留用户条目', reordered !== unmarked &&
+    remove.code === 0 && remove.after === reordered, remove.err);
+}
+
+// INSTALL-07 / 11 / 16：直接执行 doctor 输出的本平台命令，使用真实安装器及隔离 home。
+{
+  const win = process.platform === 'win32';
+  const bin = join(dir, 'cli-bin');
+  const home = join(dir, "doctor's home");
+  const profile = 'ci-test';
+  const root = join(home, 'profiles', profile);
+  const patch = join(root, 'cordis.patch.yml');
+  mkdirSync(root, { recursive: true });
+  mkdirSync(bin);
+  writeFileSync(join(bin, win ? 'dsh.cmd' : 'dsh'), win ? '@echo 0.4.1-alpha.1\r\n' :
+    '#!/bin/sh\necho 0.4.1-alpha.1\n', { mode: 0o755 });
+  const env = { ...process.env, DSH_HOME: home, DSH_PROFILE: profile,
+    PATH: bin + (win ? ';' : ':') + process.env.PATH };
+  if (win) env.Path = env.PATH;
+  const script = (file, ...args) => spawnSync(process.execPath, [join(here, file + '.mjs'), ...args],
+    { env, encoding: 'utf8', windowsHide: true });
+  const original = managedBlock(base.after);
+  writeFileSync(patch, original);
+  const doc = script('doctor', '--profile', profile, '--warn-only');
+  const command = doc.stdout.match(/认领残留、重建托管块：([^\r\n]+)/)?.[1] ?? '';
+  const repair = spawnSync(win ? 'powershell.exe' : 'bash',
+    win ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', command] : ['-c', command],
+    { cwd: dir, env, encoding: 'utf8', windowsHide: true });
+  const installed = readFileSync(patch, 'utf8');
+  const backup = readdirSync(root).find(f => f.startsWith('cordis.patch.yml.bak-'));
+  check('INSTALL-07 执行 doctor 修复命令使用指定 home/profile，校验并原样备份',
+    command && repair.status === 0 && backup && readFileSync(join(root, backup), 'utf8') === original &&
+    script('verify-runtime', patch).status === 0, command + ' ' + repair.stderr);
+  check('INSTALL-06 安装器将无标记旧行升级为现代 PTC', managedBlock(installed) &&
+    installed.includes('@deepseek-ai/dsh-tool-registry-ptc') && installed.includes('retainTail: true') &&
+    !installed.includes('dsh-agent-tool-presentation'));
+  if (managedBlock(installed)) {
+    const result = run(managedBlock(installed), ['--installer', '--remove'], 'modern-unmarked');
+    check('INSTALL-06 无 CLI 也能卸载无标记现代行', result.code === 0 && readItems(result.after).length === 0, result.err);
+  }
+
+  const manual = '- id: compaction-basic\n  config: {thresholdRatio: 0.77, auto: true}\n' +
+    '- id: compaction-basic\n  config:\n    auto: False\n    retainTail: FALSE\n    thresholdRatio: 0.5\n    retainTokens: 30000\n';
+  writeFileSync(patch, manual);
+  const install = () => script('merge-presets', '--installer', '--patch', patch);
+  const custom = install();
+  const literal = managedBlock(readFileSync(patch, 'utf8')) ?? '';
+  check('INSTALL-11 支持 False/FALSE，尊重手动压缩值，两种校验一致', custom.status === 0 &&
+    literal.includes('auto: false') && literal.includes('retainTail: false') && literal.includes('thresholdRatio: 0.5') &&
+    literal.includes('retainTokens: 30000') && script('verify-runtime', patch).status === 0 &&
+    script('verify-presets', '--all').status === 0, custom.stderr);
+  writeFileSync(patch, manual + '- id: compaction-basic\n  config: {retainTokens: 31000}\n');
+  const replacement = install();
+  const last = managedBlock(readFileSync(patch, 'utf8')) ?? '';
+  check('INSTALL-11 连续 config 整段替换，不复活更早的开关和阈值', replacement.status === 0 &&
+    last.includes('auto: true') && last.includes('retainTail: true') && last.includes('thresholdRatio: 0.25') &&
+    last.includes('retainTokens: 31000') && script('verify-runtime', patch).status === 0, replacement.stderr);
+
+  writeFileSync(patch, '[]\n');
+  const manifest = join(root, 'package.json');
+  writeFileSync(manifest, '\uFEFF{"dsh":{"profile":{"bundles":["dsh-flash-presets"]}}}');
+  const bom = script('verify-presets');
+  check('INSTALL-16 带 BOM 的清单正确识别插件卡', bom.status === 0 && bom.stdout.includes('检测到: 插件卡'), bom.stderr);
+  writeFileSync(patch, '- id: example\n  config:\n    notes: |\n' + base.after.replace(/^(?=.)/gm, '      '));
+  const scalar = script('verify-presets');
+  check('INSTALL-16 说明文本内的托管标记不改变插件卡安装方式',
+    scalar.status === 0 && scalar.stdout.includes('检测到: 插件卡'), scalar.stderr);
+  writeFileSync(patch, '[]\n');
+  writeFileSync(manifest, '{broken');
+  const corrupt = script('verify-presets');
+  check('INSTALL-16 损坏清单与未声明组合包区分', corrupt.status === 1 && corrupt.stdout.includes('清单损坏') &&
+    !corrupt.stdout.includes('有托管块标记'));
 }
 
 const pass = rows.filter((r) => r.ok).length;

@@ -9,7 +9,10 @@
 //   - 上游同步函数必须仍然同步返回（返回 Promise 会把调用方全打坏）；
 //   - rulesDiffer 的别名首次命中要打印 info 提示（T0-2：规则变化必须可见），且措辞不能给走不通的办法（A7）。
 import assert from 'node:assert/strict';
-import { loadAliasMap, installPresetAliases } from '../lib/preset-alias.js';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { aliasCandidates, loadAliasMap, installPresetAliases } from '../lib/preset-alias.js';
 
 const map = loadAliasMap();
 assert.ok(map !== null, 'legacy-preset-map.json 必须能被读到');
@@ -343,6 +346,126 @@ assert.equal(status.selfCheck, 'ok', '多目标自检必须为 ok（T2-1）');
   await new Promise((resolve) => setTimeout(resolve, 30));
   assert.equal(stAll.selfCheck, 'ok', 'P3-11: 所有别名均在 loader 期间被自定义时自检仍为 ok');
   assert.equal(warnings.length, warnBefore, 'P3-11: 全量自定义场景亦无伪告警');
+}
+
+// INSTALL-08：定义存在且没有 broken，实际调用才失败。投影须跟随成功候选，且不会固化临时回退。
+for (const asyncMode of [false, true]) {
+  const id = 'flash-lean-ptc-v3-7';
+  const primary = map.aliases[id].target;
+  const registry = makeService().service;
+  const session = Object.freeze({ preset: id });
+  let failing = true;
+  const wrap = fn => asyncMode ? async (...args) => fn(...args) : fn;
+  const invoke = target => {
+    if (!registry.definitions.has(target)) throw notFound(target);
+    if (target === primary && failing) throw invalid(target);
+    return { id: target };
+  };
+  registry.resolve = registry.retain = wrap(invoke);
+  registry.readDocument = wrap(target => {
+    if (!registry.definitions.has(target)) throw notFound(target);
+    return { id: target };
+  });
+  registry.mount = wrap((ctx, target) => invoke(target));
+  registry.presetForSession = wrap(s => s.preset);
+  let release;
+  installPresetAliases({ effect: fn => { release = fn(); } }, registry, map, { verbose: false });
+  for (const method of ['resolve', 'retain', 'readDocument']) {
+    assert.equal((await registry[method](id)).id, map.canonical, method);
+  }
+  const mounted = registry.mount({}, id);
+  assert.equal(typeof mounted?.then === 'function', asyncMode);
+  assert.equal((await mounted).id, map.canonical);
+  assert.equal(await registry.presetForSession(session), map.canonical);
+  assert.equal(await registry.presetForSession({ ...session }), map.canonical);
+  failing = false;
+  assert.equal((await registry.resolve(id)).id, primary);
+  assert.equal(await registry.presetForSession(session), primary);
+  failing = true;
+  await registry.mount({ session }, id);
+  assert.equal(await registry.presetForSession(session), map.canonical);
+  assert.equal(await registry.presetForSession({ ...session }), primary, '另一会话不继承当前会话的临时回退');
+  failing = false;
+  await registry.mount({ session }, id);
+  assert.equal(await registry.presetForSession(session), primary);
+  failing = true;
+  await registry.mount({ session }, id);
+  registry.definitions.set(primary, {});
+  assert.equal(await registry.presetForSession(session), primary);
+  const record = registry.definitions.get(primary);
+  record.broken = 'unavailable';
+  await registry.mount({ session }, id);
+  assert.equal(await registry.presetForSession(session), map.canonical);
+  delete record.broken;
+  assert.equal(await registry.presetForSession(session), primary, '同一条定义原地修复也应使旧回退失效');
+  const cleanups = [];
+  const context = { session, effect: fn => cleanups.push(fn()) };
+  await registry.mount(context, id);
+  await registry.mount(context, id);
+  cleanups[0]();
+  assert.equal(await registry.presetForSession(session), map.canonical, '旧挂载释放时保留较新的绑定');
+  cleanups[1]();
+  assert.equal(await registry.presetForSession(session), primary, 'Agent 释放后重开会话不继承临时回退');
+  release();
+  assert.equal(await registry.presetForSession(session), id);
+  installPresetAliases({ effect: fn => { release = fn(); } }, registry, map, { verbose: false });
+  assert.equal(await registry.presetForSession(session), primary);
+  release();
+}
+
+// 同一会话先发的挂载迟到完成时，沿用最近一次重挂的选择。
+{
+  const id = 'flash-lean-ptc-v3-7';
+  const primary = map.aliases[id].target;
+  const registry = makeService().service;
+  const session = { preset: id };
+  let unblock;
+  const pending = new Promise(resolve => { unblock = resolve; });
+  registry.mount = async (ctx, target) => {
+    if (ctx.slow && target === primary) { await pending; throw invalid(target); }
+    return { id: target };
+  };
+  registry.presetForSession = s => s.preset;
+  let release;
+  installPresetAliases({ effect: fn => { release = fn(); } }, registry, map, { verbose: false });
+  const old = registry.mount({ session, slow: true }, id);
+  assert.equal((await registry.mount({ session }, id)).id, primary);
+  unblock();
+  assert.equal((await old).id, map.canonical);
+  assert.equal(registry.presetForSession(session), primary);
+  release();
+}
+
+// INSTALL-14：主链优先于同时指向同一中间节点的 fallback，现役定义及用户定义优先。
+{
+  const dir = mkdtempSync(join(tmpdir(), 'alias-graph-'));
+  try {
+    const extraFile = join(dir, 'aliases.json');
+    const primary = map.aliases['flash-lean-ptc-v3-7'].target;
+    writeFileSync(extraFile, JSON.stringify({
+      [primary]: { target: map.canonical },
+      old: { target: 'left', fallback: 'shared' },
+      left: { target: 'shared', fallback: map.canonical },
+      shared: { target: primary },
+      loop: { target: 'loop2' }, loop2: { target: 'loop', fallback: 'shared' },
+    }));
+    const local = loadAliasMap(undefined, { extraFile });
+    assert.deepEqual(aliasCandidates(local, 'flash-lean-ptc-v3-7'), [primary, map.canonical]);
+    assert.deepEqual(aliasCandidates(local, 'old'), [primary, map.canonical]);
+    assert.deepEqual(aliasCandidates(local, 'loop'), [primary]);
+    const registry = makeService().service;
+    registry.presetForSession = s => s.preset;
+    registry.definitions.set('shared', {});
+    let release;
+    installPresetAliases({ effect: fn => { release = fn(); } }, registry, local, { verbose: false });
+    assert.equal(registry.resolve('old').id, 'shared');
+    assert.equal(registry.mount({}, 'old').id, 'shared');
+    assert.equal(registry.presetForSession({ preset: 'old' }), 'shared');
+    registry.definitions.delete('shared');
+    assert.equal(registry.presetForSession({ preset: 'old' }), primary);
+    assert.equal(registry.resolve('old').id, primary);
+    release();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
 console.warn = realWarn;

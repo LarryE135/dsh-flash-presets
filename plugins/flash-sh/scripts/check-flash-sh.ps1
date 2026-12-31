@@ -59,7 +59,7 @@ function Read-TextFile([string]$path) {
 }
 
 # 在一份 cordis.patch.yml 里找某个 id 的所有块，返回每块的 kind（insert / override）、HasConfig 与 enabled 值（true/false/$null）
-function Find-PatchRows([string]$text, [string]$id) {
+function Find-PatchRows([string]$text, [string]$id, [string]$section = '') {
   $result = @()
   if ($null -eq $text) { return ,$result }
   $lines = $text -split "`r?`n"
@@ -71,6 +71,8 @@ function Find-PatchRows([string]$text, [string]$id) {
     $propIndent = -1
     $hasConfig = $false
     $configIndent = -1
+    $sectionIndent = -1
+    $fieldIndent = -1
     $enabled = $null
     $disabled = $null
     $name = $null
@@ -81,20 +83,39 @@ function Find-PatchRows([string]$text, [string]$id) {
       if ($lead -le $indent) { break }
       if ($propIndent -lt 0) { $propIndent = $lead }
       if ($configIndent -ge 0 -and $lead -le $configIndent) { $configIndent = -1 }
+      if ($sectionIndent -ge 0 -and $lead -le $sectionIndent) { $sectionIndent = -1 }
       if ($lead -eq $propIndent) {
-        $cm = [regex]::Match($line, '^\s*config:\s*(\{.*\})?\s*(#.*)?$')
+        $cm = [regex]::Match($line, '^\s*config:\s*(\{.*\}|null|~)?\s*(#.*)?$')
         if ($cm.Success) {
           $hasConfig = $true
+          $enabled = $null
           $configIndent = $lead
-          $inl = [regex]::Match($line, '\benabled:\s*(true|false)\b')
+          $fieldIndent = -1
+          $inlineConfig = $cm.Groups[1].Value
+          if ($section) {
+            $inlineConfig = ([regex]::Match($inlineConfig, '(?:\{|,)\s*' + [regex]::Escape($section) + ':\s*(\{[^{}]*\})')).Groups[1].Value
+          }
+          $inl = [regex]::Match($inlineConfig, '(?:\{|,)\s*enabled:\s*(true|false)\b')
           if ($inl.Success) { $enabled = $inl.Groups[1].Value }
           continue
         }
-        $dm = [regex]::Match($line, '^\s*disabled:\s*(true|false)\b')
-        if ($dm.Success) { $disabled = $dm.Groups[1].Value }
+        $dm = [regex]::Match($line, '^\s*disabled:\s*(true|false|null|~)(?=\s|$)')
+        if ($dm.Success) { $disabled = if ($dm.Groups[1].Value -eq 'true') { 'true' } else { 'false' } }
         $nm = [regex]::Match($line, '^\s*name:\s*[''"]?([^''"#\s]+)')
         if ($nm.Success) { $name = $nm.Groups[1].Value }
       } elseif ($configIndent -ge 0) {
+        if ($fieldIndent -lt 0) { $fieldIndent = $lead }
+        if ($section) {
+          if ($lead -eq $fieldIndent) {
+            $sm = [regex]::Match($line, '^\s*' + [regex]::Escape($section) + ':\s*(\{.*\})?\s*(#.*)?$')
+            if ($sm.Success) {
+              $sectionIndent = $lead
+              $inl = [regex]::Match($sm.Groups[1].Value, '(?:\{|,)\s*enabled:\s*(true|false)\b')
+              if ($inl.Success) { $enabled = $inl.Groups[1].Value }
+            }
+          }
+          if ($sectionIndent -lt 0 -or $lead -le $sectionIndent) { continue }
+        } elseif ($lead -ne $fieldIndent) { continue }
         $em = [regex]::Match($line, '^\s*enabled:\s*(true|false)\b')
         if ($em.Success) { $enabled = $em.Groups[1].Value }
       }
@@ -111,54 +132,6 @@ function Find-PatchRows([string]$text, [string]$id) {
       }
     }
     $result += New-Object PSObject -Property @{ Kind = $kind; HasConfig = $hasConfig; Enabled = $enabled; Disabled = $disabled; Name = $name; Line = ($i + 1) }
-  }
-  return ,$result
-}
-
-# 在某个 id 的块里找 <section>: 下面的 enabled（例如 flash-presets 行的 config.flashSh.enabled）。
-# 返回每块一个对象：Kind（insert / override）、Enabled（true/false/$null）、HasSection、Line。
-function Find-SectionEnabled([string]$text, [string]$id, [string]$section) {
-  $result = @()
-  if ($null -eq $text) { return ,$result }
-  $lines = $text -split "`r?`n"
-  $pattern = '^(\s*)-\s+id:\s*[''"]?' + [regex]::Escape($id) + '[''"]?\s*(#.*)?$'
-  for ($i = 0; $i -lt $lines.Count; $i++) {
-    $m = [regex]::Match($lines[$i], $pattern)
-    if (-not $m.Success) { continue }
-    $indent = $m.Groups[1].Value.Length
-    $enabled = $null
-    $hasSection = $false
-    $secIndent = -1
-    for ($j = $i + 1; $j -lt $lines.Count; $j++) {
-      $line = $lines[$j]
-      if ($line -match '^\s*(#.*)?$') { continue }
-      $lead = ([regex]::Match($line, '^\s*')).Value.Length
-      if ($lead -le $indent) { break }
-      if ($secIndent -ge 0 -and $lead -le $secIndent) { $secIndent = -1 }
-      $sm = [regex]::Match($line, '^\s*' + [regex]::Escape($section) + ':\s*(\{.*\})?\s*(#.*)?$')
-      if ($sm.Success) {
-        $hasSection = $true
-        $secIndent = $lead
-        $inline = [regex]::Match($line, 'enabled:\s*(true|false)\b')
-        if ($inline.Success) { $enabled = $inline.Groups[1].Value }
-        continue
-      }
-      if ($secIndent -ge 0) {
-        $em = [regex]::Match($line, '^\s*enabled:\s*(true|false)\b')
-        if ($em.Success) { $enabled = $em.Groups[1].Value }
-      }
-    }
-    $kind = 'override'
-    for ($k = $i - 1; $k -ge 0; $k--) {
-      $up = $lines[$k]
-      if ($up -match '^\s*(#.*)?$') { continue }
-      $lead2 = ([regex]::Match($up, '^\s*')).Value.Length
-      if ($lead2 -lt $indent) {
-        if ($up -match '^\s*-?\s*insert:\s*(#.*)?$') { $kind = 'insert' }
-        break
-      }
-    }
-    $result += New-Object PSObject -Property @{ Kind = $kind; Enabled = $enabled; HasSection = $hasSection; Line = ($i + 1) }
   }
   return ,$result
 }
@@ -255,8 +228,10 @@ if ([string]::IsNullOrEmpty($BinPath)) {
   elseif ($presetsBundled -and ($presetsBundle -or $null -eq $pkgJson)) { $BinPath = Join-Path $presetsDir 'vendor\win32-x64\flash-sh.exe' }
   else { $BinPath = Join-Path $pkgDir 'vendor\win32-x64\flash-sh.exe' }
 }
+$bundledIntegrity = $false
 if (Test-Path -LiteralPath $BinPath -PathType Leaf) {
-  $size = (Get-Item -LiteralPath $BinPath).Length
+  $binFile = Get-Item -LiteralPath $BinPath
+  $size = $binFile.Length
   Write-Ok ('flash-sh.exe 存在：' + $BinPath + '（' + $size + ' 字节）')
   $verified = $false
   $hash = $null
@@ -267,7 +242,18 @@ if (Test-Path -LiteralPath $BinPath -PathType Leaf) {
   try { $bundledStandalone = [System.IO.Path]::GetFullPath((Join-Path $pkgDir 'vendor\win32-x64\flash-sh.exe')) } catch { }
   try { $bundledPresets = [System.IO.Path]::GetFullPath((Join-Path $presetsDir 'vendor\win32-x64\flash-sh.exe')) } catch { }
   $isBundledBin = ($null -ne $bundledStandalone -and $canonBin -ieq $bundledStandalone) -or ($null -ne $bundledPresets -and $canonBin -ieq $bundledPresets)
-  try { $hash = (Get-FileHash -LiteralPath $BinPath -Algorithm SHA256).Hash.ToLowerInvariant() } catch { Write-Bad ('无法计算 sha256：' + $_.Exception.Message) }
+  # pwsh 经 Node 启动 Windows PowerShell 5.1 时，继承的 PSModulePath 可能使 Get-FileHash 不可用。
+  $stream = $null
+  $sha256 = $null
+  try {
+    $stream = $binFile.OpenRead()
+    $sha256 = [System.Security.Cryptography.SHA256]::Create()
+    $hash = [BitConverter]::ToString($sha256.ComputeHash($stream)).Replace('-', '').ToLowerInvariant()
+  } catch { Write-Bad ('无法计算 sha256：' + $_.Exception.Message) }
+  finally {
+    if ($null -ne $stream) { $stream.Dispose() }
+    if ($null -ne $sha256) { $sha256.Dispose() }
+  }
   if ($null -ne $hash) {
     $shaFile = Read-TextFile ($BinPath + '.sha256')
     if ($null -ne $shaFile) {
@@ -276,13 +262,18 @@ if (Test-Path -LiteralPath $BinPath -PathType Leaf) {
         Write-Bad ('flash-sh.exe.sha256 格式异常：' + $want)
       } elseif ($hash -eq $want) {
         $verified = $true
+        $bundledIntegrity = $isBundledBin
         Write-Ok ('sha256 与 flash-sh.exe.sha256 一致：' + $hash)
       } else {
         Write-Bad ('sha256 不一致：文件 ' + $hash + ' / .sha256 ' + $want)
       }
     } else {
       $verified = $hash -eq $ExpectedSha256
-      Write-Warn2 '没找到 flash-sh.exe.sha256'
+      if ($isBundledBin) {
+        Write-Bad '缺少或无法读取 flash-sh.exe.sha256，插件会拒绝注册。发布摘要只能用于单独验证 exe 能否执行。'
+      } else {
+        Write-Warn2 '没找到自定义程序的 flash-sh.exe.sha256'
+      }
     }
     if ($isBundledBin -and $hash -ne $ExpectedSha256) { $verified = $false }
     if ($hash -eq $ExpectedSha256) {
@@ -337,7 +328,7 @@ $bundlePatch = Read-TextFile (Join-Path $pkgDir 'cordis.patch.yml')
 if ($bundleActive) {
   foreach ($r in (Find-PatchRows $bundlePatch $RowId)) {
     if ($r.Kind -eq 'insert') { $insertCount++ }
-    if ($null -ne $r.Enabled) { $enabledFinal = $r.Enabled }
+    if ($r.HasConfig) { $enabledFinal = if ($null -ne $r.Enabled) { $r.Enabled } else { 'false' } }
     Write-Info ('组合包补丁：' + $r.Kind + ' 行，enabled=' + $r.Enabled)
   }
 } elseif ($null -ne $bundlePatch) {
@@ -357,7 +348,7 @@ foreach ($layer in $layers) {
     if ($r.Kind -eq 'insert') { $insertCount++ }
     if ($r.Disabled -eq 'true') { $rowDisabled = $true } elseif ($r.Disabled -eq 'false') { $rowDisabled = $false }
     # 覆盖行带 config 时会替换整个 config：没写 enabled 等于回到 schema 默认 false；不带 config（如仅改 disabled）保留原 enabled
-    if ($r.Kind -eq 'override' -and $r.HasConfig -and $null -eq $r.Enabled) { $enabledFinal = 'false(覆盖行未写 enabled，config 被整体替换)' }
+    if ($r.HasConfig -and $null -eq $r.Enabled) { $enabledFinal = 'false(覆盖行未写 enabled，config 被整体替换)' }
     elseif ($null -ne $r.Enabled) { $enabledFinal = $r.Enabled }
     Write-Info ($layer.Label + ' 第 ' + $r.Line + ' 行：' + $r.Kind + '，enabled=' + $r.Enabled + $(if ($null -ne $r.Disabled) { '，disabled=' + $r.Disabled } else { '' }))
   }
@@ -402,7 +393,7 @@ if ($env:DSH_FL_BASH_ANY_PLATFORM -or $env:DSH_FL_BASH_BIN -or $env:DSH_FLASH_SH
 
 $standaloneOn = $standaloneRow -and (-not $rowDisabled) -and (($envEffective -eq '1') -or (($envEffective -ne '0') -and ($enabledFinal -eq 'true')))
 if ($standaloneRow) {
-  if ($standaloneOn) { Write-Ok '综合：fl-bash-standalone 这一行会尝试注册 fl_bash（还需 Windows x64 与 exe 正常）' }
+  if ($standaloneOn) { Write-Info '配置已启用 fl-bash-standalone，注册还取决于平台、程序校验和工具注册表' }
   else { Write-Warn2 '综合：fl-bash-standalone 这一行不会注册 fl_bash' }
 }
 
@@ -421,6 +412,7 @@ if ($presetsInstalled) {
     $pDisabledRow = $false
     $ownOverride = $false
     $legacyFlashShEnabled = $null
+    $legacyFlashShDisabled = $false
     $legacyPresetsFlashShEnabled = $null
     foreach ($layer in $layers) {
       $lt = Read-TextFile $layer.Path
@@ -429,8 +421,8 @@ if ($presetsInstalled) {
         if ($r.Disabled -eq 'true') { $pDisabledRow = $true }
         elseif ($r.Disabled -eq 'false') { $pDisabledRow = $false }
         if ($r.HasConfig) {
+          $ownOverride = $null -ne $r.Enabled
           if ($null -ne $r.Enabled) {
-            $ownOverride = $true
             $pEnabled = $r.Enabled
             Write-Info ($layer.Label + ' 第 ' + $r.Line + ' 行：fl-bash.config.enabled=' + $r.Enabled)
           } else {
@@ -442,13 +434,18 @@ if ($presetsInstalled) {
       # 旧写法：flash-presets 行的 config.flashSh ＞ 预览版行 id flash-sh（与 lib/fl-bash-row.js 一致；id: fl-bash 上的写法优先）
       foreach ($r in (Find-PatchRows $lt 'flash-sh')) {
         if ($r.Kind -ne 'override') { continue }
-        if ($r.Disabled -eq 'true') { $legacyFlashShEnabled = 'false'; Write-Warn2 ($layer.Label + ' 第 ' + $r.Line + ' 行：旧行 id flash-sh 的 disabled=true（建议改写到 id: fl-bash）') }
-        elseif ($null -ne $r.Enabled) { $legacyFlashShEnabled = $r.Enabled; Write-Warn2 ($layer.Label + ' 第 ' + $r.Line + ' 行：旧行 id flash-sh 的 enabled=' + $r.Enabled + '（建议改写到 id: fl-bash）') }
+        if ($null -ne $r.Disabled) { $legacyFlashShDisabled = $r.Disabled -eq 'true' }
+        if ($r.HasConfig) { $legacyFlashShEnabled = $r.Enabled }
+        if ($legacyFlashShDisabled) { Write-Warn2 ($layer.Label + ' 第 ' + $r.Line + ' 行：旧行 id flash-sh 的 disabled=true（建议改写到 id: fl-bash）') }
+        elseif ($null -ne $r.Enabled) { Write-Warn2 ($layer.Label + ' 第 ' + $r.Line + ' 行：旧行 id flash-sh 的 enabled=' + $r.Enabled + '（建议改写到 id: fl-bash）') }
       }
-      foreach ($r in (Find-SectionEnabled $lt 'flash-presets' 'flashSh')) {
-        if ($r.Kind -eq 'override' -and $null -ne $r.Enabled) { $legacyPresetsFlashShEnabled = $r.Enabled; Write-Warn2 ($layer.Label + ' 第 ' + $r.Line + ' 行：旧写法 flash-presets.config.flashSh.enabled=' + $r.Enabled + '（建议改写到 id: fl-bash 的 config.enabled）') }
+      foreach ($r in (Find-PatchRows $lt 'flash-presets' 'flashSh')) {
+        if ($r.Kind -ne 'override' -or -not $r.HasConfig) { continue }
+        $legacyPresetsFlashShEnabled = $r.Enabled
+        if ($null -ne $r.Enabled) { Write-Warn2 ($layer.Label + ' 第 ' + $r.Line + ' 行：旧写法 flash-presets.config.flashSh.enabled=' + $r.Enabled + '（建议改写到 id: fl-bash 的 config.enabled）') }
       }
     }
+    if ($legacyFlashShDisabled) { $legacyFlashShEnabled = 'false' }
     $legacyEnabled = if ($null -ne $legacyPresetsFlashShEnabled) { $legacyPresetsFlashShEnabled } else { $legacyFlashShEnabled }
     if ((-not $ownOverride) -and ($null -ne $legacyEnabled)) { $pEnabled = $legacyEnabled }
     if (-not $presetsBundle) { Write-Warn2 'dsh-flash-presets 已安装但没有被选为组合包' }
@@ -456,14 +453,14 @@ if ($presetsInstalled) {
     $presetsOn = $presetsBundle -and (-not $pDisabledRow) -and (($envEffective -eq '1') -or (($envEffective -ne '0') -and ($pEnabled -eq 'true')))
     Write-Info ('fl-bash 组件 enabled=' + $pEnabled + $(if ($envEffective -eq '1') { '（环境变量为 1 也会打开它）' } else { '' }))
     if ($presetsOn) {
-      if ($presetsBundled) { Write-Ok '综合：fl-bash 组件会注册 fl_bash（用 dsh-flash-presets 自带的 flash-sh.exe；还需 Windows x64）' }
+      if ($presetsBundled) { Write-Info '配置已启用 fl-bash 组件，注册还取决于平台、程序校验和工具注册表' }
       else { Write-Bad '综合：fl-bash 组件已启用，但 dsh-flash-presets 包里没有 lib/fl-bash.js（安装不完整？重装 dsh-flash-presets）' }
     } else {
       Write-Info '综合：fl-bash 组件未启用'
     }
   }
   if ($presetsOn -and $standaloneOn) {
-    Write-Warn2 '两边都打开了：同一时刻只注册一个 fl_bash（dsh-flash-presets 的 fl-bash 组件优先，fl-bash-standalone 记一条日志跳过），功能不受影响；建议只保留一处启用'
+    Write-Warn2 '两边都打开了：同一时刻只注册一个 fl_bash（dsh-flash-presets 的 fl-bash 组件优先）；建议只保留一处启用'
   } elseif (-not $presetsOn -and -not $standaloneOn) {
     Write-Warn2 '两处都没有启用 fl_bash'
   } else {
@@ -473,6 +470,8 @@ if ($presetsInstalled) {
   Write-Ok '未安装 dsh-flash-presets，无重复'
   if (-not $standaloneOn) { Write-Warn2 'fl_bash 没有启用' }
 }
+
+if ($bundledIntegrity) { Write-Ok '所选随包程序满足插件注册所需的摘要校验' }
 
 # ── 7. 日志 ───────────────────────────────────────────────────────────────────
 Write-Section '7. 日志里的 [fl-bash]（提示性）'

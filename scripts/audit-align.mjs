@@ -31,7 +31,7 @@ const display = auditDisplay(INCLUDE_PRIVATE);
 
 function generationName(version) { return version === 0 ? 'session.jsonl' : 'session.v' + version + '.jsonl'; }
 
-const roster = inspectProfile({ home: HOME, profile: PROFILE, dumpFile: opts.dump, forceAlias: opts.forceAlias });
+const roster = inspectProfile({ home: HOME, profile: PROFILE, dumpFile: opts.dump, offline: opts.offline, forceAlias: opts.forceAlias });
 const { aliasLayer, targets } = roster;
 if (roster.error) console.error('无法核实预设配置：' + display.configError(roster.error));
 

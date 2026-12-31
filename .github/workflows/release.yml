@@ -238,6 +238,8 @@ jobs:
         shell: bash
         env:
           NPM_DIST_TAG: ${{ needs.verify.outputs.dist_tag }}
+          TAG_SHA: ${{ needs.verify.outputs.tag_sha }}
+          PKG_VER: ${{ needs.verify.outputs.pkg_ver }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -249,6 +251,11 @@ jobs:
           esac
           case "$DRY_RUN" in true|false) ;; *) exit 1 ;; esac
           node scripts/verify-release-hygiene.mjs --publish
+          # 审批期间可能重跑 CI 或推进发布渠道。上传前以锁定的提交和包版本重新判定。
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/workflows/verify.yml/runs?head_sha=${TAG_SHA}&per_page=100" \
+            | node scripts/check-release-ci.mjs
+          npm view dsh-flash-presets versions dist-tags --json --registry=https://registry.npmjs.org/ --prefer-online --fetch-retries=0 \
+            | node scripts/check-publish-version.mjs "$PKG_VER" "$DIST_TAG"
           unset GH_TOKEN NPM_TOKEN NODE_AUTH_TOKEN
           : "${ACTIONS_ID_TOKEN_REQUEST_URL:?缺少 OIDC endpoint}" "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:?缺少 OIDC token}"
           # dry-run 可能交换 OIDC 令牌。端点存在不代表 npm 接受该身份。

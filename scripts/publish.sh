@@ -126,8 +126,8 @@ git remote get-url origin >/dev/null 2>&1 || git remote add origin "$REMOTE" 2>/
 if git remote get-url origin >/dev/null 2>&1; then
   git fetch -q origin main 2>/dev/null || fail "取不到远端 main（git fetch origin main 失败）" "检查网络 / 凭据后重试；核对不了就不发"
   git rev-parse -q --verify origin/main >/dev/null 2>&1 || fail "fetch 后仍找不到 origin/main 引用" "检查 remote 配置后重试"
-  git merge-base --is-ancestor origin/main HEAD || fail "远端 main 有本地没有的提交" "先 git pull --rebase origin main（解决冲突）再重试；没对齐就不要发版"
-  AHEAD="$(git rev-list --count origin/main..HEAD 2>/dev/null || echo 0)"
+  # 已发布的标签可能落后于 main，核实远端标签和 npm 后才能补建 Release。
+  AHEAD="$(git rev-list --count origin/main..HEAD)" || fail "无法核实 HEAD 与 origin/main 的关系"
   if [ "${AHEAD:-0}" != "0" ]; then
     fail "本地有 $AHEAD 个提交不在 origin/main 上（main 受分支保护，直推会被拒）" \
       "改走 PR：git switch -c <branch> && git push -u origin <branch>，等四个必过检查绿了再合进 main，然后重跑本脚本"
@@ -145,6 +145,12 @@ fi
 if ! remote_tags="$(git ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}" 2>/dev/null)"; then
   echo "✖ 无法查询远端标签 ${TAG}（网络或权限问题）—— 查不到就不敢发，避免覆盖已发布的版本。" >&2
   exit 1
+fi
+main_sha="$(git rev-parse origin/main)" || fail "无法读取 origin/main"
+head_sha="$(git rev-parse HEAD)" || fail "无法读取 HEAD"
+if [ "$main_sha" != "$head_sha" ]; then
+  [ -n "$remote_tags" ] && [ "${ALLOW_MISSING_NPM:-0}" != 1 ] || \
+    fail "远端 main 已前进，补建 Release 需要已有远端标签及 npm 上线复核"
 fi
 if [ -n "$remote_tags" ]; then
   # 签名 tag 先经 release.yml 发布到 npm，publish.sh 随后建 Release。
@@ -165,6 +171,7 @@ fi
 if [ "${ALLOW_MISSING_NPM:-0}" != "1" ]; then
   command -v node >/dev/null 2>&1 || fail "找不到 node，无法复核 npm 上是否已生效" "装 node 后重跑；确实只发 git 请设 ALLOW_MISSING_NPM=1"
   VERIFY_PUB_ARGS=(--version "$PKG_VERSION" --timeout 30 --quiet)
+  if [ "$main_sha" != "$head_sha" ]; then VERIFY_PUB_ARGS+=(--historical); fi
   [ -n "${NPM_DIST_TAG:-}" ] && VERIFY_PUB_ARGS+=(--tag "$NPM_DIST_TAG")
   if ! node scripts/verify-published.mjs "${VERIFY_PUB_ARGS[@]}"; then
     fail "npm 版本 ${PKG_VERSION} 的上线状态或来源复核未通过，请勿重复发布" \

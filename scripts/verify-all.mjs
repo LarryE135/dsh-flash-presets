@@ -65,7 +65,9 @@ run("fl-bash 安全对抗回归（adversarial.mjs）", "node", ["plugins/flash-s
 run("fl-bash 沙箱策略回归（sandbox.mjs）", "node", ["plugins/flash-sh/test/sandbox.mjs"]);
 run("fl-bash 待命沙箱池（sandbox-standby.mjs）", "node", ["plugins/flash-sh/test/sandbox-standby.mjs"]);
 run("fl-bash 输出编码与退出排空（output-exit.mjs）", "node", ["plugins/flash-sh/test/output-exit.mjs"]);
+run("fl-bash 生命周期、注册交接与配额", "node", ["plugins/flash-sh/test/audit-shell.mjs"]);
 if (IS_WIN && process.arch === "x64") {
+  run("fl-bash Windows 自检与配置覆盖", "node", ["plugins/flash-sh/test/check-flash-sh.mjs"]);
   run("fl-bash 随包引擎字节与路径回归", "node", ["plugins/flash-sh/test/engine-regress.mjs", "vendor/win32-x64/flash-sh.exe"]);
 }
 
@@ -107,7 +109,7 @@ try {
 }
 
 // 5) 模拟宿主分阶段启动、超时与插件失败，无需安装 DSH。
-run("宿主启动探针就绪判断", "node", ["--test", "tools/probe/host-boot-ready.test.mjs"]);
+run("宿主启动探针、历史兼容与办公基准校验", "node", ["--test", "tools/probe/host-boot-ready.test.mjs", "scripts/test-audit-guards.mjs"]);
 
 // 6) 端到端自测（含「README 必须有当前版本小节」这类断言，CI 里挂在 Self-test 步）
 // 显式清除父进程 DSH_HOME 并固定 DSH_PROFILE=web，确保与桌面宿主环境彻底隔离。

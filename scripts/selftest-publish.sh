@@ -21,8 +21,8 @@ export GH_PROXY=disabled TMPDIR="$work/temp dir"
 
 git() {
   case "$1" in
-    rev-parse) echo stub ;;
-    ls-remote) printf 'stub\trefs/tags/v1.2.3\n' ;;
+    rev-parse) if [ "$2" = origin/main ]; then echo "${mainTip:-stub}"; else echo stub; fi ;;
+    ls-remote) if [ "${noRemoteTag:-0}" = 0 ]; then printf 'stub\trefs/tags/v1.2.3\n'; fi ;;
     rev-list) echo 0 ;;
     status|merge-base|fetch|remote) : ;;
     archive) echo zip > "$4" ;;
@@ -83,7 +83,7 @@ exercise() {
   (
     set --
     if [ "$script" = publish-npm ]; then export NPM_TOKEN=fixture; set -- --dry-run; fi
-    export ALLOW_MISSING_NPM=1 DRY_RUN=0
+    export ALLOW_MISSING_NPM="${skipNpm:-1}" DRY_RUN="${dry:-0}"
     source "$work/scripts/$script.sh"
   ) > "$work/log" 2>&1
   result=$?
@@ -138,6 +138,11 @@ for script in publish-npm publish; do
 done
 runs="$green"
 script=publish
+mainTip=later exercise '远端 main 已前进'
+mainTip=later noRemoteTag=1 skipNpm=0 exercise '需要已有远端标签'
+echo 'if (!process.argv.includes("--historical")) process.exit(1)' > "$work/scripts/verify-published.mjs"
+mainTip=later skipNpm=0 dry=1 exercise pass
+test ! -s "$work/steps"
 mkdir -p "$work/dist"
 echo stale > "$work/dist/previous-release.zip"
 exercise pass
@@ -162,6 +167,15 @@ if node "$work/scripts/release-checksums.mjs" "$work/dist" --check 1.2.3 >/dev/n
 fi
 printf '{"workflow_runs":[{"status":"completed","event":"workflow_dispatch","conclusion":"success"}]}' |
   node scripts/check-release-ci.mjs | grep -qx 1
+# INSTALL-13：审批后复检沿用相同的拒绝条件，模拟 CI 重跑、变红和发布渠道前进。
+for state in '{"status":"queued"}' '{"status":"completed","conclusion":"failure"}'; do
+  if printf '[{"status":"completed","event":"push","conclusion":"success"},%s]' "$state" |
+    node scripts/check-release-ci.mjs >"$work/ci.log" 2>&1; then exit 1; fi
+  grep -Eq 'pending:queued|bad:failure' "$work/ci.log"
+done
+if printf '{"versions":["1.2.4"],"dist-tags":{"latest":"1.2.4"}}' |
+  node scripts/check-publish-version.mjs 1.2.3 latest >"$work/version.log" 2>&1; then exit 1; fi
+grep -q 'latest 已指向 1.2.4' "$work/version.log"
 # 第十一轮 P1-15：分页 slurp 通过、total_count 截断与触顶 --limit 均 fail-closed
 printf '[{"total_count":2,"workflow_runs":[{"status":"completed","event":"push","conclusion":"success"}]},{"total_count":2,"workflow_runs":[{"status":"completed","event":"pull_request","conclusion":"success"}]}]' |
   node scripts/check-release-ci.mjs | grep -qx 1
@@ -212,13 +226,17 @@ globalThis.fetch = async (request, opts) => {
   return new Response(fixture);
 };
 require('node:module').syncBuiltinESMExports();
-process.on('exit', () => { if (!bad && polls !== 2) process.exitCode = 1; });
+process.on('exit', () => { if (!bad && polls !== (process.argv.includes('--historical') ? 0 : 2)) process.exitCode = 1; });
 EOF
 verify_fixture() {
   node -r "$work/registry.cjs" scripts/verify-published.mjs --version 1.2.3 --tag latest --timeout "${2:-3}" --tarball "$1"
 }
 verify_fixture "$work/fixture.tgz" > "$work/registry.log"
 grep -q '逐文件一致' "$work/registry.log"
+node -r "$work/registry.cjs" scripts/verify-published.mjs --historical --version 1.2.3 --tarball "$work/fixture.tgz" > "$work/registry.log"
+grep -q '逐文件一致' "$work/registry.log"
+if BAD_SOURCE=commit node -r "$work/registry.cjs" scripts/verify-published.mjs --historical --version 1.2.3 > "$work/registry.log" 2>&1; then exit 1; fi
+grep -q 'gitHead' "$work/registry.log"
 if verify_fixture "$work/dist/$asset" > "$work/registry.log" 2>&1; then
   echo "unexpected registry parity success with a different local package" >&2; exit 1
 fi

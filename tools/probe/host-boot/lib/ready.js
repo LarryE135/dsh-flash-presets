@@ -25,7 +25,7 @@ function missingServices(ctx) {
 }
 
 // 只轮询启动状态。清单查询也受同一个超时限制，实际业务探针只执行一次。
-export async function waitForHost(ctx, timeoutMs = 15_000) {
+export async function waitForHost(ctx, timeoutMs = 15_000, standalone = false) {
   let timer, pending;
   const timeout = new Promise((_, reject) => {
     timer = setTimeout(() => reject(new Error(
@@ -36,6 +36,7 @@ export async function waitForHost(ctx, timeoutMs = 15_000) {
     for (;;) {
       pending = missingServices(ctx);
       if (!pending.length) {
+        if (standalone) return [];
         pending = ["pluginInventory.list"];
         const rows = await Promise.race([inventory(ctx), timeout]);
         const failed = rows.find(e => e.fiberPhase === "failed");

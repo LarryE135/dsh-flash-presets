@@ -34,7 +34,7 @@ const redactPath = (p) => {
   if (INCLUDE_PRIVATE || typeof p !== 'string') return p;
   return '<DSH_HOME>/sessions/' + display.relative(path.relative(sessionsRoot, p)).split(path.sep).join('/');
 };
-const roster = inspectProfile({ home: HOME, profile: PROFILE, dumpFile: opts.dump, forceAlias: opts.forceAlias });
+const roster = inspectProfile({ home: HOME, profile: PROFILE, dumpFile: opts.dump, offline: opts.offline, forceAlias: opts.forceAlias });
 const { aliasLayer, targets, map } = roster;
 if (roster.error) console.error('无法核实预设配置：' + display.configError(roster.error));
 const defined = roster.ids;

@@ -300,6 +300,9 @@ async function boot({ tier = "assess", scope = "auto", autoApprove = false, plan
     const stillGated = h.fire("user-questions/request", reviewReq, () => "NEXT");
     ok("权限审批弹窗 / 取消 reject / pending 超时 / 全跳回答均不解锁研判自动批准",
       rejCaught && stillGated === "NEXT", JSON.stringify({ rejCaught, stillGated }));
+    h.fire("session/event", h.session, { type: "user/message", data: {
+      source: { kind: "user-question-reply", callId: "c-pend", outcome: "cancelled" }, content: [],
+    } });
 
     // 7b. ask_user_question 收到实质作答（异步 Promise）→ 透传不代答，并在作答完成后解锁 exit_plan_mode 自动批准
     let nextCalled = 0;
@@ -343,6 +346,10 @@ async function boot({ tier = "assess", scope = "auto", autoApprove = false, plan
       questions: [{ id: "plan-review", question: "Review", intent: { kind: "plan-review", approve: "Approve" } }],
     };
     // 全跳的延时回答不解锁
+    const ask = callId => h.fire("user-questions/request", {
+      agent: h.agent, questions: [{ id: "q1", question: "选择方案" }], wait: { callId, timed: true },
+    }, () => ({ pending: true, callId }));
+    ask("c-late-1");
     h.fire("session/event", h.session, {
       type: "user/message",
       data: {
@@ -354,6 +361,7 @@ async function boot({ tier = "assess", scope = "auto", autoApprove = false, plan
       h.fire("user-questions/request", reviewReq, () => "NEXT") === "NEXT");
 
     // 带 custom 文本的延时回答解锁
+    ask("c-late-2");
     h.fire("session/event", h.session, {
       type: "user/message",
       data: {

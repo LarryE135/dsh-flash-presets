@@ -4,7 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolvePlatformTags } from './platform-tags.mjs';
+import { resolvePlatformTags, standaloneCompaction } from './platform-tags.mjs';
+import { readItems } from './lib/patch-yaml.mjs';
+import { stripBlock } from './lib/managed-block.mjs';
+import { composedRows, presetDefinitions, readProfileBundles } from './lib/preset-profile.mjs';
+import { resolveCompactionConfig } from '../lib/compaction-config.js';
 
 // 必须用 fileURLToPath，避免 Windows 下 URL.pathname 生成 /D:/...
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -27,8 +31,6 @@ const thrPattern = (thr) => {
   const forms = [...new Set([String(thr), String(Number(thr))])].map((s) => s.replace('.', '\\.'));
   return '(?:' + forms.join('|') + ')';
 };
-const BEGIN = '# >>> dsh-flash-presets: managed block (0.1.7+ plugin-row presets) >>>';
-const END = '# <<< dsh-flash-presets: managed block <<<';
 
 let failed = 0;
 const check = (cond, msg, detail) => {
@@ -168,7 +170,7 @@ const lfViolations = [];
 const crlfViolations = [];
 // 只扫"该进仓库的文本文件"：构建产物（dist/）、缓存与二进制归档不参与行尾判断，
 // 否则一个本地打包出来的 .zip 就会让 eol=lf 断言误报（2026-10-30 审计发现）。
-const SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', '.cache']);
+const SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', '.cache', 'internal-dev']);
 const SKIP_EXT = /\.(exe|dll|so|dylib|zip|gz|tgz|png|jpe?g|gif|webp|ico|woff2?|ttf|pdf|mp4)$/i;
 const walkRepo = (dir) => {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -283,80 +285,63 @@ const modernInstalled = fs.existsSync(patchFile);
 const legacyInstalled = fs.existsSync(legacyRoot);
 // 插件卡安装（dsh plugin add dsh-flash-presets）：预设行由组合包提供，profile 补丁里没有托管块、也没有预设切片。
 // 与 doctor [2] 同一判据：profile 的 package.json 里 dsh.profile.bundles 含本包。
-const bundleInstalled = (() => {
-  try {
-    const pj = JSON.parse(fs.readFileSync(path.join(dshHome, 'profiles', profile, 'package.json'), 'utf8'));
-    return ((pj.dsh && pj.dsh.profile && pj.dsh.profile.bundles) || []).includes('dsh-flash-presets');
-  } catch { return false; }
-})();
+let bundleInstalled;
+try { bundleInstalled = readProfileBundles(path.dirname(patchFile)).includes('dsh-flash-presets'); }
+catch (error) { check(false, error.message); }
 const patchText = modernInstalled ? (read(patchFile) || '') : '';
-const scriptBlock = patchText.includes(BEGIN) && patchText.includes(END);
+let scriptBlock = false;
+try { scriptBlock = Boolean(stripBlock(patchText).managed); }
+catch (error) { check(false, error.message); }
 console.log('\n[安装] 检测到: '
-  + (modernInstalled && (scriptBlock || !bundleInstalled) ? '插件行式（' + patchFile + '）'
+  + (bundleInstalled === undefined ? '清单损坏，无法判断安装方式' : modernInstalled && (scriptBlock || !bundleInstalled) ? '插件行式（' + patchFile + '）'
     : bundleInstalled ? '插件卡（组合包 dsh-flash-presets）'
     : legacyInstalled ? '旧版目录式（' + legacyRoot + '）' : '未安装'));
 
-if (bundleInstalled && !scriptBlock) {
+if (bundleInstalled === undefined) {
+  console.log('  请先修复 profile 清单。');
+} else if (bundleInstalled && !scriptBlock) {
   // 托管块与 PTC 展示层两项只对脚本安装有意义；插件卡的安装层交给 doctor / dump-config 校验，这里不判失败。
   console.log('  插件卡安装：安装层（预设行、PTC 展示层）由 doctor 与 dsh dump-config 校验，本脚本跳过托管块相关检查');
 } else if (modernInstalled) {
   const text = patchText.replace(/\r\n/g, '\n');
-  check(text.includes(BEGIN) && text.includes(END), 'profile 补丁里有托管块标记');
-  const block = text.includes(BEGIN) && text.includes(END)
-    ? text.slice(text.indexOf(BEGIN), text.indexOf(END) + END.length)
-    : text;
-  // 在整份补丁里定位预设切片：托管块只证明安装器跑过，预设行可能由 dsh plugin
-  // 合并在块外（实测 profile 里两者可以并存），所以搜索范围是全文而不是块内。
-  const sliceOf = n => {
-    // 必须按整行精确匹配：preset-flash-lean-ptc-v3 是 preset-flash-lean-ptc-v3-balance 的前缀，
-    // 用 indexOf 会落到 -balance 那一行上（0.2.7 加兼容别名时踩过）。
-    const m = new RegExp('^([ \\t]*)- id: preset-' + n + '[ \\t]*$', 'm').exec(text);
-    if (!m) return '';
-    const indent = m[1].length;
-    const after = m.index + m[0].length;
-    const rest = text.slice(after);
-    const lines = rest.split(/\r?\n/);
-    let off = 0;
-    for (let i = 1; i < lines.length; i++) {
-      off += lines[i - 1].length + 1;
-      const line = lines[i];
-      const t = line.trim();
-      if (t === END) return text.slice(m.index, after + off);
-      if (t === '' || t.startsWith('#')) continue;
-      const ind = line.length - line.trimStart().length;
-      if (ind <= indent) return text.slice(m.index, after + off);
-    }
-    return text.slice(m.index);
-  };
-  for (const [name, exp] of Object.entries(EXPECT)) {
-    const slice = sliceOf(name);
-    if (!slice) {
-      if (exp.bundleOnly) {
-        console.log('\n[' + name + '] 仅组合包提供（脚本安装跳过）');
+  check(scriptBlock, 'profile 补丁里有托管块标记');
+  try {
+    const manual = standaloneCompaction(text);
+    const definitions = presetDefinitions(composedRows(readItems(text), {
+      patch: true, honorDelete: false, skipDisabledGroups: false,
+    }), { includeDisabled: true });
+    for (const [name, exp] of Object.entries(EXPECT)) {
+      const preset = definitions.get(name)?.config;
+      if (!preset) {
+        console.log('\n[' + name + '] 未安装（跳过）');
+        if (!exp.bundleOnly && (requireAll || scriptBlock)) check(false, '预设 ' + name + ' 未安装');
         continue;
       }
-      console.log('\n[' + name + '] 未安装（跳过）');
-      if (requireAll) check(false, '预设 ' + name + ' 未安装（--all 要求全部独立预设都在）');
-      continue;
+      console.log('\n[' + name + '（已安装）]');
+      check(preset.order === exp.order, 'order = ' + exp.order);
+      const plugins = composedRows(preset.plugins, { patch: false });
+      const plugin = id => plugins.find(p => p.id === id);
+      const suffix = plugin('persona')?.config?.suffix;
+      const nums = [...String(suffix || '').matchAll(/^\s*(\d+)\. /gm)].map(m => Number(m[1]));
+      check(nums.length >= exp.rules, '规则条数合计 ' + nums.length + '（期望 ≥ ' + exp.rules + '）');
+      const expected = resolveCompactionConfig(null, process.env, manual, name);
+      const cfg = plugin('compaction-basic')?.config;
+      check(!expected.warnings.length, '手动压缩参数合法', expected.warnings.join('，'));
+      check(cfg?.thresholdRatio === expected.thresholdRatio, '压缩阈值 ' + expected.thresholdRatio);
+      check(cfg?.retainTokens === expected.retainTokens, '保留预算 ' + expected.retainTokens);
+      check(cfg?.auto === expected.auto, '自动压缩 ' + expected.auto);
+      const pruner = plugin('tool-result-pruner')?.config;
+      check(pruner?.thresholdChars === 8192 && pruner.headChars === 4096 && pruner.tailChars === 1024,
+            '裁剪阈值保持 8192/4096/1024');
+      check(plugin('tool-workflow')?.disabled === true, 'tool-workflow 已停用');
+      const ptc = plugin('tool-presentation');
+      const modern = ptc?.name === '@deepseek-ai/dsh-tool-registry-ptc';
+      check(!ptc?.disabled && (modern || (ptc?.name === '@deepseek-ai/dsh-agent-tool-presentation' && ptc.config?.mode === 'ptc')),
+            '宿主原生 PTC 展示层');
+      if (modern) check(cfg?.retainTail === (manual?.retainTail !== false), '实际保留开关符合手动配置');
+      check(!/\/(home|Users)\/[^ ]*\/\.dsh\//.test(JSON.stringify(preset)), '已装预设里未写入本机 DSH_HOME 绝对路径');
     }
-    console.log('\n[' + name + '（已安装）]');
-    check(new RegExp('^[ \\t]*- id: preset-' + name + '$', 'm').test(slice), '插入行 preset-' + name);
-    check(new RegExp('^[ \\t]*id: ' + name + '$', 'm').test(slice), 'config.id = ' + name);
-    check(new RegExp('^[ \\t]*order: ' + exp.order + '$', 'm').test(slice), 'order = ' + exp.order);
-    const nums = [...slice.matchAll(/^\s+(\d+)\. /gm)].map(m => Number(m[1]));
-    check(nums.length >= exp.rules, '规则条数合计 ' + nums.length + '（期望 ≥ ' + exp.rules + '）');
-    check(new RegExp('thresholdRatio: (?:' + thrPattern(exp.thr) + '|!!js [^\n]*DSH_FLASH_PRESETS_COMPACTION_RATIO)').test(slice), '压缩阈值 ' + exp.thr);
-    check(new RegExp('retainTokens: (?:' + exp.retain + '|!!js [^\n]*DSH_FLASH_PRESETS_COMPACTION_RETAIN)').test(slice), '保留预算 ' + exp.retain);
-    check(/thresholdChars: 8192/.test(slice) && /headChars: 4096/.test(slice) && /tailChars: 1024/.test(slice),
-          '裁剪阈值保持 8192/4096/1024');
-    check(/id: tool-workflow\r?\n\s+name: '@deepseek-ai\/dsh-tool-workflow'\r?\n\s+disabled: true/.test(slice),
-          'tool-workflow 已停用');
-  }
-  const installedSlice = Object.keys(EXPECT).map(sliceOf).join('\n');
-  const ptcPreset = /id: tool-presentation/.test(installedSlice) &&
-    (/mode: ptc/.test(installedSlice) || installedSlice.includes('@deepseek-ai/dsh-tool-registry-ptc'));
-  check(ptcPreset, '宿主原生 PTC 展示层');
-  check(!/\/(home|Users)\/[^ ]*\/\.dsh\//.test(installedSlice), '已装预设里未写入本机 DSH_HOME 绝对路径');
+  } catch (error) { check(false, '无法核实安装配置：' + error.message); }
 } else if (legacyInstalled) {
   check(false, '检测到已停用的旧版目录式安装（' + legacyRoot + '），请升级至插件卡或 0.1.7+ 脚本安装');
 } else {

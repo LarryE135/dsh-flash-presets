@@ -3,7 +3,7 @@
 // 开关：DSH_FL_BASH（兼容 DSH_FLASH_SH）> config.enabled > 默认 false；安全面均为 fail-closed（见 README）。
 import fs from "node:fs";
 import { stageRuntimeBinary } from "./fl-bash/runtime-bin.js?api=4";
-import { BACKGROUND_SCHEMA, startBackground } from "./fl-bash/jobs.js?api=2";
+import { BACKGROUND_SCHEMA, startBackground } from "./fl-bash/jobs.js?api=3";
 import os from "node:os";
 import path from "node:path";
 // 同进程升级时与旧版 ESM 缓存隔离。待命池必须和入口共用同一份输出、环境模块。
@@ -18,19 +18,19 @@ import {
 import {
   SPILL_TOTAL_CAP, SPILL_MAX_AGE_MS, SPILL_PREFIX, LEGACY_SPILL_PREFIXES, TIMEOUT_MARK, RAW_INLINE_MAX,
   _resetSpill, spillUsage, removeSpillDir, cleanupSessionSpill, cleanupStaleSpills, utf8HeadEnd, utf8TailStart, Capture,
-} from "./fl-bash/spill.js?api=5";
+} from "./fl-bash/spill.js?api=6";
 import {
   DEFAULT_BIN, GUARD_GRACE_MS, CLOSE_DEADLINE_MS, EXIT_DRAIN_GRACE_MS, EXIT_DRAIN_MAX_MS, STANDBY_IDLE_MS,
   SANDBOX_STANDBY_MAX_SLOTS, SANDBOX_STANDBY_READY_TIMEOUT_MS, SANDBOX_STANDBY_MAX_FAIL_STREAK,
   encodeStandbyFrame, supportsStandbyVersion, StandbyPool,
   sandboxStandbyEnv, sandboxStandbyKey, SandboxedStandbyPool, runFlashSh, isSpawnFailed,
-  stderrForDiagnostics, needsCommandFrame, isFrameUnsent,
-} from "./fl-bash/standby.js?api=7";
+  needsCommandFrame, isFrameUnsent, isReadFailed,
+} from "./fl-bash/standby.js?api=8";
 import {
   TOOL_NAME, OWNERS, PRESETS_INTENT_KEY, presetsIntent, setPresetsIntent,
   DEFER, _setDeferTimings, coordinator, SHARED_REGISTRY_KEY, registryKey,
   claimTool, lookup, elect, claimsSnapshot, presetsRowHint, configDiff,
-} from "./fl-bash/coordinator.js?api=2";
+} from "./fl-bash/coordinator.js?api=3";
 
 export {
   envOf, sha256File, isSecretEnv, isShellControlEnv, childEnv, EXEC_HIJACK_ENV, GIT_SAFE_CONFIG,
@@ -200,6 +200,7 @@ export function resolveConfig(config, env = process.env) {
     merged.binPath = envOf(env, "_BIN");
     merged.binSource = "env";
   }
+  if (merged.binPath && !path.isAbsolute(merged.binPath)) merged.binPath = path.resolve(merged.binPath);
   if (!APPROVAL_MODES.includes(merged.approval)) merged.approval = DEFAULTS.approval;
   if (!OUTPUT_ENCODINGS.includes(merged.encoding)) merged.encoding = DEFAULTS.encoding;
   if (!MEMORY_MODES.includes(merged.approvalMemory)) merged.approvalMemory = DEFAULTS.approvalMemory;
@@ -223,7 +224,7 @@ export function decide(cfg, platform = process.platform, arch = process.arch) {
   const winx64 = platform === "win32" && arch === "x64";
   if (!winx64 && cfg.allowNonWindows !== true) return { register: false, reason: "only active on Windows x64 (this is " + platform + "-" + arch + ")" };
   if (!winx64 && blank(cfg.binPath)) return { register: false, reason: "non-Windows test mode needs binPath" };
-  const bin = blank(cfg.binPath) ? DEFAULT_BIN : cfg.binPath;
+  const bin = blank(cfg.binPath) ? DEFAULT_BIN : path.resolve(cfg.binPath);
   let ok = false;
   const hadNoAsar = Object.prototype.hasOwnProperty.call(process, "noAsar");
   const prevNoAsar = process.noAsar;
@@ -4510,6 +4511,24 @@ function isBuiltinPosixExpand(head0, raw, args) {
   return true;
 }
 
+// 有些服务只接收信号却不响应。取消后不再等服务返回，也要接住迟到的拒绝。
+async function prepare(signal, start) {
+  if (!signal) return start();
+  signal.throwIfAborted();
+  let abort;
+  try {
+    const value = await new Promise((resolve, reject) => {
+      abort = () => reject(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
+      Promise.resolve(start()).then(resolve, reject);
+    });
+    signal.throwIfAborted();
+    return value;
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+
 // 单次沙箱升级审批（与 dsh-sandbox approveEscalation 同义，只认 allowed-once 且不记忆；若同时命中敏感/不透明原因则合并进同一张卡，避免连弹两窗）
 export async function approveEscalation(approval, exec, { requestedMode, justification, effectiveMode, command, reasons = [] }) {
   if (requestedMode === effectiveMode) return effectiveMode;
@@ -4527,14 +4546,15 @@ export async function approveEscalation(approval, exec, { requestedMode, justifi
     : "escalate sandbox to " + requestedMode + ": " + justification;
   let outcome;
   try {
-    outcome = await approval.request({
+    outcome = await prepare(exec.signal, () => approval.request({
       agent: exec.agent,
       toolName: TOOL_NAME,
       ...(exec.callId !== undefined ? { callId: exec.callId } : {}),
       ...approvalText({ kind: "escalation", command, detail, reasons: extraReasons, requestedMode, standingMode: effectiveMode, justification }),
       ...(exec.signal !== undefined ? { signal: exec.signal } : {}),
-    });
+    }));
   } catch (error) {
+    exec.signal?.throwIfAborted();
     throw new Error("fl_bash: not run — the approval request failed (" + errorText(error) + ")");
   }
   if (outcome === "allowed-once") return requestedMode;
@@ -6057,11 +6077,14 @@ function sandboxPolicyOf(ctx, exec, mode) {
 }
 
 
+const signaturesOf = list => (list ?? []).filter(s => typeof s === "string" && s.trim()).map(s => s.toLowerCase());
+const allowsCode = (rule, code) => !Array.isArray(rule.allowedExitCodes) || rule.allowedExitCodes.includes(code);
+
 /** 失败的结果是否命中当前后端的拒绝方言（@deepseek-ai/dsh-sandbox matchesSignature）。 */
 export function matchesSignature(exitCode, stderr, signatures) {
   if (exitCode === 0 || exitCode === null || exitCode === undefined) return false;
   const text = String(stderr ?? "").toLowerCase();
-  return (signatures ?? []).some((s) => typeof s === "string" && s.trim() !== "" && text.includes(s.toLowerCase()));
+  return signaturesOf(signatures).some(s => text.includes(s));
 }
 
 /** 沙箱 runner 自己失败（命令根本没跑）：@deepseek-ai/dsh-sandbox classifyRunnerFailure。 */
@@ -6069,9 +6092,9 @@ export function classifyRunnerFailure(exitCode, stderr, rules) {
   if (exitCode === null || exitCode === undefined || exitCode === 0) return undefined;
   const lines = String(stderr ?? "").split(/\r?\n/);
   for (const rule of rules ?? []) {
-    if (Array.isArray(rule.allowedExitCodes) && !rule.allowedExitCodes.includes(exitCode)) continue;
+    if (!allowsCode(rule, exitCode)) continue;
     const info = new Set((rule.informationalLines ?? []).map((l) => String(l).toLowerCase()));
-    const fatal = (rule.fatalSignatures ?? []).filter((s) => typeof s === "string" && s.trim().length > 0).map((s) => s.toLowerCase());
+    const fatal = signaturesOf(rule.fatalSignatures);
     for (const line of lines) {
       const l = line.toLowerCase();
       if (info.has(l)) continue;
@@ -6079,6 +6102,65 @@ export function classifyRunnerFailure(exitCode, stderr, rules) {
     }
   }
   return undefined;
+}
+
+// 直接扫描原始 stderr，不依赖模型预览、Base64 或落盘。只保留跨块匹配所需的后缀。
+// 信息行必须整行相等，故保留最长信息行外加 CR 和一个溢出字符，到换行时再确认命中。
+function sandboxDiagnostics(confinement) {
+  const denial = signaturesOf(confinement.denialSignatures);
+  const rules = (confinement.runnerFailureRules ?? []).map(rule => ({
+    rule, fatal: signaturesOf(rule.fatalSignatures),
+    info: new Set((rule.informationalLines ?? []).map(line => String(line).toLowerCase())),
+    pending: false, matched: false,
+  }));
+  let width = 1;
+  for (const s of denial) width = Math.max(width, s.length);
+  for (const { fatal, info } of rules) {
+    for (const s of fatal) width = Math.max(width, s.length);
+    for (const s of info) width = Math.max(width, s.length + 2);
+  }
+  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+  let suffix = "", line = "", denied = false;
+  const endLine = text => {
+    for (const rule of rules) {
+      if (rule.pending && !rule.info.has(text)) rule.matched = true;
+      rule.pending = false;
+    }
+    line = "";
+  };
+  const scan = chunk => {
+    if ((!denial.length || denied) && !rules.length) return;
+    const text = decoder.decode(chunk, { stream: chunk !== undefined }).toLowerCase();
+    if (!denied && denial.length) {
+      const whole = suffix + text;
+      denied = denial.some(s => whole.includes(s));
+      suffix = whole.slice(-width);
+    }
+    if (!rules.length) return;
+    let start = 0;
+    for (;;) {
+      const nl = text.indexOf("\n", start);
+      const part = line + text.slice(start, nl < 0 ? undefined : nl);
+      for (const rule of rules) {
+        if (!rule.matched && !rule.pending) rule.pending = rule.fatal.some(s => part.includes(s));
+      }
+      line = part.slice(-width);
+      if (nl < 0) break;
+      endLine(line.endsWith("\r") ? line.slice(0, -1) : line);
+      start = nl + 1;
+    }
+  };
+  return {
+    push: scan,
+    finish(code) {
+      scan();
+      endLine(line);
+      return {
+        denied: code !== 0 && denied,
+        runnerFailed: code !== 0 && rules.some(r => r.matched && allowsCode(r.rule, code)),
+      };
+    },
+  };
 }
 
 /**
@@ -6221,11 +6303,11 @@ export function renderResult(v) {
   return [body, ...resultMarks(v)].join("\n");
 }
 
-function resultMarks(v, streamed = false) {
+function resultMarks(v, streamed = false, includeFiles = true) {
   const raw = v.encoding === "raw";
   const marks = [];
   // raw 和非 UTF-8 的说明已包含路径，不能再宣称这条流保留了头尾。
-  const files = raw ? [] : [!v.stdoutInvalidUtf8 && v.spillPath, !v.stderrInvalidUtf8 && v.stderrSpillPath].filter(Boolean);
+  const files = raw || !includeFiles ? [] : [!v.stdoutInvalidUtf8 && v.spillPath, !v.stderrInvalidUtf8 && v.stderrSpillPath].filter(Boolean);
   if (v.truncated && !streamed) {
     if (raw || v.stdoutInvalidUtf8 || v.stderrInvalidUtf8 || v.error) {
       marks.push("[output truncated" + (files.length ? "; saved output: " + files.join(" , ") : "") + "]");
@@ -6234,7 +6316,7 @@ function resultMarks(v, streamed = false) {
     }
   } else if (files.length) {
     // 路径展示与截断分开：非 UTF-8 原文落盘、但未超过 maxOutputBytes 时也要给出恢复路径。
-    marks.push("[full output: " + files.join(" , ") + "]");
+    marks.push((v.error ? "[saved output (may be partial): " : "[full output: ") + files.join(" , ") + "]");
   }
   if (v.error) marks.push("[error: " + v.error + "]");
   if (v.timedOut) marks.push("[timed out; process tree killed]");
@@ -6307,7 +6389,7 @@ async function resolveCwd(ctx, exec) {
   if (exec && exec.agent !== undefined) {
     const service = serviceOf(ctx, exec, "workingDirectory");
     if (service !== undefined && typeof service.ensure === "function") {
-      const dir = await service.ensure(exec.agent, exec.signal);
+      const dir = await prepare(exec.signal, () => service.ensure(exec.agent, exec.signal));
       if (typeof dir === "string" && dir.length > 0) return dir;
       throw new Error("fl_bash: working directory is unavailable");
     }
@@ -6373,7 +6455,7 @@ export async function gate(ctx, cfg, exec, command, where, memory, log, opts = {
   const rootBefore = sessionRootOf(ctx, exec);
   let outcome;
   try {
-    outcome = await approval.request({
+    outcome = await prepare(exec.signal, () => approval.request({
       agent: exec.agent,
       toolName: TOOL_NAME,
       ...(exec.callId !== undefined ? { callId: exec.callId } : {}),
@@ -6384,8 +6466,9 @@ export async function gate(ctx, cfg, exec, command, where, memory, log, opts = {
           fileTargets: cls.redirections.length > 0 || cls.fileWrites.length > 0,
         }, mode }),
       ...(exec.signal !== undefined ? { signal: exec.signal } : {}),
-    });
+    }));
   } catch (error) {
+    exec.signal?.throwIfAborted();
     throw new Error("fl_bash: not run — the approval request failed (" + errorText(error) + "); fl_bash refuses to run without an explicit approval");
   }
   if (outcome !== "allowed-once") {
@@ -6502,6 +6585,8 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
       render: (_args, value) => [{ type: "text", text: renderResult(value) }],
     },
     async execute(args, exec = {}) {
+      const activation = opts.currentActivation?.();
+      const canWarm = () => !opts.currentActivation || (activation !== undefined && activation === opts.currentActivation());
       const a = args !== null && typeof args === "object" ? args : {};
       const extra = Object.keys(a).filter((k) => !known.includes(k));
       if (extra.length > 0) throw new Error("fl_bash: unknown argument(s) " + extra.join(", ") + "; accepted: " + known.join(", "));
@@ -6534,7 +6619,15 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
       const workspace = await resolveCwd(ctx, exec);
       exec.signal?.throwIfAborted?.();
       const base = workspace ?? process.cwd();
-      const cwd = resolveWorkdir(a.workdir, base, workspace);
+      // flash-sh 在 Windows 上按 TMPDIR、TMP、TEMP 解析 /tmp。workspace-write
+      // 还可能在 confine 返回时指定本次私有目录，在那之前不要 stat 宿主同名子目录。
+      const hostTemp = process.platform === "win32" ? process.env.TMPDIR || process.env.TMP || os.tmpdir() : os.tmpdir();
+      const tempWorkdir = process.platform === "win32" && typeof a.workdir === "string" && /^\/tmp(?:\/|$)/.test(a.workdir);
+      const cwd = resolveWorkdir(a.workdir, base, workspace, process.platform, hostTemp);
+      const checkDirectory = dir => {
+        if (!isUsableWorkdir(dir)) throw new Error("fl_bash: workdir is not an existing directory: " + dir);
+        return dir;
+      };
       // 工作区边界以会话根 workspaceRoot 为准（不受 working_directory 切换放宽）
       const root = sessionRootOf(ctx, exec) ?? workspace;
       // 退回路线取两者的交集（只有同时在会话根和当前工作目录里才算工作区内）；沙箱路线两边各判一次取并集。都只会比以前更严。
@@ -6544,19 +6637,22 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
       const runOptions = {
         command: a.command, cwd, timeoutMs, maxOutputBytes: cfg.maxOutputBytes, encoding,
         description: typeof a.description === "string" ? a.description.trim().slice(0, 160) : "",
-        spillSession: exec.agent?.session, signal: exec.signal,
+        spillSession: exec.agent?.session, signal: exec.signal, canWarm,
         exitDrainGraceMs: cfg.exitDrainGraceMs, exitDrainMaxMs: cfg.exitDrainMaxMs,
       };
       // Every path reaches dispatch only after validation and approval. Admission
       // refusal must never cause a foreground retry or consume a standby slot.
-      const dispatch = run => background
-        ? startBackground(serviceOf(ctx, exec, "jobs"), exec, runOptions, a.description, opts.signalFor, run, { resultMarks, renderRawStream })
-        : run(runOptions);
+      const dispatch = run => {
+        exec.signal?.throwIfAborted();
+        return background
+          ? startBackground(serviceOf(ctx, exec, "jobs"), exec, runOptions, a.description, opts.signalFor, run, { resultMarks, renderRawStream })
+          : run(runOptions);
+      };
       if (route.kind === "fallback") {
         // ── 退回：沙箱不可用，先按命令分类器审批再校 workdir（P3-2：未审批前不暴露工作区外目录是否存在；sandbox_permissions 忽略）──
         sandboxState.note("info", "fallback:" + route.reason, "sandbox not used, falling back to per-command approval: " + route.reason);
-        await gate(ctx, cfg, exec, a.command, { cwd, workspace: narrow }, memory, log);
-        if (!isUsableWorkdir(cwd)) throw new Error("fl_bash: workdir is not an existing directory: " + cwd);
+        await gate(ctx, cfg, exec, a.command, { cwd, workspace: narrow, tmpdir: hostTemp }, memory, log);
+        checkDirectory(cwd);
         const env = executionEnv(ctx, exec);
         return dispatch(options => runPlain(options, env));
       }
@@ -6566,12 +6662,11 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
       const cwdRelToRoot = typeof standing.workspaceRoot === "string"
         ? path.relative(path.resolve(standing.workspaceRoot), path.resolve(cwd))
         : "..";
-      if ((cwdRelToRoot === "" || (!cwdRelToRoot.startsWith("..") && !path.isAbsolute(cwdRelToRoot))) && !isUsableWorkdir(cwd)) {
-        throw new Error("fl_bash: workdir is not an existing directory: " + cwd);
-      }
+      if (!tempWorkdir && (cwdRelToRoot === "" || (!cwdRelToRoot.startsWith("..") && !path.isAbsolute(cwdRelToRoot)))) checkDirectory(cwd);
       let mode = standing.mode;
       const confine = async (argv, commandFrame) => {
-        const c = await route.sandbox.confine(argv, { ...standing, mode }, exec.signal);
+        const c = await prepare(exec.signal, () => route.sandbox.confine(argv, { ...standing, mode }, exec.signal));
+        exec.signal?.throwIfAborted();
         if (!validConfinement(c)) throw new Error("invalid confinement result (no argv / unknown enforcement)");
         return { ...c, argv: [...c.argv], commandFrame };
       };
@@ -6596,12 +6691,13 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
       };
       // [ebf2798 审计 P1-2] 敏感路径按沙箱真正的可写根（会话策略的 workspaceRoot = 会话创建时的 cwd）判，而不是当前工作目录：
       // 模型用 working_directory 工具 cd 到子目录后，`echo x > ../package.json` 以前被当成「写工作区外」放给沙箱，沙箱却允许（仍在根内）。
-      const details = needsApproval(cfg.approval, standing.mode)
+      const approvalDetails = (cwd, tmpdir) => needsApproval(cfg.approval, standing.mode)
         ? mergeSandboxAskDetails(
-            sandboxAskDetails(a.command, { cwd, workspace: standing.workspaceRoot }),
-            ...(workspace !== undefined && workspace !== standing.workspaceRoot ? [sandboxAskDetails(a.command, { cwd, workspace })] : []),
+            sandboxAskDetails(a.command, { cwd, workspace: standing.workspaceRoot, tmpdir }),
+            ...(workspace !== undefined && workspace !== standing.workspaceRoot ? [sandboxAskDetails(a.command, { cwd, workspace, tmpdir })] : []),
           )
         : [];
+      const details = approvalDetails(cwd, hostTemp);
       let reasons = details.map((d) => d.reason);
       let escalatedApproved = false;
       if (a.sandbox_permissions !== undefined) {
@@ -6637,87 +6733,118 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
             reasons = details.filter((d) => !d.localWrite).map((d) => d.reason);
           }
         }
-        if (reasons.length > 0 && preparedError === null) {
-          const approval = serviceOf(ctx, exec, "approval");
-          if (approval === undefined || typeof approval.request !== "function" || exec.agent === undefined) {
-            throw new Error("fl_bash: not run — this command needs user approval (" + reasons[0] + ") but no approval channel is available");
-          }
-          const sandboxDetail = mode === "danger-full-access"
-            ? "fl_bash runs outside the DSH sandbox (session mode: " + standing.mode + ", this call escalated to " + mode + "), and this command is confirmed every time: " + reasons.join("; ") + "."
-            : "fl_bash runs inside the DSH sandbox (session mode: " + standing.mode + (mode !== standing.mode ? ", this call escalated to " + mode : "") + "), but this command is confirmed every time: " + reasons.join("; ") + ".";
-          let outcome;
-          try {
-            outcome = await approval.request({
-              agent: exec.agent,
-              toolName: TOOL_NAME,
-              ...(exec.callId !== undefined ? { callId: exec.callId } : {}),
-              ...approvalText({ kind: "sandbox", command: a.command, detail: sandboxDetail, reasons, mode, standingMode: standing.mode }),
-              ...(exec.signal !== undefined ? { signal: exec.signal } : {}),
-            });
-          } catch (error) {
-            throw new Error("fl_bash: not run — the approval request failed (" + errorText(error) + "); fl_bash refuses to run without an explicit approval");
-          }
-          if (outcome !== "allowed-once") {
-            const hint = /with inline code/.test(reasons[0]) ? ". Do not retry the same script using another inline, stdin or heredoc form." : "";
-            throw new Error("fl_bash: not run — approval " + String(outcome) + " (" + reasons[0] + ")" + hint);
-          }
-          exec.signal?.throwIfAborted?.();
-          const nowAfter = sandboxPolicyOf(ctx, exec);
-          if (!nowAfter || SANDBOX_MODE_ORDER.indexOf(nowAfter.mode) < SANDBOX_MODE_ORDER.indexOf(standing.mode) || nowAfter.workspaceRoot !== standing.workspaceRoot) {
-            throw new Error("fl_bash: not run — the session sandbox policy changed while approval was pending");
-          }
+        if (reasons.length > 0 && preparedError === null) await askSensitive(reasons);
+      }
+      async function askSensitive(reasons) {
+        const approval = serviceOf(ctx, exec, "approval");
+        if (approval === undefined || typeof approval.request !== "function" || exec.agent === undefined) {
+          throw new Error("fl_bash: not run — this command needs user approval (" + reasons[0] + ") but no approval channel is available");
+        }
+        const sandboxDetail = mode === "danger-full-access"
+          ? "fl_bash runs outside the DSH sandbox (session mode: " + standing.mode + ", this call escalated to " + mode + "), and this command is confirmed every time: " + reasons.join("; ") + "."
+          : "fl_bash runs inside the DSH sandbox (session mode: " + standing.mode + (mode !== standing.mode ? ", this call escalated to " + mode : "") + "), but this command is confirmed every time: " + reasons.join("; ") + ".";
+        let outcome;
+        try {
+          outcome = await prepare(exec.signal, () => approval.request({
+            agent: exec.agent,
+            toolName: TOOL_NAME,
+            ...(exec.callId !== undefined ? { callId: exec.callId } : {}),
+            ...approvalText({ kind: "sandbox", command: a.command, detail: sandboxDetail, reasons, mode, standingMode: standing.mode }),
+            ...(exec.signal !== undefined ? { signal: exec.signal } : {}),
+          }));
+        } catch (error) {
+          exec.signal?.throwIfAborted();
+          throw new Error("fl_bash: not run — the approval request failed (" + errorText(error) + "); fl_bash refuses to run without an explicit approval");
+        }
+        if (outcome !== "allowed-once") {
+          const hint = /with inline code/.test(reasons[0]) ? ". Do not retry the same script using another inline, stdin or heredoc form." : "";
+          throw new Error("fl_bash: not run — approval " + String(outcome) + " (" + reasons[0] + ")" + hint);
+        }
+        exec.signal?.throwIfAborted?.();
+        const nowAfter = sandboxPolicyOf(ctx, exec);
+        if (!nowAfter || SANDBOX_MODE_ORDER.indexOf(nowAfter.mode) < SANDBOX_MODE_ORDER.indexOf(standing.mode) || nowAfter.workspaceRoot !== standing.workspaceRoot) {
+          throw new Error("fl_bash: not run — the session sandbox policy changed while approval was pending");
         }
       }
-      if (!isUsableWorkdir(cwd)) throw new Error("fl_bash: workdir is not an existing directory: " + cwd);
+      if (!tempWorkdir || mode === "danger-full-access") checkDirectory(cwd);
       const env = executionEnv(ctx, exec);
       if (mode === "danger-full-access") {
         // 会话本身是完全访问，或这次升级被批准到完全访问：与原生一样不包裹
         return dispatch(async options => {
           const r = await runPlain(options, env, route.kind === "direct" ? standbyPool : null);
-          return { ...r, sandbox: { mode, denied: false } };
+          r.sandbox = { mode, denied: false };
+          return r;
         });
       }
-      const canSandboxStandby = !background && !preparedConfinement && sandboxStandbyPool !== null && mode === standing.mode && sandboxStandbyPool.canUse();
+      const canSandboxStandby = !background && !preparedConfinement && sandboxStandbyPool !== null && mode === standing.mode && canWarm() && sandboxStandbyPool.canUse();
       let confinement;
       let takenStandby = null;
       let standbyEnv = env;
-      try {
-        if (preparedError !== null) throw preparedError;
-        if (canSandboxStandby && sandboxStandbyPool.hasReady()) {
-          const sc = await route.sandbox.confine([bin, "--standby"], { ...standing, mode }, exec.signal);
-          exec.signal?.throwIfAborted?.();
-          if (!validConfinement(sc)) throw new Error("invalid confinement result (no argv / unknown enforcement)");
-          const envSpec = sandboxStandbyEnv(env, sc.argv);
-          if (envSpec.supported) {
-            const candidate = sandboxStandbyPool.take(sandboxStandbyKey(sc));
-            if (candidate !== null) {
-              takenStandby = candidate;
-              confinement = sc;
-              standbyEnv = envSpec.env;
-            }
-          }
-        }
-        if (takenStandby === null) {
-          confinement = await (preparedConfinement ?? confineDirect());
-        }
-      } catch (error) {
+      const fallbackAfterConfine = async error => {
         if (exec.signal && exec.signal.aborted) throw error;
         if (preparedConfinement) checkPreparedPolicy();
         // 仅默认审批策略可在启动前退回本次分类审核。后续调用仍重新请求隔离。
         const why = (error && error.code ? error.code + ": " : "") + errorText(error);
         if (cfg.approval !== "sandboxed") throw new Error("fl_bash: SANDBOX_UNAVAILABLE — ctx.sandbox.confine failed (" + why + "); the command did not run.");
         sandboxState.note("warn", "confine:" + why, "ctx.sandbox.confine failed (" + why + "); this call falls back to per-command approval");
-        await gate(ctx, cfg, exec, a.command, { cwd, workspace: narrow }, memory, log, { fallbackNote: "sandbox confinement failed: " + why });
+        await gate(ctx, cfg, exec, a.command, { cwd, workspace: narrow, tmpdir: hostTemp }, memory, log, { fallbackNote: "sandbox confinement failed: " + why });
+        runOptions.cwd = checkDirectory(cwd);
         return dispatch(options => runPlain(options, env));
+      };
+      const confinedCwd = async sc => {
+        checkPreparedPolicy();
+        if (!tempWorkdir) return cwd;
+        const temp = sandboxStandbyEnv(env, sc.argv, { cold: true }).tempDir ?? hostTemp;
+        const effective = resolveWorkdir(a.workdir, base, workspace, process.platform, temp);
+        if (temp !== hostTemp && !escalatedApproved) {
+          const extra = approvalDetails(effective, temp).map(d => d.reason).filter(reason => !reasons.includes(reason));
+          if (extra.length) {
+            await askSensitive(extra);
+            reasons.push(...extra);
+            checkPreparedPolicy();
+          }
+        }
+        return checkDirectory(effective);
+      };
+      if (preparedError !== null) return fallbackAfterConfine(preparedError);
+      if (canSandboxStandby && sandboxStandbyPool.hasReady()) {
+        let sc;
+        try { sc = await confine([bin, "--standby"], true); }
+        catch (error) { return fallbackAfterConfine(error); }
+        const envSpec = sandboxStandbyEnv(env, sc.argv);
+        const key = sandboxStandbyKey(sc);
+        if (envSpec.supported && canWarm() && sandboxStandbyPool.hasReady(key)) {
+          runOptions.cwd = await confinedCwd(sc);
+          exec.signal?.throwIfAborted();
+          if (canWarm()) takenStandby = sandboxStandbyPool.take(key);
+          if (takenStandby !== null) {
+            confinement = sc;
+            standbyEnv = envSpec.env;
+          }
+        }
       }
-      if (preparedConfinement || background) checkPreparedPolicy();
+      if (takenStandby === null) {
+        try { confinement = await (preparedConfinement ?? confineDirect()); }
+        catch (error) { return fallbackAfterConfine(error); }
+        runOptions.cwd = await confinedCwd(confinement);
+      }
       return dispatch(runConfined);
 
       async function runConfined(runOptions) {
+        let diagnostics;
+        const launch = launchOptions => {
+          diagnostics = sandboxDiagnostics(confinement);
+          return runFlashSh(bin, {
+            ...runOptions, ...launchOptions,
+            onData(stream, bytes) {
+              if (stream.label === "stderr") diagnostics.push(bytes);
+              runOptions.onData?.(stream, bytes);
+            },
+          });
+        };
         let r;
         if (takenStandby !== null) {
-          r = await runFlashSh(bin, {
-            ...runOptions,
+          r = await launch({
             env: standbyEnv,
             standbyChild: takenStandby,
             retryRun: async () => {
@@ -6729,43 +6856,46 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
                 const why = (error && error.code ? error.code + ": " : "") + errorText(error);
                 throw new Error("fl_bash: SANDBOX_UNAVAILABLE — ctx.sandbox.confine failed during standby retry (" + why + "); the command did not run.");
               }
+              runOptions.cwd = await confinedCwd(direct);
+              takenStandby = null;
               confinement = direct;
-              return runFlashSh(bin, { ...runOptions, env, wrap: direct });
+              return launch({ env, wrap: direct });
             },
           });
         } else {
-          r = await runFlashSh(bin, { ...runOptions, env, wrap: confinement });
+          r = await launch({ env, wrap: confinement });
         }
         const spawnFailed = isSpawnFailed(r);
-        if (spawnFailed && !isUsableWorkdir(cwd)) {
+        if (spawnFailed && !isUsableWorkdir(runOptions.cwd)) {
           // spawn 失败但 cwd 此时已不可用（如 Electron asar 或并发删除）：归因 workdir，绝不误判沙箱损坏（Issue #102）
-          throw new Error("fl_bash: workdir is not an existing directory: " + cwd);
+          throw new Error("fl_bash: workdir is not an existing directory: " + runOptions.cwd);
         }
         if (spawnFailed) {
           throw new Error("fl_bash: SANDBOX_UNAVAILABLE — could not start the sandbox runner (" + (r.error ?? "spawn failed") + ")");
         }
         // 握手前可以确定脚本未发送。否则 stderr 和退出码也可能来自已执行的命令，
         // 仅在尚未确认隔离成功的冷启动时提示，不自动重试或关闭后续会话的沙箱。
-        const stderr = stderrForDiagnostics(r);
+        const { denied, runnerFailed } = diagnostics.finish(r.exitCode);
         const unsent = isFrameUnsent(r);
-        if ((unsent || (!takenStandby && !sandboxState.confinedOnce)) && classifyRunnerFailure(r.exitCode, stderr, confinement.runnerFailureRules)) {
+        if ((unsent || (!takenStandby && !sandboxState.confinedOnce)) && runnerFailed) {
           sandboxState.note("warn", "runner-signature", unsent
             ? "possible sandbox runner failure before handshake; script not sent"
             : "possible sandbox runner failure; command execution is uncertain");
           if (unsent) throw new Error("fl_bash: SANDBOX_UNAVAILABLE — possible sandbox runner failure before handshake; script not sent.");
           throw new Error("fl_bash: SANDBOX_UNAVAILABLE — possible sandbox runner failure. The command may have run; check its effects before retrying.");
         }
-        if (!unsent && !sandboxState.confinedOnce) {
+        const started = !unsent && !runOptions.signal?.aborted && !isReadFailed(r);
+        if (started && !sandboxState.confinedOnce) {
           sandboxState.confinedOnce = true;
           if (log) log("info", "running inside the DSH sandbox (mode " + mode + ", enforcement " + confinement.enforcement + "); per-command approval is off except for sensitive-path writes and force-push / publish");
         }
-        if (!unsent && canSandboxStandby && !exec.signal?.aborted) {
+        if (started && canSandboxStandby && canWarm()) {
           try {
             sandboxStandbyPool.scheduleWarm({ sandbox: route.sandbox, policy: { ...standing, mode }, sessionId: standing.sessionId ?? exec?.agent?.session?.id });
           } catch (error) {}
         }
-        const denied = matchesSignature(r.exitCode, stderr, confinement.denialSignatures);
-        return { ...r, sandbox: { mode, denied, enforcement: confinement.enforcement, ...(denied && (WIDER_MODES[mode] ?? []).length > 0 ? { escalation: true } : {}) } };
+        r.sandbox = { mode, denied, enforcement: confinement.enforcement, ...(denied && (WIDER_MODES[mode] ?? []).length > 0 ? { escalation: true } : {}) };
+        return r;
       }
     },
   };
@@ -6846,7 +6976,14 @@ export function createPlugin({ owner = "fl-bash" } = {}) {
     function signalFor(agent, signal) {
       return AbortSignal.any([lifetime.signal, agentLifetime(agent)?.signal, signal].filter(Boolean));
     }
-    const shared = { log, standbyPool, sandboxStandbyPool, signalFor, memory: new SessionApprovals(), sandboxState: new SandboxState(log) };
+    let activation;
+    const endActivation = () => {
+      activation = undefined;
+      try { standbyPool.evict(); } catch {}
+      try { sandboxStandbyPool.evict(); } catch {}
+    };
+    const shared = { log, standbyPool, sandboxStandbyPool, signalFor, memory: new SessionApprovals(), sandboxState: new SandboxState(log),
+      currentActivation: () => activation };
     let definition = toolDefinition(ctx, cfg, bin, shared);
     const c = coordinator();
     const key = registryKey(registry);
@@ -6876,6 +7013,7 @@ export function createPlugin({ owner = "fl-bash" } = {}) {
         try {
           dispose = registry.register(definition);
           c.ours.add(definition);
+          activation = Symbol();
           claim.active = true;
           log("info", "fl_bash registered (" + bin + ")" + (claim.waiting ? " (took over after the other fl_bash went away)" : ""));
           // 只在真正生效时提醒（让位的那一行配置不生效，提醒它反而误导）
@@ -6890,8 +7028,7 @@ export function createPlugin({ owner = "fl-bash" } = {}) {
       deactivate(winner) {
         if (!claim.active) return;
         claim.active = false;
-        try { standbyPool.evict(); } catch (error) {}
-        try { sandboxStandbyPool.evict(); } catch (error) {}
+        endActivation();
         try { if (typeof dispose === "function") dispose(); } catch (error) {}
         dispose = undefined;
         log("info", "fl_bash handed over to " + winner.label + "; this row stays idle");
@@ -6939,6 +7076,7 @@ export function createPlugin({ owner = "fl-bash" } = {}) {
     };
     const release = () => {
       released = true;
+      activation = undefined;
       unwatch();
       lifetime.abort();
       try { standbyPool.dispose(true); } catch (error) {}
@@ -6965,13 +7103,21 @@ export function createPlugin({ owner = "fl-bash" } = {}) {
     // election claim and approval memory when the visible signature changes.
     function refreshJobs(supportsJobs) {
       if (released || !!definition.parameters.properties.run_in_background === supportsJobs) return;
+      const previous = definition;
       definition = toolDefinition(ctx, cfg, bin, { ...shared, supportsJobs });
       if (!claim.active) return;
       const prev = dispose;
       dispose = undefined;
       claim.active = false;
-      prev?.();
-      if (!released) claim.activate();
+      endActivation();
+      try { prev?.(); } catch (error) { log("warn", "fl_bash unregister failed: " + errorText(error)); }
+      if (released || claim.active) return;
+      elect(key);
+      if (!released && !claim.active && lookup(registry, TOOL_NAME) === undefined) {
+        // 宿主持续拒绝新签名时保留原定义。后台入口运行时仍检查实时 jobs 服务。
+        definition = previous;
+        claim.activate();
+      }
     }
     if (typeof ctx.inject === "function") {
       ctx.inject(["jobs"], jobCtx => {

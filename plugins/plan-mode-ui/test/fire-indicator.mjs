@@ -37,7 +37,15 @@ async function boot(tier = "light") {
   };
   plugin.apply(ctx);
   const session = { id: "fire-" + seq, delegationDepth: 0 };
-  handlers.get("agent/created")?.({ agent: { session, steer() {}, inject() {} } });
+  const agent = { session, steer() {}, inject() {} };
+  handlers.get("agent/created")?.({ agent });
+  const mode = active => handlers.get("session/event")(session, { type: "plan/mode", data: { active } });
+  mode(true);
+  const nextPlan = () => {
+    handlers.get("tools/result")({ agent, name: "exit_plan_mode" }, { isError: false, value: { approved: true } });
+    mode(false);
+    mode(true);
+  };
   const state = () => new Promise((resolve) => {
     const req = new EventEmitter();
     req.method = "GET";
@@ -47,14 +55,14 @@ async function boot(tier = "light") {
     route(req, res);
   });
   const planReview = () => ({
-    agent: { session },
+    agent,
     questions: [{ id: "plan-review", question: "批准这份计划吗？", intent: { kind: "plan-review", approve: "approve" } }]
   });
   const ask = (request, nextFn = () => NEXT) => {
     const l = handlers.get("user-questions/request");
     return l(request, nextFn);
   };
-  return { state, ask, planReview, session };
+  return { state, ask, planReview, session, agent, nextPlan };
 }
 
 test("真批准一次 → autoFires 加 1", async () => {
@@ -65,10 +73,12 @@ test("真批准一次 → autoFires 加 1", async () => {
   assert.equal((await state()).autoFires, 1);
 });
 
-test("连续批准 → 计数累加（客户端据此 a/b 交替）", async () => {
-  const { state, ask, planReview } = await boot();
+test("连续三次独立计划批准 → 计数累加（客户端据此 a/b 交替）", async () => {
+  const { state, ask, planReview, nextPlan } = await boot();
   await ask(planReview());
+  nextPlan();
   await ask(planReview());
+  nextPlan();
   await ask(planReview());
   assert.equal((await state()).autoFires, 3);
 });
@@ -81,11 +91,11 @@ test("不走批准路径（非计划评审）→ 计数不动", async () => {
 });
 
 test("研判模式（assess）：未回答提问前退回人工（autoFires=0），回答后批准才递增", async () => {
-  const { state, ask, planReview, session } = await boot("assess");
+  const { state, ask, planReview, agent } = await boot("assess");
   assert.equal(await ask(planReview()), NEXT, "未交互前应退回人工");
   assert.equal((await state()).autoFires, 0);
   await ask(
-    { agent: { session }, questions: [{ id: "q1", question: "选哪个方案？", options: [{ label: "A" }] }] },
+    { agent, questions: [{ id: "q1", question: "选哪个方案？", options: [{ label: "A" }] }] },
     () => Promise.resolve({ answers: [{ id: "q1", selected: ["A"] }] })
   );
   const out = await ask(planReview());

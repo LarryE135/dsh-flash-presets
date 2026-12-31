@@ -5,7 +5,8 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadAliasMap } from '../../lib/preset-alias.js';
-import { PRESET_IDS } from '../../lib/preset-catalog.js';
+import { aliasRuntime, composedRows, presetDefinitions } from '../../scripts/lib/preset-profile.mjs';
+import { readItems } from '../../scripts/lib/patch-yaml.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const arg = process.argv[2];
@@ -13,21 +14,19 @@ const text = (!arg || arg === '--composed'
   ? readFileSync(join(ROOT, 'cordis.patch.yml'), 'utf8')
   : readFileSync(arg, 'utf8')).replace(/\r\n/g, '\n');
 
-const map = loadAliasMap();
+const map = loadAliasMap(undefined, { extraFile: null });
 if (!map) {
   console.error('✖ 读不到 legacy-preset-map.json —— 别名表不存在，历史 id 无法解析');
   process.exit(1);
 }
 
-// 组合配置里「真的会被挂上」的 preset id：dump 里是 `id: preset-flash-lean-ptc-v3`，
-// 源文件里是 `- id: flash-lean-ptc-v3`（在 @deepseek-ai/dsh-agent-preset 行内）。两种都认。
-const KNOWN_PRESET_SET = new Set(PRESET_IDS);
-const present = new Set();
-for (const line of text.split(/\r?\n/)) {
-  const m = /^\s*-?\s*id:\s*['"]?preset-([A-Za-z0-9._-]+)['"]?\s*$/.exec(line);
-  if (m) { present.add(m[1]); continue; }
-  const bare = /^\s*-?\s*id:\s*['"]?([A-Za-z0-9._-]+)['"]?\s*$/.exec(line);
-  if (bare && KNOWN_PRESET_SET.has(bare[1])) present.add(bare[1]);
+let rows, present;
+try {
+  rows = composedRows(readItems(text));
+  present = presetDefinitions(rows);
+} catch (error) {
+  console.error('✖ 无法核实预设注册表：' + error.message);
+  process.exit(1);
 }
 
 const problems = [];
@@ -45,11 +44,8 @@ for (const [from, entry] of Object.entries(map.aliases)) {
 }
 
 // 别名层那一行本身也必须在：0.2.9–0.3.2 是独立行 flash-presets-alias，0.3.4 起是 flash-presets 行下的子功能。
-if (!/flash-presets-alias/.test(text) && !/- id: flash-presets\n\s+name: '?dsh-flash-presets'?\n/.test(text)) {
-  problems.push('配置里既没有 flash-presets 行也没有 flash-presets-alias 行 —— 旧会话会以「预设不存在」失败');
-} else if (/- id: flash-presets\n/.test(text) && /\n\s+alias:\n\s+enabled: false/.test(text)) {
-  problems.push('flash-presets 行把 alias.enabled 设成了 false —— 旧会话会以「预设不存在」失败');
-}
+if (!aliasRuntime(rows) || process.env.DSH_FLASH_PRESETS_ALIAS === '0')
+  problems.push('别名插件缺失、重复、已禁用或名称不匹配，旧会话无法解析');
 
 if (problems.length) {
   console.error('✖ 别名与配置不一致（' + problems.length + ' 项）');

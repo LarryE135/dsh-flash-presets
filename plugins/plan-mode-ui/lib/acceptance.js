@@ -15,7 +15,8 @@ function outcome(name, result) {
   if (name === "exit_plan_mode") return { approved: v?.approved === true };
   if (!isShell(name) || !v || (v.kind && v.kind !== "foreground")) return null;
   const spillOnlyError = typeof v.error === "string" && SPILL_WARNING_RE.test(v.error.trim());
-  if (v.sandbox?.denied || v.sandbox?.runnerFailed || v.timedOut || v.aborted || v.stopped || v.signal || (v.error && !spillOnlyError)) {
+  if (v.started === false || v.sandbox?.denied || v.sandbox?.runnerFailed || v.timedOut || v.aborted || v.stopped
+      || v.cancelled || v.canceled || v.signal || (v.error && !spillOnlyError)) {
     return { status: "blocked" };
   }
   if (!Number.isInteger(v.exitCode) || v.timedOut !== false) return null;
@@ -29,34 +30,71 @@ export function resultId(event) {
 }
 
 function remember(map, key, value) {
+  map.delete(key);
   map.set(key, value);
   if (map.size > 256) map.delete(map.keys().next().value);
 }
 
 export function createEvidence() {
   const sessions = new WeakMap();
+  function stateOf(session) {
+    if (!session || typeof session !== "object") return;
+    if (session.delegationDepth > 0 || session.header?.delegationDepth > 0 || session.header?.origin === "subagent" || session.origin === "subagent") return;
+    let state = sessions.get(session);
+    if (!state) {
+      state = { pending: new Map(), committed: new Map() };
+      sessions.set(session, state);
+    }
+    return state;
+  }
   return {
+    start(session, event) {
+      const d = event.data ?? event;
+      if (event.type === "turn/start") {
+        const state = stateOf(session);
+        if (state) {
+          state.pending.clear();
+          state.turn = event.turn ?? d.turn;
+        }
+        return;
+      }
+      const inner = event.type === "tool/ptc-dispatch-start";
+      const id = inner ? d.subCallId : d.callId;
+      if (typeof id !== "string") return;
+      const state = stateOf(session);
+      if (!state) return;
+      // 每个开始事件创建新的调用记录，即使 ID 相同、上次提交丢失或新调用没有判据。
+      remember(state.pending, id, { name: d.name, inner, turn: event.turn ?? d.turn ?? state.turn, seq: event.seq });
+    },
+    bind(exec) {
+      const call = sessions.get(exec?.agent?.session)?.pending.get(exec?.callId);
+      if (call && call.name === exec.name) call.token = exec.token;
+    },
     observe(exec, result) {
       const session = exec?.agent?.session;
-      if (!session || typeof session !== "object" || typeof exec.callId !== "string") return;
-      if (session.delegationDepth > 0 || session.header?.delegationDepth > 0 || session.header?.origin === "subagent" || session.origin === "subagent") return;
-      const fact = outcome(exec.name, result);
-      if (!fact) return;
-      let state = sessions.get(session);
-      if (!state) {
-        state = { pending: new Map(), committed: new Map() };
-        sessions.set(session, state);
-      }
-      remember(state.pending, exec.callId, { name: exec.name, ...fact });
+      if (typeof exec?.callId !== "string") return;
+      const state = stateOf(session);
+      if (!state) return;
+      const call = state.pending.get(exec.callId) ?? { turn: exec.turn ?? state.turn };
+      if ((call.token !== undefined && call.token !== exec.token)
+          || (call.turn !== undefined && exec.turn !== undefined && call.turn !== exec.turn)) return;
+      const fact = exec.signal?.aborted || exec.arguments?.background || exec.arguments?.run_in_background
+        ? null : outcome(exec.name, result);
+      call.fact = fact && (!call.name || call.name === exec.name) ? { name: exec.name, ...fact } : null;
+      remember(state.pending, exec.callId, call);
     },
     commit(session, event) {
       const state = sessions.get(session);
-      if (!state || !Number.isSafeInteger(event.seq) || event.surfaceOp?.op === "replace") return;
+      if (!state || event.surfaceOp?.op === "replace") return;
       const id = resultId(event);
-      const fact = state.pending.get(id);
-      if (!fact) return;
+      const call = state.pending.get(id);
+      const turn = event.turn ?? event.data?.turn ?? state.turn;
+      if (!call || (call.turn !== undefined && turn !== undefined && call.turn !== turn)
+          || (call.inner !== undefined && call.inner !== (event.type === "tool/ptc-dispatch"))
+          || (Number.isSafeInteger(event.seq) && event.seq <= call.seq)) return;
       state.pending.delete(id);
-      remember(state.committed, event.seq, fact);
+      if (call.fact && Number.isSafeInteger(event.seq)) remember(state.committed, event.seq, call.fact);
+      return call.fact;
     },
     forSession: (session) => sessions.get(session)?.committed,
     forget: (session) => sessions.delete(session),
@@ -135,12 +173,14 @@ function commandFor(label) {
 }
 
 export function createChecklist() {
-  let plan = [], todos = [], truncated = false;
+  let plan = [], todos = [], planTruncated = false, todosTruncated = false;
+  const completed = new Map();
   const commands = new Map();
   function reset() {
     plan = [];
     todos = [];
-    truncated = false;
+    completed.clear();
+    planTruncated = todosTruncated = false;
     commands.clear();
   }
   function trackCommands() {
@@ -152,8 +192,16 @@ export function createChecklist() {
     event(type, d) {
       if (type === "turn/start" || (type === "plan/mode" && d.active === true)) reset();
       if (type !== "todo/write" || !Array.isArray(d.todos)) return;
-      todos = d.todos.slice(0, MAX_ROWS).filter(t => typeof t?.content === "string" && t.content.trim());
-      if (!plan.length) truncated = d.todos.length > MAX_ROWS;
+      todos = [];
+      todosTruncated = false;
+      completed.clear();
+      for (const todo of d.todos) {
+        if (typeof todo?.content !== "string" || !todo.content.trim()) continue;
+        const label = todo.content.trim();
+        completed.set(label, todo.status === "completed" && completed.get(label) !== false);
+        if (todos.length < MAX_ROWS) todos.push(todo);
+        else todosTruncated = true;
+      }
       trackCommands();
     },
     start(call) {
@@ -171,9 +219,10 @@ export function createChecklist() {
         const approved = fact ? fact.approved === true : content?.length === 1
           && content[0]?.type === "text" && content[0].text === APPROVED;
         if (result.isError === false && approved) {
-          reset();
+          // 只清掉审批前的命令结论。纯正文或代码块没有计划项时仍显示本轮的待办。
+          commands.clear();
           const rows = planRows(call.args?.plan);
-          truncated = rows.length > MAX_ROWS;
+          planTruncated = rows.length > MAX_ROWS;
           plan = rows.slice(0, MAX_ROWS);
           trackCommands();
         }
@@ -188,11 +237,7 @@ export function createChecklist() {
     },
     view() {
       const labels = plan.length ? plan : todos.map(t => t.content.trim());
-      const completed = new Map();
-      for (const todo of todos) {
-        const label = todo.content.trim();
-        completed.set(label, todo.status === "completed" && completed.get(label) !== false);
-      }
+      const truncated = plan.length ? planTruncated : todosTruncated;
       const rows = labels.map((label, i) => {
         const evidence = commands.get(commandFor(label))?.evidence;
         // 同名待办可以有不同状态。映射到计划时，只有全部同名项完成才标记。

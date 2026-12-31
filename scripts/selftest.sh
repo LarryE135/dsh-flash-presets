@@ -178,10 +178,53 @@ lrc=$?
 [ "$lrc" -eq 3 ] && ok "legacy 明确报错（exit 3）" || { bad "legacy 退出码应为 3，实际 ${lrc}"; tail -4 "$TMP/legacy.log"; }
 [ ! -d "$LEG/.agent-presets/flash-lean-ptc-v1" ] && ok "legacy 不再写目录" || bad "legacy 不应写入"
 
-step "安装器容错（js-yaml 缺失不得中止）"
-# 安装器用同一 Node 进程的 execPath 校验待写文本。只在临时副本里替换校验器。
+step "无 js-yaml 的安装、卸载和拒写保护"
 FIXTURE="$TMP/installer"; mkdir -p "$FIXTURE"
 cp -R scripts presets lib package.json "$FIXTURE/"
+# 即使运行器装有 js-yaml，临时副本及它启动的子进程也只能走内置解析器。
+cat > "$FIXTURE/no-yaml.cjs" <<'NO_YAML'
+const { registerHooks } = require('node:module');
+registerHooks({
+  resolve(specifier, context, next) {
+    if (/(?:^|[\\/])js-yaml(?:[\\/]|$)/.test(specifier))
+      throw Object.assign(new Error('no js-yaml in fixture'), { code: 'MODULE_NOT_FOUND' });
+    return next(specifier, context);
+  },
+});
+NO_YAML
+NO_YAML_HOME="$TMP/no-yaml-home"; mkdir -p "$NO_YAML_HOME/profiles/web"
+NO_YAML_PATCH="$NO_YAML_HOME/profiles/web/cordis.patch.yml"
+without_yaml() (
+  cd "$FIXTURE" || exit 1
+  unset DSH_JS_YAML
+  export NODE_OPTIONS='--require=./no-yaml.cjs' DSH_HOME="$NO_YAML_HOME"
+  "$@"
+)
+printf -- '- insert:\n    - name: other\n      config:\n        text: |+\n          - id: preset-flash-lean-ptc-v3-5\n\n' > "$NO_YAML_PATCH"
+cp "$NO_YAML_PATCH" "$TMP/no-yaml.orig"
+if without_yaml bash scripts/install.sh >"$TMP/no-yaml.log" 2>&1 &&
+   without_yaml node scripts/verify-yaml.mjs "$NO_YAML_PATCH" --expect=flash-lean-ptc-v3-5 >>"$TMP/no-yaml.log" 2>&1 &&
+   grep -q '内置块状解析器' "$TMP/no-yaml.log" &&
+   without_yaml bash scripts/install.sh --uninstall >>"$TMP/no-yaml.log" 2>&1 &&
+   cmp -s "$NO_YAML_PATCH" "$TMP/no-yaml.orig"; then
+  ok "内置解析器校验实际安装结果，卸载还原用户多行文本"
+else
+  bad "无 js-yaml 的安装或卸载失败"; tail -8 "$TMP/no-yaml.log"
+fi
+printf -- '- id: keep\n  config: [\n' > "$NO_YAML_PATCH"
+cp "$NO_YAML_PATCH" "$TMP/no-yaml.broken"
+for action in --modern --uninstall; do
+  if without_yaml bash scripts/install.sh "$action" >"$TMP/no-yaml-reject.log" 2>&1 ||
+     ! cmp -s "$NO_YAML_PATCH" "$TMP/no-yaml.broken" ||
+     ! grep -q 'js-yaml@4' "$TMP/no-yaml-reject.log"; then
+    bad "内置解析器未安全拒绝损坏补丁 $action"; tail -4 "$TMP/no-yaml-reject.log"
+  else
+    ok "内置解析器拒绝损坏补丁 ${action}，原文件未变"
+  fi
+done
+
+step "外部校验器不可用时仍检查候选结构"
+# 以下故障注入只替换临时副本中的校验器。
 printf 'process.exit(2);\n' > "$FIXTURE/scripts/verify-yaml.mjs"
 NS="$TMP/ns"; mkdir -p "$NS/profiles/web"; printf '# ns\n[]\n' > "$NS/profiles/web/cordis.patch.yml"
 if DSH_HOME="$NS" bash "$FIXTURE/scripts/install.sh" --profile web >"$TMP/ns.log" 2>&1; then
@@ -189,9 +232,9 @@ if DSH_HOME="$NS" bash "$FIXTURE/scripts/install.sh" --profile web >"$TMP/ns.log
 else
   bad "verify-yaml 退出 2 时安装器中止了"; tail -4 "$TMP/ns.log"
 fi
-grep -q '校验已跳过' "$TMP/ns.log" && ok "安装器如实提示「跳过」" || bad "安装器未提示跳过"
+grep -q '外部 YAML 校验已跳过.*结构检查' "$TMP/ns.log" && ok "安装器区分外部校验跳过和已完成的结构检查" || bad "安装器未说明外部校验状态"
 grep -c 'dsh-flash-presets: managed block' "$NS/profiles/web/cordis.patch.yml" | grep -qx 2 \
-  && ok "跳过校验后托管块仍完整写入" || bad "跳过校验后托管块不完整"
+  && ok "外部校验跳过时托管块仍完整写入" || bad "外部校验跳过时托管块不完整"
 
 step "安装器失败即失败（P1-1）"
 printf 'process.exit(1);\n' > "$FIXTURE/scripts/verify-yaml.mjs"
@@ -231,7 +274,6 @@ printf -- "- insert:\n    - id: preset-flash-lean-ptc-v3b\n      name: '@deepsee
 _up1rc=0; node scripts/verify-yaml.mjs "$UP1/profiles/web/cordis.patch.yml" >"$TMP/up1.log" 2>&1 || _up1rc=$?
 case "$_up1rc" in
   0) ok "只有自加行的 profile 补丁通过 verify-yaml" ;;
-  2) if [ "${CI:-}" = "true" ]; then bad "CI 下 verify-yaml 不得跳过"; else skip "只有自加行的 profile 补丁跳过 verify-yaml（未装 js-yaml）"; fi ;;
   *) bad "只有自加行的 profile 补丁被 verify-yaml 判失败"; tail -4 "$TMP/up1.log" ;;
 esac
 
@@ -249,7 +291,6 @@ grep -q "order: 99" "$UP2/profiles/web/cordis.patch.yml" \
 _up2rc=0; node scripts/verify-yaml.mjs "$UP2/profiles/web/cordis.patch.yml" >"$TMP/up2v.log" 2>&1 || _up2rc=$?
 case "$_up2rc" in
   0) ok "升级后补丁通过 verify-yaml（兼容行不被当成外来行）" ;;
-  2) if [ "${CI:-}" = "true" ]; then bad "CI 下 verify-yaml 不得跳过"; else skip "升级后补丁跳过 verify-yaml（未装 js-yaml）"; fi ;;
   *) bad "升级后补丁未通过 verify-yaml"; tail -4 "$TMP/up2v.log" ;;
 esac
 

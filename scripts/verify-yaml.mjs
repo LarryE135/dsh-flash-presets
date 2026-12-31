@@ -26,6 +26,9 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { readItems } from './lib/patch-yaml.mjs';
+import { stripBlock } from './lib/managed-block.mjs';
+import { composedRows, presetDefinitions } from './lib/preset-profile.mjs';
 import { resolvePlatformTags } from './platform-tags.mjs';
 import { collectRowOverrides, effectiveConfig } from '../lib/row-overrides.js';
 import { compactionExpression, resolveCompactionConfig } from '../lib/compaction-config.js';
@@ -83,14 +86,14 @@ function loadYaml() {
 }
 
 const found = loadYaml();
-if (!found) {
+if (!found && process.argv.length === 2) {
   console.log('SKIP：未找到 js-yaml（npm i --no-save js-yaml@4，或用 DSH_JS_YAML=<路径> 指定）。');
   console.log('退出码 2 = 跳过，不等于通过。');
   process.exit(2);
 }
-const yaml = found.mod;
+const yaml = found?.mod;
 console.log('平台: ' + process.platform + ' / node ' + process.versions.node);
-console.log('js-yaml: ' + found.from);
+console.log('YAML: ' + (found?.from ?? '内置块状解析器'));
 
 const EXPECT = {
   'flash-lean-ptc-v3-5.patch.yml': {
@@ -111,10 +114,10 @@ const check = (cond, msg) => {
   if (!cond) failed++;
 };
 const load = file => parseYaml(fs.readFileSync(file, 'utf8'));
-const jsTagSchema = yaml.DEFAULT_SCHEMA.extend([
+const jsTagSchema = yaml?.DEFAULT_SCHEMA.extend([
   new yaml.Type('tag:yaml.org,2002:js', { kind: 'scalar', construct: () => '__JS__' }),
 ]);
-const parseYaml = text => yaml.load(text, { schema: jsTagSchema });
+const parseYaml = text => yaml ? yaml.load(text, { schema: jsTagSchema }) : readItems(text, { allowEmpty: false });
 // YAML 空字段解析为 null。新行、旧行与独立压缩设置都要遵守 Cordis 整段替换语义。
 if (process.argv.length === 2) {
   const reset = collectRowOverrides(parseYaml(`
@@ -383,7 +386,7 @@ if (args.length) {
     console.log('\n[' + (file || '待写入的补丁') + ']');
     let doc = null, text;
     try {
-      text = fs.readFileSync(file, 'utf8');
+      text = new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(file));
       doc = parseYaml(text);
     } catch (e) {
       check(false, 'YAML 解析: ' + String(e.message).split('\n')[0]);
@@ -391,29 +394,31 @@ if (args.length) {
     }
     check(Array.isArray(doc), '顶层是数组');
     if (!Array.isArray(doc)) continue;
-    const rows = doc.flatMap(e => Array.isArray(e?.insert) ? e.insert : [e])
-      .filter(r => r?.name === '@deepseek-ai/dsh-agent-preset')
-      .map(r => (r.config || {}).id);
+    let rows, managed;
+    try {
+      managed = stripBlock(text).managed;
+      // 结构校验接受用户主动禁用的定义。运行时校验另行要求行及其父组处于启用状态。
+      const inserted = composedRows(doc, { patch: true, honorDelete: false, skipDisabledGroups: false });
+      rows = [...presetDefinitions(inserted, { includeDisabled: true }).keys()];
+    } catch (error) {
+      check(false, error.message);
+      continue;
+    }
     // 只有「脚本安装写的托管块」才硬断言预设行：
     //  - 插件卡安装的 profile 补丁里根本没有本包的行（行在包的 cordis.patch.yml 里）；
     //  - 使用者在 profile 层自加的行（本机的 v2 / v3b / v3e）也不该被当成错误。
     // 以前写成「路径里带 profiles 就要求含 v3」，于是 bundle 安装的 profile 与任何自加行的 profile
     // 一律校验失败，连升级路径要写的 -lite 兼容行也写不进去。
-    const managed = text.includes('dsh-flash-presets: managed block');
-    if (!selection && (rows.length === 0 || !managed)) {
+    if (!selection && !managed) {
       console.log('  · 不是脚本安装的托管块（插件卡安装或手写），跳过预设行断言'
         + (rows.length ? '；本包预设行：' + rows.join(', ') : ''));
     } else {
-      // 用户改过的那一条会「保留他的、我们不另写一份」（同 id 只留你的），于是托管块里可能少一条。
-      // 只要这个 id 在文件里出现过（块内或块外的裸行），就算这条预设就位（第五轮审计 P1-2）。
       for (const id of required) check(rows.includes(id), '文件里有 ' + id + ' 预设行');
       const known = [...BUNDLE_IDS, 'flash-lean-ptc-v3', 'flash-lean-ptc-v3-lite', 'flash-lean-ptc-v3-balance'];
       const unknown = [...new Set(rows.filter(id => !known.includes(id)))];
       if (unknown.length > 0) {
-        console.log('  ⚠ 托管块里有本包之外的预设行（使用者自加，不计失败）：' + unknown.join(', '));
+        console.log('  · 托管块外保留了使用者自加的预设行：' + unknown.join(', '));
       }
-      const dup = [...new Set(rows.filter((id, i) => rows.indexOf(id) !== i))];
-      check(dup.length === 0, '托管块里同一预设不重复（实际重复: ' + (dup.join(', ') || '无') + '）');
     }
   }
 } else {

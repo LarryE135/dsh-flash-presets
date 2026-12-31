@@ -219,6 +219,8 @@ for (const [ptc, shell] of [[false, false], [true, false], [false, true], [true,
   a.emit(ptc ? { type: "tool/ptc-dispatch-start", data: { ...args, subCallId: "a" } }
     : { type: "tool/call", data: { ...args, callId: "a" } });
   writeFileSync(file, "plan written by A");
+  if (shell) a.handlers.get("tools/result")({ ...args, agent: a.agent, callId: "a" },
+    { isError: false, value: { exitCode: 0, timedOut: false } });
   a.emit(ptc ? { type: "tool/ptc-dispatch", data: { subCallId: "a", isError: false } }
     : { type: "tool/result", data: { message: { source: { callId: "a" }, isError: false } } });
   b.emit({ type: "tool/call", data: { ...args, callId: "b" } });

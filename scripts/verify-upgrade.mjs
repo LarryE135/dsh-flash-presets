@@ -8,9 +8,11 @@ import zlib from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { aliasCandidates, loadAliasMap } from '../lib/preset-alias.js';
-import { readEffectivePreset } from './lib/session-scan.mjs';
+import { readEffectivePreset, sessionDirName } from './lib/session-scan.mjs';
+import { inspectProfile } from './lib/preset-profile.mjs';
+import { readItems } from './lib/patch-yaml.mjs';
 import { replacePatch } from './lib/patch-file.mjs';
-import { computePackageChecksums } from '../lib/package-integrity.js';
+import { checkPackageIntegrity, computePackageChecksums } from '../lib/package-integrity.js';
 import { checkVersion, compareVersions } from './check-publish-version.mjs';
 import { stageRuntimeBinary } from '../plugins/flash-sh/lib/fl-bash/runtime-bin.js';
 import { sha256File } from '../plugins/flash-sh/lib/fl-bash/env.js';
@@ -125,6 +127,17 @@ function verifyImportApiParity() {
 // 模拟同进程原地更新。入口重新加载时，Node 可能仍按原 URL 复用旧依赖的模块命名空间。
 async function verifyHotUpgrade() {
   const dir = path.join(home, 'hot-upgrade');
+  const prevHome = process.env.DSH_HOME;
+  process.env.DSH_HOME = dir;
+  try {
+    await loadHotUpgrade(dir);
+  } finally {
+    if (prevHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = prevHome;
+  }
+}
+
+async function loadHotUpgrade(dir) {
   const lib = path.join(dir, 'lib');
   const load = (name, query = '') => import(pathToFileURL(path.join(lib, name)).href + query);
   fs.mkdirSync(path.join(lib, 'fl-bash'), { recursive: true });
@@ -167,6 +180,9 @@ async function verifyHotUpgrade() {
     'index.js': 'export default { name: "old-plan-mode", apply() {} };',
     'delivery-gate.js': 'export const name = "old-delivery-gate"; export function apply() {}',
     'package-integrity.js': 'export const checkPackageIntegrity = () => ({ ok: false, skipped: "stale-cache", checked: 0, modified: ["stale-cache"], missing: [], extra: [] });',
+    'shell-preference.js': 'export const __stalePreference = true;',
+    'compaction-budget.js': 'export const __staleBudget = true;',
+    'plan-copy.js': 'export const __staleCopy = true;',
     'settings-route.js': 'export const __staleSettingsRoute = true;',
     'settings-store.js': 'export const __staleSettingsStore = true;',
     'host-auth.js': 'export const __staleHostAuth = true;',
@@ -184,30 +200,38 @@ async function verifyHotUpgrade() {
     'tool-concurrency.js': 'export const installToolConcurrency = () => { throw new Error("stale tool-concurrency"); }; export const sessionTools = () => [];',
   };
   const legacyApis = {
-    'fl-bash.js': [2, 3, 4, 5, 6, 7, 8, 9],
+    'fl-bash.js': [2, 3, 4, 5, 6, 7, 8, 9, 10],
     'fl-bash/approval-ui.js': [2, 3],
     'fl-bash/env.js': [2, 3],
     'fl-bash/runtime-bin.js': [2],
-    'fl-bash/spill.js': [2, 3],
-    'fl-bash/standby.js': [2, 3, 4, 5, 6],
-    'alias-plugin.js': [2, 3],
-    'core.js': [2, 3, 4],
-    'index.js': [2, 3, 4, 5, 6, 7, 8],
-    'delivery-gate.js': [2, 3, 4, 5],
-    'package-integrity.js': [2],
-    'settings-route.js': [2, 3, 4],
-    'settings-store.js': [2],
-    'preset-alias.js': [2, 3],
-    'row-overrides.js': [2],
+    'fl-bash/spill.js': [2, 3, 4, 5],
+    'fl-bash/standby.js': [2, 3, 4, 5, 6, 7],
+    'alias-plugin.js': [2, 3, 4],
+    'core.js': [2, 3, 4, 5],
+    'index.js': [2, 3, 4, 5, 6, 7, 8, 9],
+    'delivery-gate.js': [2, 3, 4, 5, 6, 7],
+    'package-integrity.js': [2, 3],
+    'settings-route.js': [2, 3, 4, 5],
+    'settings-store.js': [2, 3],
+    'preset-alias.js': [2, 3, 4],
+    'row-overrides.js': [2, 3],
     'host-auth.js': [2],
-    'tool-concurrency.js': [2, 3],
-    'monitor-route.js': [2],
-    'plan-paths.js': [2],
-    'plan-bridge.js': [2, 3, 4, 5],
-    'plan-routes.js': [2, 3, 4, 5, 6, 7],
-    'insights-route.js': [2, 3, 4],
-    'insights.js': [2],
+    'tool-concurrency.js': [2, 3, 4],
+    'monitor-route.js': [2, 3],
+    'plan-paths.js': [2, 3],
+    'plan-bridge.js': [2, 3, 4, 5, 6],
+    'plan-routes.js': [2, 3, 4, 5, 6, 7, 8],
+    'insights-route.js': [2, 3, 4, 5],
+    'insights.js': [2, 3],
     'prompt-cache.js': [2],
+    'fl-bash/coordinator.js': [2],
+    'fl-bash/jobs.js': [2],
+    'plan-store.js': [2],
+    'review-guard.js': [2],
+    'acceptance.js': [2],
+    'shell-preference.js': [2],
+    'compaction-budget.js': [2],
+    'plan-copy.js': [2],
   };
   for (const [file, source] of Object.entries(legacy)) {
     fs.writeFileSync(path.join(lib, file), source);
@@ -217,15 +241,15 @@ async function verifyHotUpgrade() {
   }
   // 单独预热 guidance 的旧版本，避免污染裸模块。
   fs.writeFileSync(path.join(lib, 'guidance.js'), 'export const isHybridGuidanceEnabled = () => false; export default { name: "old-guidance", apply() {} };');
-  for (const ver of [2, 3, 4, 5, 6, 7]) await load('guidance.js', '?api=' + ver);
+  for (const ver of [2, 3, 4, 5, 6, 7, 8]) await load('guidance.js', '?api=' + ver);
   fs.cpSync(path.join(repo, 'lib'), lib, { recursive: true });
   fs.mkdirSync(path.join(dir, 'plan-mode-ui'));
   fs.writeFileSync(path.join(dir, 'plan-mode-ui/state.json'), '{"default":{"tier":"assess"}}');
-  const { createPlanStore } = await load('plan-store.js', '?api=2');
+  const { createPlanStore } = await load('plan-store.js', '?api=3');
   assert.equal(createPlanStore().getState().default.tier, 'assess');
   fs.mkdirSync(path.join(dir, 'flash-presets'));
   fs.writeFileSync(path.join(dir, 'flash-presets/settings.json'), '{"context":{"presets":{"flash-lean-ptc-v3-5":{"retainTokens":12345}}}}');
-  const { createSettingsStore } = await load('settings-store.js', '?api=3');
+  const { createSettingsStore } = await load('settings-store.js', '?api=4');
   const store = createSettingsStore({ env: { DSH_HOME: dir } });
   assert.equal(store.getState().context.presets['flash-lean-ptc-v3-5'].retainTokens, 12345);
   const bundleMod = await load('bundle.js');
@@ -233,9 +257,7 @@ async function verifyHotUpgrade() {
   {
     const mounted = [];
     const cleanups = [];
-    const prevHome = process.env.DSH_HOME;
     const saved = { info: console.info, warn: console.warn, error: console.error };
-    process.env.DSH_HOME = dir;
     console.info = console.warn = console.error = () => {};
     try {
       await bundleMod.apply({
@@ -245,8 +267,6 @@ async function verifyHotUpgrade() {
       }, bundleMod.BUNDLE_DEFAULTS);
     } finally {
       Object.assign(console, saved);
-      if (prevHome === undefined) delete process.env.DSH_HOME;
-      else process.env.DSH_HOME = prevHome;
     }
     const st = bundleMod.bundleState();
     assert.equal(st.features.core, 'mounted', '热更新不应命中旧 core.js?api=2/?api=3、tool-concurrency.js?api=2 或 host-auth.js?api=2 缓存: ' + st.features.core);
@@ -278,8 +298,174 @@ async function verifyHotUpgrade() {
   console.log('✓ 旧版 ESM 依赖已缓存时可加载新版入口、计划状态、上下文设置和 fl-bash');
 }
 
+// 独立的临时 home，检查的是迁移程序是否真的写盘，以及回滚能否还原每个原始字节。
+function verifyProfileSafety() {
+  const isolated = path.join(home, 'profile-safety');
+  const folder = path.join(isolated, 'profiles', 'web');
+  const file = path.join(folder, 'cordis.patch.yml');
+  const manifest = path.join(folder, 'package.json');
+  const dump = path.join(isolated, 'dump.yml');
+  const cache = path.join(isolated, 'storages', 'session_projcache', 'sessions');
+  const legacy = 'flash-lean-ptc-v3', target = map.canonical;
+  const row = (id, name) => "- id: " + name + "\n  name: '@deepseek-ai/dsh-agent-preset'\n  config:\n    id: " + id + "\n";
+  const indent = text => text.replace(/^(?=.)/gm, '    ');
+  const insert = text => '- insert:\n' + indent(text);
+  const custom = row(legacy, 'custom-row');
+  const current = row(target, 'current-row');
+  const group = "- id: outer\n  group: true\n  config:\n    - id: inner\n      group: true\n      config:\n" + indent(indent(custom));
+  const nested = group + current;
+  fs.mkdirSync(isolated);
+  env.DSH_HOME = isolated;
+  try {
+    for (const audit of ['audit-compat', 'audit-align']) run(audit, 0, '--json');
+    fs.mkdirSync(folder, { recursive: true });
+    fs.mkdirSync(cache, { recursive: true });
+    const records = ['..demo', 'abc.def', '文~😀'].map(id => {
+      const log = path.join(isolated, 'sessions', '--fixture--', sessionDirName(id), 'session.v4.jsonl.zstd');
+      const before = frame({ type: 'session', id, cwd: '/fixture', version: 4, agentPreset: legacy });
+      fs.mkdirSync(path.dirname(log), { recursive: true });
+      fs.writeFileSync(log, before);
+      return { log, before, projection: path.join(cache, id + '.json') };
+    });
+    const script = 'retarget-session-presets';
+    const apply = ['--apply', '--yes', '--force', '--ids', legacy];
+    const unchanged = () => {
+      for (const r of records) {
+        assert.deepEqual(fs.readFileSync(r.log), r.before);
+        if (fs.existsSync(r.projection) && fs.statSync(r.projection).isFile())
+          assert.equal(fs.readFileSync(r.projection, 'utf8'), 'stale');
+      }
+    };
+    const reject = (...args) => {
+      const hadCache = records.map(r => fs.existsSync(r.projection));
+      run(script, 1, ...apply, ...args);
+      unchanged();
+      assert.deepEqual(records.map(r => fs.existsSync(r.projection)), hadCache);
+    };
+    for (const r of records) fs.writeFileSync(r.projection, 'stale');
+    const roster = () => inspectProfile({ home: isolated, profile: 'web', offline: true });
+    fs.writeFileSync(file, insert(nested));
+    const blockOnly = readItems(nested, { blockOnly: true });
+    assert.equal(blockOnly[0].config[0].config[0].config.id, legacy);
+    const wrapped = '- id: sample\n  config: !!js "enabled &&\n    ready"\n';
+    assert.deepEqual(readItems(wrapped, { blockOnly: true })[0].config, { __jsExpr: 'enabled && ready' });
+    assert.equal(roster().confirmedIds.has(legacy), true);
+    reject();
+    for (const text of [nested, custom + current]) {
+      fs.writeFileSync(dump, text);
+      reject('--dump', dump);
+    }
+    fs.writeFileSync(dump, nested.replace('  group: true', '  group: true\n  disabled: true'));
+    run(script, 0, '--dump', dump);
+    fs.writeFileSync(dump, nested.replace('  group: true', '  group: !!js someCondition'));
+    reject('--dump', dump);
+    fs.writeFileSync(file, insert(nested.replace('  group: true', '  group: true\n  disabled: True')));
+    assert.equal(roster().confirmedIds.has(legacy), false);
+    run(script, 0);
+    console.log('✓ INSTALL-02 平铺、嵌套、多层、禁用与动态组，重名拒写后会话字节不变');
+
+    const bundle = (name, files) => {
+      const root = path.join(folder, 'node_modules', name);
+      fs.mkdirSync(root, { recursive: true });
+      fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name,
+        dsh: { bundle: { patch: files.map((_, i) => './' + i + '.yml') } } }));
+      files.forEach((text, i) => fs.writeFileSync(path.join(root, i + '.yml'), text));
+    };
+    const bundles = names => fs.writeFileSync(manifest, '\uFEFF' + JSON.stringify({ dsh: { profile: { bundles: names } } }));
+    fs.writeFileSync(file, insert(current));
+    bundle('custom-presets', [insert(row('earlier', 'custom-row')), '- id: custom-row\n  config:\n    id: ' + legacy + '\n']);
+    bundle('disable-custom', ['- id: custom-row\n  disabled: true\n']);
+    bundles(['disable-custom', 'custom-presets']);
+    assert.ok(roster().confirmedIds.has(legacy));
+    reject();
+    bundles(['custom-presets', 'disable-custom']);
+    assert.equal(roster().confirmedIds.has(legacy), false);
+    run(script, 0);
+    bundle('disable-custom', ['- delete: custom-row\n']);
+    assert.equal(roster().reliable, false);
+    reject();
+    bundle('disable-custom', ['- id: custom-row\n  name: wrong-name\n  disabled: true\n']);
+    reject();
+    for (const malformed of ['', '# truncated\n', 'null\n', '- insert:\n', '- insert: text\n',
+      '- id: custom-row\n  config: value # end\n    stray\n',
+      '- id: custom-row\n  disabled: [', '- insert:\n    - id: x\n      group: !!js unknown\n', Buffer.from([0xff])]) {
+      // 本地定义本来可以授权迁移。独立的损坏层不能被当成空数组略过。
+      bundle('disable-custom', [malformed]);
+      bundles(['disable-custom']);
+      assert.equal(roster().reliable, false, String(malformed));
+      reject();
+    }
+    fs.unlinkSync(path.join(folder, 'node_modules', 'disable-custom', '0.yml'));
+    reject();
+    bundles(['missing-bundle']);
+    reject();
+    for (const bad of ['{broken', '{"dsh":{"profile":{"bundles":{}}}}']) {
+      fs.writeFileSync(manifest, bad);
+      assert.equal(roster().reliable, false);
+      reject();
+    }
+    bundles([]);
+    const globalPatch = path.join(isolated, 'cordis.patch.yml');
+    for (const malformed of ['', '# truncated\n', 'null\n', '- insert: null\n', '- insert:\n    - bad\n',
+      '- id: current-row\n  name: [', '- insert:\n    - id: old\n      group: true\n      config: !!js unknown\n']) {
+      fs.writeFileSync(globalPatch, malformed);
+      assert.equal(roster().reliable, false, String(malformed));
+      reject();
+    }
+    fs.unlinkSync(globalPatch);
+    assert.equal(fs.existsSync(path.join(isolated, 'backups')), false);
+    console.log('✓ INSTALL-03 跨包新增、覆盖、禁用、删除和顺序，缺声明目标或清单损坏拒写');
+
+    // 模拟版本查询能用而 dump 失败的 CLI。显式导出及明确选择离线应不受此故障影响。
+    const bin = path.join(isolated, 'bin');
+    const win = process.platform === 'win32';
+    const cli = path.join(bin, win ? 'dsh.cmd' : 'dsh');
+    fs.mkdirSync(bin);
+    run('verify-runtime', 2);
+    env.PATH = bin;
+    fs.writeFileSync(cli, win ? '@echo off\r\nif "%1"=="--version" (echo 0.4.1&exit /b 0)\r\nexit /b 8\r\n'
+      : '#!/bin/sh\nif [ "$1" = "--version" ]; then echo 0.4.1; exit 0; fi\nexit 8\n', { mode: 0o755 });
+    fs.writeFileSync(dump, custom + current);
+    fs.writeFileSync(file, insert(custom + current));
+    for (const audit of ['audit-compat', 'audit-align']) {
+      assert.ok(JSON.parse(run(audit, 1, '--json')).configError);
+      assert.ok(JSON.parse(run(audit, 1, '--json', '--profile', 'typo')).configError);
+      assert.equal(JSON.parse(run(audit, 0, '--json', '--offline')).configError, null);
+      assert.equal(JSON.parse(run(audit, 0, '--json', '--dump', dump)).configError, null);
+    }
+    run('verify-runtime', 1);
+    fs.writeFileSync(cli, (win ? '@echo off\r\n' : '#!/bin/sh\n') + '"' + process.execPath + '" -e "setTimeout(()=>{},500)"\n');
+    const test = 'import { inspectProfile } from ' + JSON.stringify(pathToFileURL(path.join(repo, 'scripts/lib/preset-profile.mjs')).href) +
+      '; console.log(inspectProfile({ home: process.env.DSH_HOME, profile: "web", dumpTimeout: 20 }).error)';
+    const timeout = spawnSync(process.execPath, ['--input-type=module', '-e', test], { env, encoding: 'utf8', timeout: 10000 });
+    assert.match(timeout.stdout, /ETIMEDOUT/);
+    env.PATH = '';
+    console.log('✓ INSTALL-09 CLI 缺失、执行失败、超时、显式离线、指定导出、错误 profile 和无会话空目录');
+
+    fs.writeFileSync(file, insert(current));
+    for (const r of records) fs.writeFileSync(r.projection, 'stale');
+    run(script, 0, ...apply);
+    for (const r of records) {
+      assert.equal(readEffectivePreset(r.log).effective, target);
+      assert.equal(fs.existsSync(r.projection), false);
+      fs.writeFileSync(r.projection, 'stale after migration');
+    }
+    const backups = path.join(isolated, 'backups');
+    run(script, 0, '--force', '--revert', path.join(backups, fs.readdirSync(backups)[0]));
+    unchanged();
+    for (const r of records) assert.equal(fs.existsSync(r.projection), false);
+    for (const r of records) fs.mkdirSync(r.projection);
+    reject();
+    console.log('✓ INSTALL-12 双点开头、点号、Unicode 会话的迁移与回滚清缓存，无法清理时拒写');
+  } finally {
+    env.DSH_HOME = home;
+    env.PATH = '';
+  }
+}
+
 try {
   verifyImportApiParity();
+  verifyProfileSafety();
   await verifyHotUpgrade();
   for (const f of ['package.json', 'cordis.patch.yml', 'presets/legacy-preset-map.json', 'lib/preset-alias.js', 'lib/bundle.js', 'lib/hybrid.js', 'lib/hybrid-text.js', 'lib/alias-plugin.js']) {
     fs.mkdirSync(path.dirname(path.join(installed, f)), { recursive: true });
@@ -577,14 +763,27 @@ try {
   fs.unlinkSync(path.join(installed, 'lib', 'fl-bash.js'));
 
   const fileList = path.join(installed, 'package-checksums.json');
+  const details = JSON.parse(fs.readFileSync(path.join(installed, 'package.json'), 'utf8')).files
+    .filter(rel => rel.startsWith('docs/plugin-detail.'));
+  assert.ok(details.includes('docs/plugin-detail.ru.md'));
+  fs.mkdirSync(path.join(installed, 'docs'), { recursive: true });
+  for (const rel of details) fs.copyFileSync(path.join(repo, rel), path.join(installed, rel));
   fs.writeFileSync(fileList, JSON.stringify(computePackageChecksums(installed)));
+  for (const rel of details) {
+    const file = path.join(installed, rel);
+    fs.appendFileSync(file, '\nlocal change to ' + rel);
+    assert.deepEqual(checkPackageIntegrity(installed).modified, [rel]);
+    fs.copyFileSync(path.join(repo, rel), file);
+  }
+  for (const rel of details) fs.appendFileSync(path.join(installed, rel), '\nlocal change to ' + rel);
   fs.writeFileSync(path.join(installed, 'lib', 'added.js'), 'extra');
   fs.appendFileSync(entry, '\n// changes');
   for (let i = 0; i < 2; i++) run('doctor', 1, '--backup-local-edits'); // 夹具没有 DSH CLI
   const localEdits = fs.readdirSync(backups).filter(x => x.startsWith('dsh-flash-presets-'));
   assert.equal(localEdits.length, 2);
-  for (const dir of localEdits) for (const name of ['added.js', 'alias-plugin.js'])
-    assert.deepEqual(fs.readFileSync(path.join(backups, dir, 'lib', name)), fs.readFileSync(path.join(installed, 'lib', name)));
+  for (const dir of localEdits) for (const rel of ['lib/added.js', 'lib/alias-plugin.js', ...details])
+    assert.deepEqual(fs.readFileSync(path.join(backups, dir, rel)), fs.readFileSync(path.join(installed, rel)));
+  console.log('✓ INSTALL-15 逐语言检测发布白名单内的插件详情改动，核对连续两次 doctor 备份');
 
   const snippet = '- id: text\n  config:\n    message: |\n' +
     '      # >>> tune-runtime: PTC 常驻运行时\n      keep this text\n      # <<< tune-runtime <<<\n' +
@@ -709,6 +908,33 @@ try {
   run('verify-runtime', 1, patch, '--defaults');
   fs.writeFileSync(patch, fs.readFileSync(patch, 'utf8').replaceAll('thresholdRatio: 0.51', 'thresholdRatio: 1.7'));
   run('verify-runtime', 1, patch);
+
+  // 用最终插件树校验，不以注释、同名行、禁用组或另一份 config.id 代替有效定义。
+  {
+    const bundle = fs.readFileSync(path.join(repo, 'cordis.patch.yml'), 'utf8');
+    const fixture = path.join(home, 'runtime-config.yml');
+    const target = map.canonical;
+    const probe = path.join(repo, 'tools/probe/alias-vs-config.mjs');
+    const checkConfig = (name, text, expected) => {
+      fs.writeFileSync(fixture, text);
+      run('verify-runtime', expected, fixture);
+      const check = spawnSync(process.execPath, [probe, fixture], { cwd: home, env, encoding: 'utf8' });
+      assert.equal(check.status, expected, name + ': ' + check.stdout + check.stderr);
+    };
+    checkConfig('发行包', bundle, 0);
+    checkConfig('自定义行 ID', bundle.replace('- id: preset-' + target + '\n', '- id: custom-row\n'), 0);
+    checkConfig('禁用预设', bundle + '\n- id: preset-' + target + '\n  disabled: True\n', 1);
+    checkConfig('错误的插件名', bundle.replace("name: '@deepseek-ai/dsh-agent-preset'", "name: 'other'"), 1);
+    checkConfig('修改 config.id', bundle.replace('        id: ' + target + '\n', '        id: other\n'), 1);
+    checkConfig('禁用运行时行', bundle + '\n- id: flash-presets\n  disabled: true\n', 1);
+    checkConfig('别名关闭', bundle + '\n- id: flash-presets\n  config:\n    alias:\n      enabled: false\n', 1);
+    checkConfig('别名启用状态无法确定', bundle + '\n- id: flash-presets\n  config:\n    alias: !!js conditionalAlias\n', 1);
+    checkConfig('错名运行时行', bundle.replace("name: 'dsh-flash-presets'", "name: 'unrelated'"), 1);
+    checkConfig('仅在注释中提及别名', bundle.replace('- id: flash-presets\n', '- id: unrelated\n') + '\n# flash-presets-alias\n', 1);
+    checkConfig('重复预设', bundle + "\n- insert:\n    - id: extra\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: " + target + '\n', 1);
+    checkConfig('禁用父组', bundle.replace('- insert:\n', '- insert:\n    - id: parent\n      group: true\n      disabled: true\n- id: parent\n  insert:\n'), 1);
+    console.log('✓ INSTALL-10 合成校验与别名探针对错名、错误 ID、禁用行及组、注释、重复和关闭别名均拒绝');
+  }
 
   // 在同一份独立安装上切换 CLI。只提供 --version，避免调用开发机的真实宿主。
   const bin = path.join(home, 'dsh-bin');

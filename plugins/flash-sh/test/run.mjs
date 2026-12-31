@@ -21,6 +21,10 @@ ok = run(process.execPath, [path.join(dir, "adversarial.mjs")]) && ok;
 ok = run(process.execPath, [path.join(dir, "sandbox.mjs")]) && ok;
 ok = run(process.execPath, [path.join(dir, "sandbox-standby.mjs")]) && ok;
 ok = run(process.execPath, [path.join(dir, "output-exit.mjs")]) && ok;
+ok = run(process.execPath, [path.join(dir, "audit-shell.mjs")]) && ok;
+if (process.platform === "win32" && process.arch === "x64") {
+  ok = run(process.execPath, [path.join(dir, "check-flash-sh.mjs")]) && ok;
+}
 if (process.env.FLASH_SH_TEST_BIN || (process.platform === "win32" && process.arch === "x64")) {
   ok = run(process.execPath, [path.join(dir, "engine-regress.mjs")]) && ok;
 }

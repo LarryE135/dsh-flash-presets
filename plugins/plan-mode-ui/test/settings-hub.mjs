@@ -284,6 +284,14 @@ ok("组合包拉取设置成功并解析 3 个可扩展分区",
     mini2.textOf(titleNode) === "Flash 预设"
     && tabBtns.length === 3
     && mini2.textOf(tabBtns[1]).includes("上下文管理") && mini2.textOf(tabBtns[1]).includes("2"));
+  bundled.__debug.gTier = "off";
+  bundled.__debug.gAutoApprove = true;
+  cur = mini2.render(bundled.__PlanSettings, sm);
+  const auto = mini2.findAll(cur.tree, n => n.props?.["aria-label"] === "自动批准")[0];
+  ok("PLAN-17 全局档位关闭后仍能撤销自动批准，并说明单独启用计划的对话会继承开关",
+    auto?.props.disabled === false && auto.props["aria-checked"] === "true"
+    && mini2.textOf(cur.tree).includes("单独启用计划的对话仍可继承此开关"));
+  bundled.__debug.gAutoApprove = false;
 
   // 切到「上下文管理」Tab
   tabBtns[1].props.onClick();
@@ -324,6 +332,21 @@ ok("组合包拉取设置成功并解析 3 个可扩展分区",
   cur = mini2.render(bundled.__PlanSettings, sm);
   const advBox = mini2.findAll(cur.tree, (n) => n.props && n.props.className === "pmo-ctx-adv");
   ok("展开高级参数展示 retainTokens 保留预算控制项", advBox.length === 1 && mini2.textOf(advBox[0]).includes("retainTokens") && mini2.textOf(advBox[0]).includes("40K"));
+  const retainInput = () => mini2.findAll(mini2.render(bundled.__PlanSettings, sm).tree,
+    n => n.type === "input" && n.props?.type === "number" && n.props["aria-label"]?.includes("retainTokens"))[0];
+  postedBodies = [];
+  for (const value of ["0", "23456", "500000", "", "-1", "1.5", "500001"]) {
+    retainInput().props.onBlur({ currentTarget: { value } });
+    await new Promise(r => setImmediate(r));
+  }
+  ok("PLAN-24 可设置零、非快捷值和上限，忽略空值、非整数与越界值",
+    postedBodies.map(p => p.context.presets["flash-lean-ptc-v3-5"].retainTokens).join() === "0,23456,500000", postedBodies);
+  mockBundleSnapshot.context.envLocks.retainTokens = true;
+  await bundled.__fetchBundleSettings();
+  const locked = retainInput();
+  locked.props.onBlur({ currentTarget: { value: "1234" } });
+  await new Promise(r => setImmediate(r));
+  ok("PLAN-24 环境锁生效时不能通过数字输入覆盖", locked.props.disabled && postedBodies.length === 3);
 
   // 动态扩展性：后端返回 3 个预设 + 环境变量锁定时，UI 自动渲染 3 根滑块并置灰锁定项 + 提示条
   mockBundleSnapshot.context.presets.push({
@@ -583,6 +606,12 @@ ok("dispose 清理组合包设置状态", bundled.__debug.bundleSettings === nul
       ok("P1-8: 先发 A 成功、后发 B 失败时保留 A 已落盘快照 0.61 并报告 B 错误",
         S4.bundleSettings?.context?.presets?.[0]?.effective?.thresholdRatio === 0.61
         && S4.bundleSettingsError.includes("p-b 500"));
+      const pOtherField = m4.__saveBundleSettings({ context: { presets: { "p-b": { retainTokens: 12345 } } } });
+      await new Promise(r => setImmediate(r));
+      pendingPosts[5].resolve({ ok: true, status: 200, json: async () => mkSnap(0.61, 0.55) });
+      await pOtherField;
+      ok("PLAN-18 同一预设的保留量保存成功，仍显示阈值写入失败",
+        S4.bundleSettingsError.includes("p-b 500") && S4.bundleSaveState === "error");
 
       // 场景 3: POST 在途期间重挂触发 GET → GET 排在 POST 之后且不丢弃 POST 快照
       const events = [];

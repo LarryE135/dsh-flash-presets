@@ -40,6 +40,10 @@ function parseCsvHeaderCols(line) {
   return cols;
 }
 const quiet = process.argv.includes("--quiet");
+function requireTasks(ids, prefix, count, suite) {
+  const expected = Array.from({ length: count }, (_, i) => prefix + String(i + 1).padStart(2, "0"));
+  if (ids.size !== count || expected.some(id => !ids.has(id))) fail(suite, "题目编号应为 " + expected.join(", "));
+}
 
 const problems = [];
 const notes = [];
@@ -180,6 +184,7 @@ else {
       fail("base-v1", "任务目录.json 存在缺失或重复的 task_id");
     }
     const actualDirSet = new Set(actualDirs);
+    requireTasks(actualDirSet, "O", 8, "base-v1");
     for (const d of actualDirs) {
       if (!catalogIdSet.has(d)) {
         fail("base-v1", "发现未在 任务目录.json 中登记的目录：" + d);
@@ -215,7 +220,26 @@ else {
     } else {
       const lines = readFileSync(catCsv, "utf8").replace(/^\uFEFF/, "").split(/\r?\n/).filter((l) => l.trim().length > 0);
       const hdr = parseCsvHeaderCols(lines[0] || "");
-      if (!hdr.includes("task_id")) fail("base-v1", "任务目录.csv 表头缺 task_id（被覆盖过？）");
+      const columns = ["task_id", "title", "scale", "input_files", "input_bytes", "output_rows", "manifest_sha256"];
+      if (hdr.length !== columns.length || columns.some(k => !hdr.includes(k))) fail("base-v1", "任务目录.csv 表头错误");
+      const pending = new Map(catalog.map(task => [task?.task_id, task]));
+      for (const line of lines.slice(1)) {
+        const values = parseCsvHeaderCols(line);
+        const id = values[hdr.indexOf("task_id")];
+        const task = pending.get(id);
+        if (!task || values.length !== hdr.length) {
+          fail("base-v1", "任务目录.csv 记录无效或编号重复 " + id);
+          continue;
+        }
+        pending.delete(id);
+        const output = Object.entries(task.output_rows ?? {}).map(([file, rows]) => file + ":" + rows).join(";");
+        for (const k of columns) {
+          if (values[hdr.indexOf(k)] !== (k === "output_rows" ? output : String(task[k]))) {
+            fail(id, "任务目录.csv 与 JSON 不符 " + k);
+          }
+        }
+      }
+      for (const id of pending.keys()) fail("base-v1", "任务目录.csv 缺少 " + id);
       if (lines.length - 1 !== catalog.length) {
         fail("base-v1", "任务目录.csv 行数 " + (lines.length - 1) + " ≠ 任务目录.json 题目数 " + catalog.length);
       }
@@ -243,7 +267,7 @@ else {
     if (/^[A-Z]\d+$/.test(d)) ids.push(d);
     else fail("addendum-v1", "发现非标准题目目录：" + d);
   }
-  if (ids.length === 0) fail("addendum-v1", "没有题目目录");
+  requireTasks(new Set(ids), "P", 5, "addendum-v1");
   for (const id of ids) {
     const where = "addendum-v1/" + id;
     const r = checkTask(where, join(addRoot, id));

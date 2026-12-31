@@ -235,14 +235,16 @@ function purgeProjectionCache(sessionId) {
   // DSH 的 per-record 存储按完整 session.id 取键，不补前缀，也不用会话目录的转义名。
   // 允许含点号与 Unicode 的合法会话 ID，同时拒绝路径分隔符、控制字符与目录穿越。
   if (typeof sessionId !== 'string' || !sessionId || sessionId === '.' || sessionId === '..' ||
-      /[/\\\0:\x00-\x1f\x7f]/.test(sessionId)) return;
+      /[/\\\0:\x00-\x1f\x7f]/.test(sessionId)) throw new Error('无法安全定位会话投影缓存');
   const cacheDir = path.resolve(HOME, 'storages', 'session_projcache', 'sessions');
   const file = path.resolve(cacheDir, sessionId + '.json');
-  if (!isInsideDir(cacheDir, file) || path.dirname(file) !== cacheDir) return;
+  if (!isInsideDir(cacheDir, file) || path.dirname(file) !== cacheDir) throw new Error('投影缓存路径越界');
   try {
     if (!fs.lstatSync(file).isFile()) throw new Error('投影缓存不是普通文件');
     fs.unlinkSync(file);
-  } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw new Error('无法清理投影缓存：' + error.message);
+  }
 }
 
 function writeFullAtomic(dest, data, mode, beforeRename) {
@@ -271,7 +273,7 @@ function writeFullAtomic(dest, data, mode, beforeRename) {
 function isInsideDir(baseDir, candidate) {
   const base = path.resolve(baseDir);
   const rel = path.relative(base, path.resolve(candidate));
-  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+  return rel !== '' && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
 }
 
 function revert(dir) {

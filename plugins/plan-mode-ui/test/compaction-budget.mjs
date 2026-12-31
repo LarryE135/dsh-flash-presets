@@ -5,15 +5,9 @@ import { compactionExpression, resolveCompactionConfig } from '../../../lib/comp
 import { PRESET_IDS } from '../../../lib/preset-catalog.js';
 import { createCompactionSynchronizer } from '../../../lib/settings-route.js';
 
-// 0.2 的模型切换走另一套事件，0.3 才有独立的 PTC 注册表。
-try { import.meta.resolve('@deepseek-ai/dsh-tool-registry-ptc'); }
-catch (error) {
-  if (error.code !== 'ERR_MODULE_NOT_FOUND' || process.env.DSH_TEST_PTC_REGISTRY === '1') throw error;
-  console.log('compaction-budget: 跳过旧版宿主');
-  process.exit(0);
-}
 const { Context } = await import('@deepseek-ai/cordis');
 const { default: Basic } = await import('@deepseek-ai/dsh-compaction-basic');
+const legacy = typeof Basic.prototype.compactPressure !== 'function';
 
 // 0.4.0-rc.1 起上游压力线不再扣除 reservedCompletionTokens（默认 headroom=32768），
 // 小上下文窗口才触发 retainTokens >= thresholdTokens；0.3.x / 0.4.0-alpha.1 则由 maxTokens 扣除触发。
@@ -63,8 +57,11 @@ function fixture(id, options = {}) {
       };
     };
   }
-  const original = engine.compactPressure;
+  const method = legacy ? 'compactIfNeeded' : 'compactPressure';
+  const original = engine[method];
   const config = engine.config;
+  const agents = [];
+  ctx.provide('agents', { list: () => agents });
   const sync = createCompactionSynchronizer(ctx, { getPresetCompactionById: () => byId });
   ctx.on('agent/pre-step', sync.withBudget, { prepend: true });
   const step = (maxTokens, model = 'other', agentPreset = id) => {
@@ -75,18 +72,60 @@ function fixture(id, options = {}) {
       total: options.total ?? 12000, surface: { nodes: nodes.map(n => n.seq) },
       eventAt: seq => events[seq], deriveEventMessage: event => event.data.message,
     } };
+    agents.push(agent);
     return ctx.waterfall('agent/pre-step', {
       agent, signal: new AbortController().signal, modelSelection: { provider: 'demo', model },
     }, () => 'next');
   };
-  return { step, warnings, compacted, checkRestored() {
+  return { step, warnings, compacted, warnedTargets: engine.warnedPressureConfigTargets, save(panel) {
+    sync.captureActive();
+    byId[id] = resolveCompactionConfig({}, {}, null, id, panel);
+    return sync.syncAll();
+  }, checkRestored() {
     assert.equal(engine.config, config);
     assert.equal(engine.config.retainTokens, retainTokens);
-    assert.equal(engine.compactPressure, original);
-    assert.equal(Object.hasOwn(engine, 'compactPressure'), false);
+    assert.equal(engine[method], original);
+    assert.equal(Object.hasOwn(engine, method), false);
   } };
 }
 
+// BUDGET / ENGINE：面板持久化与冻结引擎实际使用的来源要分开。
+// 0.2 会吞掉校验失败并继续回合，必须断言确实选取了范围并进入压缩。
+const id = PRESET_IDS[0];
+const historyOptions = { total: 30000, tokens: [4000, 6000, 1000, 8000, 3000, 8000] };
+{
+  const running = fixture(id, historyOptions);
+  assert.equal(await running.step(49152), 'next');
+  const live = running.save({ retainTokens: 10000 });
+  assert.equal(live.syncedAgents, 0);
+  assert.equal(live.presets[id].retainTokens, 20000);
+  assert.equal(live.presets[id].matchesSaved, false);
+  assert.equal(await running.step(49152), 'next');
+  assert.deepEqual(running.warnings, []);
+  assert.deepEqual(running.compacted.map(r => r.retain), [8192, 8192]);
+  running.checkRestored();
+
+  const restarted = fixture(id, { ...historyOptions, panel: { retainTokens: 10000 } });
+  await restarted.step(49152);
+  assert.deepEqual(restarted.compacted.map(r => r.retain), [10000]);
+  restarted.checkRestored();
+
+  const manual = fixture(id, { ...historyOptions, panel: { retainTokens: 20000 } });
+  await manual.step(40000);
+  manual.save(null);
+  if (legacy) {
+    await manual.step(49152);
+    assert.ok(manual.warnedTargets.has('demo/before'));
+    assert.equal(manual.compacted.length, 1);
+  } else {
+    await assert.rejects(manual.step(49152), { code: 'MODEL_SWITCH_COMPACTION_FAILED' });
+  }
+  manual.checkRestored();
+}
+if (legacy) {
+  console.log('compaction-budget: 0.2 compactIfNeeded 压力压缩、手动保留量与重载通过');
+  process.exit(0);
+}
 // 0.4.0-rc.1+: 确认 128k 窗口 + 49152 maxTokens 不再塌陷至 20K 以下
 if (v04Budget) {
   const f128 = fixture(PRESET_IDS[0], { contextWindow: 131072 });
@@ -105,9 +144,8 @@ for (const id of PRESET_IDS) {
   f.checkRestored();
 }
 
-const id = PRESET_IDS[0];
 // 三轮完整问答分别占 10k、9k、11k。两档压力下均留出 1k 摘要空间。
-const history = fixture(id, { total: 30000, tokens: [4000, 6000, 1000, 8000, 3000, 8000] });
+const history = fixture(id, historyOptions);
 assert.equal(await history.step(49152), 'next');
 assert.equal(await history.step(40000), 'next');
 assert.deepEqual(history.compacted, [
@@ -226,7 +264,7 @@ full.checkRestored();
   assert.equal(Object.hasOwn(engine, 'compactPressure'), false);
 
   // 同 Agent 重入：外层持手动配置，内层刷新为默认配置后触发预算自适应成功
-  const { withPressureBudget } = await import('../../../lib/compaction-budget.js?api=2');
+  const { withPressureBudget } = await import('../../../lib/compaction-budget.js?api=3');
   const a2 = makeAgent();
   const manualResolved = { ...byId[id], sources: { ...byId[id].sources, retainTokens: 'profile' } };
   const defaultResolved = { ...byId[id], sources: { ...byId[id].sources, retainTokens: 'default' } };
