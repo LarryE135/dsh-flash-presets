@@ -239,7 +239,7 @@ dsh plugin --profile web remove dsh-plan-mode-ui
 
 ## 兼容性
 
-- DSH `>= 0.2.1-rc.5`，web profile（`dsh.client.platform = web`）。
+- DSH `>= 0.4.0-rc.2`，web profile（`dsh.client.platform = web`）。
 - 宿主半端只用 `node:fs` / `node:zlib` / `@deepseek-ai/dsh-llm`；客户端半端只 require `react`。
 - 与内置 `/plan` 共存：内置 plan 生效时本插件让路，不抢流程。
 - 桌面端 profile 若在 `compatibility.json` 里给 `dsh-git-bash-shell` 之类留了版本豁免，与本插件无关；

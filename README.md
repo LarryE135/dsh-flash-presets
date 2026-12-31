@@ -19,7 +19,7 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/LarryE135/dsh-flash-presets?style=flat-square&color=5d6762"></a>
 </p>
 
-<p><sub>当前版本：v0.4.6-alpha1 · 计划模式 1.0.0 · 内置 fl-bash 1.2.7 · 要求 DSH &gt;=0.2.1-rc.5</sub></p>
+<p><sub>当前版本：v0.4.6-alpha1 · 计划模式 1.0.0 · 内置 fl-bash 1.2.7 · 要求 DSH &gt;=0.4.0-rc.2</sub></p>
 
 <p>
   <a href="#包含内容">包含内容</a> ·
@@ -132,7 +132,7 @@ dsh plugin --profile web add ./dsh-flash-presets-0.4.6-alpha1.tgz
 > - **Web** 使用上面的命令，安装后刷新页面。
 > - **Desktop** 在「插件 → 添加插件」中粘贴 `github:LarryE135/dsh-flash-presets#v0.4.6-alpha1` 或下载的 `.tgz` 文件的绝对路径，安装后**完全退出并重启**。DSH `0.3.0-rc.4` 的 npm 版 CLI 会拒绝 `--profile desktop`。
 > - 本版在 npm 使用 `next`。要安装 `0.4.6-alpha1`，请保留上面命令中的版本号。
-> - 建议锁定精确版本，升级时用新版本号重新执行 `add`。CI 固定验证 6 个 DSH 版本。每次 PR 和主分支运行 `0.2.1-rc.5`、`0.3.0-rc.4`、`0.3.0-rc.5`（Linux）、`0.4.0-rc.1` 和 `0.4.1-alpha.1`。周检和手动巡检另测 `0.2.2-rc.5`（Linux）和 `0.3.0-rc.5`（Windows），并对 `latest` 做非阻断检查。`0.3.0+` 宿主需 Node.js `^24.22.3` 或 `>=26.13.1`。
+> - 建议锁定精确版本，升级时用新版本号重新执行 `add`。当前源码要求 DSH `>=0.4.0-rc.2`。CI 只验证 `0.4.0-rc.2`，覆盖 Linux 和 Windows。该宿主要求 Node.js `^24.22.3` 或 `>=26.13.1`。
 
 > [!WARNING]
 > DSH `0.4.0-alpha.1` 会拒绝 Flash 正式包 `0.4.4` 的旧压缩字段。若两张卡变灰或旧会话打不开，请保留会话文件，安装 `0.4.5` 或更高版本后完全退出并重启 Desktop。详见[兼容性说明](docs/版本与兼容性.md)。

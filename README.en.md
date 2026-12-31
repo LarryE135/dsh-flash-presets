@@ -19,7 +19,7 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/LarryE135/dsh-flash-presets?style=flat-square&color=5d6762"></a>
 </p>
 
-<p><sub>Current version: 0.4.6-alpha1 · Plan Mode 1.0.0 · fl-bash 1.2.7 · Requires DSH &gt;=0.2.1-rc.5</sub></p>
+<p><sub>Current version: 0.4.6-alpha1 · Plan Mode 1.0.0 · fl-bash 1.2.7 · Requires DSH &gt;=0.4.0-rc.2</sub></p>
 
 <p>
   <a href="#whats-included">What's Included</a> ·
@@ -132,7 +132,7 @@ dsh plugin --profile web add ./dsh-flash-presets-0.4.6-alpha1.tgz
 > - **Web** users can run the commands above and reload the page.
 > - **Desktop** users can paste `github:LarryE135/dsh-flash-presets#v0.4.6-alpha1` or the absolute path to the downloaded `.tgz` file into **Plugins → Add plugin**. **Quit and restart** the app after installation. The npm CLI for DSH `0.3.0-rc.4` rejects `--profile desktop`.
 > - This version uses the `next` tag on npm. Keep the version number in the command above to install `0.4.6-alpha1`.
-> - Pin exact versions and run `add` again with the new version to upgrade. CI pins 6 DSH versions. Pull requests and main cover `0.2.1-rc.5`, `0.3.0-rc.4`, `0.3.0-rc.5` (Linux), `0.4.0-rc.1` and `0.4.1-alpha.1`. Weekly and manual runs add `0.2.2-rc.5` on Linux and `0.3.0-rc.5` on Windows, plus a non-blocking check of `latest`. DSH `0.3.0+` requires Node.js `^24.22.3` or `>=26.13.1`.
+> - Pin an exact version and run `add` again to upgrade. The source tree requires DSH `>=0.4.0-rc.2`. CI tests only `0.4.0-rc.2` on Linux and Windows. This host requires Node.js `^24.22.3` or `>=26.13.1`.
 
 > [!WARNING]
 > DSH `0.4.0-alpha.1` rejects a compaction setting in Flash `0.4.4`. If both presets are disabled or existing sessions fail to open, keep the session files, install `0.4.5` or later, then fully quit and restart Desktop. See [compatibility notes](docs/版本与兼容性.md).

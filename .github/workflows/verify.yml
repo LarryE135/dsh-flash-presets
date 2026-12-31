@@ -6,7 +6,7 @@ on:
   pull_request:
   workflow_dispatch:
   schedule:
-    - cron: '0 3 * * 1'   # 每周一 03:00 UTC 跑一次 latest canary
+    - cron: '0 3 * * 1'   # 每周一 03:00 UTC 复查固定的稳定版及 Windows 扩展用例
 
 permissions:
   contents: read
@@ -14,8 +14,8 @@ permissions:
 env:
   # 与 npm 缓存 key 绑定：升级 pnpm 时自动失效旧缓存，避免 --prefer-offline 读到旧 packument 报 ETARGET
   PNPM_VERSION: '12.30.1'
-  PLUGIN_DSH_VERSION: '0.3.0-rc.4'
-  SANDBOX_DSH_VERSION: '0.3.0-rc.4'
+  # 与 package.json 的 engines.dsh 下限保持一致。
+  DSH_VERSION: '0.4.0-rc.2'
 
 # group 含 event_name，避免 schedule run 取消 main push run
 concurrency:
@@ -374,7 +374,6 @@ jobs:
         run: bash scripts/selftest-integration.sh
 
   # 真实 dsh 环境下的整体组合：脚本安装（--with-runtime）+ doctor --all 全绿。
-  # 保留下限版本 0.2.1-rc.5（Ubuntu），与 dsh-real 的 0.2.1-rc.5（Windows）共同守住 engines.dsh 下限。
   integration:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -382,70 +381,31 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-node-cache
         with:
-          scope: dsh-0.2.1-rc.5-pnpm-${{ env.PNPM_VERSION }}
+          scope: dsh-${{ env.DSH_VERSION }}-pnpm-${{ env.PNPM_VERSION }}
       - name: 安装 DSH 与 pnpm
         timeout-minutes: 12
-        run: bash .github/scripts/npm-retry.sh i -g --prefer-offline --no-audit --no-fund "pnpm@${PNPM_VERSION}" @deepseek-ai/dsh@0.2.1-rc.5
+        run: bash .github/scripts/npm-retry.sh i -g --prefer-offline --no-audit --no-fund "pnpm@${PNPM_VERSION}" "@deepseek-ai/dsh@$DSH_VERSION"
       - name: 整体组合自测（有 dsh 分支）
         run: bash scripts/selftest-integration.sh
 
-  # 保留 Ruleset 必需检查名。Node 22 共用步骤，仍只在周检或手动触发时执行。
+  # 保留 Ruleset 必需检查名。DSH 0.4.0-rc.2 需要 Node 24.22.3 或更高的兼容版本。
   plugin-tests:
     name: plugin-tests (24)
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      PLUGIN_NODE: '24'
-    steps: &plugin-tests
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-node-cache
         with:
-          node-version: ${{ env.PLUGIN_NODE }}
-          scope: dsh-${{ env.PLUGIN_DSH_VERSION }}-node${{ env.PLUGIN_NODE }}
-          revision: ${{ env.PLUGIN_NODE == '22' && 'v1' || 'v2' }}
+          scope: dsh-${{ env.DSH_VERSION }}-node24
       - name: 安装 DSH（提供 @deepseek-ai/dsh-llm 与 PTC 注册表）
         timeout-minutes: 12
-        run: bash .github/scripts/npm-retry.sh i -g --prefer-offline --no-audit --no-fund "@deepseek-ai/dsh@$PLUGIN_DSH_VERSION"
+        run: bash .github/scripts/npm-retry.sh i -g --prefer-offline --no-audit --no-fund "@deepseek-ai/dsh@$DSH_VERSION"
       - name: 跑插件全量测试（含真实 PTC 根注册表）
         working-directory: plugins/plan-mode-ui
         env:
           DSH_TEST_PTC_REGISTRY: '1'
         run: bash test/run.sh
-
-  plugin-tests-node22:
-    name: plugin-tests (22, extended)
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      PLUGIN_NODE: '22'
-    steps: *plugin-tests
-
-  # latest 只作定期或手动巡检。
-  canary:
-    name: canary (dsh latest)
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-      - name: 安装 latest DSH
-        timeout-minutes: 12
-        run: bash .github/scripts/npm-retry.sh i -g --no-audit --no-fund "pnpm@${PNPM_VERSION}" @deepseek-ai/dsh   # latest 不缓存、不 --prefer-offline：要拿真正的最新版
-      - name: 运行时合成断言（latest）
-        run: |
-          export DSH_HOME="$RUNNER_TEMP/dsh"
-          mkdir -p "$DSH_HOME/profiles/web"
-          printf '# canary\n[]\n' > "$DSH_HOME/profiles/web/cordis.patch.yml"
-          bash scripts/install.sh --profile web
-          rc=0
-          dsh --profile web --dump-config > "$RUNNER_TEMP/dump.yml" 2>/dev/null || rc=$?
-          if [ "$rc" -ne 0 ]; then echo "dsh 无法合成 —— latest 可能不兼容"; exit 1; fi
-          node scripts/verify-runtime.mjs "$RUNNER_TEMP/dump.yml"
 
   # 用户侧回归：装的是 npm 包内容，不是仓库目录。在只发出去的那些文件里跑一遍用户真会跑的命令，
   # 才能发现「白名单把 doctor 依赖的脚本排掉了」这类只有安装后才炸的问题（第二轮审计 N2-1 / N3-7）。
@@ -613,37 +573,26 @@ jobs:
           }
           if ($failed) { exit 1 }
 
-  # 真实 DSH 宿主矩阵（代际锚点：声明下限 0.2.1-rc.5 + 当前稳定 0.3.0-rc.4 + 0.4.0-rc.1 与 0.4.1-alpha.1；
-  # 覆盖插件卡安装、4 组件/退役 ID 结构断言、Windows dsh.cmd 包装回归、host-boot 探针、脚本安装与全量插件单测）。
+  # 两个平台共用稳定版，安装、启动、升级与沙箱检查仍在真实宿主上执行。
   dsh-real:
-    name: real DSH ${{ matrix.dsh }} (${{ matrix.os }})
+    name: real DSH (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.dsh == '0.3.0-rc.5' && 35 || matrix.os == 'windows-latest' && 30 || 20 }}
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 30 || 35 }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        dsh: ['0.3.0-rc.4', '0.4.0-rc.1', '0.4.1-alpha.1']
-        include:
-          # 最低支持版本仍用单次 tools.execute；Windows 端覆盖随包 Shell 与旧版下限实机调用（Ubuntu 下限由 integration 守卫）。
-          - os: windows-latest
-            dsh: 0.2.1-rc.5
-          - os: ubuntu-latest
-            dsh: 0.3.0-rc.5
     defaults:
       run:
         shell: bash
-    env:
-      DSH_VERSION: ${{ matrix.dsh }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-node-cache
         id: npm-cache
         with:
-          scope: dsh-${{ matrix.dsh }}-pnpm-${{ env.PNPM_VERSION }}
+          scope: dsh-${{ env.DSH_VERSION }}-pnpm-${{ env.PNPM_VERSION }}
           revision: ${{ runner.os == 'Windows' && 'v3' || 'v2' }}
-      - &install-dsh
-        name: 安装 DSH（独立前缀）、pnpm 与 js-yaml
+      - name: 安装 DSH（独立前缀）、pnpm 与 js-yaml
         timeout-minutes: 15
         env:
           # --prefix 可能改变 npm 读取的全局配置，显式使用刚恢复的下载目录。
@@ -754,16 +703,16 @@ jobs:
 
       # Ubuntu 同版插件全量测试由 plugin-tests (24) 执行。此处仍跑该宿主的所有安装、启动和开关回归。
       - name: plan-mode-ui 全量测试（宿主包 = 这一版 DSH）
-        if: runner.os != 'Linux' || matrix.dsh != env.PLUGIN_DSH_VERSION
+        if: runner.os == 'Windows'
         timeout-minutes: 4
         env:
-          DSH_TEST_PTC_REGISTRY: ${{ startsWith(matrix.dsh, '0.2.') && '0' || '1' }}
+          DSH_TEST_PTC_REGISTRY: '1'
         run: DSH_NODE_MODULES="$DSH_NM" bash plugins/plan-mode-ui/test/run.sh
 
-      # 独立插件和沙箱共用这一份 Linux 引擎，宿主与沙箱的 DSH 版本仍各自锁定。
+      # 独立插件和沙箱共用这一份 Linux 引擎，DSH 与沙箱模块使用同一版本。
       - name: 构建 Linux flash-sh 1.2.7
         id: linux-engine
-        if: ${{ !cancelled() && runner.os == 'Linux' && matrix.dsh == '0.3.0-rc.5' }}
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
         timeout-minutes: 10
         run: |
           set -euo pipefail
@@ -773,7 +722,7 @@ jobs:
           (cd "$src" && cargo build --release --locked -q)
           echo "bin=$src/target/release/flash-sh" >> "$GITHUB_OUTPUT"
 
-      - name: 独立 fl-bash 真实宿主安装与启动回归（real-dsh.sh，Linux 0.3.0-rc.5）
+      - name: 独立 fl-bash 真实宿主安装与启动回归（real-dsh.sh，Linux）
         if: steps.linux-engine.outcome == 'success'
         timeout-minutes: 15
         env:
@@ -798,44 +747,6 @@ jobs:
           fi
           bash .github/scripts/test-real-sandbox.sh "$FLASH_SH_TEST_BIN"
 
-  # 扩展兼容巡检（仅每周定时 schedule 或发版前手动 workflow_dispatch 执行）：覆盖 next (0.3.0-rc.5) 与历史 0.2.2-rc.5。
-  dsh-compat-extended:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 30 || 20 }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            dsh: 0.3.0-rc.5
-          - os: ubuntu-latest
-            dsh: 0.2.2-rc.5
-    defaults:
-      run:
-        shell: bash
-    env:
-      DSH_VERSION: ${{ matrix.dsh }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/setup-node-cache
-        id: npm-cache
-        with:
-          scope: dsh-${{ matrix.dsh }}-pnpm-${{ env.PNPM_VERSION }}
-          revision: ${{ runner.os == 'Windows' && 'v3' || 'v1' }}
-      - *install-dsh
-      - name: 插件卡安装与启动探针
-        timeout-minutes: 8
-        run: |
-          bash .github/scripts/install-dsh-card.sh
-          bash .github/scripts/test-host-boot.sh extended
-      - *windows-host-tests
-      - name: plan-mode-ui 全量测试（扩展版本）
-        timeout-minutes: 4
-        env:
-          DSH_TEST_PTC_REGISTRY: ${{ startsWith(matrix.dsh, '0.2.') && '0' || '1' }}
-        run: DSH_NODE_MODULES="$DSH_NM" bash plugins/plan-mode-ui/test/run.sh
-
   # 与 Windows 宿主矩阵并行。只安装测试实际导入的模块，真实 ACL 测试必须通过。
   fl-bash-sandbox:
     name: fl-bash sandbox (windows-latest)
@@ -848,7 +759,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-node-cache
         with:
-          scope: ${{ env.SANDBOX_DSH_VERSION }}
+          scope: ${{ env.DSH_VERSION }}
           revision: v3
       - name: Windows 真实沙箱（sandbox-real.mjs）
         run: bash .github/scripts/test-real-sandbox.sh plugins/flash-sh/vendor/win32-x64/flash-sh.exe
