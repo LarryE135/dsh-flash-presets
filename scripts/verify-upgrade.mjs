@@ -208,7 +208,7 @@ async function loadHotUpgrade(dir) {
     'fl-bash/standby.js': [2, 3, 4, 5, 6, 7],
     'alias-plugin.js': [2, 3, 4, 5],
     'core.js': [2, 3, 4, 5, 6],
-    'index.js': [2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+    'index.js': [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     'delivery-gate.js': [2, 3, 4, 5, 6, 7],
     'package-integrity.js': [2, 3],
     'settings-route.js': [2, 3, 4, 5, 6, 7],
@@ -220,13 +220,13 @@ async function loadHotUpgrade(dir) {
     'monitor-route.js': [2, 3],
     'plan-paths.js': [2, 3],
     'plan-bridge.js': [2, 3, 4, 5, 6, 7],
-    'plan-routes.js': [2, 3, 4, 5, 6, 7, 8, 9],
+    'plan-routes.js': [2, 3, 4, 5, 6, 7, 8, 9, 10],
     'insights-route.js': [2, 3, 4, 5, 6, 7],
     'insights.js': [2, 3],
     'prompt-cache.js': [2, 3],
     'fl-bash/coordinator.js': [2, 3],
     'fl-bash/jobs.js': [2, 3, 4],
-    'plan-store.js': [2],
+    'plan-store.js': [2, 3],
     'review-guard.js': [2],
     'acceptance.js': [2],
     'shell-preference.js': [2, 3, 4],
@@ -246,7 +246,7 @@ async function loadHotUpgrade(dir) {
   fs.cpSync(path.join(repo, 'lib'), lib, { recursive: true });
   fs.mkdirSync(path.join(dir, 'plan-mode-ui'));
   fs.writeFileSync(path.join(dir, 'plan-mode-ui/state.json'), '{"default":{"tier":"assess"}}');
-  const { createPlanStore } = await load('plan-store.js', '?api=3');
+  const { createPlanStore } = await load('plan-store.js', '?api=4');
   assert.equal(createPlanStore().getState().default.tier, 'assess');
   fs.mkdirSync(path.join(dir, 'flash-presets'));
   fs.writeFileSync(path.join(dir, 'flash-presets/settings.json'), '{"context":{"presets":{"flash-lean-ptc-v3-5":{"retainTokens":12345}}}}');

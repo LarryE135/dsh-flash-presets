@@ -4,7 +4,7 @@
 import { headlessForced } from "./fs-lock.js?api=2";
 import { sendJson, readBody, admitHostRequest, sameOrigin } from "./host-auth.js?api=3";
 import { capSet } from "./plan-paths.js?api=4";
-import { SCOPES, UNSAFE_KEYS, isSafeSessionId, pickTier, sidOfKey } from "./plan-store.js?api=3";
+import { SCOPES, UNSAFE_KEYS, isSafeSessionId, pickTier, sidOfKey } from "./plan-store.js?api=4";
 import { defer } from "./plan-bridge.js?api=8";
 import { longTaskCount } from "./monitor-route.js?api=4";
 
@@ -131,10 +131,11 @@ export function createStateHandler(deps) {
         }
         if (patch.reset === true && requested === null) return sendJson(res, 400, { ok: false, message: "session required for reset" });
         if (patch.reset === true && keys.length > 0) return sendJson(res, 400, { ok: false, message: "reset cannot be combined with tier/scope/max/autoApprove" });
-        if (keys.length > 0 || patch.reset === true) store.withStateLock(() => {
+        const needsWrite = keys.length > 0 || patch.reset === true;
+        const saved = !needsWrite || store.withStateLock(() => {
           if (!stillAlive()) throw new Error("plugin detached");
-          const baseState = store.load({ strict: true }); // 以磁盘现状为底，瞬态 I/O 错误直接中止而非以空表覆写磁盘
-          store.setState(baseState);
+          if (!store.refresh()) return false;
+          const baseState = store.getState();
           const prevTier = requested === null ? baseState.default.tier : store.settingsFor("id:" + requested).tier;
           let nextState = baseState;
           if (requested === null) {
@@ -193,7 +194,9 @@ export function createStateHandler(deps) {
               }
             }
           }
+          return true;
         });
+        if (!saved) return sendJson(res, 503, { ok: false, message: "plan settings unavailable" });
       } else if (!store.refresh()) {
         return sendJson(res, 503, { ok: false, message: "plan settings unavailable" });
       }

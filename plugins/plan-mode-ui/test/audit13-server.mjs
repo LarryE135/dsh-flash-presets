@@ -63,7 +63,7 @@ const ok = (cond, msg, detail = "") => {
     ["review-guard.js", "./review-guard.js?api=3"],
     ["host-auth.js", "./host-auth.js?api=3"],
     ["plan-paths.js", "./plan-paths.js?api=4"],
-    ["plan-store.js", "./plan-store.js?api=3"],
+    ["plan-store.js", "./plan-store.js?api=4"],
     ["composition-check.js", "./composition-check.js?api=2"],
     ["acceptance.js", "./acceptance.js?api=3"],
     ["insights.js", "./insights.js?api=4"],
@@ -71,7 +71,7 @@ const ok = (cond, msg, detail = "") => {
     ["monitor-route.js", "./monitor-route.js?api=4"],
     ["plan-copy.js", "./plan-copy.js?api=3"],
     ["plan-bridge.js", "./plan-bridge.js?api=8"],
-    ["plan-routes.js", "./plan-routes.js?api=10"],
+    ["plan-routes.js", "./plan-routes.js?api=11"],
     ["insights-route.js", "./insights-route.js?api=8"],
     ["tool-concurrency.js", "./tool-concurrency.js?api=6"],
   ]);
@@ -392,7 +392,7 @@ const ok = (cond, msg, detail = "") => {
 
 // ── 8. P3-8: plan-store 临时文件加固与失败清理 ──
 {
-  const { createPlanStore } = await import("../lib/plan-store.js?api=3");
+  const { createPlanStore } = await import("../lib/plan-store.js?api=4");
   const storeSrc = readFileSync(join(libDir, "plan-store.js"), "utf8");
   ok(storeSrc.includes("0o700") && storeSrc.includes("0o600") && storeSrc.includes('flag: "wx"') && storeSrc.includes("randomBytes(6)") && storeSrc.includes("unlinkSync"),
     "P3-8: plan-store 使用 0o700/0o600/wx/randomBytes(6) 与 unlinkSync 清理");

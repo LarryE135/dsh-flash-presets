@@ -11,10 +11,10 @@ import { reviewTimeoutReason, planReviewOf, isInquiryRequest, confirmsDirection,
 import { WRITE_TOOL_RE, capSet, createSessionInspector } from "./plan-paths.js?api=4";
 import { resolvePlanProtocolOrder, attachPromptCacheStabilizer, isPromptCacheEnabled } from "./prompt-cache.js?api=4";
 import { REPLAN_RE, ASSESS_RE, STEER_PREFIX_RE, isLongReplanPrompt, yieldsToUser, planNotice, TODO_SYNC, COPY, PHASE_PLAN_MISSING, PHASE_PLAN_FIRST, PHASE2, buildPlanPromptText } from "./plan-copy.js?api=3";
-import { isSafeSessionId, sessionKey, sidOfKey, createPlanStore } from "./plan-store.js?api=3";
+import { isSafeSessionId, sessionKey, sidOfKey, createPlanStore } from "./plan-store.js?api=4";
 import { readService } from "./host-auth.js?api=3";
 import { defer, createNativeBridge } from "./plan-bridge.js?api=8";
-import { createStateHandler, createProgressHandler } from "./plan-routes.js?api=10";
+import { createStateHandler, createProgressHandler } from "./plan-routes.js?api=11";
 import { createMonitorHandler } from "./monitor-route.js?api=4";
 
 const { sessionHeader, isSubagent, resolveCwd, workspaceOf, createPlanProbe, isPlanArtifactWrite } = createSessionInspector();

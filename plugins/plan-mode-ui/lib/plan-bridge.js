@@ -3,7 +3,7 @@
 
 import { headlessForced, headlessPromptOnly } from "./fs-lock.js?api=2";
 import { capSet } from "./plan-paths.js?api=4";
-import { sessionKey } from "./plan-store.js?api=3";
+import { sessionKey } from "./plan-store.js?api=4";
 
 // 跳出 session/event append 重入栈再执行 commands.execute（第 4 参数 AbortSignal 必需）
 export function defer(fn) {

@@ -674,7 +674,7 @@ const ok = (cond, msg, detail = "") => {
 
 // ── 6. P2-10: plan-store 无 id 会话对象键不落盘为 "[object Object]" 且重载不驱逐 ──
 {
-  const { createPlanStore, sessionKey } = await import("../lib/plan-store.js?api=3");
+  const { createPlanStore, sessionKey } = await import("../lib/plan-store.js?api=4");
   const { mergeSessionMap } = await import("../lib/fs-lock.js");
   const home = mkdtempSync(join(tmpdir(), "pmui-a14-store-"));
   const oldHome = process.env.DSH_HOME;

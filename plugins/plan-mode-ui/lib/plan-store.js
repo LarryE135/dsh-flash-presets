@@ -35,6 +35,21 @@ export function sessionKey(session) {
   return session;
 }
 
+// 首次启动可无文件。已有文件无法解析时，刷新或锁内合并必须中止，不能把空表写回。
+function readPlanFile(path, fields, strict) {
+  try {
+    const raw = JSON.parse(readFileRetrySync(path, "utf8").replace(/^\uFEFF/, ""));
+    const record = value => value !== null && typeof value === "object" && !Array.isArray(value);
+    if (!record(raw) || fields.some(key => Object.hasOwn(raw, key) && !record(raw[key]))) {
+      throw new TypeError("invalid plan data");
+    }
+    return raw;
+  } catch (error) {
+    if (strict && error?.code !== "ENOENT") throw error;
+    return null;
+  }
+}
+
 export function createPlanStore() {
   const dirPath = join(dshHome(), "plan-mode-ui");
   const storePath = () => join(dirPath, "state.json");
@@ -59,59 +74,48 @@ export function createPlanStore() {
   // 设置分两层：default（全局默认）+ sessions（按会话覆盖）。
   // 旧格式 { tier, scope } 自动迁移成 default，会话覆盖为空。
   function load(opts = {}) {
-    const strict = opts && opts.strict === true;
-    const fallback = { default: { tier: "off", scope: "auto", max: false, autoApprove: false }, sessions: Object.create(null), updatedAt: null };
-    try {
-      const raw = JSON.parse(readFileRetrySync(storePath(), "utf8"));
-      if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
-        if (opts.refresh) throw new TypeError("invalid plan settings");
-        return fallback;
+    const raw = readPlanFile(storePath(), ["default", "sessions"], opts?.strict === true);
+    if (!raw) return { default: { tier: "off", scope: "auto", max: false, autoApprove: false }, sessions: Object.create(null), updatedAt: null };
+    const dfltRaw = raw.default ?? raw; // v1 兼容
+    const sessions = Object.create(null);
+    if (raw.sessions) {
+      for (const [id, v] of Object.entries(raw.sessions)) {
+        if (!isSafeSessionId(id) || v === null || typeof v !== "object") continue;
+        const tier = pickTier(v.tier), scope = pickScope(v.scope);
+        const max = typeof v.max === "boolean" ? v.max : undefined;
+        const autoApprove = typeof v.autoApprove === "boolean" ? v.autoApprove : undefined;
+        // 会话行存在即代表显式覆盖；旧版 pinned 仅读不写回
+        if (tier === undefined && scope === undefined && max === undefined && autoApprove === undefined) continue;
+        sessions[id] = {
+          ...(tier === undefined ? {} : { tier }),
+          ...(scope === undefined ? {} : { scope }),
+          ...(max === undefined ? {} : { max }),
+          ...(autoApprove === undefined ? {} : { autoApprove })
+        };
       }
-      const dfltRaw = raw.default !== null && typeof raw.default === "object" ? raw.default : raw; // v1 兼容
-      const sessions = Object.create(null);
-      if (raw.sessions !== null && typeof raw.sessions === "object") {
-        for (const [id, v] of Object.entries(raw.sessions)) {
-          if (!isSafeSessionId(id) || v === null || typeof v !== "object") continue;
-          const tier = pickTier(v.tier), scope = pickScope(v.scope);
-          const max = typeof v.max === "boolean" ? v.max : undefined;
-          const autoApprove = typeof v.autoApprove === "boolean" ? v.autoApprove : undefined;
-          // 会话行存在即代表显式覆盖；旧版 pinned 仅读不写回
-          if (tier === undefined && scope === undefined && max === undefined && autoApprove === undefined) continue;
-          sessions[id] = {
-            ...(tier === undefined ? {} : { tier }),
-            ...(scope === undefined ? {} : { scope }),
-            ...(max === undefined ? {} : { max }),
-            ...(autoApprove === undefined ? {} : { autoApprove })
-          };
-        }
-      }
-      const dflt = { tier: pickTier(dfltRaw.tier) ?? "off", scope: pickScope(dfltRaw.scope) ?? "auto", max: dfltRaw.max === true, autoApprove: dfltRaw.autoApprove === true };
-      // 每个会话行都整份冻结：早期版本只记用户动过的那几个字段，其余跟着默认走，
-      // 于是"别的会话一改全局，这个对话也被带着跑"。缺项按当前默认补齐一次。
-      for (const over of Object.values(sessions)) {
-        if (over.tier === undefined) over.tier = dflt.tier;
-        if (over.scope === undefined) over.scope = dflt.scope;
-        if (over.max === undefined) over.max = dflt.max;
-        // autoApprove 故意不补齐：未显式设置时始终跟随全局默认
-      }
-      return {
-        default: dflt,
-        sessions,
-        sessionOrder: Array.isArray(raw.sessionOrder) ? raw.sessionOrder : [],
-        updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : null
-      };
-    } catch (error) {
-      // 写锁内仅对文件不存在（ENOENT）或损坏 JSON（SyntaxError）回退空表；瞬态 I/O 错误（EBUSY/EPERM 等）向上抛错中止写回
-      if (strict && error && error.code !== "ENOENT" && (opts.refresh || !(error instanceof SyntaxError))) throw error;
-      return fallback;
     }
+    const dflt = { tier: pickTier(dfltRaw.tier) ?? "off", scope: pickScope(dfltRaw.scope) ?? "auto", max: dfltRaw.max === true, autoApprove: dfltRaw.autoApprove === true };
+    // 每个会话行都整份冻结：早期版本只记用户动过的那几个字段，其余跟着默认走，
+    // 于是"别的会话一改全局，这个对话也被带着跑"。缺项按当前默认补齐一次。
+    for (const over of Object.values(sessions)) {
+      if (over.tier === undefined) over.tier = dflt.tier;
+      if (over.scope === undefined) over.scope = dflt.scope;
+      if (over.max === undefined) over.max = dflt.max;
+      // autoApprove 故意不补齐：未显式设置时始终跟随全局默认
+    }
+    return {
+      default: dflt,
+      sessions,
+      sessionOrder: Array.isArray(raw.sessionOrder) ? raw.sessionOrder : [],
+      updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : null
+    };
   }
 
   let state = load();
 
   // 批准前必须读到共享设置的当前版本。读取故障时保留运行配置，但本次不能代答。
   function refresh() {
-    try { state = load({ strict: true, refresh: true }); return true; }
+    try { state = load({ strict: true }); return true; }
     catch { return false; }
   }
 
@@ -157,29 +161,22 @@ export function createPlanStore() {
     };
   }
 
-  function loadSessionField(field, opts = {}) {
-    const strict = opts && opts.strict === true;
+  function sessionMap(rows, now) {
     const map = new Map();
-    try {
-      const raw = JSON.parse(readFileRetrySync(sessionsPath(), "utf8"));
-      const rows = raw !== null && typeof raw === "object" && raw[field] !== null && typeof raw[field] === "object"
-        ? raw[field] : {};
-      const now = Date.now();
-      for (const [key, ts] of Object.entries(rows)) {
-        if (UNSAFE_KEYS.has(key)) continue;
-        if (typeof ts === "number" && now - ts < PLANNED_TTL_MS) map.set(key, ts);
-      }
-    } catch (error) {
-      /* 首次运行或文件损坏：空表；写锁内遇到其他 I/O 错误向上抛错防清空 sessions.json */
-      if (strict && error && error.code !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
+    for (const [key, ts] of Object.entries(rows ?? {})) {
+      if (UNSAFE_KEYS.has(key)) continue;
+      if (typeof ts === "number" && now - ts < PLANNED_TTL_MS) map.set(key, ts);
     }
     return map;
   }
 
-  // scope=first 的“已规划”记忆：落盘，重启后仍然记得（键为 id 字符串）
-  const plannedSessions = loadSessionField("planned");
-  // 落盘记录本插件开启的原生计划模式归属（重启后切 off 仍可收回）
-  const bridgeOwned = loadSessionField("bridged");
+  // 同一份快照中的 scope=first 已规划记忆和本插件开启的原生计划模式归属。
+  function loadSessions(strict = false) {
+    const raw = readPlanFile(sessionsPath(), ["planned", "bridged"], strict);
+    const now = Date.now();
+    return { planned: sessionMap(raw?.planned, now), bridged: sessionMap(raw?.bridged, now) };
+  }
+  const { planned: plannedSessions, bridged: bridgeOwned } = loadSessions();
   // 暂时不能落盘的撤销在下次提交时重试。不能用过时的本地快照覆盖其他实例的新归属。
   const pendingPlannedDeletes = new Map();
   const pendingOwnedDeletes = new Map();
@@ -198,8 +195,7 @@ export function createPlanStore() {
       // 跨进程锁内重读合并写回，避免多实例覆写 planned / bridged
       withLock(sessionsPath() + ".lock", () => {
         const now = Date.now();
-        const diskPlanned = loadSessionField("planned", { strict: true });
-        const diskOwned = loadSessionField("bridged", { strict: true });
+        const { planned: diskPlanned, bridged: diskOwned } = loadSessions(true);
         applyDeletes(diskPlanned, pendingPlannedDeletes);
         applyDeletes(diskOwned, pendingOwnedDeletes);
         const planned = mergeSessionMap(diskPlanned, plannedSessions, mutation.plannedSet, undefined, now, PLANNED_TTL_MS, PLANNED_MAX);
