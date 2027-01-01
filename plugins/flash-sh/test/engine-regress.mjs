@@ -12,12 +12,17 @@ import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const json = process.argv.includes('--json');
 const argv = process.argv.slice(2).filter((a) => a !== '--json');
-const bin = path.resolve(argv[0] || process.env.FLASH_SH_TEST_BIN || path.join(here, '..', 'vendor', 'win32-x64', 'flash-sh.exe'));
-if (!fs.existsSync(bin)) {
-  console.error('engine-regress：找不到可执行文件 ' + bin);
+const source = path.resolve(argv[0] || process.env.FLASH_SH_TEST_BIN || path.join(here, '..', 'vendor', 'win32-x64', 'flash-sh.exe'));
+if (!fs.existsSync(source)) {
+  console.error('engine-regress：找不到可执行文件 ' + source);
   process.exit(2);
 }
-const sha256 = crypto.createHash('sha256').update(fs.readFileSync(bin)).digest('hex');
+const sha256 = crypto.createHash('sha256').update(fs.readFileSync(source)).digest('hex');
+// Use the same verified runtime copy as the plugin on Windows. A volume can
+// label executables as low integrity, preventing writes to the test workspace.
+const bin = process.platform === 'win32'
+  ? (await import('../lib/fl-bash/runtime-bin.js')).stageRuntimeBinary(source, sha256).bin
+  : source;
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fl-engine-regress-'));
 const gbkDir = path.join(root, 'gbk');
 fs.mkdirSync(gbkDir);
@@ -34,6 +39,9 @@ fs.writeFileSync(path.join(root, 'valid-pattern.txt'), Buffer.from('\u5408\u5e76
 fs.writeFileSync(path.join(root, 'replacement-target.txt'), Buffer.from('x \ufffd y\n', 'utf8'));
 fs.writeFileSync(path.join(root, 'replacement-pattern.txt'), Buffer.from('\ufffd\n', 'utf8'));
 fs.writeFileSync(path.join(root, 'path.jq'), 'path(.a.b)\n');
+if (process.platform === 'win32') {
+  fs.writeFileSync(path.join(root, 'arithmetic.sh'), '((n = 1 +\r\n 2))\r\necho $((n +\r\n 4))\r\n');
+}
 
 // jq 默认优先使用 PATH 上的外部程序。这里要逐字节检查随包实现，避免 Windows 外部 jq 的 CRLF 干扰。
 const engineEnv = { ...process.env, FLASH_SH_JQ: 'builtin' };
@@ -102,6 +110,11 @@ const cases = [
   expOut('命令替换保留大于管道容量的输出', 'x=$(printf "%0300000d" 1); echo "${#x}"', '300000\n', 0),
   expOut('local 初始化读取外层同名变量', 'x=outer; f() { local x="$x"; echo "$x"; }; f', 'outer\n', 0),
   expOut('带引号的数组追加保留参数边界和空串', 'set -- "a b" "" c; a=(); a+=("$@"); printf "<%s>\\n" "${a[@]}"', '<a b>\n<>\n<c>\n', 0),
+  // 1.2.9: Windows CRLF scripts and streaming jq fallback.
+  ...(process.platform === 'win32' ? [
+    expOut('Windows 多行算术语句与算术展开接受 CRLF', 'source ./arithmetic.sh', '7\n', 0),
+  ] : []),
+  expOut('内建 jq 的 // 逐项输出有效值且跳过空值', "jq -nc '(null, 1, false, 2) // 3'", '1\n2\n', 0),
   expOut('内建 jq 的 path 将负下标转换为实际位置', "echo '[1,2,3]' | jq -c 'path(.[-1])'", '[2]\n', 0),
   {
     title: '1.2.1 #25 --check=read-only 静态只读校验（零执行）',
@@ -157,9 +170,9 @@ for (const c of cases) {
 try { fs.rmSync(root, { recursive: true, force: true }); } catch {}
 const passed = results.filter((r) => r.ok).length;
 if (json) {
-  console.log(JSON.stringify({ bin, sha256, passed, total: results.length, skipped, results }, null, 2));
+  console.log(JSON.stringify({ bin: source, sha256, passed, total: results.length, skipped, results }, null, 2));
 } else {
-  console.log('engine-regress：' + bin);
+  console.log('engine-regress：' + source);
   console.log('sha256=' + sha256);
   for (const r of results) console.log((r.ok ? '  PASS ' : '  FAIL ') + r.title + (r.ok ? '' : '  ' + r.detail));
   for (const reason of skipped) console.log('  SKIP ' + reason);

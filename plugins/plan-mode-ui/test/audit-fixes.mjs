@@ -112,7 +112,7 @@ const seenMsg = (c, text) => () => text + "，seen=" + JSON.stringify(c.seen);
 
 // A3（D2）：投影明确说"原生已在跑"时，full 档不得再注入 PHASE 1（也不该白发一次 /plan）
 {
-  const c = await boot({ tier: "full", projections: { stateOf: (s, n) => (n === "plan" ? { active: true } : undefined) } });
+  const c = await boot({ tier: "full", projections: { getProjections: () => ({ values: { plan: { active: true } } }) } });
   c.fire("session/event", c.session, { type: "plan/mode", data: { active: true } });
   c.fire("session/event", c.session, { type: "turn/start", data: { turn: 2 } });
   c.fire("session/event", c.session, userMsg(2));
@@ -126,7 +126,7 @@ const seenMsg = (c, text) => () => text + "，seen=" + JSON.stringify(c.seen);
 
 // A4（D3）：重启/热重载后从会话投影校准原生状态（不依赖 plan/mode 事件）
 {
-  const c = await boot({ tier: "light", projections: { stateOf: (s, name) => (name === "plan" ? { active: true } : undefined) } });
+  const c = await boot({ tier: "light", projections: { getProjections: () => ({ values: { plan: { active: true } } }) } });
   const d = await c.state();
   if (d.native !== true) throw new Error("A4 没有从会话投影重建原生状态，native=" + d.native);
   console.log("PASS A4 agent 就绪时按会话投影校准原生状态（native=true，无 plan/mode 事件）");
@@ -202,7 +202,7 @@ const seenMsg = (c, text) => () => text + "，seen=" + JSON.stringify(c.seen);
 
 // A9（自愈）：簿记说"开着"、投影说"已关" —— 必须以真相为准重新进入计划模式
 {
-  const c = await boot({ tier: "light", projections: { stateOf: (s, n) => (n === "plan" ? { active: false } : undefined) } });
+  const c = await boot({ tier: "light", projections: { getProjections: () => ({ values: { plan: { active: false } } }) } });
   c.fire("session/event", c.session, { type: "plan/mode", data: { active: true } });   // 造出陈旧簿记
   // 0.6.6 起 /state.native 以会话投影为准（单一判据）：这里投影故意说"已关"，
   // 所以 native 必须是 false —— 恰恰证明陈旧簿记不再能让状态说谎。
@@ -217,7 +217,7 @@ const seenMsg = (c, text) => () => text + "，seen=" + JSON.stringify(c.seen);
 
 // A10：投影说"开着" —— 不得重复桥接
 {
-  const c = await boot({ tier: "light", projections: { stateOf: (s, n) => (n === "plan" ? { active: true } : undefined) } });
+  const c = await boot({ tier: "light", projections: { getProjections: () => ({ values: { plan: { active: true } } }) } });
   c.fire("session/event", c.session, { type: "turn/start", data: { turn: 1 } });
   c.fire("session/event", c.session, userMsg(1));
   await tick();
@@ -229,7 +229,7 @@ const seenMsg = (c, text) => () => text + "，seen=" + JSON.stringify(c.seen);
 
 // A12（本次线上故障的第二半）：原生计划模式在跑时，本插件的系统提示段必须整段让位
 {
-  const c = await boot({ tier: "light", projections: { stateOf: (s, n) => (n === "plan" ? { active: true } : undefined) } });
+  const c = await boot({ tier: "light", projections: { getProjections: () => ({ values: { plan: { active: true } } }) } });
   const spec = c.section();
   if (spec === null || typeof spec.text !== "function") throw new Error("A12 没抓到系统提示段");
   const text = spec.text({ agent: { session: c.session } });
@@ -240,7 +240,7 @@ const seenMsg = (c, text) => () => text + "，seen=" + JSON.stringify(c.seen);
 
 // A13：assess（兼容旧 full）档、原生已退出（批准后）→ 保持统一研判与执行实测纪律（不带动态 phase= 破坏缓存）
 {
-  const c = await boot({ tier: "full", projections: { stateOf: (s, n) => (n === "plan" ? { active: false } : undefined) } });
+  const c = await boot({ tier: "full", projections: { getProjections: () => ({ values: { plan: { active: false } } }) } });
   const spec = c.section();
   const text = spec.text({ agent: { session: c.session } });
   if (!text.includes("ASSESSMENT MODE (tier=assess)") || !/measured numbers/i.test(text) || !text.includes("TODO SYNC")) {

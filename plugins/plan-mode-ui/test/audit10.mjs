@@ -157,7 +157,7 @@ const ok = (cond, msg, detail = "") => {
       },
       tools: { guard: () => () => {} },
       sessionProjections: {
-        snapshot(sess, keys) {
+        getProjections(sess, keys) {
           const values = {};
           if (keys.includes("plan")) values.plan = { active: svcActive };
           if (keys.includes("todos")) values.todos = todosBySession.get(sess?.id) ?? null;

@@ -1,14 +1,14 @@
 # dsh-flash-presets —— 组合包补丁层（bundle patch）
 # 本文件叠加两个现役预设行（GUI 预设列表只显示这两张卡）：
-#   精简·混合 v3.5（lean-v3.5，flash-lean-ptc-v3-5，13 条，0.25，默认效率预设，自适应混合工具 + R2b，无桌面自动退回纯 PTC）。
-#   精简·混合 v3.5 balance（flash-lean-ptc-v3-5-balance，4 条，0.35，弱约束均衡预设，面向复杂排障、重构与长上下文，自适应混合工具 + R2b，无桌面自动退回纯 PTC）。
+#   精简·混合 v3.5（lean-v3.5，flash-lean-ptc-v3-5，13 条，0.25，默认效率预设，自适应混合工具 + 可选 R2b，无桌面自动退回纯 PTC）。
+#   精简·混合 v3.5 balance（flash-lean-ptc-v3-5-balance，4 条，0.35，弱约束均衡预设，面向复杂排障、重构与长上下文，自适应混合工具 + 可选 R2b，无桌面自动退回纯 PTC）。
 #   退役预设 flash-lean-ptc-v3（以及 v3-lite / v1 / v2 / flash-lean-ptc / flash-lean）不注册、不显示在 GUI 与插件页，
 #   由 lib/preset-alias.js 运行时定向映射至 flash-lean-ptc-v3-5；
 #   原 flash-lean-ptc-v3-7 / flash-lean-ptc-v3-balance / flash-lean-ptc-v3-6 定向映射至 flash-lean-ptc-v3-5-balance（目标不可用时回落 flash-lean-ptc-v3-5）。
 #   node scripts/compose-bundle-patch.mjs          # 两个现役预设进 bundle
 # CI 会断言本文件与合成结果一致，请勿手工编辑。
 - insert:
-    # lean v3.5（效率优先）：保留 0.25 默认压缩阈值与 3+ 批量折叠规则，并集成自适应混合工具与 R2b 纠错。
+    # lean v3.5（效率优先）：保留 0.25 默认压缩阈值与 3+ 批量折叠规则，并集成自适应混合工具与可选 R2b 纠错。
     # 组合包安装使用 dsh-flash-presets/hybrid（无桌面时自动退回纯 PTC）；脚本纯 YAML 安装自动切换为原生 PTC。
     - id: preset-flash-lean-ptc-v3-5
       name: '@deepseek-ai/dsh-agent-preset'
@@ -126,13 +126,13 @@
             config:
               - id: compaction-basic
                 name: '@deepseek-ai/dsh-compaction-basic'
-                # FLASH TUNING：默认开启自动压缩，DSH 0.4.0 保留 20K 原文，0.4.1 起摘录上限 5K。
+                # FLASH TUNING：默认开启自动压缩，支持 quoteTokens 时摘录上限 5K，否则保留 20K 原文。
                 # 优先级：环境变量（DSH_FLASH_PRESETS_COMPACTION=off|late|eager、_RATIO、_RETAIN）
                 #   > 面板持久化设置（$DSH_HOME/flash-presets/settings.json）
                 #   > profile 补丁 `- id: flash-presets` 的 `config.compaction`
                 #   > profile 补丁顶层 `- id: compaction-basic` 的 `config`（用户手动配置）
                 #   > 预设默认 0.25，升级 dsh-flash-presets 永不丢失。
-                config: !!js ((c0,p)=>{const e=p?.env||{};let c,u,g,d=false;try{const l=c0?.get?.("loader")??c0?.root?.get?.("loader"),s=l?.store?.include?.subtree?.store??l?.store;if(s){const f=s["flash-presets"];if(f){if(f.disabled)d=true;else c=f.options?.config?.compaction}u=s["compaction-basic"]?.options?.config}if((c===undefined&&!d)||u===undefined){for(const x of l?.entries?.()||[]){const id=x?.options?.id;if(id==="flash-presets"&&c===undefined&&!d){if(x.disabled)d=true;else c=x.options.config?.compaction}if(id==="compaction-basic"&&(!x.parent||x.parent===l.root)&&u===undefined)u=x.options.config}}}catch{}if(!d){try{const fs=p?.getBuiltinModule?.("node:fs"),os=p?.getBuiltinModule?.("node:os"),pt=p?.getBuiltinModule?.("node:path");if(fs&&pt){const h=String(e.DSH_HOME||"").trim()||(os?pt.join(os.homedir(),".dsh"):"");if(h){let r;const sf=pt.join(h,"flash-presets","settings.json");for(let i=0;i<3;i++){try{r=fs.readFileSync(sf,"utf8");break}catch(err){if(i===2||(err?.code!=="EBUSY"&&err?.code!=="EPERM"&&err?.code!=="EACCES"))throw err;try{Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10*(i+1))}catch{}}}const j=JSON.parse(r),m=j?.context?.presets;if(m&&typeof m==="object"&&!Array.isArray(m)&&Object.prototype.hasOwnProperty.call(m,"flash-lean-ptc-v3-5"))g=m["flash-lean-ptc-v3-5"]}}}catch{}}const r=(()=>{const k=v=>{if(typeof v!=="number"&&(typeof v!=="string"||v.trim()===""))return NaN;const x=Number(v);return Number.isSafeInteger(x)&&x>=0?(x===0?0:x):NaN};const er=k(e.DSH_FLASH_PRESETS_COMPACTION_RETAIN);if(er===er)return er;const gr=k(g?.retainTokens);if(gr===gr)return gr;const cr=k(c?.retainTokens);if(cr===cr)return cr;const ur=k(u?.retainTokens);return ur===ur?ur:undefined})();const o={thresholdRatio:(()=>{const n=v=>{if(typeof v!=="number"&&(typeof v!=="string"||v.trim()===""))return NaN;const x=Number(v);return Number.isFinite(x)&&x>0&&x<=1?x:NaN};const er=n(e.DSH_FLASH_PRESETS_COMPACTION_RATIO);if(er===er)return er;const em=String(e.DSH_FLASH_PRESETS_COMPACTION??"").trim().toLowerCase();if(em==="late"||em==="safe")return 0.9;if(em==="eager"||em==="early"||em==="default")return 0.25;const gr=n(g?.thresholdRatio);if(gr===gr)return gr;const cr=n(c?.thresholdRatio);if(cr===cr)return cr;const cm=String(c?.mode??"").trim().toLowerCase();if(cm==="late"||cm==="safe")return 0.9;if(cm==="eager"||cm==="early"||cm==="default")return 0.25;const ur=n(u?.thresholdRatio);return ur===ur?ur:0.25})(),retainTokens:r??20000,auto:(()=>{const em=String(e.DSH_FLASH_PRESETS_COMPACTION??"").trim().toLowerCase();if(em==="0"||em==="false"||em==="off")return false;if(em==="1"||em==="true"||em==="late"||em==="eager"||em==="early"||em==="default"||em==="safe")return true;if(typeof g?.auto==="boolean")return g.auto;if(typeof c?.auto==="boolean")return c.auto;const cm=String(c?.mode??"").trim().toLowerCase();if(cm==="0"||cm==="false"||cm==="off")return false;if(cm==="late"||cm==="eager"||cm==="early"||cm==="default"||cm==="safe")return true;if(typeof u?.auto==="boolean")return u.auto;return true})()};const schema=c0?.fiber?.runtime?.Config?.dict;if(schema?.retainTail){let v;try{v=c0.get?.("profileContext")?.runtimeVersion}catch{}const policy=(function compactionRetention(version, explicitRetain, basic, profile) { const v = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+][\w.+-]+)?$/.exec(version ?? ""); const quotes = !!v && (+v[1] > 0 || +v[2] > 4 || (+v[2] === 4 && +v[3] >= 1)); const enabled = profile?.retainTail ?? basic?.retainTail; let retainTail = !quotes || explicitRetain; if (typeof enabled === "boolean") retainTail = enabled; const policy = { retainTail }; const cap = profile?.quoteTokens ?? basic?.quoteTokens; if (Number.isSafeInteger(cap) && cap >= 0) policy.quoteTokens = cap; else if (quotes && !retainTail) policy.quoteTokens = 5000; return policy; })(schema.quoteTokens&&v,r!==undefined,u,c);o.retainTail=policy.retainTail;if(schema.quoteTokens&&policy.quoteTokens!==undefined)o.quoteTokens=policy.quoteTokens}return o})(ctx,process)
+                config: !!js ((c0,p)=>{const e=p?.env||{};let c,u,g,d=false;try{const l=c0?.get?.("loader")??c0?.root?.get?.("loader"),s=l?.store?.include?.subtree?.store??l?.store;if(s){const f=s["flash-presets"];if(f){if(f.disabled)d=true;else c=f.options?.config?.compaction}u=s["compaction-basic"]?.options?.config}if((c===undefined&&!d)||u===undefined){for(const x of l?.entries?.()||[]){const id=x?.options?.id;if(id==="flash-presets"&&c===undefined&&!d){if(x.disabled)d=true;else c=x.options.config?.compaction}if(id==="compaction-basic"&&(!x.parent||x.parent===l.root)&&u===undefined)u=x.options.config}}}catch{}if(!d){try{const fs=p?.getBuiltinModule?.("node:fs"),os=p?.getBuiltinModule?.("node:os"),pt=p?.getBuiltinModule?.("node:path");if(fs&&pt){const h=String(e.DSH_HOME||"").trim()||(os?pt.join(os.homedir(),".dsh"):"");if(h){let r;const sf=pt.join(h,"flash-presets","settings.json");for(let i=0;i<3;i++){try{r=fs.readFileSync(sf,"utf8");break}catch(err){if(i===2||(err?.code!=="EBUSY"&&err?.code!=="EPERM"&&err?.code!=="EACCES"))throw err;try{Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10*(i+1))}catch{}}}const j=JSON.parse(r),m=j?.context?.presets;if(m&&typeof m==="object"&&!Array.isArray(m)&&Object.prototype.hasOwnProperty.call(m,"flash-lean-ptc-v3-5"))g=m["flash-lean-ptc-v3-5"]}}}catch{}}const r=(()=>{const k=v=>{if(typeof v!=="number"&&(typeof v!=="string"||v.trim()===""))return NaN;const x=Number(v);return Number.isSafeInteger(x)&&x>=0?(x===0?0:x):NaN};const er=k(e.DSH_FLASH_PRESETS_COMPACTION_RETAIN);if(er===er)return er;const gr=k(g?.retainTokens);if(gr===gr)return gr;const cr=k(c?.retainTokens);if(cr===cr)return cr;const ur=k(u?.retainTokens);return ur===ur?ur:undefined})();const o={thresholdRatio:(()=>{const n=v=>{if(typeof v!=="number"&&(typeof v!=="string"||v.trim()===""))return NaN;const x=Number(v);return Number.isFinite(x)&&x>0&&x<=1?x:NaN};const er=n(e.DSH_FLASH_PRESETS_COMPACTION_RATIO);if(er===er)return er;const em=String(e.DSH_FLASH_PRESETS_COMPACTION??"").trim().toLowerCase();if(em==="late"||em==="safe")return 0.9;if(em==="eager"||em==="early"||em==="default")return 0.25;const gr=n(g?.thresholdRatio);if(gr===gr)return gr;const cr=n(c?.thresholdRatio);if(cr===cr)return cr;const cm=String(c?.mode??"").trim().toLowerCase();if(cm==="late"||cm==="safe")return 0.9;if(cm==="eager"||cm==="early"||cm==="default")return 0.25;const ur=n(u?.thresholdRatio);return ur===ur?ur:0.25})(),retainTokens:r??20000,auto:(()=>{const em=String(e.DSH_FLASH_PRESETS_COMPACTION??"").trim().toLowerCase();if(em==="0"||em==="false"||em==="off")return false;if(em==="1"||em==="true"||em==="late"||em==="eager"||em==="early"||em==="default"||em==="safe")return true;if(typeof g?.auto==="boolean")return g.auto;if(typeof c?.auto==="boolean")return c.auto;const cm=String(c?.mode??"").trim().toLowerCase();if(cm==="0"||cm==="false"||cm==="off")return false;if(cm==="late"||cm==="eager"||cm==="early"||cm==="default"||cm==="safe")return true;if(typeof u?.auto==="boolean")return u.auto;return true})()};const schema=c0?.fiber?.runtime?.Config?.dict;if(schema?.retainTail){const policy=(function compactionRetention(quotes, explicitRetain, basic, profile) { const enabled = profile?.retainTail ?? basic?.retainTail; let retainTail = !quotes || explicitRetain; if (typeof enabled === "boolean") retainTail = enabled; const policy = { retainTail }; const cap = profile?.quoteTokens ?? basic?.quoteTokens; if (quotes && Number.isSafeInteger(cap) && cap >= 0) policy.quoteTokens = cap; else if (quotes && !retainTail) policy.quoteTokens = 5000; return policy; })(!!schema.quoteTokens,r!==undefined,u,c);o.retainTail=policy.retainTail;if(policy.quoteTokens!==undefined)o.quoteTokens=policy.quoteTokens}return o})(ctx,process)
               - id: command-compact
                 name: '@deepseek-ai/dsh-command-compact'
               - id: tool-result-pruner
@@ -144,52 +144,23 @@
           - id: delegation
             name: cordis:group
             group: true
-            isolate:
-              workflowEngine: true
             config:
               - id: tool-subagent-control
                 name: '@deepseek-ai/dsh-tool-subagent-control'
+                config:
+                  interrupt: false
               - id: tool-subagent
                 name: '@deepseek-ai/dsh-tool-subagent'
                 config:
                   provider: spawn
                   toolName: subagent
-                  modelSelectionSettings: true   # DSH ≤0.2.1 的旧名
-                  modelSelection: true           # DSH ≥0.2.2：能不能选模型
-                  modelDiscovery: true           # DSH ≥0.2.2：能不能列可选模型
+                  modelSelection: true
+                  modelDiscovery: true
               - id: tool-subagent-fork
                 name: '@deepseek-ai/dsh-tool-subagent'
                 config:
                   provider: fork
                   toolName: subagent_fork
-              - id: tool-subagent-codex
-                name: '@deepseek-ai/dsh-tool-subagent'
-                disabled: true
-                config:
-                  provider: codex
-                  toolName: subagent_codex
-                  maxDepth: provider-managed
-              - id: tool-subagent-claude-code
-                name: '@deepseek-ai/dsh-tool-subagent'
-                disabled: true
-                config:
-                  provider: claude-code
-                  toolName: subagent_claude_code
-                  maxDepth: provider-managed
-              - id: workflow-ptc
-                name: '@deepseek-ai/dsh-workflow-ptc'
-                disabled: true
-                config:
-                  provider: spawn
-              - id: tool-workflow
-                name: '@deepseek-ai/dsh-tool-workflow'
-                disabled: true
-              - id: tool-ralph
-                name: '@deepseek-ai/dsh-tool-ralph'
-                disabled: true
-                config:
-                  subagentProvider: spawn
-                  maxRounds: 64
           - id: tool-ask-user
             name: '@deepseek-ai/dsh-tool-ask-user'
           - id: tool-todo
@@ -289,13 +260,13 @@
             config:
               - id: compaction-basic
                 name: '@deepseek-ai/dsh-compaction-basic'
-                # FLASH TUNING：默认开启自动压缩，DSH 0.4.0 保留 20K 原文，0.4.1 起摘录上限 5K。
+                # FLASH TUNING：默认开启自动压缩，支持 quoteTokens 时摘录上限 5K，否则保留 20K 原文。
                 # 优先级：环境变量（DSH_FLASH_PRESETS_COMPACTION=off|late|eager、_RATIO、_RETAIN）
                 #   > 面板持久化设置（$DSH_HOME/flash-presets/settings.json）
                 #   > profile 补丁 `- id: flash-presets` 的 `config.compaction`
                 #   > profile 补丁顶层 `- id: compaction-basic` 的 `config`（用户手动配置）
                 #   > v3.5 balance 预设默认 0.35，升级 dsh-flash-presets 永不丢失。
-                config: !!js ((c0,p)=>{const e=p?.env||{};let c,u,g,d=false;try{const l=c0?.get?.("loader")??c0?.root?.get?.("loader"),s=l?.store?.include?.subtree?.store??l?.store;if(s){const f=s["flash-presets"];if(f){if(f.disabled)d=true;else c=f.options?.config?.compaction}u=s["compaction-basic"]?.options?.config}if((c===undefined&&!d)||u===undefined){for(const x of l?.entries?.()||[]){const id=x?.options?.id;if(id==="flash-presets"&&c===undefined&&!d){if(x.disabled)d=true;else c=x.options.config?.compaction}if(id==="compaction-basic"&&(!x.parent||x.parent===l.root)&&u===undefined)u=x.options.config}}}catch{}if(!d){try{const fs=p?.getBuiltinModule?.("node:fs"),os=p?.getBuiltinModule?.("node:os"),pt=p?.getBuiltinModule?.("node:path");if(fs&&pt){const h=String(e.DSH_HOME||"").trim()||(os?pt.join(os.homedir(),".dsh"):"");if(h){let r;const sf=pt.join(h,"flash-presets","settings.json");for(let i=0;i<3;i++){try{r=fs.readFileSync(sf,"utf8");break}catch(err){if(i===2||(err?.code!=="EBUSY"&&err?.code!=="EPERM"&&err?.code!=="EACCES"))throw err;try{Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10*(i+1))}catch{}}}const j=JSON.parse(r),m=j?.context?.presets;if(m&&typeof m==="object"&&!Array.isArray(m)&&Object.prototype.hasOwnProperty.call(m,"flash-lean-ptc-v3-5-balance"))g=m["flash-lean-ptc-v3-5-balance"]}}}catch{}}const r=(()=>{const k=v=>{if(typeof v!=="number"&&(typeof v!=="string"||v.trim()===""))return NaN;const x=Number(v);return Number.isSafeInteger(x)&&x>=0?(x===0?0:x):NaN};const er=k(e.DSH_FLASH_PRESETS_COMPACTION_RETAIN);if(er===er)return er;const gr=k(g?.retainTokens);if(gr===gr)return gr;const cr=k(c?.retainTokens);if(cr===cr)return cr;const ur=k(u?.retainTokens);return ur===ur?ur:undefined})();const o={thresholdRatio:(()=>{const n=v=>{if(typeof v!=="number"&&(typeof v!=="string"||v.trim()===""))return NaN;const x=Number(v);return Number.isFinite(x)&&x>0&&x<=1?x:NaN};const er=n(e.DSH_FLASH_PRESETS_COMPACTION_RATIO);if(er===er)return er;const em=String(e.DSH_FLASH_PRESETS_COMPACTION??"").trim().toLowerCase();if(em==="late"||em==="safe")return 0.9;if(em==="eager"||em==="early"||em==="default")return 0.25;const gr=n(g?.thresholdRatio);if(gr===gr)return gr;const cr=n(c?.thresholdRatio);if(cr===cr)return cr;const cm=String(c?.mode??"").trim().toLowerCase();if(cm==="late"||cm==="safe")return 0.9;if(cm==="eager"||cm==="early"||cm==="default")return 0.25;const ur=n(u?.thresholdRatio);return ur===ur?ur:0.35})(),retainTokens:r??20000,auto:(()=>{const em=String(e.DSH_FLASH_PRESETS_COMPACTION??"").trim().toLowerCase();if(em==="0"||em==="false"||em==="off")return false;if(em==="1"||em==="true"||em==="late"||em==="eager"||em==="early"||em==="default"||em==="safe")return true;if(typeof g?.auto==="boolean")return g.auto;if(typeof c?.auto==="boolean")return c.auto;const cm=String(c?.mode??"").trim().toLowerCase();if(cm==="0"||cm==="false"||cm==="off")return false;if(cm==="late"||cm==="eager"||cm==="early"||cm==="default"||cm==="safe")return true;if(typeof u?.auto==="boolean")return u.auto;return true})()};const schema=c0?.fiber?.runtime?.Config?.dict;if(schema?.retainTail){let v;try{v=c0.get?.("profileContext")?.runtimeVersion}catch{}const policy=(function compactionRetention(version, explicitRetain, basic, profile) { const v = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+][\w.+-]+)?$/.exec(version ?? ""); const quotes = !!v && (+v[1] > 0 || +v[2] > 4 || (+v[2] === 4 && +v[3] >= 1)); const enabled = profile?.retainTail ?? basic?.retainTail; let retainTail = !quotes || explicitRetain; if (typeof enabled === "boolean") retainTail = enabled; const policy = { retainTail }; const cap = profile?.quoteTokens ?? basic?.quoteTokens; if (Number.isSafeInteger(cap) && cap >= 0) policy.quoteTokens = cap; else if (quotes && !retainTail) policy.quoteTokens = 5000; return policy; })(schema.quoteTokens&&v,r!==undefined,u,c);o.retainTail=policy.retainTail;if(schema.quoteTokens&&policy.quoteTokens!==undefined)o.quoteTokens=policy.quoteTokens}return o})(ctx,process)
+                config: !!js ((c0,p)=>{const e=p?.env||{};let c,u,g,d=false;try{const l=c0?.get?.("loader")??c0?.root?.get?.("loader"),s=l?.store?.include?.subtree?.store??l?.store;if(s){const f=s["flash-presets"];if(f){if(f.disabled)d=true;else c=f.options?.config?.compaction}u=s["compaction-basic"]?.options?.config}if((c===undefined&&!d)||u===undefined){for(const x of l?.entries?.()||[]){const id=x?.options?.id;if(id==="flash-presets"&&c===undefined&&!d){if(x.disabled)d=true;else c=x.options.config?.compaction}if(id==="compaction-basic"&&(!x.parent||x.parent===l.root)&&u===undefined)u=x.options.config}}}catch{}if(!d){try{const fs=p?.getBuiltinModule?.("node:fs"),os=p?.getBuiltinModule?.("node:os"),pt=p?.getBuiltinModule?.("node:path");if(fs&&pt){const h=String(e.DSH_HOME||"").trim()||(os?pt.join(os.homedir(),".dsh"):"");if(h){let r;const sf=pt.join(h,"flash-presets","settings.json");for(let i=0;i<3;i++){try{r=fs.readFileSync(sf,"utf8");break}catch(err){if(i===2||(err?.code!=="EBUSY"&&err?.code!=="EPERM"&&err?.code!=="EACCES"))throw err;try{Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10*(i+1))}catch{}}}const j=JSON.parse(r),m=j?.context?.presets;if(m&&typeof m==="object"&&!Array.isArray(m)&&Object.prototype.hasOwnProperty.call(m,"flash-lean-ptc-v3-5-balance"))g=m["flash-lean-ptc-v3-5-balance"]}}}catch{}}const r=(()=>{const k=v=>{if(typeof v!=="number"&&(typeof v!=="string"||v.trim()===""))return NaN;const x=Number(v);return Number.isSafeInteger(x)&&x>=0?(x===0?0:x):NaN};const er=k(e.DSH_FLASH_PRESETS_COMPACTION_RETAIN);if(er===er)return er;const gr=k(g?.retainTokens);if(gr===gr)return gr;const cr=k(c?.retainTokens);if(cr===cr)return cr;const ur=k(u?.retainTokens);return ur===ur?ur:undefined})();const o={thresholdRatio:(()=>{const n=v=>{if(typeof v!=="number"&&(typeof v!=="string"||v.trim()===""))return NaN;const x=Number(v);return Number.isFinite(x)&&x>0&&x<=1?x:NaN};const er=n(e.DSH_FLASH_PRESETS_COMPACTION_RATIO);if(er===er)return er;const em=String(e.DSH_FLASH_PRESETS_COMPACTION??"").trim().toLowerCase();if(em==="late"||em==="safe")return 0.9;if(em==="eager"||em==="early"||em==="default")return 0.25;const gr=n(g?.thresholdRatio);if(gr===gr)return gr;const cr=n(c?.thresholdRatio);if(cr===cr)return cr;const cm=String(c?.mode??"").trim().toLowerCase();if(cm==="late"||cm==="safe")return 0.9;if(cm==="eager"||cm==="early"||cm==="default")return 0.25;const ur=n(u?.thresholdRatio);return ur===ur?ur:0.35})(),retainTokens:r??20000,auto:(()=>{const em=String(e.DSH_FLASH_PRESETS_COMPACTION??"").trim().toLowerCase();if(em==="0"||em==="false"||em==="off")return false;if(em==="1"||em==="true"||em==="late"||em==="eager"||em==="early"||em==="default"||em==="safe")return true;if(typeof g?.auto==="boolean")return g.auto;if(typeof c?.auto==="boolean")return c.auto;const cm=String(c?.mode??"").trim().toLowerCase();if(cm==="0"||cm==="false"||cm==="off")return false;if(cm==="late"||cm==="eager"||cm==="early"||cm==="default"||cm==="safe")return true;if(typeof u?.auto==="boolean")return u.auto;return true})()};const schema=c0?.fiber?.runtime?.Config?.dict;if(schema?.retainTail){const policy=(function compactionRetention(quotes, explicitRetain, basic, profile) { const enabled = profile?.retainTail ?? basic?.retainTail; let retainTail = !quotes || explicitRetain; if (typeof enabled === "boolean") retainTail = enabled; const policy = { retainTail }; const cap = profile?.quoteTokens ?? basic?.quoteTokens; if (quotes && Number.isSafeInteger(cap) && cap >= 0) policy.quoteTokens = cap; else if (quotes && !retainTail) policy.quoteTokens = 5000; return policy; })(!!schema.quoteTokens,r!==undefined,u,c);o.retainTail=policy.retainTail;if(policy.quoteTokens!==undefined)o.quoteTokens=policy.quoteTokens}return o})(ctx,process)
               - id: command-compact
                 name: '@deepseek-ai/dsh-command-compact'
               - id: tool-result-pruner
@@ -307,52 +278,23 @@
           - id: delegation
             name: cordis:group
             group: true
-            isolate:
-              workflowEngine: true
             config:
               - id: tool-subagent-control
                 name: '@deepseek-ai/dsh-tool-subagent-control'
+                config:
+                  interrupt: false
               - id: tool-subagent
                 name: '@deepseek-ai/dsh-tool-subagent'
                 config:
                   provider: spawn
                   toolName: subagent
-                  modelSelectionSettings: true   # DSH ≤0.2.1 的旧名
-                  modelSelection: true           # DSH ≥0.2.2：能不能选模型
-                  modelDiscovery: true           # DSH ≥0.2.2：能不能列可选模型
+                  modelSelection: true
+                  modelDiscovery: true
               - id: tool-subagent-fork
                 name: '@deepseek-ai/dsh-tool-subagent'
                 config:
                   provider: fork
                   toolName: subagent_fork
-              - id: tool-subagent-codex
-                name: '@deepseek-ai/dsh-tool-subagent'
-                disabled: true
-                config:
-                  provider: codex
-                  toolName: subagent_codex
-                  maxDepth: provider-managed
-              - id: tool-subagent-claude-code
-                name: '@deepseek-ai/dsh-tool-subagent'
-                disabled: true
-                config:
-                  provider: claude-code
-                  toolName: subagent_claude_code
-                  maxDepth: provider-managed
-              - id: workflow-ptc
-                name: '@deepseek-ai/dsh-workflow-ptc'
-                disabled: true
-                config:
-                  provider: spawn
-              - id: tool-workflow
-                name: '@deepseek-ai/dsh-tool-workflow'
-                disabled: true
-              - id: tool-ralph
-                name: '@deepseek-ai/dsh-tool-ralph'
-                disabled: true
-                config:
-                  subagentProvider: spawn
-                  maxRounds: 64
           - id: tool-ask-user
             name: '@deepseek-ai/dsh-tool-ask-user'
           - id: tool-todo
@@ -372,20 +314,20 @@
             name: '@deepseek-ai/dsh-plugin-manager/tools'
             disabled: true
 
-# 运行时功能（一行）：run_code 优化 A、计划模式宿主、前缀缓存稳定、Shell 隔离、v3.5 / v3.5 balance 混合按需提示与 R2b 纠错、历史 preset id 兼容、自动压缩调参、交付门，
+# 运行时功能（一行）：可选并发标记、计划模式宿主、前缀缓存稳定、Shell 隔离、v3.5 / v3.5 balance 可选混合提示与 R2b 纠错、历史 preset id 兼容、自动压缩调参、交付门，
 # 都挂在这一行下面，各自按需要的宿主服务启动，缺哪个服务只影响对应功能。0.3.2 及以前它们是 4 行
 # （flash-presets-core / plan-mode-ui / flash-presets-alias / delivery-gate），按旧 id 写的覆盖仍会被读回生效。
-# 环境变量优先于这里：DSH_FLASH_PRESETS_CONCURRENCY=0、DSH_FLASH_PRESETS_ALIAS=0、DSH_FLASH_PRESETS_PROMPT_CACHE=0、
-# DSH_FLASH_PRESETS_HYBRID_GUIDANCE=0、DSH_FLASH_PRESETS_COMPACTION=off|late|eager（及 _RATIO/_RETAIN）、DSH_DELIVERY_GATE=0/1。
+# 环境变量优先于这里：DSH_FLASH_PRESETS_CONCURRENCY=0/1、DSH_FLASH_PRESETS_ALIAS=0、DSH_FLASH_PRESETS_PROMPT_CACHE=0、
+# DSH_FLASH_PRESETS_HYBRID_GUIDANCE=0/1、DSH_FLASH_PRESETS_COMPACTION=off|late|eager（及 _RATIO/_RETAIN）、DSH_DELIVERY_GATE=0/1。
 # Windows x64 的 Flash 会话在 fl_bash 注册后隐藏并禁止 PowerShell 工具。DSH_FLASH_PRESETS_PREFER_FL_BASH=0 可恢复双 Shell。
-# 自动压缩默认阈值 v3.5 为 0.25、v3.5 balance 为 0.35，DSH 0.4.0 保留 20K 原文，0.4.1 起摘录上限 5K。compaction: {} 留空以优先尊重用户顶层 compaction-basic 手动配置。
+# 自动压缩默认阈值 v3.5 为 0.25、v3.5 balance 为 0.35，支持 quoteTokens 时摘录上限 5K，否则保留 20K 原文。compaction: {} 留空以优先尊重用户顶层 compaction-basic 手动配置。
 # 交付门默认关闭（deliveryGate.enabled: false）—— 它会执行工作区里的验收脚本，要用户显式打开。
 - insert:
     - id: flash-presets
       name: 'dsh-flash-presets'
       config:
         toolConcurrency:
-          enabled: true
+          enabled: false
         alias:
           enabled: true
         planMode:
@@ -395,7 +337,7 @@
         preferFlBash:
           enabled: true
         hybridGuidance:
-          enabled: true
+          enabled: false
         compaction: {}
         deliveryGate:
           enabled: false

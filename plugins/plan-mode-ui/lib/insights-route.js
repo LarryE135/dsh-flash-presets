@@ -1,8 +1,8 @@
 import { admitHostRequest, readService, sameOrigin, sendJson } from "./host-auth.js?api=3";
-import { sessionTools } from "./tool-concurrency.js?api=5";
+import { sessionTools } from "./tool-concurrency.js?api=6";
 import { inspectSession } from "./insights.js?api=4";
-import { promptCacheAttached } from "./prompt-cache.js?api=3";
-import { aliasCandidates, loadAliasMap, presetAliasesAttached } from "./preset-alias.js?api=5";
+import { promptCacheAttached } from "./prompt-cache.js?api=4";
+import { aliasCandidates, loadAliasMap, presetAliasesAttached } from "./preset-alias.js?api=6";
 import { createSessionInspector } from "./plan-paths.js?api=4";
 
 const { isSubagent } = createSessionInspector();

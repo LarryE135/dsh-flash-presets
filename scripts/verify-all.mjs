@@ -18,9 +18,9 @@ const NPM_BIN = IS_WIN ? "npm.cmd" : "npm";
 const BASH_BIN = (() => {
   if (!IS_WIN) return spawnSync("bash", ["-c", "true"], { cwd: REPO }).status === 0 ? "bash" : null;
   for (const cand of ["C:\\Program Files\\Git\\bin\\bash.exe", "C:\\Program Files (x86)\\Git\\bin\\bash.exe"]) {
-    if (existsSync(cand) && spawnSync(cand, ["-c", "true"], { cwd: REPO }).status === 0) return cand;
+    if (existsSync(cand) && spawnSync(cand, ["-c", "true"], { cwd: REPO, windowsHide: true }).status === 0) return cand;
   }
-  const probe = spawnSync("bash", ["-c", "uname -s"], { cwd: REPO, encoding: "utf8" });
+  const probe = spawnSync("bash", ["-c", "uname -s"], { cwd: REPO, encoding: "utf8", windowsHide: true });
   if (probe.status === 0 && /MINGW|MSYS|CYGWIN/i.test(probe.stdout || "")) return "bash";
   return null;
 })();
@@ -46,6 +46,7 @@ const run = (label, cmd, args, env) => {
   const opts = {
     cwd: REPO,
     stdio: "inherit",
+    windowsHide: true,
     env: childEnv,
   };
   const r = isWinBatch

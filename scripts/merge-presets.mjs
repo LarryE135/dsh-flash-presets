@@ -164,7 +164,7 @@ const INSTALLER_IDS = new Set([
 ]);
 // 比较解析后的完整行，包括数组顺序、规则正文和布尔开关。认领与生成采用独立版本选择。
 function knownInstallerRows(userBasicCfg) {
-  return [false, '0.4.0', '0.4.1'].flatMap(modern => {
+  return [false, '0.4.0-alpha.1', '0.4.0-rc.2'].flatMap(modern => {
     const block = buildBlock('\n', { modern, legacyV3: true, legacyLite: true, legacyBalance: true, userBasicCfg });
     return readItems(block)[0].insert;
   });

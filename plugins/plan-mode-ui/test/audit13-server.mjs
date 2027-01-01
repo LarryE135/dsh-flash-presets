@@ -67,13 +67,13 @@ const ok = (cond, msg, detail = "") => {
     ["composition-check.js", "./composition-check.js?api=2"],
     ["acceptance.js", "./acceptance.js?api=3"],
     ["insights.js", "./insights.js?api=4"],
-    ["preset-alias.js", "./preset-alias.js?api=5"],
+    ["preset-alias.js", "./preset-alias.js?api=6"],
     ["monitor-route.js", "./monitor-route.js?api=4"],
     ["plan-copy.js", "./plan-copy.js?api=3"],
-    ["plan-bridge.js", "./plan-bridge.js?api=7"],
-    ["plan-routes.js", "./plan-routes.js?api=9"],
-    ["insights-route.js", "./insights-route.js?api=7"],
-    ["tool-concurrency.js", "./tool-concurrency.js?api=5"],
+    ["plan-bridge.js", "./plan-bridge.js?api=8"],
+    ["plan-routes.js", "./plan-routes.js?api=10"],
+    ["insights-route.js", "./insights-route.js?api=8"],
+    ["tool-concurrency.js", "./tool-concurrency.js?api=6"],
   ]);
   const mismatches = [];
   for (const file of readdirSync(libDir).filter((f) => f.endsWith(".js"))) {
@@ -354,7 +354,7 @@ const ok = (cond, msg, detail = "") => {
 
 // ── 7. P3-11: preset-alias 自检识别 result.broken ──
 {
-  const { installPresetAliases } = await import("../lib/preset-alias.js?api=5");
+  const { installPresetAliases } = await import("../lib/preset-alias.js?api=6");
   const brokenOnly = {
     definitions: new Map([["target-only", { id: "target-only", broken: "missing plugin" }]]),
     resolve(id) {

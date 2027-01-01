@@ -7,13 +7,8 @@ import { createCompactionSynchronizer } from '../../../lib/settings-route.js';
 
 const { Context } = await import('@deepseek-ai/cordis');
 const { default: Basic } = await import('@deepseek-ai/dsh-compaction-basic');
-const legacy = typeof Basic.prototype.compactPressure !== 'function';
-
-// 0.4.0-rc.1 起上游压力线不再扣除 reservedCompletionTokens（默认 headroom=32768），
-// 小上下文窗口才触发 retainTokens >= thresholdTokens；0.3.x / 0.4.0-alpha.1 则由 maxTokens 扣除触发。
-const v04Budget = Boolean(Basic.Config?.dict?.minSummaryTokens);
+// Pressure limits in 0.4 follow the context window and summary headroom.
 const windowFor = maxTokens => {
-  if (!v04Budget) return 131072;
   // 把旧版测试用的 maxTokens 档位映射到等价的 0.4.0-rc.1 压力线（20001 / 20000 / 16384 / <=0 / 25536）
   if (maxTokens === 45535) return 80004;     // 80004 * 0.25 = 20001
   if (maxTokens === 45536) return 80000;     // 80000 * 0.25 = 20000
@@ -41,13 +36,12 @@ function fixture(id, options = {}) {
   ctx.logger.exporter({ export(message) {
     if (message.type === 'warn') warnings.push(message.args[0]);
   } });
-  // 用实际预设表达式探测宿主 schema。0.4 默认不保留尾部，0.3 则拒绝 retainTail 键。
+  // 默认摘录与显式保留原文分开验证。只有保留原文时才应用 retainTokens 压力上限。
   const defaults = runInNewContext(compactionExpression(id), { ctx: { fiber: { runtime: Basic } }, process: { env: {} } });
-  const engine = new Basic(ctx, { ...defaults, auto, thresholdRatio, retainTokens, ...options.engine });
+  const engine = new Basic(ctx, { ...defaults, auto, thresholdRatio, retainTokens, retainTail: options.retainTail ?? true, ...options.engine });
   if (nodes.length) {
     // 宿主负责选取实际摘要范围。只替换最后的摘要写入，0.4 自动压缩直接调用 compactRange。
-    const method = typeof engine.compactRange === 'function' ? 'compactRange' : 'compactRegion';
-    engine[method] = async function (start, end, agent) {
+    engine.compactRange = async function (start, end, agent) {
       compacted.push({ start, end, retain: this.config.retainTokens });
       const shadowedTokenCount = nodes.slice(start, end + 1).reduce((total, node) => total + node.tokens, 0);
       agent.session.total += 1000 - shadowedTokenCount;
@@ -57,7 +51,7 @@ function fixture(id, options = {}) {
       };
     };
   }
-  const method = legacy ? 'compactIfNeeded' : 'compactPressure';
+  const method = 'compactPressure';
   const original = engine[method];
   const config = engine.config;
   const agents = [];
@@ -77,7 +71,7 @@ function fixture(id, options = {}) {
       agent, signal: new AbortController().signal, modelSelection: { provider: 'demo', model },
     }, () => 'next');
   };
-  return { step, warnings, compacted, warnedTargets: engine.warnedPressureConfigTargets, save(panel) {
+  return { step, warnings, compacted, config, save(panel) {
     sync.captureActive();
     byId[id] = resolveCompactionConfig({}, {}, null, id, panel);
     return sync.syncAll();
@@ -90,10 +84,18 @@ function fixture(id, options = {}) {
 }
 
 // BUDGET / ENGINE：面板持久化与冻结引擎实际使用的来源要分开。
-// 0.2 会吞掉校验失败并继续回合，必须断言确实选取了范围并进入压缩。
 const id = PRESET_IDS[0];
 const historyOptions = { total: 30000, tokens: [4000, 6000, 1000, 8000, 3000, 8000] };
 {
+  const defaults = runInNewContext(compactionExpression(id), { ctx: { fiber: { runtime: Basic } }, process: { env: {} } });
+  assert.equal(defaults.retainTail, false);
+  assert.equal(defaults.quoteTokens, 5000);
+  const quoted = fixture(id, { ...historyOptions, retainTail: defaults.retainTail });
+  assert.equal(quoted.config.quoteTokens, 5000);
+  await quoted.step(49152);
+  assert.equal(quoted.compacted.length, 1);
+  assert.equal(quoted.compacted[0].retain, 20000);
+  quoted.checkRestored();
   const running = fixture(id, historyOptions);
   assert.equal(await running.step(49152), 'next');
   const live = running.save({ retainTokens: 10000 });
@@ -113,21 +115,10 @@ const historyOptions = { total: 30000, tokens: [4000, 6000, 1000, 8000, 3000, 80
   const manual = fixture(id, { ...historyOptions, panel: { retainTokens: 20000 } });
   await manual.step(40000);
   manual.save(null);
-  if (legacy) {
-    await manual.step(49152);
-    assert.ok(manual.warnedTargets.has('demo/before'));
-    assert.equal(manual.compacted.length, 1);
-  } else {
-    await assert.rejects(manual.step(49152), { code: 'MODEL_SWITCH_COMPACTION_FAILED' });
-  }
+  await assert.rejects(manual.step(49152), { code: 'MODEL_SWITCH_COMPACTION_FAILED' });
   manual.checkRestored();
 }
-if (legacy) {
-  console.log('compaction-budget: 0.2 compactIfNeeded 压力压缩、手动保留量与重载通过');
-  process.exit(0);
-}
-// 0.4.0-rc.1+: 确认 128k 窗口 + 49152 maxTokens 不再塌陷至 20K 以下
-if (v04Budget) {
+{
   const f128 = fixture(PRESET_IDS[0], { contextWindow: 131072 });
   assert.equal(await f128.step(49152), 'next');
   assert.deepEqual(f128.warnings, []);
@@ -233,7 +224,7 @@ full.checkRestored();
   ctx.provide('tokenMeter', { measure: session => ({ totalTokens: session.total, nodes: [] }) });
   const defaults = runInNewContext(compactionExpression(id), { ctx: { fiber: { runtime: Basic } }, process: { env: {} } });
   const byId = { [id]: resolveCompactionConfig(undefined, {}, null, id, null) };
-  const engine = new Basic(ctx, { ...defaults, auto: true, thresholdRatio: byId[id].thresholdRatio, retainTokens: byId[id].retainTokens });
+  const engine = new Basic(ctx, { ...defaults, retainTail: true, auto: true, thresholdRatio: byId[id].thresholdRatio, retainTokens: byId[id].retainTokens });
   const wrappedEngine = wrapHops(engine, 4);
   const original = engine.compactPressure;
   ctx.provide('agentPresets', {
@@ -264,7 +255,7 @@ full.checkRestored();
   assert.equal(Object.hasOwn(engine, 'compactPressure'), false);
 
   // 同 Agent 重入：外层持手动配置，内层刷新为默认配置后触发预算自适应成功
-  const { withPressureBudget } = await import('../../../lib/compaction-budget.js?api=3');
+  const { withPressureBudget } = await import('../../../lib/compaction-budget.js?api=4');
   const a2 = makeAgent();
   const manualResolved = { ...byId[id], sources: { ...byId[id].sources, retainTokens: 'profile' } };
   const defaultResolved = { ...byId[id], sources: { ...byId[id].sources, retainTokens: 'default' } };

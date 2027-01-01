@@ -123,9 +123,9 @@ if (process.argv.length === 2) {
   const reset = collectRowOverrides(parseYaml(`
 - id: flash-presets-core
   disabled: true
-  config: {toolConcurrency: {enabled: false}}
+  config: {toolConcurrency: {enabled: true}}
 - id: flash-presets
-  config: {toolConcurrency: {enabled: false}}
+  config: {toolConcurrency: {enabled: true}}
 - id: compaction-basic
   config: {thresholdRatio: 0.5}
 - id: flash-presets-core
@@ -136,7 +136,7 @@ if (process.argv.length === 2) {
 - id: compaction-basic
   config:
 `));
-  check(effectiveConfig({}, reset).toolConcurrency.enabled === true && reset.compactionBasic === null,
+  check(effectiveConfig({}, reset).toolConcurrency.enabled === false && reset.compactionBasic === null,
     'YAML 空 config 和 disabled 清除早先的覆盖');
 }
 const evalJsTag = (expr, ctx, env, procExtra) => new Function('ctx', 'process', 'return (' + expr + ')')(ctx, { env, ...(procExtra || {}) });
@@ -270,7 +270,8 @@ function checkPatchFile(file, exp) {
     }
     const quoted = { retainTail: false, quoteTokens: 5000 };
     for (const [version, basic, extra, env = {}] of [
-      ['0.4.0-rc.2', undefined, { retainTail: true }],
+      ['0.4.0-rc.2', undefined, quoted],
+      ['0.4.0', undefined, quoted],
       ['0.4.0-rc.2', { retainTail: false, quoteTokens: 0 }, { retainTail: false, quoteTokens: 0 }],
       ['0.4.1-alpha.1', undefined, quoted],
       ['0.4.1', { thresholdRatio: 0.42 }, { ...quoted, thresholdRatio: 0.42 }],
@@ -280,13 +281,18 @@ function checkPatchFile(file, exp) {
         { retainTail: false, quoteTokens: 3100, retainTokens: 12000 }],
       ['0.4.1-alpha.1', undefined, { retainTail: true, retainTokens: 0 }, { DSH_FLASH_PRESETS_COMPACTION_RETAIN: '0' }],
       ['0.4.1-alpha.1', undefined, quoted, { DSH_FLASH_PRESETS_COMPACTION_RETAIN: 'invalid' }],
-      ['unknown', undefined, { retainTail: true }],
+
     ]) {
       const got = evalJsTag(expr, { ...makeLoaderCtx({}, basic, { version }), ...full }, env);
       const literal = resolvePlatformTags(rawText, process.platform, env, basic, version);
       const installed = flatten(parseYaml(literal)[0].insert[0].config.plugins).find(p => p.id === 'compaction-basic');
       check(isDeepStrictEqual(got, { ...defaults, ...extra }) && isDeepStrictEqual(installed?.config, got),
             version + ' 的摘录和原文配置在插件与脚本安装中一致 ' + JSON.stringify(extra));
+    }
+    for (const version of ['unknown', '0.4.0-rc.1', undefined]) {
+      const ctx = makeLoaderCtx({}, undefined, { version });
+      check(isDeepStrictEqual(evalJsTag(expr, { ...ctx, ...full }, {}), { ...defaults, ...quoted }),
+        '可用 schema 优先于版本号 ' + version);
     }
     const alpha = makeLoaderCtx({}, undefined, { version: '0.4.1-alpha.1' });
     check(evalJsTag(expr, { ...alpha, ...modern }, {}).retainTail === true, '摘录字段缺失时保留原文');
@@ -381,10 +387,10 @@ function checkPatchFile(file, exp) {
   check(pc.thresholdChars === 8192 && pc.headChars === 4096 && pc.tailChars === 1024,
         '裁剪阈值保持出厂默认 8192/4096/1024');
 
-  const wf = flat.find(p => p.id === 'tool-workflow');
-  check(!!wf && wf.disabled === true, 'tool-workflow 已停用');
-  const ralph = flat.find(p => p.id === 'tool-ralph');
-  check(!!ralph && ralph.disabled === true, 'tool-ralph 已停用');
+  for (const id of ['tool-subagent-codex', 'tool-subagent-claude-code', 'workflow-ptc', 'tool-workflow', 'tool-ralph']) {
+    check(!flat.some(p => p.id === id), '不再声明 ' + id);
+  }
+  check(flat.find(p => p.id === 'tool-subagent-control')?.config?.interrupt === false, '与原生 PTC 一致，禁用 interrupt_agent');
 
   const present = flat.find(p => p.id === 'tool-presentation');
   if (exp.hybridRow) {

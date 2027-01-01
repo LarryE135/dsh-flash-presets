@@ -1,8 +1,9 @@
 // tool-concurrency：在已注册的定义对象上补 isConcurrencySafe（调度器只认 === true）
 import assert from "node:assert/strict";
 
-const { markConcurrencySafe, unmarkConcurrencySafe, installToolConcurrency, __internals } = await import("../lib/tool-concurrency.js");
+const { markConcurrencySafe, unmarkConcurrencySafe, installToolConcurrency: install, __internals } = await import("../lib/tool-concurrency.js");
 
+const installToolConcurrency = (ctx, options) => install(ctx, { enabled: true, ...options });
 let passed = 0;
 let failed = 0;
 const check = async (name, fn) => {

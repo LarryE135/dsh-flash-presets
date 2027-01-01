@@ -85,7 +85,7 @@ const v = mod.Config["~standard"].validate(undefined);
 ok(v.value && v.value.enabled === false && v.value.timeoutMs === 120000 && v.value.approval === "sandboxed" && v.value.approvalMemory === "session", "无 config → 默认值", JSON.stringify(v));
 ok(mod.validateConfig({ enabled: "yes" }).issues?.length === 1, "enabled 非布尔 → issue");
 ok(mod.validateConfig({ timeoutMs: 0 }).issues?.length === 1, "timeoutMs=0 → issue");
-ok(v.value?.promoteOnTimeout === false && v.value.foregroundWaitMs === 30000, "#197：默认关闭自动转后台，等待窗口 30 秒");
+ok(v.value?.promoteOnTimeout === false && v.value.foregroundWaitMs === 90000, "#197：默认关闭自动转后台，等待窗口 90 秒");
 ok(mod.validateConfig({ promoteOnTimeout: "true" }).issues?.length === 1, "#197：只有布尔开关能启用自动转后台");
 ok([0, -1, 1.5, "500", 86400001].every(foregroundWaitMs =>
   mod.validateConfig({ foregroundWaitMs }).issues?.length === 1), "#197：等待窗口为 1 到 86400000 的整数");

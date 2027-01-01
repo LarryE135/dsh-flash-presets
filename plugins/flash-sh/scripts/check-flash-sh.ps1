@@ -41,7 +41,7 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Continue'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 
-$ExpectedSha256 = '42a0ee090fe9285324c77d36a0ac6ce94fc19b7b9d711400f7d81ffa69b3ca70'
+$ExpectedSha256 = 'caea9e9248fad499dcbba90d884fb0288324a12b4d48dcb231ec5bd81a12ad82'
 $RowId = 'fl-bash-standalone'
 $PackageName = 'fl-bash'
 
@@ -277,9 +277,9 @@ if (Test-Path -LiteralPath $BinPath -PathType Leaf) {
     }
     if ($isBundledBin -and $hash -ne $ExpectedSha256) { $verified = $false }
     if ($hash -eq $ExpectedSha256) {
-      Write-Ok '与 fl-bash 1.2.7 发布的 exe 相同'
+      Write-Ok '与 fl-bash 1.2.9 发布的 exe 相同'
     } else {
-      Write-Warn2 ('与 1.2.7 发布的 exe（' + $ExpectedSha256.Substring(0, 12) + '…）不同；自定义 binPath 时可忽略')
+      Write-Warn2 ('与 1.2.9 发布的 exe（' + $ExpectedSha256.Substring(0, 12) + '…）不同；自定义 binPath 时可忽略')
       if (-not $isBundledBin) {
         if ([System.IO.Path]::GetExtension($canonBin) -ine '.exe') {
           $verified = $false

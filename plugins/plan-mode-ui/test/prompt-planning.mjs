@@ -8,8 +8,8 @@ function ok(name, cond, extra) {
   else console.log("✓ " + name);
 }
 
-const nativeOn = { stateOf: (_s, name) => (name === "plan" ? { active: true } : null) };
-const nativeOff = { stateOf: (_s, name) => (name === "plan" ? { active: false } : null) };
+const nativeOn = { getProjections: () => ({ values: { plan: { active: true } } }) };
+const nativeOff = { getProjections: () => ({ values: { plan: { active: false } } }) };
 
 const a = await boot("light", { projections: nativeOn });
 const aText = a.section();

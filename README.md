@@ -19,7 +19,7 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/LarryE135/dsh-flash-presets?style=flat-square&color=5d6762"></a>
 </p>
 
-<p><sub>当前版本：v0.4.6-alpha1 · 计划模式 1.0.0 · 内置 fl-bash 1.2.7 · 要求 DSH &gt;=0.4.0-rc.2</sub></p>
+<p><sub>当前版本：v0.4.6-alpha2 · 计划模式 1.0.0 · 内置 fl-bash 1.2.9 · 要求 DSH &gt;=0.4.0-rc.2</sub></p>
 
 <p>
   <a href="#包含内容">包含内容</a> ·
@@ -41,7 +41,7 @@
 
 ```console
 # 在下载的 Release 附件所在目录运行，安装后请保留该文件
-dsh plugin --profile web add ./dsh-flash-presets-0.4.6-alpha1.tgz
+dsh plugin --profile web add ./dsh-flash-presets-0.4.6-alpha2.tgz
 ```
 
 > 不改变模型能力上限，专注用更低的 Token、费用与等待时间完成模型能力范围内的工程任务。
@@ -56,10 +56,10 @@ dsh plugin --profile web add ./dsh-flash-presets-0.4.6-alpha1.tgz
 |---|---|---|
 | **`lean-v3.5`**（默认预设） | 开启 | 默认效率预设（13 条强纪律、默认 `25%` 压缩）：日常开发与批量任务最省最快；启用桌面控制时自动切换混合工具，纯编程自动退回纯 PTC |
 | **`lean-v3.5 balance`** | 开启 | 弱约束均衡预设（4 条底线规则、默认 `35%` / ≈ 350K 压缩）：去除早停与轮次限制，适合复杂排障、重构与长上下文任务 |
-| **Flash 精简预设**（`flash-presets`） | 开启 | 「设置 → Flash 预设」工作台与按预设上下文滑块、研判计划模式、零 Token 效率/验收面板、前缀缓存保护、`glob`/`grep` 只读并发、Windows `pwsh` 隔离与可选交付门 |
-| **`fl-bash`**（Windows Bash） | Win x64 开启 | 内置 3.26 MiB 单文件原生 Bash（`1.2.7`，免装 Git Bash / WSL），接入 DSH 系统沙箱与待命池；非 Win x64 自动跳过 |
+| **Flash 精简预设**（`flash-presets`） | 开启 | 「设置 → Flash 预设」工作台与按预设上下文滑块、研判计划模式、零 Token 效率/验收面板、前缀缓存保护、可选的 `glob`/`grep` 并发标记、Windows `pwsh` 隔离与可选交付门 |
+| **`fl-bash`**（Windows Bash） | Win x64 开启 | 内置 3.50 MiB 单文件原生 Bash（`1.2.9`，免装 Git Bash / WSL），接入 DSH 系统沙箱与待命池；非 Win x64 自动跳过 |
 
-> **Profile 级增强**：`glob`/`grep` 只读并发（`DSH_FLASH_PRESETS_CONCURRENCY=0` 可关）与旧预设 ID 内存兼容层（`DSH_FLASH_PRESETS_ALIAS=0` 可关）对目标 profile 全局生效，并附带 `tool-skill.catalogDescriptionMaxLength: 60` 等轻量上下文瘦身。
+> **Profile 作用范围**。旧预设 ID 的内存映射（`DSH_FLASH_PRESETS_ALIAS=0` 可关）、技能描述裁剪（`tool-skill.catalogDescriptionMaxLength: 60`）以及手动开启的只读并发补标均作用于整个目标 profile。
 
 ---
 
@@ -119,19 +119,19 @@ dsh plugin --profile web add ./dsh-flash-presets-0.4.6-alpha1.tgz
 
 ```console
 # 1) 指定 GitHub 版本标签
-dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.6-alpha1
+dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.6-alpha2
 
 # 2) 通过 npm 安装指定版本
-dsh plugin --profile web add dsh-flash-presets@0.4.6-alpha1
+dsh plugin --profile web add dsh-flash-presets@0.4.6-alpha2
 
 # 3) 离线安装：下载 Release 的 .tgz，在同目录运行并保留该文件
-dsh plugin --profile web add ./dsh-flash-presets-0.4.6-alpha1.tgz
+dsh plugin --profile web add ./dsh-flash-presets-0.4.6-alpha2.tgz
 ```
 
 > [!TIP]
 > - **Web** 使用上面的命令，安装后刷新页面。
-> - **Desktop** 在「插件 → 添加插件」中粘贴 `github:LarryE135/dsh-flash-presets#v0.4.6-alpha1` 或下载的 `.tgz` 文件的绝对路径，安装后**完全退出并重启**。DSH `0.3.0-rc.4` 的 npm 版 CLI 会拒绝 `--profile desktop`。
-> - 本版在 npm 使用 `next`。要安装 `0.4.6-alpha1`，请保留上面命令中的版本号。
+> - **Desktop** 在「插件 → 添加插件」中粘贴 `github:LarryE135/dsh-flash-presets#v0.4.6-alpha2` 或下载的 `.tgz` 文件的绝对路径，安装后**完全退出并重启**。DSH `0.3.0-rc.4` 的 npm 版 CLI 会拒绝 `--profile desktop`。
+> - 本版在 npm 使用 `next`。要安装 `0.4.6-alpha2`，请保留上面命令中的版本号。
 > - 建议锁定精确版本，升级时用新版本号重新执行 `add`。当前源码要求 DSH `>=0.4.0-rc.2`。CI 只验证 `0.4.0-rc.2`，覆盖 Linux 和 Windows。该宿主要求 Node.js `^24.22.3` 或 `>=26.13.1`。
 
 > [!WARNING]
@@ -161,7 +161,7 @@ dsh plugin --profile web remove dsh-flash-presets
 若只需静态预设（不含设置工作台、计划模式、并发优化与 `fl-bash`），可使用基于 DSH `0.1.7`+ 插件行机制的安装脚本（切勿与插件卡叠加）：
 
 ```bash
-git clone --depth 1 -b v0.4.6-alpha1 https://github.com/LarryE135/dsh-flash-presets.git
+git clone --depth 1 -b v0.4.6-alpha2 https://github.com/LarryE135/dsh-flash-presets.git
 cd dsh-flash-presets
 bash scripts/install.sh --profile web            # Windows：scripts\install.ps1 -Profile web
 bash scripts/install.sh --uninstall --profile web
@@ -193,12 +193,12 @@ bash scripts/install.sh --uninstall --profile web
 | **精简·混合 v3.5（`lean-v3.5`）** | `flash-lean-ptc-v3-5` | `25%` | **默认**。日常编程、脚本与批量任务（13 条强纪律，Token 与耗时最低） |
 | **精简·混合 v3.5 balance** | `flash-lean-ptc-v3-5-balance` | `35%` | 弱约束均衡预设，面向复杂排障、重构与长上下文（4 条底线规则，去除早停限制，[详见说明](docs/lean-v3.7-hybrid.md)） |
 
-DSH `0.4.0-rc.2` 默认保留最近 20,000 token 的原文。从 `0.4.1`（含 `0.4.1-alpha.1`）起，支持摘录的宿主默认使用 `compact_quote`，摘录上限为 5,000 token。手动设置 `retainTokens` 会启用原文保留。显式指定的 `retainTail` 和 `quoteTokens` 优先。
+DSH `0.4.0-rc.2` 已支持 `compact_quote`。两张预设在支持摘录的宿主上默认最多引用 5,000 token。手动设置 `retainTokens` 会启用原文保留。显式指定的 `retainTail` 和 `quoteTokens` 优先。
 
 **原文保留模式**下，通过插件管理器安装的预设会检查 DSH 内置引擎的实际压缩阈值。如果阈值不超过 20,000 token，插件会将本次请求的默认保留量降至阈值的一半（向下取整）。手动配置保持原值，超限时提示可用范围。纯 YAML 安装没有这项运行时调整，遇到同类报错时请将 `retainTokens` 设为小于实际阈值的非负整数。
 
-- **四套省 Token 机制**：自动轮次压缩（支持面板滑块与 `eager`/`late`/`off` 三档）+ 工具输出裁剪（`8192` 阈值，留头 `4096` / 尾 `1024`）+ 停用 6 个低频插件 + 精简行为纪律（`v3.5` 13 条 / `balance` 4 条，源码解析见 [省 Token 四机制](docs/技术文档-省token四机制.md)）。
-- **自适应混合 + 零开销纠错**：启用 Computer Use 时顶层直调 `skill` 与 `cua_run_code`，仅在误用工具作用域时于原错误后附一句提示；无桌面或老宿主自动退回纯 PTC，常规路径 **0 额外 Token**。
+- **四套省 Token 机制**：自动轮次压缩（支持面板滑块与 `eager`/`late`/`off` 三档）+ 工具输出裁剪（`8192` 阈值，留头 `4096` / 尾 `1024`）+ 精简工具列表 + 精简行为纪律（`v3.5` 13 条 / `balance` 4 条，源码解析见 [省 Token 四机制](docs/技术文档-省token四机制.md)）。
+- **自适应混合工具**。启用桌面控制时可直接调用 `skill` 和 `cua_run_code`，关闭时使用纯 PTC。如需桌面示例和 Shell 纠错提示，可开启 `hybridGuidance`。
 - **旧会话零感承接**：9 个历史预设 ID 在内存中双轨映射至 `v3.5` / `v3.5 balance`，**绝不改写 `sessions/`**（详见 [预设 ID 契约](docs/预设-id-契约与升级.md)）。
 
 ### 3. 研判计划模式与零 Token「效率 & 验收」面板
@@ -212,15 +212,15 @@ DSH `0.4.0-rc.2` 默认保留最近 20,000 token 的原文。从 `0.4.1`（含 `
 - **零 Token 效率 & 验收面板**（计划模式关闭时亦可用；仅本地读取当前分支最近 20,000 条事件，**不发消息、不重跑命令、零 Token 消耗**）：
   - **效率**：汇总 Token 构成、缓存命中率、工具耗时、PTC 子调用、连续失败、压缩次数、裁切后疑似重读及真实配置来源。
   - **验收**：追踪本轮计划验收清单，明确区分 **「模型标记完成」** 与 **「命令已验证（前台匹配且 exit 0）」**，一眼识别假完成。
-- **前缀缓存稳定化**：将动态 `plan:policy` 与 DSH 0.4 的 `plan:status` 迁出 `system` 至追加式 `<system-reminder>`，统一恒定协议正文与滞后提醒通道，并将 0.4 分段式 `tools:sdk` 中的 `exit_plan_mode` 剥离至绝对末尾 `tools:sdk:tail`（OFF→ON 100% 保留整个 OFF `system` 前缀、ON→EXIT 0 字节变动；`DSH_FLASH_PRESETS_PROMPT_CACHE=0` 可关）。
+- **稳定提示前缀**。切换计划模式时，插件将 `exit_plan_mode` 单独放在 `tools:sdk:tail`，避免重复发送整段工具说明。DSH 负责更新 `plan:policy` 和 `plan:status`。设置 `DSH_FLASH_PRESETS_PROMPT_CACHE=0` 可关闭拆分。
 - **条件自动批准与超时守卫**：`autoApprove` 只作用于计划评审卡，不影响提问卡；研判模式下仅在本轮回答提问或跟进确认后生效，首轮跳过提问直接提交仍弹评审卡。同步内置 PTC 10 分钟评审超时守卫（`DSH_FLASH_PRESETS_REVIEW_GUARD=0` 可关）。
 - **宿主身份鉴权**：所有 `/api/plan-mode/*` 与 `/api/flash-presets/*` 路由均先经 DSH 宿主 `owner` 鉴权（fail-closed：`401` / `403` / `503`）叠加同源与请求头校验；无头环境可用 `DSH_PLAN_MODE_UI_HEADLESS=off` 静默禁用。
 
-### 4. `fl-bash 1.2.7`（Windows x64 原生 Bash，默认开启）
+### 4. `fl-bash 1.2.9`（Windows x64 原生 Bash，默认开启）
 
-- **随包引擎**。内置 [fl-bash 1.2.7](https://github.com/LarryE135/fl-bash/releases/tag/v1.2.7)（3.26 MiB）。这次更新保护批量复制时已写入的文件，修正带引号的数组追加和内置 `jq` 的负数下标。内置 `readlink`/`expand`、`jq 1.7`（含 `-f`/`--raw-output0`/`path()` 等）、`awk isarray`、`exec` 跨控制流/函数重定向持久化、`ln`/`cp`/`mv` 同文件与 NTFS 符号链接保护及静态 `--check=read-only` AST 检查。命令替换 `$(...)` 保留非 UTF-8 字节，内建 `grep` 可从参数或模式文件读取这些字节。在 CP936 环境中，`cmd.exe /d /c dir /b` 返回的中文文件名可直接用于 `test -f` 和 `cat`。运行时从 `LOCALAPPDATA` 下的只读副本启动，避免升级时占用包内文件。
+- **随包引擎**。内置 [fl-bash 1.2.9](https://github.com/LarryE135/fl-bash/releases/tag/v1.2.9)（3.50 MiB）。修复了 Windows 命令查找、临时目录选择和内置 `jq` 的流式处理问题。内置 `readlink`/`expand`、`jq 1.7`（含 `-f`/`--raw-output0`/`path()` 等）、`awk isarray`、`exec` 跨控制流/函数重定向持久化、`ln`/`cp`/`mv` 同文件与 NTFS 符号链接保护及静态 `--check=read-only` AST 检查。命令替换 `$(...)` 保留非 UTF-8 字节，内建 `grep` 可从参数或模式文件读取这些字节。在 CP936 环境中，`cmd.exe /d /c dir /b` 返回的中文文件名可直接用于 `test -f` 和 `cat`。运行时从 `LOCALAPPDATA` 下的只读副本启动，避免升级时占用包内文件。
 - **后台任务与监控**。宿主提供任务服务时，传入 `run_in_background: true` 会返回 DSH 的 `jobId`。用 `job_list` 查看状态、`job_output` 读取日志及退出码、`job_kill` 停止任务。默认仍在前台执行。前后台均受审批、沙箱和超时设置约束，默认超时 120 秒。当前会话中运行满 10 秒的 `fl_bash` 前后台任务可在浮层第 4 个「监控」页查看日志、进程树与中止（需同时启用 `planMode` 与 Web UI）。[调用示例](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md#dsh-后台任务)
-- **自动转后台（默认关闭）**。在 `fl-bash` 的配置里开启 `promoteOnTimeout`，调用时省略 `run_in_background`。支持此功能的 DSH 会先等 `foregroundWaitMs`（默认 30 秒），超时仍在运行就返回原任务的 `jobId`。用 `job_output` 读取交接前后的日志。总时限从启动时算起，未传 `timeoutMs` 时使用 `maxTimeoutMs`（默认 10 分钟）。
+- **自动转后台（默认关闭）**。开启 `promoteOnTimeout` 并省略 `run_in_background` 后，支持任务托管的 DSH 会先等 `foregroundWaitMs`（默认 90 秒）。仍在运行时返回 `kind: "promoted"`、`jobId` 和已有输出 `output`。用 `job_output` 续读日志和最终退出码。总时限默认 10 分钟。任务名额已满时，命令按普通前台时限执行一次。
 - **Python 和 Node 路径**。工具说明演示如何将 `"/tmp/a b.txt"` 作为独立参数传入 Python，再用 `sys.argv[1]` 打开。`flash-sh` 会转换命令行路径参数，写进程序源码的 `/tmp/`、`/c/` 路径则保持原样。
 - **默认隔离 `pwsh`**：Windows x64 的 Flash 预设在 `fl_bash` 注册后自动隐藏 `pwsh` 并拦截同名调用；需要双 Shell 时设 `DSH_FLASH_PRESETS_PREFER_FL_BASH=0` 并重启。
 - **安全与审批边界**（610 条对抗用例，Windows 与 Linux 双路线沙箱检查，另有 50 项待命池检查。覆盖编译器、数据库、密钥与转换工具的写入目标，以及长命令首尾预览，详见 [`plugins/flash-sh/README.md`](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md) 与 [SECURITY.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/SECURITY.md)）：
@@ -235,7 +235,7 @@ DSH `0.4.0-rc.2` 默认保留最近 20,000 token 的原文。从 `0.4.1`（含 `
 
 ### 5. `run_code` 并发优化与交付门
 
-- **`glob` / `grep` 只读并发**：保留宿主原生声明，旧宿主缺失时自动补标（`DSH_FLASH_PRESETS_CONCURRENCY=0` 可关）；PTC 执行模式遵循宿主与用户配置。
+- **只读并发**。默认沿用 DSH 的并发设置。如需给缺少标记的 `glob` 和 `grep` 补充只读并发声明，设 `DSH_FLASH_PRESETS_CONCURRENCY=1`。
 - **交付门（默认关闭）**：开启后（`deliveryGate.enabled: true` 或 `DSH_DELIVERY_GATE=1`）在回合收尾自动执行工作区内的 `verify.ps1` / `verify.sh`，未通过则将退出码与日志尾部回灌模型修复（默认最多 2 轮）。
 
 ---
@@ -247,12 +247,12 @@ DSH `0.4.0-rc.2` 默认保留最近 20,000 token 的原文。从 `0.4.1`（含 `
 ```yaml
 - id: flash-presets
   config:
-    toolConcurrency: { enabled: true }   # glob/grep 只读并发（DSH_FLASH_PRESETS_CONCURRENCY=0）
+    toolConcurrency: { enabled: false }  # glob/grep 只读并发（DSH_FLASH_PRESETS_CONCURRENCY=1）
     alias:           { enabled: true }   # 历史预设 ID 内存兼容（DSH_FLASH_PRESETS_ALIAS=0）
     planMode:        { enabled: true }   # 计划模式与设置工作台
     promptCache:     { enabled: true }   # 稳定提示前缀（DSH_FLASH_PRESETS_PROMPT_CACHE=0）
     preferFlBash:    { enabled: true }   # Win x64 隔离 pwsh（DSH_FLASH_PRESETS_PREFER_FL_BASH=0/1）
-    hybridGuidance:  { enabled: true }   # 桌面按需提示与桌面、Shell 纠错（DSH_FLASH_PRESETS_HYBRID_GUIDANCE=0）
+    hybridGuidance:  { enabled: false }  # 桌面按需提示与桌面、Shell 纠错（DSH_FLASH_PRESETS_HYBRID_GUIDANCE=1）
     compaction: {}                       # 留空尊重面板与顶层配置；可选 mode: eager|late|off、thresholdRatio、retainTokens、auto
     deliveryGate:    { enabled: false }  # 交付门（DSH_DELIVERY_GATE=0/1）
 
@@ -264,7 +264,7 @@ DSH `0.4.0-rc.2` 默认保留最近 20,000 token 的原文。从 `0.4.1`（含 `
     sandbox: auto                        # auto | off（DSH_FL_BASH_SANDBOX=0/1）
 ```
 
-`toolConcurrency` 默认只为 `glob` 和 `grep` 补充只读并发标记。`tools` 仅接受内置只读名单中的工具。确认第三方工具没有副作用后，可用 `toolConcurrency: { readOnlyTools: [mcp_github_get_file_contents] }` 按完整名称追加。插件无法核查远端实现，已知写入和执行工具仍会被拒绝。
+启用 `toolConcurrency` 后，默认只为 `glob` 和 `grep` 补充只读并发标记。`tools` 仅接受内置只读名单中的工具。确认第三方工具没有副作用后，可用 `toolConcurrency: { enabled: true, readOnlyTools: [mcp_github_get_file_contents] }` 按完整名称追加。插件无法核查远端实现，已知写入和执行工具仍会被拒绝。
 
 > [!IMPORTANT]
 > **请勿手改 `node_modules/dsh-flash-presets/`**：升级会整目录覆盖，请统一用设置面板、`cordis.patch.yml` 或环境变量调参（`doctor.mjs --backup-local-edits` 可备份本地手改）。仅关闭计划模式请设 `planMode: { enabled: false }`，切勿关闭整行 `flash-presets`。
@@ -329,6 +329,12 @@ bash scripts/selftest.sh                   # 安装 / 卸载 / 发布守卫自�
 ---
 
 ## 版本历史
+
+### v0.4.6-alpha2（2027-01-01）
+
+- 最低要求 DSH `0.4.0-rc.2`。两张预设默认使用 5,000 token 摘录，手动配置继续生效。
+- 切换计划模式时减少重复工具说明。隐藏 `pwsh` 时同步移除其提示。工具并发补标和混合纠错改为按需开启。
+- Windows x64 内置 `fl-bash 1.2.9`。自动转后台仍默认关闭。开启后默认等待 90 秒，交接时附带已有输出。
 
 ### v0.4.6-alpha1（2026-12-31）
 

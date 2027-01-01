@@ -710,7 +710,7 @@ jobs:
         run: DSH_NODE_MODULES="$DSH_NM" bash plugins/plan-mode-ui/test/run.sh
 
       # 独立插件和沙箱共用这一份 Linux 引擎，DSH 与沙箱模块使用同一版本。
-      - name: 构建 Linux flash-sh 1.2.7
+      - name: 构建 Linux flash-sh 1.2.9
         id: linux-engine
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         timeout-minutes: 10
@@ -718,7 +718,7 @@ jobs:
           set -euo pipefail
           src="$RUNNER_TEMP/fl-bash-real"
           git clone -q https://github.com/LarryE135/fl-bash.git "$src"
-          git -C "$src" checkout -q 0dd103b3eae102d6ce6fe0d41593c64e562ba33c
+          git -C "$src" checkout -q a6f6fd507bf980079bdfbe81ddbaf5aae88f5f85
           (cd "$src" && cargo build --release --locked -q)
           echo "bin=$src/target/release/flash-sh" >> "$GITHUB_OUTPUT"
 

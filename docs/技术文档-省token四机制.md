@@ -44,7 +44,7 @@ retainTokens    = config.retainTokens ?? floor(messageBudgetTokens × retainRati
 if (retainTokens >= thresholdTokens) throw 配置错误
 ```
 
-- DSH `0.4.0-rc.2` 默认保留最近 20,000 token 的原文。从 `0.4.1`（含 `0.4.1-alpha.1`）起，支持摘录的宿主默认使用 `compact_quote`，摘录上限为 5,000 token。手动设置 `retainTokens` 会启用原文保留。显式指定的 `retainTail` 和 `quoteTokens` 优先。宿主版本未知或缺少摘录字段时，沿用原文策略。纯 YAML 安装切换宿主版本后请重新运行安装脚本。
+- DSH `0.4.0-rc.2` 已支持 `compact_quote`。两张预设在支持摘录的宿主上默认最多引用 5,000 token。手动设置 `retainTokens` 会启用原文保留。显式指定的 `retainTail` 和 `quoteTokens` 优先。运行时缺少摘录字段或独立安装脚本无法识别宿主版本时，沿用原文策略。纯 YAML 安装切换宿主版本后请重新运行安装脚本。
 - 重试由宿主管理。DSH `0.3.0-rc.4` 默认重试一次，`0.4.0-alpha.1` 会拒绝旧字段 `compactionRetries`。
 - **为什么 v3.5 默认保持 `0.25` 并提供 `late (0.9)` 档及手动覆写保留**：
   - 在 109 次常规基准运行中，上下文峰值中位 20k、最大 126.5k（见 [实测证据](实测证据.md)），默认 `0.25`（250k）在普通任务中几乎不触发，同时能在普通重任务中守住上下文预算上限；
@@ -82,16 +82,9 @@ if (retainTokens >= thresholdTokens) throw 配置错误
 
 ## 机制 3 · 关插件与输入瘦身：固定零成本折扣
 
-### 预设内停用的 6 个插件
+### 精简工具列表
 
-| 插件 id | 提供的能力 | 关掉的影响 |
-|---|---|---|
-| `tool-subagent-codex` | `subagent_codex` | 不再暴露 Codex 子代理工具 |
-| `tool-subagent-claude-code` | `subagent_claude_code` | 不再暴露 Claude Code 子代理工具 |
-| `workflow-ptc` | 工作流引擎（PTC 版） | 不再暴露 workflow 工具组 |
-| `tool-workflow` | `tool_workflow*` | 不再暴露工作流编排工具 |
-| `tool-ralph` | `ralph` 循环执行工具 | 不再暴露批量循环执行工具 |
-| `tool-plugin-manager` | 会话内插件管理工具 | 需通过命令行/设置页管理插件 |
+两张预设均停用 `tool-plugin-manager`，通过命令行或设置页管理插件。`tool-subagent-control` 显式设置 `interrupt: false`。Windows x64 上隔离 `pwsh` 时，插件同时移除 `tool:pwsh` 提示。DSH 已移除的五个插件不再写入补丁。
 
 此外，组合包在 profile 级将 `tool-skill.catalogDescriptionMaxLength` 压至 `60`，并停用 `session-log-deepseek` 与 `plugin-package-inventory-deepseek` 两个附加体上报行（不消耗模型 token，但显著减小每请求 HTTP 体积）。`disabled: true` 使对应工具 schema 与附带 system 纪律完全不进入系统提示，属于恒定、可逆的固定收益。
 
@@ -113,21 +106,18 @@ if (retainTokens >= thresholdTokens) throw 配置错误
 
 Prompt caching 采用严格前缀匹配（顺序：`tools -> system -> messages`）。进入或退出计划模式时，如果 `system` 或工具目录前段发生哪怕 1 字节变化，整段长会话 `messages` 缓存都会失效。
 
-`lib/prompt-cache.js` 在运行期自动完成三件事（可通过 `flash-presets.config.promptCache.enabled: false` 或 `DSH_FLASH_PRESETS_PROMPT_CACHE=0` 关闭）：
-1. 将 DSH 原生 `plan:policy`（order 500）与 0.4 动态 `plan:status`（order 501）从 `assembly.sections` 迁出到追加式 `assembly.contexts`（分别为 order 900/901，`required: true`，状态切换时以 `<system-reminder>` 追加至消息尾；无 `contexts` 宿主自动置尾）；
-2. 将 `plan-mode:protocol` 置于所有稳定段之后，并采用恒定版 `TODO_SYNC` / `ASSESS_PROTOCOL`（todo 滞后提醒改走 `agent/pre-step` 追加投递）；
-3. 对 DSH 0.4 分段式 `tools:sdk` 将按需注册的 `exit_plan_mode` 剥离为独立尾部节 `tools:sdk:tail`（排在 9000–10211 与 `plan-mode:protocol` 之后，实现 OFF→ON 100% 保留整个 OFF `system` 前缀、ON→EXIT 0 字节变动）；0.2/0.3 接口式 `tools:sdk` 仍将其排至 `ToolArgsMap` / `ToolOutputMap` 末尾。
+`lib/prompt-cache.js` 只处理 DSH 0.4 分段式 `tools:sdk`。进入计划模式时，它将按需注册的 `exit_plan_mode` 拆到独立尾段 `tools:sdk:tail`。退出后撤回该段，其他工具说明保持稳定。`plan:policy` 和 `plan:status` 由宿主处理，切换模式时仍可能产生小段状态更新。设 `flash-presets.config.promptCache.enabled: false` 或 `DSH_FLASH_PRESETS_PROMPT_CACHE=0` 可关闭拆分。
 
 ---
 
 ## 串起整条流水线
 
 ```text
-静态侧    关 6 个冗余插件 + skill 描述截断 + AGENTS.md <= 64 KB + 前缀缓存稳定化
+静态侧    精简工具列表 + skill 描述截断 + AGENTS.md <= 64 KB + 前缀缓存稳定化
    ↓
 输入侧    工具结果进上下文前过 pruner（>8 KB 留头 4096 / 尾 1024）
    ↓      （规则 6/7 减少调用步数并把中间结果留在 run_code 内存里）
-存量侧    上下文超阈值时按三档策略触发 compaction（默认 eager 0.25 / 保留 2 万 token，优先保留用户手动配置）
+存量侧    上下文超阈值时按三档策略触发 compaction（默认 0.25 或 0.35 / 摘录上限 5,000 token，优先保留用户手动配置）
    ↓
 隔离侧    subagent / subagent_fork 使用独立上下文，主会话仅接收结论
 ```

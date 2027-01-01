@@ -28,14 +28,14 @@ coreutils / grep / sed / awk / diff / find / xargs 都编在 exe 里，与 GNU �
 
 ### 桌面端（推荐：插件页）
 
-1. 把 `fl-bash-1.2.7.tgz` 放到一个**不会被删的固定位置**，例如 `C:\Users\<你>\dsh-plugins\fl-bash-1.2.7.tgz`。
+1. 把 `fl-bash-1.2.9.tgz` 放到一个**不会被删的固定位置**，例如 `C:\Users\<你>\dsh-plugins\fl-bash-1.2.9.tgz`。
 2. 打开 DSH 桌面端 → 侧边栏 **插件** → **添加插件**，填 tgz 的**绝对路径**（插件管理器只接受绝对路径；
-   `C:\...\fl-bash-1.2.7.tgz` 或 `file:C:\...\fl-bash-1.2.7.tgz` 都行）。
+   `C:\...\fl-bash-1.2.9.tgz` 或 `file:C:\...\fl-bash-1.2.9.tgz` 都行）。
 3. 装好后**完全退出并重启**桌面端（桌面 profile 只在启动时应用补丁层）。
 
 > 命令行 `dsh plugin --profile desktop …` 在 npm 装的 `dsh` 上会被拒绝（"profile "desktop" is managed exclusively by the
 > Electron application"），桌面 profile 只能由桌面端自带的管理器改。web / 自定义 profile 可以用
-> `dsh plugin --profile web add C:\...\fl-bash-1.2.7.tgz`。
+> `dsh plugin --profile web add C:\...\fl-bash-1.2.9.tgz`。
 
 ### 手动安装（插件页不可用时）
 
@@ -83,7 +83,7 @@ profile 补丁会**整体替换**这一行的 `config`（DSH 的 patch 语义）
 | `timeoutMs` | `120000` | 普通前台和显式后台的默认总时限（毫秒）。到期终止进程树，退出码 124 |
 | `maxTimeoutMs` | `600000` | 总时限上限，也是自动转后台模式下未指定单次 `timeoutMs` 时的总时限 |
 | `promoteOnTimeout` | `false` | 允许 DSH 在前台等待到期时接管仍在运行的命令 |
-| `foregroundWaitMs` | `30000` | 自动模式下等待前台结果的毫秒数，取值为 1 到 86400000 的整数 |
+| `foregroundWaitMs` | `90000` | 自动模式下等待前台结果的毫秒数，取值为 1 到 86400000 的整数 |
 | `maxOutputBytes` | `30000` | stdout 和 stderr 各自的预览预算，最小 1 字节。按 UTF-8 边界保留头尾，省略提示另计。超出预算的原文按配额写入临时文件 |
 | `encoding` | `utf-8` | 控制工具如何返回输出。默认校验 UTF-8，`raw` 返回原始字节。调用时的同名参数优先，只对本次生效 |
 | `approval` | `sandboxed` | 何时请求你审批：`sandboxed`＝会话权限不是「完全访问」时（默认）；`read-only`＝只在会话为只读时；`off`＝从不（风险见下文） |
@@ -253,7 +253,7 @@ const result = await tools.job_output({ job_id: task.jobId, wait: true })
 
 `job_output` 读取后会推进游标。两路原始输出和状态行无法一同显示时，先保存原始字节，再返回文件位置。进程未能启动、脚本未发送或输出流读取失败时任务标为失败。脚本已执行时仍以退出码判断命令是否成功。
 
-后台返回 `{ kind: "background", jobId, cwd }`。用 `job_list` 查看状态，`job_output` 读取增量日志和最终退出码，`job_kill({ job_id })` 请求停止。在 `run_code` 内调用 `await tools.job_output({ job_id: task.jobId, wait: true })` 会受当前 `run_code` 超时（默认 120 秒）约束；耗时超过 2 分钟的任务应先以 `wait: false` 轮询、在后续回合等待，或为 `run_code` 显式传入更大的 `timeoutMs`。审批、隔离和超时与前台一致。任务额度用尽或控制器拒绝时会报错，命令不会重跑。注销会话或卸载插件会取消仍在执行的进程。
+显式指定 `run_in_background: true` 时返回 `{ kind: "background", jobId, cwd }`。用 `job_list` 查看状态，`job_output` 读取增量日志和最终退出码，`job_kill({ job_id })` 请求停止。在 `run_code` 内调用 `await tools.job_output({ job_id: task.jobId, wait: true })` 会受当前 `run_code` 超时（默认 120 秒）约束；耗时超过 2 分钟的任务应先以 `wait: false` 轮询、在后续回合等待，或为 `run_code` 显式传入更大的 `timeoutMs`。审批、隔离和超时与前台一致。任务额度用尽或控制器拒绝时会报错，命令不会重跑。注销会话或卸载插件会取消仍在执行的进程。
 
 UTF-8 日志随进程写入逐段可读。程序自身缓冲区里的内容需等它刷新。选择 `encoding: "raw"` 时在结束后获取 Base64 或文件路径。无效 UTF-8 也会在结束后给出字节恢复信息。
 
@@ -266,14 +266,15 @@ UTF-8 日志随进程写入逐段可读。程序自身缓冲区里的内容需�
   config:
     enabled: true
     promoteOnTimeout: true
-    foregroundWaitMs: 30000
+    foregroundWaitMs: 90000
 ```
 
-调用时省略 `run_in_background`。DSH 从启动时就跟踪该命令。30 秒内结束的命令照常返回 `stdout`、`stderr` 和 `exitCode`，任务列表里不会留下记录。仍在运行时，工具返回 `{ kind: "background", jobId, cwd }`，命令只启动一次。用同一个 `jobId` 读取交接前后的日志和最终退出码，或用 `job_kill` 停止任务。
+调用时省略 `run_in_background`。DSH 从启动时就跟踪该命令。90 秒内结束的命令照常返回 `stdout`、`stderr` 和 `exitCode`，任务列表里不会留下记录。仍在运行时，工具返回 `{ kind: "promoted", jobId, cwd, output }`。`output` 含交接时可读的输出，读取后游标随之前移。用同一个 `jobId` 通过 `job_output` 续读日志和最终退出码，或用 `job_kill` 停止任务。交接结果没有 `exitCode`，请勿据此重跑命令。
 
 ```js
 const result = await tools.fl_bash({ command: "npm test" })
-if (result.kind === "background") {
+if (result.kind === "promoted") {
+  inspect(result.output)
   inspect(await tools.job_output({ job_id: result.jobId, wait: false }))
 } else {
   inspect(result)
@@ -282,7 +283,7 @@ if (result.kind === "background") {
 
 等待窗口和总执行时限分别计时。自动模式下默认总时限为 `maxTimeoutMs`（10 分钟）。单次调用指定的 `timeoutMs` 从命令启动时算起，转后台时不会重置，且受 `maxTimeoutMs` 限制。总时限不大于等待窗口时，命令全程在前台执行。等待期间取消调用会停止命令，交接完成后由 DSH 管理任务。
 
-显式传 `run_in_background: true` 会立即返回任务，传 `false` 会一直在前台等待。两者都沿用原来的默认超时。宿主缺少托管前台任务的接口时，省略该参数仍按普通前台执行。自动模式也占用 DSH 的任务额度，登记被拒绝时不会启动命令。
+显式传 `run_in_background: true` 会立即返回任务，传 `false` 会一直在前台等待。两者都沿用原来的默认超时。宿主缺少托管前台任务的接口时，省略该参数仍按普通前台执行。自动模式也占用 DSH 的任务额度。若命令尚未启动，且任务名额已满或任务控制器不可用，则改用普通前台时限执行一次。命令启动后不会自动重试。显式要求后台执行时，登记失败会直接报错。
 
 ### 查看运行中的命令
 
@@ -300,7 +301,7 @@ if (result.kind === "background") {
 
 ## 内置命令的已知差异
 
-随包版本为 [`flash-sh` 1.2.7](https://github.com/LarryE135/fl-bash/releases/tag/v1.2.7)（Windows x64，3,413,504 字节 / 3.26 MiB）。支持按行解析、动态文件描述符（`exec {fd}>file`，1.0.5 起）、`shopt -s expand_aliases`、`-s` 流式标准输入、`grep -P` 后顾断言、`sed` 的 `l [WIDTH]`、内置 `expand`（1.1.8 起）、GNU `readlink`（1.1.9 起，1.2.0 补 `-n`）、`printf '%()T'`（1.2.0 起）、`exec` 跨控制流/函数重定向持久化与 `ln`/`cp`/`mv` 同文件/锁保护（1.2.1 起）、静态 `--check=read-only` / `--inspect` 只读 AST 判定接口（1.2.1 起）以及 Windows NTFS 符号链接目标 `/`→`\` 规范化（1.2.2 起）。1.2.3 修复空路径误指向当前目录、备份目录可能被删除和输入输出指向同一文件时持续追加的问题（[上游 #30](https://github.com/LarryE135/fl-bash/issues/30)）。1.2.4–1.2.7 进一步修复批量备份、Windows 路径解析、数组展开与内置 `jq` 的下标处理。
+随包版本为 [`flash-sh` 1.2.9](https://github.com/LarryE135/fl-bash/releases/tag/v1.2.9)（Windows x64，3,671,040 字节 / 3.50 MiB）。支持按行解析、动态文件描述符（`exec {fd}>file`，1.0.5 起）、`shopt -s expand_aliases`、`-s` 流式标准输入、`grep -P` 后顾断言、`sed` 的 `l [WIDTH]`、内置 `expand`（1.1.8 起）、GNU `readlink`（1.1.9 起，1.2.0 补 `-n`）、`printf '%()T'`（1.2.0 起）、`exec` 跨控制流/函数重定向持久化与 `ln`/`cp`/`mv` 同文件/锁保护（1.2.1 起）、静态 `--check=read-only` / `--inspect` 只读 AST 判定接口（1.2.1 起）以及 Windows NTFS 符号链接目标 `/`→`\` 规范化（1.2.2 起）。1.2.3 修复空路径误指向当前目录、备份目录可能被删除和输入输出指向同一文件时持续追加的问题（[上游 #30](https://github.com/LarryE135/fl-bash/issues/30)）。1.2.4–1.2.7 进一步修复批量备份、Windows 路径解析、数组展开与内置 `jq` 的下标处理。1.2.9 修复 Windows 命令查找、临时目录选择和内置 `jq` 的流式处理。
 Windows 程序（`git`、`node`、`python`…）按 PATH 调用，不在此列。
 
 **awk**（POSIX 语言 + 常用 gawk 扩展：`length(arr)`、`tolower`、`-v`、正则 FS / RS 与 `RT`（1.0.5 起）、空 `FS=""` 逐字符切分、`printf %c`、`ENVIRON`、`getline` 各种形式、
@@ -381,9 +382,9 @@ Windows x64 的 `test/read-regress.mjs` 用脚本文件和 `-c` 两种方式各�
 
 ### 与 bash / Git Bash 的其他已知差异
 
-以下是从 0.1.2 的实机对照（Windows 11 + DSH 0.2.2-rc.5，对照 Git Bash 5.2.37，108 个用例）延续跟踪的常见差异。1.0.4 另修正了 UTF-8 的 `read -n/-N`、`mapfile` 回调和 `sed` 的零地址范围。其他边界测试和已知限制见[上游发布说明](https://github.com/LarryE135/fl-bash/releases/tag/v1.2.7)。
+以下是从 0.1.2 的实机对照（Windows 11 + DSH 0.2.2-rc.5，对照 Git Bash 5.2.37，108 个用例）延续跟踪的常见差异。1.0.4 另修正了 UTF-8 的 `read -n/-N`、`mapfile` 回调和 `sed` 的零地址范围。其他边界测试和已知限制见[上游发布说明](https://github.com/LarryE135/fl-bash/releases/tag/v1.2.9)。
 
-| 项 | flash-sh 1.2.7 | bash / Git Bash | 说明 |
+| 项 | flash-sh 1.2.9 | bash / Git Bash | 说明 |
 | --- | --- | --- | --- |
 | `sh`、`bash` | **0.1.4 起可用**：`sh -c …`、`sh 脚本`、`bash -c …`、`bash 脚本` 都用 flash-sh 自己执行（Windows 上一律如此，不会调到 PATH 里的 Git Bash 或 System32 的 WSL `bash.exe`） | `/usr/bin/sh` | 行为等同 `bash`（不是 dash / POSIX 模式）。审批上 `sh -c` 与 `bash -c` 同等对待：每次都问 |
 | `cmp`、`nproc` | **0.1.4 起内置**（`cmp -s / -l / -b`；`nproc --all / --ignore`，认 `OMP_NUM_THREADS`） | 有 | |

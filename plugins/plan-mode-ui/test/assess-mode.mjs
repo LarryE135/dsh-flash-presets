@@ -57,7 +57,7 @@ async function boot({ tier = "assess", scope = "auto", autoApprove = false, plan
     loggedActive() { return activeNow; },
   };
   const projections = {
-    snapshot(_s, keys) {
+    getProjections(_s, keys) {
       const values = {};
       if (keys.includes("plan")) values.plan = { active: activeNow };
       if (keys.includes("todos")) values.todos = [];

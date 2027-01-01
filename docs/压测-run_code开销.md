@@ -104,7 +104,7 @@ B 把「每个 program 的固定成本」清零、把嵌套调用从 44 ms 压�
 
 ## 10. 当前安装行为
 
-- **只读并发（A）**：组合包通过 `flash-presets.toolConcurrency` 在运行期为 `glob` / `grep` 添加并发标记，不修改宿主文件。可用 `DSH_FLASH_PRESETS_CONCURRENCY=0` 关闭。
+- **只读并发（A）**。默认沿用 DSH。需要为 `glob` 和 `grep` 补充并发标记时，设置 `flash-presets.config.toolConcurrency.enabled: true` 或 `DSH_FLASH_PRESETS_CONCURRENCY=1`。
 - **常驻运行时（B）**：组合包和独立计划模式插件都不再覆盖 `ptc-runtime.executionMode`。DSH 0.2.2-rc.5 默认 `per-call`；0.2.3-alpha.4 默认使用常驻的 `scoped-repl`。旧版常驻 REPL 跨调用保留顶层声明，同名 `const` 可能报错；归档后进程也可能继续占用内存。
 
 如需主动启用 B，安装脚本支持 `--with-runtime`（PowerShell：`-WithRuntime`）。也可以针对单个 profile 使用以下命令，改动后重启 DSH：

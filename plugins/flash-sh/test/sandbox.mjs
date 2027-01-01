@@ -178,6 +178,10 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
     },
     remove(id, owner) { removed.push([id, owner]); },
     detach(id, owner) { detached.push([id, owner]); },
+    read(id, owner) {
+      if (id !== "job-2" || owner !== "sess-1") throw Error("wrong owner");
+      return { lossy: true, chunks: [{ text: "partial" }, { text: "error", channel: "stderr" }] };
+    },
   };
   const denied = harness({ cfg, jobs, outcome: "denied" });
   await rejects(denied.run("echo no > package.json"), /approval/, "#197：审批拒绝先于任务登记");
@@ -187,6 +191,16 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   const full = harness({ cfg, jobs: { ...jobs, start() { throw Error("job limit"); } } });
   await rejects(full.run(command), /job limit/, "#197：拒绝登记时禁止重跑");
   ok(!specs.length && !calls().length, "#197：拒绝路径从未执行脚本");
+  for (const code of ["JOB_LIMIT_REACHED", "JOB_CONTROLLER_UNAVAILABLE"]) {
+    const refused = harness({ cfg, jobs: { ...jobs, start() { throw Object.assign(Error(code), { code }); } } });
+    await rejects(refused.run({ command, run_in_background: true }), /JOB_/, "#197：显式后台不降级");
+    const ordinary = await refused.run(command);
+    ok(ordinary.exitCode === 0 && calls().length === 1 && refused.sandbox.confineCalls.at(-1).argv[2] === "3"
+      && ordinary.sandbox?.mode === "workspace-write", "#197：" + code + " 前台沿用普通超时与隔离，只启动一次");
+    await refused.run({ command, timeoutMs: 6500 });
+    ok(calls().length === 2 && refused.sandbox.confineCalls.at(-1).argv[2] === "6.5", "#197：降级保留显式上限");
+    resetCalls();
+  }
   const h = harness({ cfg, jobs });
   const short = await h.run(command);
   ok(short.exitCode === 0 && short.stdout === "ran:echo ok\n" && short.sandbox?.mode === "workspace-write"
@@ -198,19 +212,19 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   const ticket = await h.run({ command, timeoutMs: 6500 }, { ...h.exec, signal: ac.signal });
   ac.abort();
   const result = await hooks.done;
-  ok(ticket.kind === "background" && ticket.jobId === "job-2" && detached[0].join() === "job-2,sess-1"
+  ok(ticket.kind === "promoted" && ticket.output === "[earlier job output truncated]\npartial\n[stderr]\nerror" && ticket.jobId === "job-2" && detached[0].join() === "job-2,sess-1"
     && waits[1][1] === 500 && h.sandbox.confineCalls[1].argv[2] === "6.5" && result.exitCode === 0,
     "#197：交接后保留显式总上限，原调用取消不影响任务");
   ok(calls().length === 2 && chunks.join("").split("ran:echo ok").length === 3, "#197：每条命令和输出都只有一次");
   const explicit = await h.run({ command, run_in_background: true });
   await hooks.done;
-  ok(explicit.jobId === "job-3" && !specs[2].attached && waits.length === 2 && h.sandbox.confineCalls[2].argv[2] === "3",
+  ok(explicit.kind === "background" && explicit.jobId === "job-3" && !specs[2].attached && waits.length === 2 && h.sandbox.confineCalls[2].argv[2] === "3",
     "#197：显式后台沿用原超时且立即返回");
   await h.run({ command, run_in_background: false });
   await h.run({ command, timeoutMs: 500 });
   ok(h.sandbox.confineCalls[3].argv[2] === "3" && h.sandbox.confineCalls[4].argv[2] === "0.5" && specs.length === 3,
     "#197：显式前台或硬上限不大于等待窗口时无需登记");
-  for (const legacy of [undefined, { start: jobs.start, kill: jobs.kill }]) {
+  for (const legacy of [undefined, { start: jobs.start, kill: jobs.kill }, { ...jobs, read: undefined }]) {
     const old = harness({ cfg, jobs: legacy });
     const r = await old.run(command);
     ok(r.exitCode === 0 && old.sandbox.confineCalls[0].argv[2] === "3" && specs.length === 3,
@@ -226,6 +240,23 @@ console.log("fl-bash 沙箱（路线 A）单元测试");
   expired = false;
   await rejects(failed.run(command), /SANDBOX_UNAVAILABLE/, "#197：窗口内失败保留沙箱运行器诊断");
   ok(removed.at(-1).join() === "job-4,sess-1", "#197：失败也移除隐藏任务");
+
+  expired = true;
+  resetCalls();
+  const noPreview = harness({ cfg, jobs: { ...jobs, read() { throw Error("read failed"); } } });
+  const promoted = await noPreview.run(command);
+  await hooks.done;
+  ok(promoted.kind === "promoted" && promoted.jobId === "job-5" && !("exitCode" in promoted)
+    && promoted.output.includes("job_output") && calls().length === 1,
+    "#197：交接后首次读取失败仍能用原任务 ID 续读或停止");
+  resetCalls();
+  const started = harness({ cfg, jobs: { ...jobs, start(spec) {
+    jobs.start(spec);
+    throw Object.assign(Error("late refusal"), { code: "JOB_LIMIT_REACHED" });
+  } } });
+  await rejects(started.run(command), /late refusal/, "#197：启动后的登记错误原样返回");
+  await hooks.done;
+  ok(calls().length === 1, "#197：已启动后即使遇到额度错误也不重复执行");
   resetCalls();
 }
 

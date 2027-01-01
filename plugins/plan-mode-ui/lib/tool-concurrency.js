@@ -1,5 +1,5 @@
 // 为 glob/grep 等只读工具在运行期补充 isConcurrencySafe: () => true（含全局、各 agent 与 executable 决策点）。
-// 开关：DSH_FLASH_PRESETS_CONCURRENCY=0 或 toolConcurrency.enabled=false；卸载时撤回自添标记。
+// 默认关闭。显式开启时仅补充缺失的标记，卸载时撤回。
 const TAG = "[tool-concurrency]";
 const MARK = Symbol.for("dsh-flash-presets.tool-concurrency");
 const HOOK = Symbol.for("dsh-flash-presets.tool-concurrency.hook");
@@ -263,9 +263,10 @@ export function installToolConcurrency(ctx, options) {
   const opts = options !== null && typeof options === "object" ? options : {};
   const VERSION = typeof opts.version === "string" && opts.version.length > 0 ? opts.version : "0.0.0";
   const report = typeof opts.onStatus === "function" ? opts.onStatus : () => {};
-  if (opts.enabled === false || process.env.DSH_FLASH_PRESETS_CONCURRENCY === "0") {
-    const why = process.env.DSH_FLASH_PRESETS_CONCURRENCY === "0" ? "env:DSH_FLASH_PRESETS_CONCURRENCY=0" : "config:toolConcurrency.enabled=false";
-    say("info", TAG + " v" + VERSION + " 未启用｜原因=" + why + "｜（默认开启；去掉这条配置或环境变量即可恢复）");
+  const flag = process.env.DSH_FLASH_PRESETS_CONCURRENCY;
+  if (flag === "0" || (flag !== "1" && opts.enabled !== true)) {
+    const why = flag === "0" ? "env:DSH_FLASH_PRESETS_CONCURRENCY=0" : "config:toolConcurrency.enabled=false";
+    if (flag === "0") say("info", TAG + " v" + VERSION + " 未启用｜原因=" + why);
     report({ active: false, mode: "disabled", reason: why, witness: "n/a", scopes: 0 });
     return { installed: false, reason: why };
   }

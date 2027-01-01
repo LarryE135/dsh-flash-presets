@@ -275,16 +275,16 @@ export function installPresetAliases(ctx, service, map, options) {
   };
   // 「先按原 id 调，只有 not-found 才按 target → fallback 重试」：同步走同步、异步走异步，绝不改变返回形态。
   // 当 target 在旧版 DSH 上不可用（not-found / agent-preset/invalid / resolve().broken）且配置了 fallback 时自动回落。
-  const wrapRetry = (original, kind, methodName) => function (...args) {
+  const wrapRetry = (original, methodName) => function (...args) {
     const isSilentProbe = args.length > 0 && args[args.length - 1] === SILENT_TOKEN;
     const callArgs = isSilentProbe ? args.slice(0, -1) : args;
-    const wanted = kind === 'id2' ? (callArgs.length > 1 ? callArgs[1] : undefined) : wantedOf(callArgs);
+    const wanted = wantedOf(callArgs);
     const cands = candidatesOf(wanted);
     const epoch = generation;
     if (!cands.length || isDefinedSync(wanted) === true) return original.apply(this, callArgs);
-    const remember = !isSilentProbe && methodName !== 'read' && methodName !== 'readDocument'
+    const remember = !isSilentProbe && methodName !== 'readDocument'
       ? beginChoice(wanted, cands) : null;
-    const withId = (target) => { const a = callArgs.slice(); a[kind === 'id2' ? 1 : 0] = target; return a; };
+    const withId = (target) => { const a = callArgs.slice(); a[0] = target; return a; };
     let asyncCall = false;
     const tryCandidate = (idx) => {
       const target = cands[idx];
@@ -313,12 +313,12 @@ export function installPresetAliases(ctx, service, map, options) {
       };
       // 文档可能在预设启动失败后仍可读。别名先确认候选能解析，再读取对应声明。
       // 同名自定义定义仍由下方首次原样调用优先处理。
-      if (hasNext && baseResolve && (methodName === 'readDocument' || methodName === 'read')) {
+      if (hasNext && baseResolve && methodName === 'readDocument') {
         let resolved;
         try { resolved = baseResolve.call(raw, target); }
         catch (error) { if (isUnavailable(error)) return tryCandidate(idx + 1); throw error; }
         if (isPromise(resolved)) {
-          // read() 可能是同步入口，不把它改成 Promise。
+          // 保持同步注册表扩展的返回形态。
           if (asyncCall) {
             return resolved.then(v => isBrokenResolve('resolve', v) ? tryCandidate(idx + 1) : invoke(),
               error => { if (isUnavailable(error)) return tryCandidate(idx + 1); throw error; });
@@ -392,11 +392,9 @@ export function installPresetAliases(ctx, service, map, options) {
     }
     return original.apply(this, args);
   };
-  for (const name of ['resolve', 'retain', 'acquireScope']) {
-    patch(name, (original) => wrapRetry(original, 'id1', name));
-  }
-  for (const name of ['readDocument', 'read']) {
-    patch(name, (original) => wrapRetry(original, 'id1', name));
+  // @Remote('read') is a wire name. The registry exposes readDocument.
+  for (const name of ['resolve', 'retain', 'acquireScope', 'readDocument']) {
+    patch(name, (original) => wrapRetry(original, name));
   }
   for (const name of ['mount', 'select', 'recompose']) {
     patch(name, (original) => wrapMount(original));

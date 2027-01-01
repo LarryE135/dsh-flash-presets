@@ -23,7 +23,7 @@ const emit = (h, type, data) => h.fire("session/event", h.session, { type, data 
   const h = await boot("light", {
     scope: "always",
     services: { planMode },
-    projections: { snapshot: (_s, keys) => ({ values: keys.includes("plan") ? { plan: { active } } : {} }) },
+    projections: { getProjections: (_s, keys) => ({ values: keys.includes("plan") ? { plan: { active } } : {} }) },
   });
   emit(h, "turn/start", { turn: 1 });
   // builtinPlanActive=true 提前返回后，计划被批准并退出，尚未有助手消息时用户插话
@@ -53,7 +53,7 @@ const emit = (h, type, data) => h.fire("session/event", h.session, { type, data 
   const h = await boot("light", {
     scope: "first",
     services: { planMode },
-    projections: { snapshot: (_s, keys) => ({ values: keys.includes("plan") ? { plan: { active } } : {} }) },
+    projections: { getProjections: (_s, keys) => ({ values: keys.includes("plan") ? { plan: { active } } : {} }) },
   });
   emit(h, "turn/start", { turn: 1 });
   emit(h, "plan/mode", { turn: 1, active: true });
@@ -101,7 +101,7 @@ const emit = (h, type, data) => h.fire("session/event", h.session, { type, data 
   let active = false;
   const guards = [];
   const h = await boot("light", {
-    projections: { snapshot: (_s, keys) => ({ values: keys.includes("plan") ? { plan: { active } } : {} }) },
+    projections: { getProjections: (_s, keys) => ({ values: keys.includes("plan") ? { plan: { active } } : {} }) },
     tools: { guard: (g) => { guards.push(g); return () => {}; } },
   });
   assert.equal(guards.length, 1);
@@ -190,7 +190,7 @@ for (const global of [false, true]) {
   const h = await boot("light", {
     scope: "auto",
     services: { planMode },
-    projections: { snapshot: (_s, keys) => ({ values: keys.includes("plan") ? { plan: { active } } : {} }) },
+    projections: { getProjections: (_s, keys) => ({ values: keys.includes("plan") ? { plan: { active } } : {} }) },
   });
   emit(h, "user/message", { source: { kind: "user" }, content: [{ type: "text", text: "请把整套计划重构并重新梳理一遍架构设计方案" }] });
   emit(h, "turn/start", { turn: 2 });
@@ -280,7 +280,7 @@ for (const [tier, entered, left] of [
   const h = await boot("light", {
     scope: "always",
     services: { planMode },
-    projections: { snapshot: (_s, keys) => ({ values: keys.includes("plan") ? { plan: { active } } : {} }) },
+    projections: { getProjections: (_s, keys) => ({ values: keys.includes("plan") ? { plan: { active } } : {} }) },
   });
   emit(h, "turn/start", { turn: 1 });
   emit(h, "plan/mode", { turn: 1, active: true });
@@ -316,7 +316,7 @@ for (const [tier, entered, left] of [
       planMode,
       agents: { list: () => [preAgent, subAgent] },
     },
-    projections: { snapshot: (_s, keys) => ({ values: keys.includes("plan") ? { plan: { active } } : {} }) },
+    projections: { getProjections: (_s, keys) => ({ values: keys.includes("plan") ? { plan: { active } } : {} }) },
   });
   const stPre = await hList.call("GET", "/api/plan-mode/state", null, preSess.id);
   assert.equal(stPre.body.native, true, "P2-14: list() 回填预存主会话并识别 native");
@@ -335,7 +335,7 @@ for (const [tier, entered, left] of [
       planMode,
       agents: { get: (id) => liveMap.get(id) },
     },
-    projections: { snapshot: (_s, keys) => ({ values: keys.includes("plan") ? { plan: { active } } : {} }) },
+    projections: { getProjections: (_s, keys) => ({ values: keys.includes("plan") ? { plan: { active } } : {} }) },
   });
   assert.equal((await hGet.call("GET", "/api/plan-mode/state", null, preSess.id)).body.native, true, "P2-14: agents.get() 解析预存会话");
   assert.equal((await hGet.call("POST", "/api/plan-mode/state", { action: "plan-off" }, subSess.id)).status, 409, "P2-14: agents.get() 过滤 subagent");
@@ -433,7 +433,7 @@ if (process.env.DSH_TEST_PTC_REGISTRY === "1") {
   const h = await boot("light", {
     scope: "auto",
     services: { planMode },
-    projections: { snapshot: (_s, keys) => ({ values: keys.includes("plan") ? { plan: snapshot } : {} }) },
+    projections: { getProjections: (_s, keys) => ({ values: keys.includes("plan") ? { plan: snapshot } : {} }) },
   });
   h.session.append = (type, data) => {
     snapshot = projection.apply(snapshot, { type, data });
