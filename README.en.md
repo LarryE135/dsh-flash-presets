@@ -19,7 +19,7 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/LarryE135/dsh-flash-presets?style=flat-square&color=5d6762"></a>
 </p>
 
-<p><sub>Current version: 0.4.6-alpha1 · Plan Mode 1.0.0 · fl-bash 1.2.7 · Requires DSH &gt;=0.4.0-rc.2</sub></p>
+<p><sub>Current version: 0.4.6-alpha2 · Plan Mode 1.0.0 · fl-bash 1.2.9 · Requires DSH &gt;=0.4.0-rc.2</sub></p>
 
 <p>
   <a href="#whats-included">What's Included</a> ·
@@ -41,7 +41,7 @@
 
 ```console
 # Run in the directory containing the downloaded release archive and keep the file after installation
-dsh plugin --profile web add ./dsh-flash-presets-0.4.6-alpha1.tgz
+dsh plugin --profile web add ./dsh-flash-presets-0.4.6-alpha2.tgz
 ```
 
 > Does not raise the model's reasoning ceiling — focuses on finishing tasks inside the model's capability with far lower token, cost, and latency overhead.
@@ -56,10 +56,10 @@ One plugin card adds 4 ready-to-use modules to DSH, keeping the preset picker cl
 |---|---|---|
 | **`lean-v3.5`** (Default preset) | Enabled | Default efficiency preset (13 rules, `25%` compaction): lowest tokens and fastest turnaround for everyday coding and batch work; switches automatically to hybrid tools with Computer Use on, pure PTC otherwise |
 | **`lean-v3.5 balance`** | Enabled | Looser-constraint preset (4 baseline rules, `35%` / ~350K compaction): drops early-stop and turn-cap limits for complex debugging, refactors, and long-context work |
-| **Flash Lean Presets** (`flash-presets`) | Enabled | "Settings → Flash Presets" workbench with per-preset context sliders, assess plan mode, zero-token efficiency/acceptance panels, prefix-cache protection, `glob`/`grep` concurrency, Windows `pwsh` isolation & opt-in delivery gate |
-| **`fl-bash`** (Windows Bash) | Win x64 on | Bundled 3.26 MiB single-binary native Bash (`1.2.7`, no Git Bash/WSL required), running inside the DSH sandbox with a standby pool; skipped gracefully on other platforms |
+| **Flash Lean Presets** (`flash-presets`) | Enabled | "Settings → Flash Presets" workbench with per-preset context sliders, assess plan mode, zero-token efficiency/acceptance panels, prefix-cache protection, optional `glob`/`grep` concurrency flags, Windows `pwsh` isolation & opt-in delivery gate |
+| **`fl-bash`** (Windows Bash) | Win x64 on | Bundled 3.50 MiB single-binary native Bash (`1.2.9`, no Git Bash/WSL required), running inside the DSH sandbox with a standby pool; skipped gracefully on other platforms |
 
-> **Profile-wide scope**: read-only `glob`/`grep` concurrency (`DSH_FLASH_PRESETS_CONCURRENCY=0` disables) and the in-memory legacy preset-ID alias layer (`DSH_FLASH_PRESETS_ALIAS=0` disables) apply across the target profile, alongside lightweight input trimming (`tool-skill.catalogDescriptionMaxLength: 60`).
+> **Profile scope.** Legacy preset ID aliases (`DSH_FLASH_PRESETS_ALIAS=0` disables them), skill description trimming (`tool-skill.catalogDescriptionMaxLength: 60`) and optional concurrency flags apply to the entire profile.
 
 ---
 
@@ -119,19 +119,19 @@ In the historical [`fl-bash 1.0.10`](https://github.com/LarryE135/fl-bash) bench
 
 ```console
 # 1) Install from the GitHub tag
-dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.6-alpha1
+dsh plugin --profile web add github:LarryE135/dsh-flash-presets#v0.4.6-alpha2
 
 # 2) Install the exact version from npm
-dsh plugin --profile web add dsh-flash-presets@0.4.6-alpha1
+dsh plugin --profile web add dsh-flash-presets@0.4.6-alpha2
 
 # 3) Offline: download the release .tgz, run in its folder and keep the file
-dsh plugin --profile web add ./dsh-flash-presets-0.4.6-alpha1.tgz
+dsh plugin --profile web add ./dsh-flash-presets-0.4.6-alpha2.tgz
 ```
 
 > [!TIP]
 > - **Web** users can run the commands above and reload the page.
-> - **Desktop** users can paste `github:LarryE135/dsh-flash-presets#v0.4.6-alpha1` or the absolute path to the downloaded `.tgz` file into **Plugins → Add plugin**. **Quit and restart** the app after installation. The npm CLI for DSH `0.3.0-rc.4` rejects `--profile desktop`.
-> - This version uses the `next` tag on npm. Keep the version number in the command above to install `0.4.6-alpha1`.
+> - **Desktop** users can paste `github:LarryE135/dsh-flash-presets#v0.4.6-alpha2` or the absolute path to the downloaded `.tgz` file into **Plugins → Add plugin**. **Quit and restart** the app after installation. The npm CLI for DSH `0.3.0-rc.4` rejects `--profile desktop`.
+> - This version uses the `next` tag on npm. Keep the version number in the command above to install `0.4.6-alpha2`.
 > - Pin an exact version and run `add` again to upgrade. The source tree requires DSH `>=0.4.0-rc.2`. CI tests only `0.4.0-rc.2` on Linux and Windows. This host requires Node.js `^24.22.3` or `>=26.13.1`.
 
 > [!WARNING]
@@ -161,7 +161,7 @@ dsh plugin --profile web remove dsh-flash-presets
 If you only need static YAML presets (without Settings Workbench, plan mode, concurrency speed-ups, or `fl-bash`), use the DSH `0.1.7`+ plugin-row install script (do not stack with the plugin card):
 
 ```bash
-git clone --depth 1 -b v0.4.6-alpha1 https://github.com/LarryE135/dsh-flash-presets.git
+git clone --depth 1 -b v0.4.6-alpha2 https://github.com/LarryE135/dsh-flash-presets.git
 cd dsh-flash-presets
 bash scripts/install.sh --profile web            # Windows: scripts\install.ps1 -Profile web
 bash scripts/install.sh --uninstall --profile web
@@ -193,12 +193,12 @@ Since `v0.4.4`, **Settings → Plan Mode** is upgraded into an extensible three-
 | **Lean Hybrid v3.5 (`lean-v3.5`)** | `flash-lean-ptc-v3-5` | `25%` | **Default.** Everyday coding, scripting, and batch workflows (13 rules — lowest tokens & fastest wall time) |
 | **Lean Hybrid v3.5 balance** | `flash-lean-ptc-v3-5-balance` | `35%` | Looser-constraint preset for complex debugging, refactors, and long-context work (4 baseline rules, no early-stop cap, [details](docs/lean-v3.7-hybrid.md)) |
 
-DSH `0.4.0-rc.2` keeps the most recent 20,000 tokens by default. Starting with `0.4.1` (including `0.4.1-alpha.1`), supported hosts use `compact_quote` with a 5,000-token cap. Setting `retainTokens` enables recent message retention. Explicit `retainTail` and `quoteTokens` settings take precedence.
+DSH `0.4.0-rc.2` already supports `compact_quote`. Both presets cap quotes at 5,000 tokens by default on hosts with this feature. Setting `retainTokens` enables recent message retention. Explicit `retainTail` and `quoteTokens` settings take precedence.
 
 **When retaining recent messages**, presets installed through Plugin Manager check the effective threshold of DSH's built-in compaction engine. At 20,000 tokens or less, the default retention budget for that request drops to half the threshold, rounded down. Explicit settings stay unchanged and the error reports the valid range. For YAML-only installations, set `retainTokens` manually to a nonnegative integer below the effective threshold.
 
-- **Four token-saving mechanisms**: auto turn compaction (via Settings sliders or `eager`/`late`/`off` modes) + tool output trimming (`8192` threshold, `4096` head / `1024` tail) + 6 rarely used plugins disabled + concise operating rules (`v3.5`: 13 rules / `balance`: 4 baseline rules; [technical write-up](docs/技术文档-省token四机制.md), Chinese).
-- **Adaptive hybrid + zero-overhead recovery**: exposes top-level `skill` and `cua_run_code` when Computer Use is active and appends targeted guidance only on tool-scope errors; collapses automatically to pure PTC when CUA is off or on older hosts (**0 extra tokens** on clean paths).
+- **Four token-saving mechanisms**: auto turn compaction (via Settings sliders or `eager`/`late`/`off` modes) + tool output trimming (`8192` threshold, `4096` head / `1024` tail) + a smaller tool list + concise operating rules (`v3.5`: 13 rules / `balance`: 4 baseline rules; [technical write-up](docs/技术文档-省token四机制.md), Chinese).
+- **Adaptive hybrid tools.** Call `skill` and `cua_run_code` directly with Computer Use enabled. Otherwise the presets use pure PTC. Enable `hybridGuidance` for desktop examples and shell error hints.
 - **Seamless legacy support**: 9 historical preset IDs route transparently in memory to `v3.5` / `v3.5 balance` — **never modifies `sessions/`** ([contract](docs/预设-id-契约与升级.md)).
 
 ### 3. Assess Plan Mode & Zero-Token Efficiency / Acceptance Panel
@@ -212,15 +212,15 @@ Click the plan icon next to the composer to open a 4-way adaptive popover (compa
 - **Zero-token Efficiency & Acceptance panel** (available even when plan mode is `off`; reads up to 20,000 events from the current branch locally, **sending zero messages and running zero commands**):
   - **Efficiency**: token mix, cache hit rate, tool latency, PTC subcalls, consecutive failures, compactions, suspected post-trim rereads, and effective config sources.
   - **Acceptance**: tracks the approved plan checklist and separates **"model marked complete"** from **"command verified (foreground match, exit 0)"** to catch false completion claims.
-- **Prompt prefix-cache stabilization**: relocates dynamic `plan:policy` and DSH 0.4 `plan:status` out of `system` into append-only `<system-reminder>`, keeps protocol copy invariant, and splits `exit_plan_mode` out of DSH 0.4 sectioned `tools:sdk` to a true trailing `tools:sdk:tail` section (**100% shared OFF `system` prefix on OFF→ON, 0-byte diff on ON→EXIT**; `DSH_FLASH_PRESETS_PROMPT_CACHE=0` disables).
+- **Prompt prefix caching.** The plugin moves `exit_plan_mode` to `tools:sdk:tail` to avoid repeating the full tool descriptions when you switch plan mode. DSH manages `plan:policy` and `plan:status`. Set `DSH_FLASH_PRESETS_PROMPT_CACHE=0` to disable the split.
 - **Conditional auto-approve & timeout guard**: `autoApprove` affects only plan review cards, never inquiry prompts; in `assess` mode, activates only after the user answers an inquiry or confirms direction in a follow-up. Also includes a PTC 10-minute review timeout guard (`DSH_FLASH_PRESETS_REVIEW_GUARD=0` disables).
 - **Host-identity auth**: all `/api/plan-mode/*` and `/api/flash-presets/*` routes enforce fail-closed DSH `owner` authentication (`401` / `403` / `503`) plus same-origin and header checks; set `DSH_PLAN_MODE_UI_HEADLESS=off` to disable silently in headless environments.
 
-### 4. `fl-bash 1.2.7` (Built-In Windows x64 Native Bash, On by Default)
+### 4. `fl-bash 1.2.9` (Built-In Windows x64 Native Bash, On by Default)
 
-- **Bundled shell**. The package includes [fl-bash 1.2.7](https://github.com/LarryE135/fl-bash/releases/tag/v1.2.7) (3.26 MiB), which protects earlier outputs in batch copies and fixes quoted array appends and negative indices in the built-in `jq`. It includes built-in `readlink`/`expand`, expanded `jq 1.7` (`-f`/`--raw-output0`/`path()`), `awk isarray`, persistent `exec` redirections across control flow/functions, `ln`/`cp`/`mv` file-loss & Windows NTFS symlink fixes, and static `--check=read-only` AST inspection. Command substitution preserves non-UTF-8 bytes. The built-in `grep` accepts byte patterns on the command line and in pattern files. On CP936 systems, `test -f` and `cat` can use Chinese filenames from `cmd.exe /d /c dir /b` directly. The shell runs from a read-only copy under `LOCALAPPDATA` to avoid locking the installed file during upgrades.
+- **Bundled shell**. The package includes [fl-bash 1.2.9](https://github.com/LarryE135/fl-bash/releases/tag/v1.2.9) (3.50 MiB). It fixes Windows command lookup, temporary directory selection and streaming in the built-in `jq`. It includes built-in `readlink`/`expand`, expanded `jq 1.7` (`-f`/`--raw-output0`/`path()`), `awk isarray`, persistent `exec` redirections across control flow/functions, `ln`/`cp`/`mv` file-loss & Windows NTFS symlink fixes, and static `--check=read-only` AST inspection. Command substitution preserves non-UTF-8 bytes. The built-in `grep` accepts byte patterns on the command line and in pattern files. On CP936 systems, `test -f` and `cat` can use Chinese filenames from `cmd.exe /d /c dir /b` directly. The shell runs from a read-only copy under `LOCALAPPDATA` to avoid locking the installed file during upgrades.
 - **Background jobs and monitoring**. With DSH jobs available, pass `run_in_background: true` to get a `jobId`. Use `job_list` for status, `job_output` for logs and exit codes, or `job_kill` to stop a job. Foreground execution remains the default. Both modes share the same approval, sandbox and timeout settings (120 seconds by default). Active foreground or background `fl_bash` tasks running over 10 seconds appear in the conditional 4th **Monitor** tab for that session (requires both `planMode` and Web UI enabled). [Usage example](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md#dsh-后台任务)
-- **Automatic background jobs (off by default).** Enable `promoteOnTimeout` in the `fl-bash` settings and omit `run_in_background` when calling the tool. On supported hosts, DSH waits for `foregroundWaitMs` (30 seconds by default). If the command is still running, it returns the same job’s `jobId`. Use `job_output` to read logs from before and after the handoff. The total time limit starts at launch and defaults to `maxTimeoutMs` (10 minutes) when you omit `timeoutMs`.
+- **Automatic background jobs (off by default).** Enable `promoteOnTimeout` and omit `run_in_background`. On supported hosts, DSH waits for `foregroundWaitMs` (90 seconds by default). A running job returns `kind: "promoted"`, its `jobId` and the initial `output`. Use `job_output` for subsequent logs and the exit code. The default total timeout is 10 minutes. If all job slots are taken, the command runs once in the foreground with the usual foreground timeout.
 - **Python and Node paths**. The tool description shows how to pass `"/tmp/a b.txt"` as a separate argument and read it with Python’s `sys.argv[1]`. `flash-sh` converts path arguments and leaves `/tmp/` and `/c/` paths embedded in source code unchanged.
 - **Default `pwsh` isolation**: once `fl_bash` registers on Windows x64, Flash presets hide inherited `pwsh` bindings and reject direct calls; set `DSH_FLASH_PRESETS_PREFER_FL_BASH=0` and restart to restore both shells.
 - **Security & approval boundaries** (610 adversarial cases, sandbox checks on Windows and Linux, and 50 standby checks). Coverage includes output paths for compilers, databases, key generators and converters, plus previews of both ends of long commands. See [`plugins/flash-sh/README.md`](https://github.com/LarryE135/dsh-flash-presets/blob/main/plugins/flash-sh/README.md) & [SECURITY.md](https://github.com/LarryE135/dsh-flash-presets/blob/main/SECURITY.md).
@@ -235,7 +235,7 @@ Click the plan icon next to the composer to open a 4-way adaptive popover (compa
 
 ### 5. `run_code` Concurrency & Delivery Gate
 
-- **Read-only `glob` / `grep` concurrency**: keeps native host declarations and backfills missing markers on older hosts (`DSH_FLASH_PRESETS_CONCURRENCY=0` disables); PTC execution mode follows host/user config.
+- **Read-only concurrency.** DSH controls concurrency by default. Set `DSH_FLASH_PRESETS_CONCURRENCY=1` to add missing read-only concurrency flags to `glob` and `grep`.
 - **Delivery gate (off by default)**: when enabled (`deliveryGate.enabled: true` or `DSH_DELIVERY_GATE=1`), runs workspace-contained `verify.ps1` / `verify.sh` at turn stop and feeds failure output back to the model (default `maxRounds: 2`).
 
 ---
@@ -247,12 +247,12 @@ Adjust plan mode and per-preset compaction sliders directly in **"Settings → F
 ```yaml
 - id: flash-presets
   config:
-    toolConcurrency: { enabled: true }   # glob/grep concurrency (DSH_FLASH_PRESETS_CONCURRENCY=0)
+    toolConcurrency: { enabled: false }  # glob/grep concurrency (DSH_FLASH_PRESETS_CONCURRENCY=1)
     alias:           { enabled: true }   # legacy preset-ID routing (DSH_FLASH_PRESETS_ALIAS=0)
     planMode:        { enabled: true }   # plan mode & Settings Workbench
     promptCache:     { enabled: true }   # prompt prefix stabilization (DSH_FLASH_PRESETS_PROMPT_CACHE=0)
     preferFlBash:    { enabled: true }   # Win x64 pwsh isolation (DSH_FLASH_PRESETS_PREFER_FL_BASH=0/1)
-    hybridGuidance:  { enabled: true }   # CUA tips and desktop/shell error hints (DSH_FLASH_PRESETS_HYBRID_GUIDANCE=0)
+    hybridGuidance:  { enabled: false }  # CUA tips and desktop/shell error hints (DSH_FLASH_PRESETS_HYBRID_GUIDANCE=1)
     compaction: {}                       # empty respects panel & top-level config; mode: eager|late|off, thresholdRatio, retainTokens, auto
     deliveryGate:    { enabled: false }  # delivery gate (DSH_DELIVERY_GATE=0/1)
 
@@ -264,7 +264,7 @@ Adjust plan mode and per-preset compaction sliders directly in **"Settings → F
     sandbox: auto                        # auto | off (DSH_FL_BASH_SANDBOX=0/1)
 ```
 
-`toolConcurrency` defaults to marking only `glob` and `grep` as safe for concurrent use. The `tools` option accepts known read-only tools. After checking a third-party tool for side effects, you can add its exact name with `toolConcurrency: { readOnlyTools: [mcp_github_get_file_contents] }`. The plugin cannot verify the remote implementation. Known write and execution tools remain blocked.
+When enabled, `toolConcurrency` defaults to marking only `glob` and `grep` as safe for concurrent use. The `tools` option accepts known read-only tools. After checking a third-party tool for side effects, you can add its exact name with `toolConcurrency: { enabled: true, readOnlyTools: [mcp_github_get_file_contents] }`. The plugin cannot verify the remote implementation. Known write and execution tools remain blocked.
 
 > [!IMPORTANT]
 > **Never hand-edit `node_modules/dsh-flash-presets/`**: upgrades overwrite the package directory. Use the Settings panel, `cordis.patch.yml`, or env vars (`doctor.mjs --backup-local-edits` backs up local edits). To disable only plan mode, set `planMode: { enabled: false }` instead of disabling the entire `flash-presets` row.
@@ -329,6 +329,12 @@ bash scripts/selftest.sh                   # Installer / uninstall / publish-gua
 ---
 
 ## Version History
+
+### v0.4.6-alpha2 (2027-01-01)
+
+- Requires DSH `0.4.0-rc.2` or later. Both presets cap quotes at 5,000 tokens by default and respect manual overrides.
+- Switching plan mode now repeats fewer tool descriptions. Hiding `pwsh` also removes its prompt. Extra concurrency flags and hybrid guidance are opt-in.
+- Windows x64 bundles `fl-bash 1.2.9`. Automatic background jobs remain off by default. When enabled, they return initial output after a default wait of 90 seconds.
 
 ### v0.4.6-alpha1 (2026-12-31)
 

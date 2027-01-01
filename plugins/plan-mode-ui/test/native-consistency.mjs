@@ -20,7 +20,7 @@ ok("服务兜底：探针来源=service 或 bookkeeping", ["service", "bookkeepi
 // ② 投影明确说"未激活"，但服务仍返回 true → 以投影为准，三处都必须 false
 const svcPlusProj = {
   services: { planMode: { loggedActive: () => true } },
-  projections: { stateOf: (_s, name) => (name === "plan" ? { active: false } : null) }
+  projections: { getProjections: () => ({ values: { plan: { active: false } } }) }
 };
 const h2 = await boot("light", svcPlusProj);
 const text2 = h2.section();                       // 先装配，探针才有内容
@@ -31,23 +31,23 @@ ok("投影优先：progress.plan.native=false", p2.plan.native === false, JSON.s
 ok("投影优先：段落含统一 TODO SYNC 且探针记 planning=false", text2.includes("TODO SYNC (do not batch)") && (s2.debug.section || {}).planning === false && text1 === text2, JSON.stringify({ head: text2.slice(0, 60), probe: s2.debug.section }));
 ok("投影优先：探针来源=projection", (((s2.debug.section || {}).sources) || {}).via === "projection", JSON.stringify((s2.debug.section || {}).sources));
 
-// ③ 非弃用 snapshot() 优先：提供 snapshot() 时绝不触碰已弃用的 stateOf()（plan 与 todos 均适用）
+// ③ 非弃用 getProjections() 优先：提供 getProjections() 时绝不触碰已弃用的 stateOf()（plan 与 todos 均适用）
 let stateOfCalls = 0;
 const snapProj = {
-  snapshot: (_s, keys) => ({
+  getProjections: (_s, keys) => ({
     asOfSeq: 1,
     values: {
       ...(keys.includes("plan") ? { plan: { active: true } } : {}),
       ...(keys.includes("todos") ? { todos: [{ content: "step 1", status: "in_progress" }] } : {}),
     },
   }),
-  stateOf: () => { stateOfCalls += 1; throw new Error("deprecated stateOf should not be called when snapshot exists"); },
+  stateOf: () => { stateOfCalls += 1; throw new Error("deprecated stateOf should not be called when getProjections exists"); },
 };
 const h3 = await boot("light", { projections: snapProj });
 const s3 = (await h3.call("GET", "/api/plan-mode/state", null, h3.session.id)).body;
 const p3 = (await h3.call("GET", "/api/plan-mode/progress", null, h3.session.id)).body;
-ok("snapshot 优先：state.native=true 且未调用 stateOf", s3.native === true && stateOfCalls === 0, JSON.stringify({ native: s3.native, stateOfCalls }));
-ok("snapshot 优先：progress 读取 todos 成功且未调用 stateOf", p3.available === true && p3.counts.total === 1 && p3.source === "projection" && stateOfCalls === 0, JSON.stringify(p3));
+ok("getProjections 优先：state.native=true 且未调用 stateOf", s3.native === true && stateOfCalls === 0, JSON.stringify({ native: s3.native, stateOfCalls }));
+ok("getProjections 优先：progress 读取 todos 成功且未调用 stateOf", p3.available === true && p3.counts.total === 1 && p3.source === "projection" && stateOfCalls === 0, JSON.stringify(p3));
 
 // ④ isolate 预设下的 agentPresets.serviceFor(agent, "planMode") 能被动态解析且不缓存失效实例
 let scopedActive = true;

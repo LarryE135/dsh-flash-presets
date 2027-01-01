@@ -38,7 +38,7 @@ async function call(name, args = {}, signal = new AbortController().signal) {
   return r.value ?? r.structured ?? r.output ?? r.result;
 }
 
-// FLASH_SH_PROMOTION_LONG=1 runs #197 at the original 30 / 120 / 130 second
+// FLASH_SH_PROMOTION_LONG=1 runs #197 at the 90 / 120 / 130 second
 // boundaries. The normal host matrix exercises the same handoff in milliseconds.
 async function checkPromotion(long) {
   const before = ctx.jobs.list(owner).length;
@@ -54,7 +54,7 @@ async function checkPromotion(long) {
     command: "echo ONCE >> starts.txt; echo START; sleep " + (long ? 130 : 2) + "; echo END >&2; exit 7" }, controller.signal);
   const elapsed = () => Math.round(performance.now() - start);
   const handedOff = elapsed();
-  assert.equal(task.kind, "background");
+  assert.equal(task.kind, "promoted");
   assert.ok(task.jobId);
   assert.equal(ctx.jobs.list(owner).length, before + 1);
   controller.abort(); // The original tool call no longer owns the job.
@@ -62,10 +62,11 @@ async function checkPromotion(long) {
   assert.throws(() => ctx.jobs.read(job_id, "session-B"));
   const part = await call("job_output", { job_id });
   assert.equal(part.job.status, "running");
-  assert.match(part.text, /START/);
+  assert.match(task.output, /START/);
+  assert.doesNotMatch(part.text, /START/);
   assert.match(JSON.stringify(await call("job_list")), new RegExp(job_id));
   if (long) {
-    assert.ok(handedOff >= 29900 && handedOff < 40000, String(handedOff));
+    assert.ok(handedOff >= 89900 && handedOff < 100000, String(handedOff));
     await delay(Math.max(0, 121000 - elapsed()));
     assert.equal(ctx.jobs.get(job_id, owner).status, "running");
     console.log("promotion:", job_id, "still running at", elapsed(), "ms");
@@ -92,12 +93,17 @@ async function checkPromotionStops() {
   assert.equal(ctx.jobs.list(owner).length, before, "aborting before promotion leaves no job");
 
   const task = await call("fl_bash", args);
-  assert.equal(task.kind, "background");
+  assert.equal(task.kind, "promoted");
+  const ordinary = await call("fl_bash", { command: "echo PASS >> full.txt; echo OK", workdir: dir });
+  assert.equal(ordinary.stdout, "OK\n");
+  assert.equal(fs.readFileSync(path.join(dir, "full.txt"), "utf8").trim(), "PASS");
+  await assert.rejects(call("fl_bash", { command: "echo BAD >> full.txt", run_in_background: true, workdir: dir }), /limit/i);
+  assert.equal(ctx.jobs.list(owner).length, before + 1);
   await call("job_kill", { job_id: task.jobId });
   assert.equal((await ctx.jobs.wait(task.jobId, 5000, owner)).status, "killed");
 
   const limited = await call("fl_bash", { ...args, timeoutMs: 1600 });
-  assert.equal(limited.kind, "background");
+  assert.equal(limited.kind, "promoted");
   const end = await call("job_output", { job_id: limited.jobId, wait: true });
   assert.match(end.job.detail, /exit code: 124 \(timed out\)/);
   console.log("promotion: PASS abort before handoff, job_kill after handoff, explicit hard timeout");

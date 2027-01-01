@@ -515,15 +515,22 @@ test("SHELL-09 路径中的 RUNNER~1 是字面目录名，开头的 ~ 和变量�
 });
 
 test("SHELL-09 Windows /c/ 写入路径和工作目录在直调与 PTC 下都可归属", { skip: process.platform !== "win32" }, async () => {
-  const bin = fileURLToPath(new URL("../../flash-sh/vendor/win32-x64/flash-sh.exe", import.meta.url));
+  const source = fileURLToPath(new URL("../../flash-sh/vendor/win32-x64/flash-sh.exe", import.meta.url));
+  const engine = process.arch === "x64" && existsSync(source);
+  let bin;
+  if (engine) {
+    const { stageRuntimeBinary } = await import("../../flash-sh/lib/fl-bash/runtime-bin.js");
+    const runtime = stageRuntimeBinary(source, readFileSync(source + ".sha256", "utf8").split(/\s+/)[0]);
+    after(runtime.release);
+    bin = runtime.bin;
+  }
   const drive = p => p.replaceAll("\\", "/").replace(/^([A-Za-z]):/, (_, d) => "/" + d.toLowerCase());
   for (const ptc of [true, false]) for (const workdir of [true, false]) {
     const h = await boot();
     h.emit("turn/start", { turn: 1 }, { ...h.session, id: "other" });
     h.emit("turn/start", { turn: 1 });
-    const engine = process.arch === "x64" && existsSync(bin);
     const run = command => {
-      const child = spawnSync(bin, ["--timeout", "10", "-c", command], { cwd: h.cwd, timeout: 15000, encoding: "utf8" });
+      const child = spawnSync(bin, ["--timeout", "10", "-c", command], { cwd: h.cwd, windowsHide: true, timeout: 15000, encoding: "utf8" });
       assert.equal(child.status, 0, child.stderr);
       return child.stdout.trim();
     };

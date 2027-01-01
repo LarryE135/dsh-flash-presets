@@ -51,7 +51,7 @@ async function bootHost(opts = {}) {
     set(_a, v) { setCalls.push(v); planActive = v; return "committed"; },
     loggedActive() { return planActive; },
   };
-  const proj = opts.noProj ? undefined : { stateOf: (_s, k) => (k === "plan" ? { active: planActive } : undefined) };
+  const proj = opts.noProj ? undefined : { getProjections: () => ({ values: { plan: { active: planActive } } }) };
   const connection = opts.connection !== undefined ? opts.connection : { admit: () => ({ peer: { principal: { kind: "owner" } } }), requestRejection: () => undefined };
   const ctx = {
     get: (n) => (n === "planMode" ? svc : n === "sessionProjections" ? proj : n === "connection" ? connection : undefined),
@@ -317,7 +317,7 @@ async function bootHost(opts = {}) {
   const origInfo = console.info;
   console.info = () => {};
   try {
-    installToolConcurrency(ctx, { version: "0.3.4", tools: ["glob"] });
+    installToolConcurrency(ctx, { enabled: true, version: "0.3.4", tools: ["glob"] });
     ok("P1-R9: 注册了 agent/disposed 清理监听", listeners.has("agent/disposed"));
     listeners.get("agent/disposed")({ agent: fakeAgent });
     for (const c of cleanups) if (typeof c === "function") c();

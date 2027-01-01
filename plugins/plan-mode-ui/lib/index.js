@@ -4,17 +4,17 @@ import { createUserMessage } from "@deepseek-ai/dsh-llm";
 
 import { deriveProgress, syncLine } from "./progress.js";
 import { createEvidence, resultId } from "./acceptance.js?api=3";
-import { createInsightsHandler } from "./insights-route.js?api=7";
+import { createInsightsHandler } from "./insights-route.js?api=8";
 import { scheduleCompositionCheck } from "./composition-check.js?api=2";
 import { headlessForced, headlessPromptOnly } from "./fs-lock.js?api=2";
 import { reviewTimeoutReason, planReviewOf, isInquiryRequest, confirmsDirection, createQuestionTracker } from "./review-guard.js?api=3";
 import { WRITE_TOOL_RE, capSet, createSessionInspector } from "./plan-paths.js?api=4";
-import { resolvePlanProtocolOrder, attachPromptCacheStabilizer, isPromptCacheEnabled, clearPromptCachePolicy } from "./prompt-cache.js?api=3";
+import { resolvePlanProtocolOrder, attachPromptCacheStabilizer, isPromptCacheEnabled } from "./prompt-cache.js?api=4";
 import { REPLAN_RE, ASSESS_RE, STEER_PREFIX_RE, isLongReplanPrompt, yieldsToUser, planNotice, TODO_SYNC, COPY, PHASE_PLAN_MISSING, PHASE_PLAN_FIRST, PHASE2, buildPlanPromptText } from "./plan-copy.js?api=3";
 import { isSafeSessionId, sessionKey, sidOfKey, createPlanStore } from "./plan-store.js?api=3";
 import { readService } from "./host-auth.js?api=3";
-import { defer, createNativeBridge } from "./plan-bridge.js?api=7";
-import { createStateHandler, createProgressHandler } from "./plan-routes.js?api=9";
+import { defer, createNativeBridge } from "./plan-bridge.js?api=8";
+import { createStateHandler, createProgressHandler } from "./plan-routes.js?api=10";
 import { createMonitorHandler } from "./monitor-route.js?api=4";
 
 const { sessionHeader, isSubagent, resolveCwd, workspaceOf, createPlanProbe, isPlanArtifactWrite } = createSessionInspector();
@@ -229,7 +229,6 @@ function clearTurnState(key) {
 
 function clearSessionState(key, sess, ctx, evidence) {
   if (sess) evidence.forget(sess);
-  if (sess) clearPromptCachePolicy(ctx, sess, { includeStatus: true });
   agents.delete(key);
   tierOrigins.delete(key);
   pendingPlanCmds.delete(key);
@@ -508,24 +507,10 @@ function todoModeOf(value) {
 
 function todosProjection(ctx, session) {
   try {
-    let proj = null;
-    try { if (typeof ctx.get === "function") proj = ctx.get("sessionProjections") ?? null; } catch (error) { proj = null; }
-    if (proj === null || proj === undefined) proj = ctx.sessionProjections;
-    if (proj !== null && proj !== undefined) {
-      const read = typeof proj.getProjections === "function"
-        ? () => proj.getProjections(session, ["todos"])
-        : (typeof proj.snapshot === "function" ? () => proj.snapshot(session, ["todos"]) : null);
-      if (read !== null) {
-        const snap = read();
-        const st = snap && snap.values && Object.prototype.hasOwnProperty.call(snap.values, "todos") ? snap.values.todos : null;
-        if (Array.isArray(st)) return { available: true, todos: st, service: true };
-        return { available: true, todos: [], service: true };
-      }
-      if (typeof proj.stateOf === "function") {
-        const st = proj.stateOf(session, "todos");
-        if (Array.isArray(st)) return { available: true, todos: st, service: true };
-        return { available: true, todos: [], service: true };
-      }
+    const proj = ctx.get?.("sessionProjections") ?? ctx.sessionProjections;
+    if (typeof proj?.getProjections === "function") {
+      const todos = proj.getProjections(session, ["todos"])?.values?.todos;
+      return { available: true, todos: Array.isArray(todos) ? todos : [], service: true };
     }
   } catch (error) { /* 没有该投影 */ }
   return { available: false, todos: null, service: false };
@@ -1227,7 +1212,6 @@ export default {
               if (!approved && !bridge.cancelIntent.has(key)) supersedeTier(key);
               bridge.nativeOpen.delete(key);
               clearAssessCycle(key);
-              clearPromptCachePolicy(ctx, session);
               bridge.bridgeTier.delete(key);
               store.unmarkOwned(key);
             }

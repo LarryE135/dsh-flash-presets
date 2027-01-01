@@ -200,38 +200,38 @@ async function loadHotUpgrade(dir) {
     'tool-concurrency.js': 'export const installToolConcurrency = () => { throw new Error("stale tool-concurrency"); }; export const sessionTools = () => [];',
   };
   const legacyApis = {
-    'fl-bash.js': [2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+    'fl-bash.js': [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     'fl-bash/approval-ui.js': [2, 3],
     'fl-bash/env.js': [2, 3],
     'fl-bash/runtime-bin.js': [2],
     'fl-bash/spill.js': [2, 3, 4, 5],
     'fl-bash/standby.js': [2, 3, 4, 5, 6, 7],
-    'alias-plugin.js': [2, 3, 4],
-    'core.js': [2, 3, 4, 5],
-    'index.js': [2, 3, 4, 5, 6, 7, 8, 9, 10],
+    'alias-plugin.js': [2, 3, 4, 5],
+    'core.js': [2, 3, 4, 5, 6],
+    'index.js': [2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
     'delivery-gate.js': [2, 3, 4, 5, 6, 7],
     'package-integrity.js': [2, 3],
-    'settings-route.js': [2, 3, 4, 5, 6],
+    'settings-route.js': [2, 3, 4, 5, 6, 7],
     'settings-store.js': [2, 3],
-    'preset-alias.js': [2, 3, 4],
-    'row-overrides.js': [2, 3],
+    'preset-alias.js': [2, 3, 4, 5],
+    'row-overrides.js': [2, 3, 4],
     'host-auth.js': [2],
-    'tool-concurrency.js': [2, 3, 4],
+    'tool-concurrency.js': [2, 3, 4, 5],
     'monitor-route.js': [2, 3],
     'plan-paths.js': [2, 3],
-    'plan-bridge.js': [2, 3, 4, 5, 6],
-    'plan-routes.js': [2, 3, 4, 5, 6, 7, 8],
-    'insights-route.js': [2, 3, 4, 5, 6],
+    'plan-bridge.js': [2, 3, 4, 5, 6, 7],
+    'plan-routes.js': [2, 3, 4, 5, 6, 7, 8, 9],
+    'insights-route.js': [2, 3, 4, 5, 6, 7],
     'insights.js': [2, 3],
-    'prompt-cache.js': [2],
+    'prompt-cache.js': [2, 3],
     'fl-bash/coordinator.js': [2, 3],
-    'fl-bash/jobs.js': [2, 3],
+    'fl-bash/jobs.js': [2, 3, 4],
     'plan-store.js': [2],
     'review-guard.js': [2],
     'acceptance.js': [2],
-    'shell-preference.js': [2, 3],
-    'compaction-config.js': [2],
-    'compaction-budget.js': [2],
+    'shell-preference.js': [2, 3, 4],
+    'compaction-config.js': [2, 3],
+    'compaction-budget.js': [2, 3],
     'plan-copy.js': [2],
   };
   for (const [file, source] of Object.entries(legacy)) {
@@ -242,7 +242,7 @@ async function loadHotUpgrade(dir) {
   }
   // 单独预热 guidance 的旧版本，避免污染裸模块。
   fs.writeFileSync(path.join(lib, 'guidance.js'), 'export const isHybridGuidanceEnabled = () => false; export default { name: "old-guidance", apply() {} };');
-  for (const ver of [2, 3, 4, 5, 6, 7, 8, 9]) await load('guidance.js', '?api=' + ver);
+  for (const ver of [2, 3, 4, 5, 6, 7, 8, 9, 10]) await load('guidance.js', '?api=' + ver);
   fs.cpSync(path.join(repo, 'lib'), lib, { recursive: true });
   fs.mkdirSync(path.join(dir, 'plan-mode-ui'));
   fs.writeFileSync(path.join(dir, 'plan-mode-ui/state.json'), '{"default":{"tier":"assess"}}');
@@ -265,7 +265,7 @@ async function loadHotUpgrade(dir) {
         get: () => undefined,
         effect: fn => { const d = fn(); if (typeof d === 'function') cleanups.push(d); },
         plugin: (p, cfg) => { mounted.push({ name: p?.name, cfg }); },
-      }, bundleMod.BUNDLE_DEFAULTS);
+      }, { ...bundleMod.BUNDLE_DEFAULTS, hybridGuidance: { enabled: true } });
     } finally {
       Object.assign(console, saved);
     }
@@ -293,7 +293,7 @@ async function loadHotUpgrade(dir) {
   assert.equal(typeof shell.diagnoseCommand, 'function');
   assert.equal(shell.DEFAULTS.exitDrainGraceMs, 400);
   assert.equal(shell.DEFAULTS.promoteOnTimeout, false);
-  assert.equal(shell.DEFAULTS.foregroundWaitMs, 30000);
+  assert.equal(shell.DEFAULTS.foregroundWaitMs, 90000);
   assert.equal(typeof shell.Capture.finishAll, 'function');
   assert.ok(shell.configDiff({ encoding: 'utf-8' }, { encoding: 'raw' }).some(s => s.startsWith('encoding ')), '热更新不应命中旧 fl-bash/coordinator.js 缓存');
   assert.equal(typeof (await load('guidance.js')).apply, 'function');
@@ -921,7 +921,7 @@ try {
     const checkConfig = (name, text, expected) => {
       fs.writeFileSync(fixture, text);
       run('verify-runtime', expected, fixture);
-      const check = spawnSync(process.execPath, [probe, fixture], { cwd: home, env, encoding: 'utf8' });
+      const check = spawnSync(process.execPath, [probe, fixture], { cwd: home, env, encoding: 'utf8', windowsHide: true });
       assert.equal(check.status, expected, name + ': ' + check.stdout + check.stderr);
     };
     checkConfig('发行包', bundle, 0);
@@ -977,8 +977,7 @@ try {
   run('verify-runtime', 1, patch);
   assert.equal(installFor('0.3.0-rc.4'), rc4);
   const rc2 = installFor('0.4.0-rc.2');
-  assert.match(rc2, /retainTail: true/);
-  assert.doesNotMatch(rc2, /quoteTokens:/);
+  assert.match(rc2, /retainTail: false\n +quoteTokens: 5000/);
   const quoted = installFor('0.4.1-alpha.1');
   assert.match(quoted, /retainTail: false\n +quoteTokens: 5000/);
   assert.equal(installFor('0.4.0-rc.2'), rc2);

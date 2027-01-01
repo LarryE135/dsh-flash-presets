@@ -68,35 +68,35 @@ const ok = (cond, msg, detail = "") => {
   const indexSrc = readFileSync(join(libDir, "index.js"), "utf8");
   const insightsSrc = readFileSync(join(libDir, "insights-route.js"), "utf8");
   ok(
-    indexSrc.includes('from "./prompt-cache.js?api=3"'),
-    "P1-05: index.js 使用 ./prompt-cache.js?api=3",
+    indexSrc.includes('from "./prompt-cache.js?api=4"'),
+    "P1-05: index.js 使用 ./prompt-cache.js?api=4",
   );
   ok(
-    insightsSrc.includes('from "./tool-concurrency.js?api=5"') && insightsSrc.includes('from "./prompt-cache.js?api=3"'),
-    "P1-05: insights-route.js 使用 ./tool-concurrency.js?api=5 与 ./prompt-cache.js?api=3",
+    insightsSrc.includes('from "./tool-concurrency.js?api=6"') && insightsSrc.includes('from "./prompt-cache.js?api=4"'),
+    "P1-05: insights-route.js 使用 ./tool-concurrency.js?api=6 与 ./prompt-cache.js?api=4",
   );
 
-  // 裸导入标记 + ?api=5 读取共享 Symbol.for 状态
+  // 裸导入标记 + ?api=6 读取共享 Symbol.for 状态
   const tcBare = await import("../lib/tool-concurrency.js");
-  const tcApi5 = await import("../lib/tool-concurrency.js?api=5");
+  const tcApi6 = await import("../lib/tool-concurrency.js?api=6");
   const defs = [{ name: "glob", isConcurrencySafe: () => true }, { name: "grep" }];
   tcBare.markConcurrencySafe({ get: (n) => defs.find((d) => d.name === n) }, ["grep"]);
-  const toolsView = tcApi5.sessionTools({ get: (n) => defs.find((d) => d.name === n) }, { id: "ag-1" });
+  const toolsView = tcApi6.sessionTools({ get: (n) => defs.find((d) => d.name === n) }, { id: "ag-1" });
   ok(
     toolsView.glob === "native" && toolsView.grep === "patched",
-    "P1-05: tool-concurrency 裸导入与 ?api=5 导入共享 Symbol.for 标记",
+    "P1-05: tool-concurrency 裸导入与 ?api=6 导入共享 Symbol.for 标记",
     JSON.stringify(toolsView),
   );
 
   const pcBare = await import("../lib/prompt-cache.js");
-  const pcApi3 = await import("../lib/prompt-cache.js?api=3");
+  const pcApi4 = await import("../lib/prompt-cache.js?api=4");
   const fakeSp = { layers: {}, context: () => () => {} };
   const fakeCtx = { systemPrompt: fakeSp, on: () => () => {} };
   const detach = pcBare.attachPromptCacheStabilizer(fakeCtx, {});
   try {
     ok(
-      pcApi3.promptCacheAttached(fakeSp) === true,
-      "P1-05: prompt-cache 裸导入与 ?api=3 导入共享 globalThis WeakMap",
+      pcApi4.promptCacheAttached(fakeSp) === true,
+      "P1-05: prompt-cache 裸导入与 ?api=4 导入共享 globalThis WeakMap",
     );
   } finally {
     if (typeof detach === "function") detach();
@@ -767,7 +767,7 @@ const ok = (cond, msg, detail = "") => {
 
 // ── 8. P3-8: preset-alias broken 判定对齐 + DSH_FLASH_PRESETS_ALIAS_EXTRA 多跳链式与环路检测 ──
 {
-  const { loadAliasMap, aliasCandidates, installPresetAliases } = await import("../lib/preset-alias.js?api=5");
+  const { loadAliasMap, aliasCandidates, installPresetAliases } = await import("../lib/preset-alias.js?api=6");
   const dir = mkdtempSync(join(tmpdir(), "pmui-a14-alias-"));
   try {
     const extraFile = join(dir, "extra-aliases.json");

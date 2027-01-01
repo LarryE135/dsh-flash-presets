@@ -7,7 +7,7 @@ function ok(name, cond, extra) {
   else console.log("✓ " + name);
 }
 
-const empty = { stateOf: () => null };
+const empty = { getProjections: () => ({ values: {} }) };
 const h = await boot("light", { projections: empty });
 const r = (await h.call("GET", "/api/plan-mode/progress", null, h.session.id)).body;
 ok("空投影 → available", r.available === true, JSON.stringify({ a: r.available, d: r.degraded }));

@@ -136,7 +136,8 @@ for (const [name, exp] of Object.entries(EXPECT)) {
   check(new RegExp('^\\s*thresholdRatio: ' + thrPattern(exp.thr) + '$', 'm').test(literal), '压缩阈值（默认 ' + exp.thr + '，支持三档/环境变量覆写）');
   check(new RegExp('^\\s*retainTokens: ' + exp.retain + '$', 'm').test(literal), '保留预算（默认 ' + exp.retain + '，支持环境变量覆写）');
   check(/thresholdChars: 8192/.test(text) && /headChars: 4096/.test(text) && /tailChars: 1024/.test(text), '裁剪阈值 8192/4096/1024');
-  check(/id: tool-workflow\r?\n\s+name: '@deepseek-ai\/dsh-tool-workflow'\r?\n\s+disabled: true/.test(text), 'tool-workflow 已停用');
+  check(!/id: (?:tool-workflow|workflow-ptc|tool-ralph|tool-subagent-codex|tool-subagent-claude-code)\s*$/m.test(text),
+    '已移除多余的禁用行');
   check(exp.hybrid ? /name: 'dsh-flash-presets\/hybrid'/.test(text) : /mode: ptc/.test(text),
         exp.hybrid ? '自适应混合展示层 dsh-flash-presets/hybrid' : 'PTC 展示层 mode: ptc');
 }
@@ -335,7 +336,7 @@ if (bundleInstalled === undefined) {
       const pruner = plugin('tool-result-pruner')?.config;
       check(pruner?.thresholdChars === 8192 && pruner.headChars === 4096 && pruner.tailChars === 1024,
             '裁剪阈值保持 8192/4096/1024');
-      check(plugin('tool-workflow')?.disabled === true, 'tool-workflow 已停用');
+      check(!plugin('tool-workflow') && plugin('tool-subagent-control')?.config?.interrupt === false, '不挂载 workflow 与 interrupt_agent');
       const ptc = plugin('tool-presentation');
       const modern = ptc?.name === '@deepseek-ai/dsh-tool-registry-ptc';
       check(!ptc?.disabled && (modern || (ptc?.name === '@deepseek-ai/dsh-agent-tool-presentation' && ptc.config?.mode === 'ptc')),

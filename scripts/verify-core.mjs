@@ -25,7 +25,7 @@ function toolsWith(names) {
   };
 }
 
-function mount(tools, env) {
+function mount(tools, enabled = true) {
   const logs = [];
   const info = console.info;
   const warn = console.warn;
@@ -34,7 +34,7 @@ function mount(tools, env) {
   const child = { tools, agents: { list: () => [] }, on: () => {} };
   const ctx = { inject: (names, cb) => cb(child), effect: (fn) => { fn(); }, get: () => undefined };
   try {
-    core.apply(ctx, {});
+    core.apply(ctx, { toolConcurrency: { enabled } });
   } finally {
     console.info = info;
     console.warn = warn;
@@ -47,8 +47,10 @@ check(core && typeof core.apply === "function", "core 有 apply()");
 check(Array.isArray(core.inject) && core.inject.join(",") === "tools,agents", "core 只 inject tools,agents", JSON.stringify(core.inject));
 check(!(core.inject || []).some((n) => n === "webServer" || n === "systemPrompt"), "core 不依赖 webServer / systemPrompt");
 
-// ② 装上即生效
+// ② 仅显式启用时添加标记
 delete process.env.DSH_FLASH_PRESETS_CONCURRENCY;
+core.apply({ effect: f => f() }, {});
+check(!coreStatus().installed && !coreStatus().active, "默认使用宿主的并发声明");
 const okLogs = mount(toolsWith(["glob", "grep", "read"]));
 const line = okLogs.find((l) => l.includes(`[tool-concurrency] v${pkgJ.version} 生效`)) || "";
 check(line.length > 0, "装上即打出一行带版本的「生效」日志", okLogs.join(" | ").slice(0, 160));
@@ -123,7 +125,7 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
   check(e.planMode.enabled === false && e.planMode.lagTurns === 5, "plan-mode-ui 的 disabled:true → 计划模式关、其余配置保留", JSON.stringify(e.planMode));
   check(e.alias.enabled === true, "新 id 上显式 alias.enabled=true 压过旧行 disabled");
   const e2 = ro.effectiveConfig({ deliveryGate: { enabled: true } }, ro.collectRowOverrides([]));
-  check(e2.toolConcurrency.enabled === true && e2.alias.enabled === true && e2.planMode.enabled === true && e2.deliveryGate.maxRounds === 2,
+  check(e2.toolConcurrency.enabled === false && e2.hybridGuidance.enabled === false && e2.alias.enabled === true && e2.planMode.enabled === true && e2.deliveryGate.maxRounds === 2,
     "用户整段替换新行 config 时，缺的键回落到组合包默认值", JSON.stringify(e2));
   const js = ro.collectRowOverrides([{ id: "delivery-gate", disabled: { __expr: "process.platform" } }]);
   check(js.found.length === 1 && /无法换算/.test(js.found[0].note || ""), "!!js 形式的 disabled 不静默吞掉，带说明");
@@ -137,7 +139,7 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
     { id: "flash-presets-core", config: {} },
   ]);
   assert.deepEqual(replaced.legacy.deliveryGate, { enabled: true, scripts: ["new.sh"] });
-  assert.equal(ro.effectiveConfig({}, replaced).toolConcurrency.enabled, true);
+  assert.equal(ro.effectiveConfig({}, replaced).toolConcurrency.enabled, false);
   assert.equal(ro.effectiveConfig({}, replaced).deliveryGate.maxRounds, 2);
   check(dgFalse.deliveryGate.enabled === false, "delivery-gate 旧行 disabled:false 不静默启用默认关闭的交付门", JSON.stringify(dgFalse.deliveryGate));
   const fsOffThenFalse = ro.collectRowOverrides([{ id: "flash-sh", config: { enabled: false } }, { id: "flash-sh", disabled: false }]);
@@ -179,7 +181,7 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
     assert.deepEqual(clear.own, {});
     assert.deepEqual(clear.legacy, {});
     assert.equal(clear.compactionBasic, null);
-    assert.equal(ro.effectiveConfig({}, clear).toolConcurrency.enabled, true);
+    assert.equal(ro.effectiveConfig({}, clear).toolConcurrency.enabled, false);
   }
   assert.equal(ro.collectRowOverrides([{ id: "flash-presets-core", config: { toolConcurrency: { enabled: false } } },
     { id: "flash-presets-core", disabled: null }]).legacy.toolConcurrency.enabled, false);
@@ -262,7 +264,7 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
   const aliasMount = mounted.find((m) => m.name === "dsh-flash-presets/alias");
   check(!!aliasMount && JSON.stringify(aliasMount.inject) === '["agentPresets"]', "别名层作为子插件只 inject agentPresets");
   const coreMount = mounted.find((m) => m.name === "flash-presets-core");
-  check(!!coreMount && coreMount.cfg.toolConcurrency.enabled === true, "优化 A 子插件拿到 toolConcurrency 配置");
+  check(!!coreMount && coreMount.cfg.toolConcurrency.enabled === false && st.features.hybridGuidance === "off", "优化 A 子插件拿到 toolConcurrency 配置");
   const pcMount = mounted.find((m) => m.name === "dsh-flash-presets/prompt-cache");
   check(!!pcMount && JSON.stringify(pcMount.inject) === '["systemPrompt"]', "前缀缓存稳定器作为子插件只 inject systemPrompt（CLI/Web/桌面通用）");
   const shellMount = mounted.find((m) => m.name === "dsh-flash-presets/shell-preference");
@@ -432,6 +434,12 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
       events.get("agent/created")({ agent });
     }
     const flash = agents.filter(a => a !== control);
+    const assembly = { sections: [{ name: "tool:pwsh", text: "PS" }, { name: "plan:policy", text: "PLAN" }] };
+    const assemble = agent => events.get("system-prompt/assemble")(assembly, { agent }, () => assembly);
+    const filtered = await assemble(first);
+    check(filtered.sections[0].text === "" && filtered.sections[1] === assembly.sections[1]
+      && await assemble(control) === assembly && assembly.sections[0].text === "PS",
+      host + " 只对已隔离会话撤回 tool:pwsh 提示，不修改共享提示或其他会话");
     check(flash.every(a => !visible("pwsh", a) && visible("fl_bash", a) === bash && visible("read", a))
       && !control.deny.size, host + " 现役预设首次绑定即隔离，其他预设和非 Shell 工具不变");
     installed.set("pwsh7", { name: "pwsh7" });
@@ -461,6 +469,7 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
     check(!removed.deny.size && !guard({ name: "pwsh", agent: removed }), host + " 会话回收清理限制");
     installed.delete("fl_bash");
     await settle();
+    check(await assemble(first) === assembly, host + " 卸载后恢复 PowerShell 提示");
     check(agents.every(a => visible("pwsh", a)) && lifted === added, host + " 卸载 Bash 时各限制精确撤回一次");
     installed.set("fl_bash", bash);
     await settle();
@@ -1260,7 +1269,7 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
 {
   const g = await import("../lib/guidance.js");
   const ht = await import("../lib/hybrid-text.js");
-  check(g.isHybridGuidanceEnabled({ enabled: true }, {}) === true &&
+  check(!g.isHybridGuidanceEnabled({}, {}) && g.isHybridGuidanceEnabled({ enabled: true }, {}) === true &&
     g.isHybridGuidanceEnabled({ enabled: false }, {}) === false &&
     g.isHybridGuidanceEnabled({ enabled: true }, { DSH_FLASH_PRESETS_HYBRID_GUIDANCE: "0" }) === false &&
     g.isHybridGuidanceEnabled({ enabled: true }, { DSH_FLASH_PRESETS_HYBRID_GUIDANCE: " OFF " }) === false &&
@@ -1294,7 +1303,7 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
           selectBaseRoot: () => ({ bindings: () => bindingNames.map((name) => ({ name })) }),
         },
       },
-      model: { current: () => ({ provider: "opencodego", model: "deepseek-v4.1-flash" }) },
+      model: { current: () => ({ provider: "opencode-go", model: "deepseek-v4.1-flash" }) },
     });
     const a35 = makeAgent("flash-lean-ptc-v3-5", ["run_code", "skill", "cua_run_code"]);
     const a35b = makeAgent("flash-lean-ptc-v3-5-balance", ["run_code", "skill", "cua_run_code"]);
@@ -1352,8 +1361,8 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
     check(!("content" in rOther) && !("content" in r36) && !("content" in rCapturedFp), "R2b：无关报错、非现役预设与 Captured output 日志不误触发");
     if (noteProv) {
       // 完整读取可信 computer-use 技能后，directNote 激活且 cua 报错升级为 cuePostSkill（v3.5 与 v3.5 balance 均覆盖）
-      check(noteProv.text({ agent: a35, modelSelection: { provider: "opencodego", model: "deepseek-v4.1-flash" } }) === ""
-        && noteProv.text({ agent: a35b, modelSelection: { provider: "opencodego", model: "deepseek-v4.1-flash" } }) === "", "读技能前不注入 directNote");
+      check(noteProv.text({ agent: a35, modelSelection: { provider: "opencode-go", model: "deepseek-v4.1-flash" } }) === ""
+        && noteProv.text({ agent: a35b, modelSelection: { provider: "opencode-go", model: "deepseek-v4.1-flash" } }) === "", "读技能前不注入 directNote");
       for (const a of [a35, a35b]) {
         onResult({ agent: a, name: "skill", arguments: { name: "computer-use" } }, {
           isError: false,
@@ -1361,8 +1370,8 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
           content: [{ type: "text", text: "prefix\nRULES_BODY\nsuffix" }],
         });
       }
-      check(noteProv.text({ agent: a35, modelSelection: { provider: "opencodego", model: "deepseek-v4.1-flash" } }) === ht.directNote
-        && noteProv.text({ agent: a35b, modelSelection: { provider: "opencodego", model: "deepseek-v4.1-flash" } }) === ht.directNote, "读完可信技能后 v3.5 与 v3.5 balance 均注入 directNote");
+      check(noteProv.text({ agent: a35, modelSelection: { provider: "opencode-go", model: "deepseek-v4.1-flash" } }) === ht.directNote
+        && noteProv.text({ agent: a35b, modelSelection: { provider: "opencode-go", model: "deepseek-v4.1-flash" } }) === ht.directNote, "读完可信技能后 v3.5 与 v3.5 balance 均注入 directNote");
       const short = (agent, provider, model = "deepseek-v4.1-flash", toolStep) => noteProv.text({ agent, modelSelection: { provider, model }, toolStep });
       assert.ok(ht.shortNote.length < 250 && ht.shortNote.includes("inspect(await cua.getCapabilities())") &&
         ht.shortNote.includes("await app.getWindow(") && ht.shortNote.includes("cua_run_code"));
@@ -1395,14 +1404,14 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
         ...a35b,
         ctx: { presetId: "flash-lean-ptc-v3-5-balance", tools: { getAll: () => ["run_code", "skill", "cua_run_code"].map((name) => ({ name })), selectBaseRoot: () => { throw new Error("ToolRegistryUnavailableError"); } } },
       };
-      const degradedNote = noteProv.text({ agent: aThrowingRoot, modelSelection: { provider: "opencodego", model: "deepseek-v4.1-flash" } });
+      const degradedNote = noteProv.text({ agent: aThrowingRoot, modelSelection: { provider: "opencode-go", model: "deepseek-v4.1-flash" } });
       check(degradedNote === ht.directNote.slice(0, ht.directNote.lastIndexOf("\n")), "guidance：selectBaseRoot 抛错时安全降级不中断装配");
       // compaction/summary 清掉 ready；/computer-use skill-invocation 重新激活 ready
       onSession(a35b.session, { type: "compaction/summary" });
       assert.equal(short(a35b, "moonlink"), "");
-      check(noteProv.text({ agent: a35b, modelSelection: { provider: "opencodego", model: "deepseek-v4.1-flash" } }) === "", "guidance：compaction/summary 清掉陈旧 ready 状态");
+      check(noteProv.text({ agent: a35b, modelSelection: { provider: "opencode-go", model: "deepseek-v4.1-flash" } }) === "", "guidance：compaction/summary 清掉陈旧 ready 状态");
       const anon = { ...a35b, session: {} };
-      const note = () => noteProv.text({ agent: anon, modelSelection: { provider: "opencodego", model: "deepseek-v4.1-flash" } });
+      const note = () => noteProv.text({ agent: anon, modelSelection: { provider: "opencode-go", model: "deepseek-v4.1-flash" } });
       onResult({ agent: anon, name: "skill", arguments: { name: "computer-use" } }, {
         isError: false, value: { provider: "dsh-cua", name: "computer-use", content: "BODY" },
         content: [{ type: "text", text: "BODY" }],
@@ -1417,7 +1426,7 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
       invoke("dsh-cua");
       check(note() === "", "忽略子代理斜杠命令");
       onSession(a35b.session, { type: "user/message", data: { source: { kind: "skill-invocation", name: "computer-use" } } });
-      check(noteProv.text({ agent: a35b, modelSelection: { provider: "opencodego", model: "deepseek-v4.1-flash" } }) === ht.directNote, "guidance：/computer-use 斜杠调用激活 ready");
+      check(noteProv.text({ agent: a35b, modelSelection: { provider: "opencode-go", model: "deepseek-v4.1-flash" } }) === ht.directNote, "guidance：/computer-use 斜杠调用激活 ready");
     } else {
       for (const a of [a35, a35b]) {
         onResult({ agent: a, name: "skill", arguments: { name: "computer-use" } }, {
@@ -1568,6 +1577,7 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
         fs.writeFileSync(path.join(pkgDir, "package.json"), JSON.stringify({ name: "dsh-flash-presets", version: "0.0.0-test" }));
         const docRes = spawnSync(process.execPath, [path.join(root, "scripts", "doctor.mjs"), "--profile", "web"], {
           encoding: "utf8",
+          windowsHide: true,
           env: { ...process.env, DSH_HOME: tmpNoManifest },
         });
         const docOut = String(docRes.stdout || "") + String(docRes.stderr || "");
@@ -1651,7 +1661,7 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
       // 150ms 后模拟另一进程完成回收并删掉 lock 与 .recover：无忙等时 withLock 应成功拿到锁
       // 用子进程在后台移除，主线程同步 withLock 正常等待而不提前超时
       const { spawn } = await import("node:child_process");
-      const helper = spawn(process.execPath, ["-e", `setTimeout(() => { const fs = require("node:fs"); try { fs.unlinkSync(process.argv[1]); } catch {} try { fs.unlinkSync(process.argv[2]); } catch {} }, 120);`, lf, lf + ".recover"], { stdio: "ignore" });
+      const helper = spawn(process.execPath, ["-e", `setTimeout(() => { const fs = require("node:fs"); try { fs.unlinkSync(process.argv[1]); } catch {} try { fs.unlinkSync(process.argv[2]); } catch {} }, 120);`, lf, lf + ".recover"], { stdio: "ignore", windowsHide: true });
       let got = false;
       try {
         withLock(lf, () => { got = true; });
@@ -2284,4 +2294,4 @@ if (problems.length > 0) {
   for (const p of problems) console.error("  - " + p);
   process.exit(1);
 }
-console.log("✓ run_code 优化 A：独立成行，装上即生效，关掉/缺失都有显性日志");
+console.log("✓ 只读工具沿用原生并发声明，补充标记按需开启");

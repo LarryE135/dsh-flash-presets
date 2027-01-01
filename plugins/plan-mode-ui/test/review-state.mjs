@@ -112,7 +112,7 @@ if (process.env.DSH_TEST_PTC_REGISTRY === "1") {
   const agent = { session: h.session, inject() {} };
   const policy = () => stabilizePlanPromptAssembly({
     sections: sections.map(s => ({ name: s.name, text: s.text({ agent }) })), contexts: [],
-  }).contexts.some(c => c.name === "plan:policy");
+  }).sections.some(s => s.name === "plan:status" && s.text.startsWith("Plan mode is active."));
   const signal = new AbortController().signal;
   const nextStep = () => ctx.waterfall("agent/pre-step", { agent, signal }, () => ({ kind: "enter", messages: [] }));
   ctx.provide("agents", { list: () => [agent], turnBoundaryOf: () => ({ openTurnStartSeq: open ? 1 : null }) });

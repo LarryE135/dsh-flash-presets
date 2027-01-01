@@ -7,7 +7,7 @@ function ok(name, cond, extra) {
   else console.log("✓ " + name);
 }
 
-const nativeOn = { stateOf: (_s, name) => (name === "plan" ? { active: true } : null) };
+const nativeOn = { getProjections: () => ({ values: { plan: { active: true } } }) };
 const h = await boot("light", { projections: nativeOn });
 h.section();                                          // 触发一次装配
 const r = (await h.call("GET", "/api/plan-mode/state", null, h.session.id)).body;

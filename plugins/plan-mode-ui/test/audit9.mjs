@@ -74,7 +74,7 @@ const ok = (cond, msg, detail = "") => {
   }
 }
 
-// 3. prompt-cache: 首挂载 fiber 销毁时所有权移交 + 置尾 order 抬升 + retire 跳过 + sp.context interpolate:false
+// 3. prompt-cache: 首挂载 fiber 销毁时所有权移交 + 原生规则和位置不变 + retire 跳过
 {
   const pc = await import("../lib/prompt-cache.js");
   ok(pc.isPromptCacheEnabled({ enabled: true }, { DSH_FLASH_PRESETS_PROMPT_CACHE: " OFF " }) === false, "prompt-cache: 环境变量大小写空白归一化");
@@ -85,10 +85,10 @@ const ok = (cond, msg, detail = "") => {
       { name: "plan-mode:protocol", order: 10211, text: "PROTO" },
       { name: "plan:policy", order: 501, text: "RETIRED", retire: true },
     ],
-  }, { relocatePlanPolicy: false });
+  });
   const orderOf = (n, retired) => stab.sections.find((s) => s.name === n && !!s.retire === !!retired)?.order;
-  ok(orderOf("plan:policy", false) > 10500 && orderOf("plan-mode:protocol", false) > orderOf("plan:policy", false),
-    "prompt-cache: 置尾节抬升 order 高于稳定区最大 order（防 DSH 0.3 重排）", JSON.stringify(stab.sections.map((s) => [s.name, s.order, !!s.retire])));
+  ok(orderOf("plan:policy", false) === 500 && orderOf("plan-mode:protocol", false) === 10211,
+    "prompt-cache: 保留原生规则及其顺序", JSON.stringify(stab.sections.map((s) => [s.name, s.order, !!s.retire])));
   ok(orderOf("plan:policy", true) === 501, "prompt-cache: retire:true 节保持原地不被迁出");
 
   // 所有权移交测试
@@ -106,13 +106,9 @@ const ok = (cond, msg, detail = "") => {
   const ctx2 = { get: (n) => (n === "systemPrompt" ? sp : undefined), on: () => { h2Count += 1; return () => { h2Count -= 1; }; } };
   const d1 = pc.attachPromptCacheStabilizer(ctx1, { enabled: true });
   const d2 = pc.attachPromptCacheStabilizer(ctx2, { enabled: true });
-  ok(h1Count === 1 && h2Count === 0 && registeredContexts.length === 2
-    && registeredContexts.some((c) => c.name === "plan:policy")
-    && registeredContexts.some((c) => c.name === "plan:status")
-    && registeredContexts.every((c) => c.interpolate === false && c.required === true),
-    "prompt-cache: 首次挂载在 ctx1 且 sp.context 为 plan:policy 与 plan:status 设置 interpolate:false / required:true");
+  ok(h1Count === 1 && h2Count === 0 && registeredContexts.length === 0, "prompt-cache: 不向 contexts 注入原生策略或状态");
   d1();
-  ok(h1Count === 0 && h2Count === 1 && pc.promptCacheAttached(sp) === true && registeredContexts.length === 2,
+  ok(h1Count === 0 && h2Count === 1 && pc.promptCacheAttached(sp) === true && registeredContexts.length === 0,
     "prompt-cache: ctx1 销毁后监听所有权无缝移交至 ctx2（无僵尸条目）");
   d2();
   ok(h2Count === 0 && pc.promptCacheAttached(sp) === false && registeredContexts.length === 0,

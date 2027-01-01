@@ -188,7 +188,7 @@ const userMsg = (turn) => ({ type: "user/message", data: { turn, content: [{ typ
 // I14：线上故障复现 —— 投影说已开（我们从没桥接过，bridgeTier 为空）+ 用户批准 → 必须是完成态
 {
   let planOn = true;
-  const c = await boot("light", { projections: { stateOf: (s, n) => (n === "plan" ? { active: planOn } : undefined) } });
+  const c = await boot("light", { projections: { getProjections: () => ({ values: { plan: { active: planOn } } }) } });
   c.fire("session/event", c.session, { type: "turn/start", data: { turn: 2 } });
   c.fire("session/event", c.session, userMsg(2));
   planOn = false;
@@ -206,7 +206,7 @@ const userMsg = (turn) => ({ type: "user/message", data: { turn, content: [{ typ
 // I15：批准之后空闲期不会因为 native 重进计划模式而被打回 armed
 {
   let planOn = true;
-  const c = await boot("light", { projections: { stateOf: (s, n) => (n === "plan" ? { active: planOn } : undefined) } });
+  const c = await boot("light", { projections: { getProjections: () => ({ values: { plan: { active: planOn } } }) } });
   c.fire("session/event", c.session, { type: "turn/start", data: { turn: 2 } });
   c.fire("session/event", c.session, userMsg(2));
   planOn = false;
@@ -222,7 +222,7 @@ const userMsg = (turn) => ({ type: "user/message", data: { turn, content: [{ typ
 // I16：批准后的新回合 → 回到 planning（笔动画），完成态自动让位
 {
   let planOn = true;
-  const c = await boot("light", { projections: { stateOf: (s, n) => (n === "plan" ? { active: planOn } : undefined) } });
+  const c = await boot("light", { projections: { getProjections: () => ({ values: { plan: { active: planOn } } }) } });
   c.fire("session/event", c.session, { type: "turn/start", data: { turn: 2 } });
   c.fire("session/event", c.session, userMsg(2));
   planOn = false;

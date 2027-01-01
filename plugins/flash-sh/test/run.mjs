@@ -15,7 +15,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
-const run = (cmd, args) => spawnSync(cmd, args, { stdio: "inherit", cwd: path.resolve(dir, "..") }).status === 0;
+const run = (cmd, args) => spawnSync(cmd, args, { stdio: "inherit", cwd: path.resolve(dir, ".."), windowsHide: true }).status === 0;
 let ok = run(process.execPath, [path.join(dir, "unit.mjs")]);
 ok = run(process.execPath, [path.join(dir, "adversarial.mjs")]) && ok;
 ok = run(process.execPath, [path.join(dir, "sandbox.mjs")]) && ok;

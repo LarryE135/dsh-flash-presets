@@ -16,7 +16,7 @@ async function boot(nativeActive) {
   const sets = [];
   const native = { active: nativeActive };
   const svc = { set(a, v) { if (v === native.active) return "noop"; sets.push(v); native.active = v; return "committed"; }, loggedActive() { return native.active; } };
-  const proj = { stateOf: () => ({ active: native.active }) };
+  const proj = { getProjections: () => ({ values: { plan: { active: native.active } } }) };
   const ctx = {
     get: (n) => (n === "planMode" ? svc : n === "sessionProjections" ? proj : undefined),
     on: (n, fn) => { handlers.set(n, fn); },

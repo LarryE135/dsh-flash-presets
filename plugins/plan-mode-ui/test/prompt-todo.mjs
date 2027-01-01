@@ -27,7 +27,7 @@ const ltext = light.section();
 ok("light 档也含 todo 纪律段", ltext.includes("TODO SYNC (do not batch)"), JSON.stringify(ltext.slice(0, 120)));
 ok("light 档不再注入完整 P0 协议", !ltext.includes("P0-EXEC.yml uses exactly these keys"));
 
-const nativeP = { stateOf: (session, keyName) => (keyName === "plan" ? { active: true } : null) };
+const nativeP = { getProjections: () => ({ values: { plan: { active: true } } }) };
 const native = await boot("full", { projections: nativeP });
 const ntext = native.section();
 ok("原生接管时仍含统一 todo 段（规划期禁调 + 执行期首动）",

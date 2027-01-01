@@ -1,5 +1,5 @@
 // DSH owns admission, output retention, job ids and per-agent access checks.
-// This adapter never starts a second process or consumes the model's cursor.
+// Promotion consumes the initial output once. Later job_output calls resume at that cursor.
 import os from "node:os";
 import path from "node:path";
 import { Capture, SPILL_PREFIX } from "./spill.js?api=6";
@@ -11,6 +11,28 @@ export const BACKGROUND_SCHEMA = {
     jobId: { type: "string" }, cwd: { type: "string" },
   },
 };
+
+export const PROMOTED_SCHEMA = {
+  type: "object", additionalProperties: false, required: ["kind", "jobId", "cwd", "output"],
+  properties: {
+    kind: { type: "string", const: "promoted" },
+    jobId: { type: "string" }, cwd: { type: "string" }, output: { type: "string" },
+  },
+};
+
+function promotionOutput(jobs, jobId, owner) {
+  // After detach the command belongs to the registry. A failed preview must
+  // still return its id so the caller can read the job or stop it.
+  try {
+    const { chunks, lossy } = jobs.read(jobId, owner);
+    const out = chunks.filter(c => c.channel !== "stderr").map(c => c.text).join("");
+    const err = chunks.filter(c => c.channel === "stderr").map(c => c.text).join("");
+    return (lossy ? "[earlier job output truncated]\n" : "") + out +
+      (err ? (out && !out.endsWith("\n") ? "\n" : "") + "[stderr]\n" + err : "");
+  } catch {
+    return "[initial output unavailable; use job_output]";
+  }
+}
 
 // raw 在结束时才发送。即便用户只准内联 1 个字节，宿主也需要足够的空间
 // 显示两个文件名和状态行。正文仍严格按 options.maxOutputBytes 选择内联或落盘。
@@ -55,7 +77,7 @@ async function waitForeground(jobs, owner, ticket, pending, waitMs, signal) {
     signal?.throwIfAborted();
     if (active(view)) {
       jobs.detach(jobId, owner);
-      return ticket;
+      return { ...ticket, kind: "promoted", output: promotionOutput(jobs, jobId, owner) };
     }
   } catch (error) {
     // A failed wait/handoff must not leave a hidden process behind. Stop the
@@ -76,20 +98,22 @@ async function waitForeground(jobs, owner, ticket, pending, waitMs, signal) {
   return pending.result;
 }
 
-export function startBackground(jobs, exec, options, description, signalFor, run, { resultMarks, renderRawStream, foregroundWaitMs }) {
+export function startBackground(jobs, exec, options, description, signalFor, run, { resultMarks, renderRawStream, foregroundWaitMs, onRefused }) {
   const owner = exec.agent?.id;
   if (typeof owner !== "string" || !owner || !jobs || typeof jobs.start !== "function" || typeof jobs.kill !== "function") {
     throw new Error("fl_bash: background execution requires a live agent and DSH jobs with job_output and job_kill");
   }
   exec.signal?.throwIfAborted();
   let pending = foregroundWaitMs === undefined ? null : { cancel: new AbortController() };
-  const jobId = jobs.start({
+  let started = false;
+  const spec = {
     kind: "fl_bash", label: options.command, owner,
     ...(pending ? { attached: true } : {}),
     ...(typeof description === "string" ? { description } : {}),
     ...(exec.callId ? { toolCall: { callId: exec.callId, rootCallId: exec.rootCallId ?? exec.callId } } : {}),
     outputLimitBytes: options.encoding === "raw" ? Math.max(options.maxOutputBytes, rawNoticeBytes()) : options.maxOutputBytes,
     run(job) {
+      started = true;
       const cancel = pending?.cancel ?? new AbortController();
       // The tool call may end immediately after admission. Agent disposal and
       // plugin unload still cancel the process, as does the host's job_kill.
@@ -209,7 +233,18 @@ export function startBackground(jobs, exec, options, description, signalFor, run
       })();
       return { done, cancel: reason => cancel.abort(reason) };
     },
-  });
+  };
+  let jobId;
+  try {
+    jobId = jobs.start(spec);
+  } catch (error) {
+    // Only DSH admission failures known to precede the producer are safe.
+    // Never run twice after a starter, a wait or a detach failure.
+    if (!pending || started || !onRefused ||
+        !["JOB_LIMIT_REACHED", "JOB_CONTROLLER_UNAVAILABLE"].includes(error?.code)) throw error;
+    exec.signal?.throwIfAborted();
+    return onRefused();
+  }
   const ticket = { kind: "background", jobId, cwd: options.cwd };
   if (!pending) return ticket;
   return waitForeground(jobs, owner, ticket, pending, foregroundWaitMs, exec.signal)
