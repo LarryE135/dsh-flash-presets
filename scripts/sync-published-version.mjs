@@ -3,7 +3,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readmeFiles, readmeVersionPrefixes } from "./readme-locales.mjs";
+import { dshBadge, dshBadgeUrl, readmeFiles, readmeVersionPrefixes } from "./readme-locales.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 const pkgPath = join(REPO, "package.json");
@@ -26,6 +26,8 @@ if (typeof prev !== "string" || !SEMVER_RE.test(prev)) {
   process.exit(1);
 }
 
+const dshRange = pkg.engines?.dsh;
+if (!dshRange?.startsWith(">=") || !SEMVER_RE.test(dshRange.slice(2))) throw new Error("无效的 engines.dsh");
 if (pkg.publishedVersion === pkg.version) {
   console.log("✓ publishedVersion 已是 " + pkg.version + "，无需改动");
 } else {
@@ -54,8 +56,10 @@ for (const rel of files) {
   const before = t;
   const prefix = readmeVersionPrefixes[rel];
   if (prefix) {
-    // 只更新顶部主包版本，保留历史版本、插件版本和兼容性说明。
+    // 只更新顶部版本和兼容性徽章，保留历史说明。
     t = t.replace("<p><sub>" + prefix + prev + " ·", "<p><sub>" + prefix + pkg.version + " ·");
+    t = t.replace(dshBadge, dshBadgeUrl(dshRange));
+    t = t.replace(/(<p><sub>[^\n]* DSH )&gt;=[^<]+(?=<\/sub>)/, "$1" + dshRange.replace(">", "&gt;"));
   }
   t = t.replace(reAt, "dsh-flash-presets@" + pkg.version);
   t = t.replace(reHash, "dsh-flash-presets#v" + pkg.version);

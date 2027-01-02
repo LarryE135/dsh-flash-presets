@@ -170,7 +170,7 @@ fi
 # 判定一律走 node scripts/verify-published.mjs（内部用 npm view）：直连 registry 会命中边缘缓存，别自写探测。
 if [ "${ALLOW_MISSING_NPM:-0}" != "1" ]; then
   command -v node >/dev/null 2>&1 || fail "找不到 node，无法复核 npm 上是否已生效" "装 node 后重跑；确实只发 git 请设 ALLOW_MISSING_NPM=1"
-  VERIFY_PUB_ARGS=(--version "$PKG_VERSION" --timeout 30 --quiet)
+  VERIFY_PUB_ARGS=(--version "$PKG_VERSION" --quiet)
   if [ "$main_sha" != "$head_sha" ]; then VERIFY_PUB_ARGS+=(--historical); fi
   [ -n "${NPM_DIST_TAG:-}" ] && VERIFY_PUB_ARGS+=(--tag "$NPM_DIST_TAG")
   if ! node scripts/verify-published.mjs "${VERIFY_PUB_ARGS[@]}"; then

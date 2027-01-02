@@ -4,8 +4,11 @@
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP" "$TMP-alias"' EXIT
+if ! TMP="$(mktemp -d)" || [ -z "$TMP" ] || [ ! -d "$TMP" ]; then
+  echo "mktemp 未能创建自测临时目录" >&2
+  exit 1
+fi
+trap 'rm -rf -- "$TMP"' EXIT
 mkdir -p "$TMP/profiles/web"
 printf "# canary\n[]\n" > "$TMP/profiles/web/cordis.patch.yml"
 
@@ -17,7 +20,7 @@ out=$(DSH_HOME="$TMP" bash "$HERE/scripts/install.sh" --profile web --with-runti
 rc=$?
 [ "$rc" -eq 0 ] && ok "install.sh --with-runtime 退出码 0" || bad "install.sh --with-runtime 退出码 $rc"
 # 旧名仍是别名（读者可能照旧文档/旧脚本调用），单独验一次，别再只测旧名。
-alias_home="$TMP-alias"; mkdir -p "$alias_home/profiles/web"; printf '# alias\n[]\n' > "$alias_home/profiles/web/cordis.patch.yml"
+alias_home="$TMP/alias"; mkdir -p "$alias_home/profiles/web"; printf '# alias\n[]\n' > "$alias_home/profiles/web/cordis.patch.yml"
 if DSH_HOME="$alias_home" bash "$HERE/scripts/install.sh" --profile web --with-plan-mode >/dev/null 2>&1; then
   grep -q 'persistent-in-memory' "$alias_home/profiles/web/cordis.patch.yml" \
     && ok "--with-plan-mode 作为别名仍可用" || bad "--with-plan-mode 别名没写入运行时"

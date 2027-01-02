@@ -9,9 +9,39 @@ ok()   { PASS=$((PASS+1)); printf '  ok   %s\n' "$1"; }
 skip() { SKIP=$((SKIP+1)); printf '  SKIP %s\n' "$1"; }
 bad()  { FAIL=$((FAIL+1)); printf '  FAIL %s\n' "$1"; }
 step() { printf '\n[%s]\n' "$1"; }
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+if ! TMP="$(mktemp -d)" || [ -z "$TMP" ] || [ ! -d "$TMP" ]; then
+  echo "mktemp 未能创建自测临时目录" >&2
+  exit 1
+fi
+trap 'rm -rf -- "$TMP"' EXIT
 hash_file() { node -e "const c=require('crypto'),f=require('fs');process.stdout.write(c.createHash('md5').update(f.readFileSync(process.argv[1])).digest('hex'))" "$1"; }
 EXPECT="${1:-$(sed -n 's/.*当前版本：\(v[0-9][0-9A-Za-z.-]*\).*/\1/p' README.md | head -1)}"
+
+step "临时目录故障保护"
+for entry in scripts/selftest.sh scripts/selftest-integration.sh; do
+  for mode in failed empty missing; do
+    # 模拟失败时仍有输出、成功但为空、成功但目录不存在。任何清理或写入尝试都判失败。
+    bash -c '
+      mktemp() {
+        case "$failure" in
+          failed) echo "$probe"; return 1 ;;
+          empty) return 0 ;;
+          missing) echo "$probe/missing" ;;
+        esac
+      }
+      trap() { exit 91; }
+      mkdir() { exit 92; }
+      failure=$2 probe=$3
+      source "$1"
+    ' _ "$entry" "$mode" "$TMP" > "$TMP/mktemp.log" 2>&1
+    rc=$?
+    if [ "$rc" = 1 ] && grep -qF "mktemp 未能创建" "$TMP/mktemp.log"; then
+      ok "$entry 在 mktemp $mode 时立即退出"
+    else
+      bad "$entry 未拦截 mktemp ${mode}（exit ${rc}）"
+    fi
+  done
+done
 
 step "版本口径"
 [ -n "$EXPECT" ] && ok "README 当前版本 = $EXPECT" || bad "README 里没有「当前版本：vX.Y.Z」"
@@ -197,7 +227,7 @@ NO_YAML_PATCH="$NO_YAML_HOME/profiles/web/cordis.patch.yml"
 without_yaml() (
   cd "$FIXTURE" || exit 1
   unset DSH_JS_YAML
-  export NODE_OPTIONS='--require=./no-yaml.cjs' DSH_HOME="$NO_YAML_HOME"
+  export NODE_OPTIONS="${NODE_OPTIONS:-} --require=./no-yaml.cjs" DSH_HOME="$NO_YAML_HOME"
   "$@"
 )
 printf -- '- insert:\n    - name: other\n      config:\n        text: |+\n          - id: preset-flash-lean-ptc-v3-5\n\n' > "$NO_YAML_PATCH"

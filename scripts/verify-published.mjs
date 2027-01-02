@@ -36,9 +36,9 @@ if (!/^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/.test(String(pkg.
   console.error("✖ 非法 npm 包名：" + String(pkg.name));
   process.exit(2);
 }
-const rawBudget = opts.timeout ?? process.env.PUBLISH_VERIFY_TIMEOUT ?? "120";
+const rawBudget = opts.timeout ?? process.env.PUBLISH_VERIFY_TIMEOUT ?? "600";
 const budget = String(rawBudget).trim() ? Number(rawBudget) : NaN;
-if (!Number.isFinite(budget) || budget < 0) {
+if (!Number.isSafeInteger(Math.ceil(budget * 1000)) || budget < 0) {
   console.error("✖ --timeout 必须是非负秒数");
   process.exit(2);
 }
@@ -55,7 +55,7 @@ if (!/^[a-f0-9]{40}$/.test(commit)) { console.error("✖ 需要完整的版本�
 const view = (spec, ...fields) => {
   try {
     const npmArgs = ["view", spec, ...fields, "--json", "--registry=https://registry.npmjs.org/", "--prefer-online", "--fetch-retries=0"];
-    const timeout = Math.max(1, Math.ceil(deadline - Date.now()));
+    const timeout = requestTimeout();
     const out = (IS_WIN
       ? execFileSync(["npm.cmd", ...npmArgs.map(quoteWin)].join(" "), {
         timeout, encoding: "utf8",
@@ -76,19 +76,22 @@ const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 
 const say = (...a) => { if (!quiet) console.log(...a); };
 const started = Date.now();
 const deadline = started + budget * 1000;
-let last = null;
-let tagVal = null;
+const requestTimeout = () => Math.max(1, Math.min(60000, Math.ceil(deadline - Date.now())));
+class Pending extends Error {}
+const retryable = err => err instanceof Pending || [404, 408, 425, 429].includes(err.status) ||
+  (err.status >= 500 && err.status < 600) || ['TimeoutError', 'AbortError'].includes(err.name) ||
+  (err instanceof TypeError && /fetch failed|terminated/.test(err.message));
 // 补建历史 Release 时渠道可能已前进。显式指定的渠道仍需匹配，来源和提交始终复核。
 const requireTag = (want === pkg.version && !opts.historical) || opts.tag !== undefined;
 
 // npm 可见后立即比对已上传的内容，不依赖后续是否创建 GitHub Release。
 async function verifyTarball(localFile, dist) {
   const url = dist.tarball;
-  if (typeof url !== "string" || !url) throw new Error("未查到已发布版本的 dist.tarball");
+  if (typeof url !== "string" || !url) throw new Pending("未查到已发布版本的 dist.tarball");
   const dir = mkdtempSync(join(tmpdir(), "dsh-published-"));
   try {
     const remoteFile = join(dir, "registry.tgz");
-    await downloadNpmTarball(url, remoteFile);
+    await downloadNpmTarball(url, remoteFile, requestTimeout());
     const integrity = "sha512-" + createHash("sha512").update(readFileSync(remoteFile)).digest("base64");
     if (integrity !== dist.integrity) throw new Error("registry tarball SHA-512 与 dist.integrity 不符");
     const result = compareTgz(remoteFile, localFile, "registry", "local", { checkExec: !IS_WIN });
@@ -104,11 +107,13 @@ async function verifyProvenance(dist) {
   const type = "https://slsa.dev/provenance/v1";
   const spec = pkg.name + "@" + want;
   const url = "https://registry.npmjs.org/-/npm/v1/attestations/" + spec;
-  if (dist?.attestations?.url !== url || dist.attestations.provenance?.predicateType !== type) {
-    throw new Error("缺少 npm SLSA v1 provenance 或证明地址不匹配");
+  if (!dist?.attestations?.url || !dist.attestations.provenance?.predicateType) {
+    throw new Pending("缺少 npm SLSA v1 provenance");
   }
-  const res = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(Math.max(1, Math.ceil(deadline - Date.now()))) });
-  if (res.status !== 200) throw new Error("attestation HTTP " + res.status);
+  if (dist.attestations.url !== url || dist.attestations.provenance.predicateType !== type)
+    throw new Error("npm SLSA v1 provenance 证明地址或类型不匹配");
+  const res = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(requestTimeout()) });
+  if (res.status !== 200) throw Object.assign(new Error("attestation HTTP " + res.status), { status: res.status });
   const data = await res.json();
   const envelope = data.attestations?.find(a => a.predicateType === type)?.bundle?.dsseEnvelope;
   if (!envelope?.signatures?.some(s => s.sig) || !envelope.payload) throw new Error("缺少签名的 provenance envelope");
@@ -127,48 +132,41 @@ async function verifyProvenance(dist) {
   }
 }
 
-let proofError;
+// 每次都从同一份版本元数据核对来源和下载物。只有尚未同步或暂时不可达的情况才重试。
+const spec = pkg.name + "@" + want;
+async function verifyOnce() {
+  const published = view(spec, "version", "gitHead", "dist");
+  if (published?.version !== want) throw new Pending("registry 上仍查不到 " + spec);
+  if (!published.gitHead) throw new Pending("缺少 npm gitHead");
+  if (published.gitHead !== commit) throw new Error("npm gitHead 与标签提交不符");
+  if (!published.dist?.integrity) throw new Pending("缺少 npm dist.integrity");
+  if (requireTag) {
+    const tagVal = view(pkg.name, "dist-tags." + wantTag);
+    if (tagVal !== want) throw new Pending("已查到 " + want + "，但 dist-tags." + wantTag + " 仍为 " + String(tagVal));
+  }
+  await verifyProvenance(published.dist);
+  if (opts.tarball) await verifyTarball(opts.tarball, published.dist);
+  say("✓ npm gitHead 和 provenance 来源、版本、包摘要一致");
+  say("✓ registry 已生效：" + spec + (requireTag ? "（" + wantTag + " = " + want + "）" : ""));
+}
+
 while (true) {
-  const published = view(pkg.name + "@" + want, "version", "gitHead", "dist");
-  last = published?.version;
-  if (last === want) {
-    if (requireTag) tagVal = view(pkg.name, "dist-tags." + wantTag);
-    if (!requireTag || tagVal === want) {
-      if (published.gitHead && published.gitHead !== commit) {
-        console.error("✖ npm gitHead 与标签提交不符，请勿重复发布。");
-        process.exit(1);
-      }
-      try {
-        if (!published.gitHead) throw new Error("缺少 npm gitHead");
-        await verifyProvenance(published.dist);
-        proofError = undefined;
-      } catch (error) { proofError = error.message; }
-      if (!proofError) {
-        say("✓ npm gitHead 和 provenance 来源、版本、包摘要一致");
-        if (opts.tarball) {
-          try { await verifyTarball(opts.tarball, published.dist); }
-          catch (error) {
-            console.error("✖ 已发布版本的包内容复核失败，请勿重复发布。" + error.message);
-            process.exit(1);
-          }
-        }
-        say("✓ registry 已生效：" + pkg.name + "@" + want + (requireTag ? "（" + wantTag + " = " + String(tagVal) + "）" : ""));
-        process.exit(0);
-      }
+  try {
+    await verifyOnce();
+    break;
+  } catch (error) {
+    const remaining = deadline - Date.now();
+    if (!retryable(error) || remaining <= 0) {
+      console.error("✖ " + spec + " 复核失败，请勿重复发布。" + error.message);
+      process.exitCode = 1;
+      break;
+    }
+    say("… 等待 registry 生效（" + Math.round((Date.now() - started) / 1000) + "s / " + budget + "s）" + error.message);
+    sleep(Math.min(remaining, 5000, Math.max(100, Math.floor(remaining / 3))));
+    if (Date.now() >= deadline) {
+      console.error("✖ " + spec + " 复核超时，请勿重复发布。" + error.message);
+      process.exitCode = 1;
+      break;
     }
   }
-  const remaining = deadline - Date.now();
-  if (remaining <= 0) {
-    if (proofError) {
-      console.error("✖ npm 来源复核失败，请勿重复发布。" + proofError);
-    } else if (last === want) {
-      say("✖ 已查到 " + want + "，但 dist-tags." + wantTag + " 仍为 " + String(tagVal) + "。请核实标签，勿重复发布。");
-    } else {
-      say("✖ 已等 " + budget + " 秒，registry 上仍查不到 " + pkg.name + "@" + want);
-      say("  当前 npm view 返回：" + JSON.stringify(last));
-    }
-    process.exit(1);
-  }
-  say("… 等待 registry 生效（" + Math.round((Date.now() - started) / 1000) + "s / " + budget + "s）");
-  sleep(Math.min(5000, Math.max(100, Math.floor(remaining / 3))));
 }

@@ -16,6 +16,16 @@ export function assertEquivalent(text, expected) {
     throw new Error('候选补丁改变了未托管内容，取消写入。');
 }
 
+// 只管理一个 insert 及其定位条件。目标组和顺序必须随块原样带回，不能丢弃其他操作。
+export function insertTarget(patch) {
+  const { insert, ...target } = patch;
+  for (const [key, value] of Object.entries(target)) {
+    if (!['id', 'name', 'before', 'after'].includes(key) || typeof value !== 'string' || !value.trim())
+      throw new Error('历史安装行含无法确认的定位条件，取消写入。');
+  }
+  return target;
+}
+
 // 只认顶层成对标记，记录原位置。重复块之间可能夹有覆盖，不能无损合并时拒写。
 export function stripBlock(text) {
   text = text.replace(/^\uFEFF+/, '');
@@ -38,7 +48,7 @@ export function stripBlock(text) {
   const block = readItems(lines.slice(start, end + 1).join(''));
   const idx = all.findIndex(item => ranges.get(item)?.[0] > start && ranges.get(item)?.[0] < end);
   if (block.length !== 1 || idx < 0 || !isDeepStrictEqual(all[idx], block[0]) ||
-      Object.keys(block[0]).length !== 1 || !Array.isArray(block[0].insert) ||
+      !Array.isArray(block[0].insert) ||
       !block[0].insert.length || block[0].insert.some(row => row.name !== PRESET_PLUGIN ||
         !MANAGED_IDS.has(row.config?.id) || row.id !== 'preset-' + row.config.id))
     throw new Error('托管块中有无法识别的配置，请先核对行 ID 和预设 ID。');
@@ -46,5 +56,5 @@ export function stripBlock(text) {
   lines.splice(start, end - start + 1);
   const rest = lines.join('');
   assertEquivalent(rest, all);
-  return { text: rest, anchor: start, managed: block[0].insert };
+  return { text: rest, anchor: start, managed: block[0].insert, target: insertTarget(block[0]) };
 }

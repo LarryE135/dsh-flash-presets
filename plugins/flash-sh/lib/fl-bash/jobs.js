@@ -34,12 +34,13 @@ function promotionOutput(jobs, jobId, owner) {
   }
 }
 
-// raw 在结束时才发送。即便用户只准内联 1 个字节，宿主也需要足够的空间
-// 显示两个文件名和状态行。正文仍严格按 options.maxOutputBytes 选择内联或落盘。
-function rawNoticeBytes() {
+// 宿主消费游标后才截断文本。给两条流的恢复路径与状态预留空间，正文仍用原预算。
+// UTF-8 的恢复提示还可能跟在已分段输出的正文和宿主截断标记之后。
+function recoveryNoticeBytes(encoding) {
   const dir = path.join(os.tmpdir(), SPILL_PREFIX + "XXXXXX");
   const stem = "0".repeat(32);
-  return Buffer.byteLength("partial raw in " + dir + ":\n" + stem + ".stdout.log\n" + stem + ".stderr.log" +
+  const overhead = encoding === "raw" ? "" : "\n[stderr]\n[output truncated]\noutput read failed; ";
+  return Buffer.byteLength(overhead + "partial raw in " + dir + ":\n" + stem + ".stdout.log\n" + stem + ".stderr.log" +
     "\n[status: completed, exit code: -2147483648 (timed out) (sandbox denied)]");
 }
 
@@ -106,12 +107,13 @@ export function startBackground(jobs, exec, options, description, signalFor, run
   exec.signal?.throwIfAborted();
   let pending = foregroundWaitMs === undefined ? null : { cancel: new AbortController() };
   let started = false;
+  const outputLimitBytes = Math.max(options.maxOutputBytes, recoveryNoticeBytes(options.encoding));
   const spec = {
     kind: "fl_bash", label: options.command, owner,
     ...(pending ? { attached: true } : {}),
     ...(typeof description === "string" ? { description } : {}),
     ...(exec.callId ? { toolCall: { callId: exec.callId, rootCallId: exec.rootCallId ?? exec.callId } } : {}),
-    outputLimitBytes: options.encoding === "raw" ? Math.max(options.maxOutputBytes, rawNoticeBytes()) : options.maxOutputBytes,
+    outputLimitBytes,
     run(job) {
       started = true;
       const cancel = pending?.cancel ?? new AbortController();
@@ -142,9 +144,11 @@ export function startBackground(jobs, exec, options, description, signalFor, run
         const st = channelState(stream.label);
         const text = st.decoder.decode(buffer, { stream: true });
         if (text) {
+          streamedBytes += Buffer.byteLength(text);
+          // 额外的展示空间只用于恢复提示，不能借此把超预算的正文直接发给宿主。
+          if (outputLimitBytes > options.maxOutputBytes && streamedBytes > options.maxOutputBytes) return;
           st.streamed = true;
           st.endedWithNewline = text.endsWith("\n");
-          streamedBytes += Buffer.byteLength(text);
           append(text, stream.label);
         }
       };
@@ -215,7 +219,7 @@ export function startBackground(jobs, exec, options, description, signalFor, run
             // UTF-8 可能已分段读走，保留错误和沙箱诊断，把定位信息放在最后。
             const diagnostics = resultMarks(r, true, false).join("\n");
             const withNotes = diagnostics ? diagnostics + "\n" + text : text;
-            if (streamedBytes) append("\n" + withNotes, "stderr");
+            if (out?.streamed || err?.streamed) append("\n" + withNotes, "stderr");
             else append(Buffer.byteLength(withNotes) <= budget ? withNotes : text, "stdout");
           } else {
             append(remaining.stdout, "stdout");

@@ -22,8 +22,9 @@ const config = (extra = {}) => mod.resolveConfig({ enabled: true, allowNonWindow
 const agent = { id: "flb-test", session: { id: "flb-test", cwd: dir } };
 const policy = { mode: "workspace-write", workspaceRoot: dir, sessionId: agent.id };
 const sandbox = (confine, p = policy) => ({ sandbox: { confine }, sandboxPolicy: { resolve: () => p } });
+const jobTools = { get: (name, owner) => owner === agent && ["job_output", "job_kill"].includes(name) ? { name } : undefined };
 const makeTool = (services, opts = {}, cfg = {}, bin = process.execPath) =>
-  mod.toolDefinition({ get: key => services[key] }, config(cfg), bin, opts);
+  mod.toolDefinition({ get: key => key === "tools" && services.jobs ? jobTools : services[key] }, config(cfg), bin, opts);
 const timed = async (p, ms = 1000) => {
   let timer;
   try {

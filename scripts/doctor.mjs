@@ -274,7 +274,8 @@ try {
 const insideCount = id => managed?.filter(row => row.config.id === id).length ?? 0;
 for (const id of CURRENT) {
   const n = insideCount(id) + (strayRows.includes(id) ? 1 : 0);
-  if (strayRows.includes(id)) warn(id + '：块内 ' + insideCount(id) + ' 份 + 块外残留 1 份 → 预设列表会重复');
+  if (strayRows.includes(id)) warn(id + '：块内 ' + insideCount(id) + ' 份 + 块外残留 1 份' +
+    (n > 1 ? ' → 预设列表会重复' : '（请核对来源）'));
   else if (n === 0 && bundleInstalled && hasPresetRow(id)) ok(id + '：由组合包 dsh-flash-presets 提供');
   else if (n === 0) info(id + '：未安装');
   else if (n > 1) warn(id + '：出现 ' + n + ' 份（重复）');
@@ -291,9 +292,9 @@ for (const id of LEGACY_IDS) {
     continue;
   }
   if (inBlock > 0) info(id + '：补丁层里有 ' + inBlock + ' 行定义 → 该行优先，别名不生效（若是刻意保留可忽略；不是就删掉）');
-  if (stray) warn(id + '：块外残留 1 行（重装即可自动认领）');
+  if (stray) warn(id + '：块外残留 1 行（请核对来源）');
 }
-if (strayRows.length > 0) problems.push('块外残留 ' + strayRows.length + ' 行（重装即可自动认领）');
+if (strayRows.length > 0) problems.push('块外残留 ' + strayRows.length + ' 行（请核对来源）');
 
 // ── 4. !!js ──────────────────────────────────────────────────────────────────
 console.log('[4] 非标准 YAML 标签 !!js');
@@ -692,6 +693,7 @@ if (problems.length === 0) {
     console.log('      重新安装插件卡：dsh plugin --profile ' + profile + ' add ' + pinnedSpec());
   }
   if (has('块外残留') || has('托管块')) {
+    if (has('块外残留')) console.log('      仅自动认领与已知安装器完全一致的行。混合数组中的行原位更新，自定义内容请手动核对。');
     if (bundleInstalled) {
       console.log('      已安装组合包，可用安装器移除历史行：' + installCommand(true));
     } else {

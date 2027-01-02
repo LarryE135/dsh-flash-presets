@@ -63,16 +63,16 @@ const ok = (cond, msg, detail = "") => {
     ["review-guard.js", "./review-guard.js?api=3"],
     ["host-auth.js", "./host-auth.js?api=3"],
     ["plan-paths.js", "./plan-paths.js?api=4"],
-    ["plan-store.js", "./plan-store.js?api=4"],
+    ["plan-store.js", "./plan-store.js?api=5"],
     ["composition-check.js", "./composition-check.js?api=2"],
-    ["acceptance.js", "./acceptance.js?api=3"],
-    ["insights.js", "./insights.js?api=4"],
+    ["acceptance.js", "./acceptance.js?api=4"],
+    ["insights.js", "./insights.js?api=5"],
     ["preset-alias.js", "./preset-alias.js?api=6"],
-    ["monitor-route.js", "./monitor-route.js?api=4"],
+    ["monitor-route.js", "./monitor-route.js?api=5"],
     ["plan-copy.js", "./plan-copy.js?api=3"],
-    ["plan-bridge.js", "./plan-bridge.js?api=8"],
-    ["plan-routes.js", "./plan-routes.js?api=11"],
-    ["insights-route.js", "./insights-route.js?api=8"],
+    ["plan-bridge.js", "./plan-bridge.js?api=9"],
+    ["plan-routes.js", "./plan-routes.js?api=12"],
+    ["insights-route.js", "./insights-route.js?api=9"],
     ["tool-concurrency.js", "./tool-concurrency.js?api=6"],
   ]);
   const mismatches = [];
@@ -162,7 +162,7 @@ const ok = (cond, msg, detail = "") => {
 
 // ── 4. P2-7 & P3-9: acceptance.js 多 H1 计划 + 行内三反引号代码片段 ──
 {
-  const { createChecklist } = await import("../lib/acceptance.js?api=3");
+  const { createChecklist } = await import("../lib/acceptance.js?api=4");
   const APPROVED = "Plan approved — plan mode exited; carry out the plan starting with your next step.";
   const extract = (plan) => {
     const cl = createChecklist();
@@ -253,7 +253,7 @@ const ok = (cond, msg, detail = "") => {
 
 // ── 6. P2-6, P2-8, P3-12: monitor-route.js 预销毁 res / 400 close / ctx.get 抛错回退 ──
 {
-  const { createMonitorHandler, longTaskCount } = await import("../lib/monitor-route.js?api=4");
+  const { createMonitorHandler, longTaskCount } = await import("../lib/monitor-route.js?api=5");
   const TASK_SYM = Symbol.for("dsh-flash-sh/active-tasks@1");
   const prevGlobal = globalThis[TASK_SYM];
   try {
@@ -392,7 +392,7 @@ const ok = (cond, msg, detail = "") => {
 
 // ── 8. P3-8: plan-store 临时文件加固与失败清理 ──
 {
-  const { createPlanStore } = await import("../lib/plan-store.js?api=4");
+  const { createPlanStore } = await import("../lib/plan-store.js?api=5");
   const storeSrc = readFileSync(join(libDir, "plan-store.js"), "utf8");
   ok(storeSrc.includes("0o700") && storeSrc.includes("0o600") && storeSrc.includes('flag: "wx"') && storeSrc.includes("randomBytes(6)") && storeSrc.includes("unlinkSync"),
     "P3-8: plan-store 使用 0o700/0o600/wx/randomBytes(6) 与 unlinkSync 清理");

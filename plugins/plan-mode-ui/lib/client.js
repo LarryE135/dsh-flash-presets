@@ -99,7 +99,7 @@ window.__ModuleLoader__.load({
       "模型步骤 / 重试": {"ru":"Шаги модели / повторы","en":"Model steps / retries"},
       "PTC 程序": {"ru":"PTC-программы","en":"PTC programs"},
       "PTC 程序 {n} 次": {"ru":"Запусков: {n}","en":"Runs: {n}","zh":"{n} 次"},
-      "子调用总数 / 每次平均": {"ru":"Всего подвызовов / в среднем","en":"Total subcalls / avg per run"},
+      "子调用总数 / 已完成程序平均": {"ru":"Всего подвызовов / в среднем за завершённый запуск","en":"Total subcalls / avg per completed run"},
       "子调用 {n} 次 / 平均 {avg}": {"ru":"Всего: {n} / в среднем {avg}","en":"Total: {n} / avg {avg}","zh":"{n} 次 / {avg}"},
       "外层失败 / 子调用失败": {"ru":"Внешние сбои / сбои подвызовов","en":"Outer failures / subcall failures"},
       "连续同类失败": {"ru":"Подряд одинаковых сбоев","en":"Consecutive same-kind failures"},
@@ -151,6 +151,7 @@ window.__ModuleLoader__.load({
       "本轮还没有可列出的验收项。批准含列表的计划，或由模型写入任务清单后刷新。": {"ru":"В этом ходе пока нет пунктов приёмки. Утвердите план со списком или дождитесь, пока модель запишет список задач, и обновите.","en":"No acceptance items to list for this turn. Approve a plan that contains a checklist, or let the model write a task list, then refresh."},
       "来自已批准计划": {"ru":"Из утверждённого плана","en":"From the approved plan"},
       "来自本轮任务清单，非计划审批": {"ru":"Из списка задач этого хода, не из утверждения плана","en":"From this turn's task list, not a plan approval"},
+      " · 计划过长，仅显示部分内容": {"ru":" · план слишком длинный, показана только его часть","en":" · plan too long, only part is shown"},
       " · 仅显示前 24 项": {"ru":" · показаны первые 24 пункта","en":" · showing first 24 items"},
       "仅当清单中的独立命令与本轮执行完全匹配且退出码为 0 才标记验证。结果只证明该次执行，不代表任务整体通过。": {"ru":"Проверка ставится только тогда, когда отдельная команда из списка точно совпадает с выполненной в этом ходе и код выхода равен 0. Результат подтверждает лишь этот запуск, а не успех задачи целиком.","en":"A check is marked verified only when an independent command in the list exactly matches one executed this turn with exit code 0. The result proves that run only, not overall task success."},
       "计划模式与会话诊断": {"ru":"Режим планирования и диагностика сеанса","en":"Plan mode and session diagnostics"},
@@ -278,6 +279,8 @@ window.__ModuleLoader__.load({
       "效率最高的预设，面向简单短任务": {"ru":"Самый эффективный пресет для простых коротких задач","en":"The most efficient preset for simple, short tasks"},
       "约束较弱的预设，面向复杂长任务": {"ru":"Менее ограничивающий пресет для сложных длинных задач","en":"A less constrained preset for complex, long tasks"},
       "{name} 自动压缩": {"ru":"Автосжатие: {name}","en":"Auto-compaction: {name}","zh":"{name} 自动压缩"},
+      "settings temporarily unavailable": {"ru":"Настройки временно недоступны","en":"Settings temporarily unavailable","zh":"设置暂时不可用"},
+      "plan settings unavailable": {"ru":"Хранилище настроек плана временно недоступно","en":"Plan settings storage is temporarily unavailable","zh":"计划设置存储暂时不可用"},
       "service disposed": {"ru":"Сервис остановлен","en":"Service disposed","zh":"服务已停止"},
       "method not allowed": {"ru":"Метод не поддерживается","en":"Method not allowed","zh":"不允许使用此请求方法"},
       "cross-origin rejected": {"ru":"Запрос с другого источника отклонён","en":"Cross-origin request rejected","zh":"已拒绝跨域请求"},
@@ -1520,7 +1523,7 @@ window.__ModuleLoader__.load({
             var st = r && r.status ? r.status : "?";
             var d = r && r.data;
             if (d && typeof d === "object") {
-              return Object.assign({}, d, { ok: false, message: d.message ? String(d.message) : ("HTTP " + st) });
+              return Object.assign({}, d, { ok: false, message: storageErrorKey(d) || (d.message ? String(d.message) : ("HTTP " + st)) });
             }
             return { ok: false, message: "HTTP " + st };
           }
@@ -1700,7 +1703,7 @@ window.__ModuleLoader__.load({
         // （用独立的 commitError：pull 成功会清 S.error，这里不能被顺手清掉）
         if (!res || res.ok !== true) {
           var st = res && res.status ? res.status : "?";
-          errMsg = httpErrorKey(st);
+          errMsg = storageErrorKey(res?.data) || httpErrorKey(st);
           return;
         }
         if (res.data && res.data.ok === false) errMsg = res.data.message ? String(res.data.message) : "保存失败";
@@ -2940,6 +2943,8 @@ window.__ModuleLoader__.load({
     function efficiencyView(report, expanded) {
       var h = React.createElement, u = report.usage, m = report.stats, runtime = report.runtime || {};
       var plan = runtime.plan || {}, tools = runtime.tools || {}, c = runtime.compaction;
+      var perRun = report.ptcActionsPerRun;
+      if (perRun === undefined && m.ptcRuns) perRun = m.ptcActions / m.ptcRuns;
       var origins = { env: T("环境变量"), panel: T("面板设置"), profile: T("插件配置"), "compaction-basic": T("手动配置"), default: T("预设默认"), host: T("宿主") };
       var modes = { native: T("原生"), patched: T("插件补标"), inactive: T("未启用"), unknown: T("未知") };
       var components = runtime.components || {};
@@ -2986,7 +2991,7 @@ window.__ModuleLoader__.load({
           group("tools", T("模型与工具"), toolHint, m.failures || m.ptcFailures,
             line(T("模型步骤 / 重试"), m.steps + " / " + m.retries),
             line(T("PTC 程序"), fmt("PTC 程序 {n} 次", { n: m.ptcRuns })),
-            line(T("子调用总数 / 每次平均"), fmt("子调用 {n} 次 / 平均 {avg}", { n: m.ptcActions, avg: m.ptcRuns ? (m.ptcActions / m.ptcRuns).toFixed(1) : "—" })),
+            line(T("子调用总数 / 已完成程序平均"), fmt("子调用 {n} 次 / 平均 {avg}", { n: m.ptcActions, avg: Number.isFinite(perRun) ? perRun.toFixed(1) : "—" })),
             line(T("外层失败 / 子调用失败"), m.failures + " / " + m.ptcFailures),
             line(T("连续同类失败"), fmt("连续同类失败 {n} 次", { n: m.repeatedFailures })),
             m.ptcResetPairs ? h("p", { className: "pmo-foot" }, fmt("发现 {n} 组相邻的 PTC 重置提醒。DSH 分别通知 run_code 和 cua_run_code，这两条提醒不代表命令执行了两次。", { n: m.ptcResetPairs })) : null,
@@ -3025,10 +3030,12 @@ window.__ModuleLoader__.load({
     function acceptanceView(data) {
       var h = React.createElement;
       var labels = { verified: T("命令已验证"), claimed: T("模型标记完成"), unchecked: T("尚未验证"), blocked: T("执行受阻"), failed: T("执行失败") };
-      if (!data.rows.length) return h("p", { className: "pmo-foot" }, T("本轮还没有可列出的验收项。批准含列表的计划，或由模型写入任务清单后刷新。"));
+      var truncation = data.sourceTruncated ? T(" · 计划过长，仅显示部分内容")
+        : data.truncated ? T(" · 仅显示前 24 项") : "";
+      if (!data.rows.length) return h("p", { className: "pmo-foot" }, T("本轮还没有可列出的验收项。批准含列表的计划，或由模型写入任务清单后刷新。") + truncation);
       return h(React.Fragment, null,
         h("p", { className: "pmo-foot" }, (data.source === "plan" ? T("来自已批准计划") : T("来自本轮任务清单，非计划审批")) +
-          (data.truncated ? T(" · 仅显示前 24 项") : "")),
+          truncation),
         data.rows.map(function (row, i) {
           var evidence = row.tool ? " · " + row.tool + " #" + row.seq + (row.exitCode == null ? "" : " · exit " + row.exitCode) : "";
           return h("div", { key: i, className: "pmo-check", "data-result": row.status },
@@ -3442,6 +3449,20 @@ window.__ModuleLoader__.load({
     var bundleWritesInFlight = 0;
     var bundleWriteErrors = Object.create(null);
     var bundleWriteChain = Promise.resolve();
+    // 快照只保存已确认的值。按提交顺序叠加仍在排队的编辑，切页重挂后也能比较最后一次操作。
+    var pendingContexts = new Map();
+
+    function queuedPresetValue(preset, field) {
+      var row = S.bundleSettings?.context?.presets?.find(function (item) { return item.id === preset.id; }) || preset;
+      var value = (row.effective || row.defaults)[field];
+      var fallback = (row.fallback || row.defaults)?.[field];
+      pendingContexts.forEach(function (context) {
+        var patch = context?.presets?.[row.id];
+        if (context?.resetAll || patch === null || patch?.reset || patch?.[field] === null) value = fallback;
+        else if (patch?.[field] !== undefined) value = patch[field];
+      });
+      return value;
+    }
     var bundleSaveTimer = null;
 
     function bundlePatchTargets(patch) {
@@ -3458,6 +3479,14 @@ window.__ModuleLoader__.load({
         if (ks.length > 0) return { all: false, keys: ks };
       }
       return { all: false, keys: ["*"] };
+    }
+
+    // 旧版服务端仅返回 message。存储故障应先于通用的 503 鉴权提示匹配。
+    function storageErrorKey(data) {
+      if (data?.code === "SETTINGS_UNAVAILABLE") return "settings temporarily unavailable";
+      if (data?.code === "PLAN_SETTINGS_UNAVAILABLE") return "plan settings unavailable";
+      if (data?.message === "settings temporarily unavailable" || data?.message === "plan settings unavailable") return data.message;
+      return "";
     }
 
     function httpErrorKey(status) {
@@ -3544,7 +3573,7 @@ window.__ModuleLoader__.load({
           var d = r.data;
           if (r.ok !== true) {
             S.bundleSettingsStatus = "error";
-            S.bundleSettingsError = d && d.message ? String(d.message) : httpErrorKey(r.status);
+            S.bundleSettingsError = storageErrorKey(d) || (d && d.message ? String(d.message) : httpErrorKey(r.status));
             syncPlanCapabilityEffects();
             notify();
             return null;
@@ -3583,11 +3612,13 @@ window.__ModuleLoader__.load({
       var writeSeq = ++bundleWriteSeq;
       var runGen = lifecycleGen;
       var targets = bundlePatchTargets(patch);
+      pendingContexts.set(writeSeq, patch?.context);
       bundleWritesInFlight += 1;
       S.bundleSaveState = "saving";
       notify();
 
       function recordWriteFailure(msg) {
+        pendingContexts.delete(writeSeq);
         if (targets.all) {
           bundleWriteErrors["*"] = msg;
         } else {
@@ -3614,11 +3645,12 @@ window.__ModuleLoader__.load({
           var d = res && res.data;
           if (!res || res.ok !== true || !d || d.ok !== true) {
             var st = res && res.status ? res.status : "?";
-            var msg = d && d.message ? String(d.message)
-              : res && res.ok === true ? "保存失败" : httpErrorKey(st);
+            var msg = storageErrorKey(d) || (d && d.message ? String(d.message)
+              : res && res.ok === true ? "保存失败" : httpErrorKey(st));
             recordWriteFailure(msg);
             return { ok: false, message: localizeApiMessage(msg) };
           }
+          pendingContexts.delete(writeSeq);
           // bundleWriteChain 严格串行，每一笔成功响应都是最新服务端快照，不得因后续排队写入而丢弃
           S.bundleSettings = d;
           S.bundleSettingsStatus = "ready";
@@ -3830,6 +3862,15 @@ window.__ModuleLoader__.load({
       var draftsState = React.useState({});
       var drafts = draftsState[0];
       var setDrafts = draftsState[1];
+      var retainDrafts = React.useState({});
+      function setRetainDraft(id, value) {
+        retainDrafts[1](function (prev) {
+          var next = Object.assign({}, prev);
+          if (value == null) delete next[id];
+          else next[id] = value;
+          return next;
+        });
+      }
       var advState = React.useState({});
       var advOpen = advState[0];
       var setAdvOpen = advState[1];
@@ -4099,7 +4140,8 @@ window.__ModuleLoader__.load({
           presets.map(function (p) {
             var eff = p.effective || p.defaults;
             var def = p.defaults || { auto: true, thresholdRatio: 0.25, retainTokens: 20000 };
-            var autoOn = eff.auto !== false;
+            var autoOn = queuedPresetValue(p, "auto") !== false;
+            var retainValue = queuedPresetValue(p, "retainTokens");
             var ratioLocked = envLocks.thresholdRatio === true;
             var autoLocked = envLocks.auto === true;
             var retainLocked = envLocks.retainTokens === true || eff.tailDisabled === true;
@@ -4189,8 +4231,8 @@ window.__ModuleLoader__.load({
                   }, T("重置")) : null,
                   h("span", { className: "pmo-ctx-auto" },
                     h("span", null, T("自动压缩")),
-                    switchControl(fmt("{name} 自动压缩", { name: presetNameOf(p) }), autoOn, function (next) {
-                      var m = {}; m[p.id] = { auto: next };
+                    switchControl(fmt("{name} 自动压缩", { name: presetNameOf(p) }), autoOn, function () {
+                      var m = {}; m[p.id] = { auto: queuedPresetValue(p, "auto") === false };
                       saveBundleSettings({ context: { presets: m } });
                     }, autoLocked)
                   )
@@ -4292,33 +4334,34 @@ window.__ModuleLoader__.load({
                 ),
                 h("div", { className: "pmo-ctx-quicks" },
                   h("input", {
-                    key: "retain-" + eff.retainTokens, type: "number", step: 1,
+                    type: "number", step: 1,
                     "aria-label": T("压缩后保留上下文（retainTokens）"),
                     min: limits.retainMin == null ? 0 : limits.retainMin,
                     max: limits.retainMax == null ? 500000 : limits.retainMax,
                     style: { width: "9ch", color: "inherit", background: "transparent" },
-                    disabled: retainLocked, defaultValue: eff.retainTokens,
+                    disabled: retainLocked, value: retainDrafts[0][p.id] ?? retainValue,
+                    onChange: function (e) { setRetainDraft(p.id, e.currentTarget.value); },
                     onKeyDown: function (e) {
-                      if (e.key === "Escape") e.currentTarget.value = String(eff.retainTokens);
+                      if (e.key === "Escape") e.currentTarget.value = String(queuedPresetValue(p, "retainTokens"));
                       if (e.key === "Enter" || e.key === "Escape") { e.preventDefault(); e.currentTarget.blur(); }
                     },
                     onBlur: function (e) {
                       var input = e.currentTarget, n = Number(input.value);
+                      var current = queuedPresetValue(p, "retainTokens");
+                      setRetainDraft(p.id, null);
                       if (retainLocked || !input.value.trim() || !Number.isInteger(n) || n < 0 || n > 500000) {
-                        input.value = String(eff.retainTokens);
+                        input.value = String(current);
                         return;
                       }
-                      if (n === eff.retainTokens) return;
+                      if (n === current) return;
                       var change = {}; change[p.id] = { retainTokens: n };
-                      saveBundleSettings({ context: { presets: change } }).then(function (r) {
-                        if (!r.ok && Number(input.value) === n) input.value = String(eff.retainTokens);
-                      });
+                      saveBundleSettings({ context: { presets: change } });
                     }
                   }),
                   retainChoices.map(function (k) {
                     return h("button", {
                       key: k, type: "button", className: "pmo-ctx-quick",
-                      "data-active": !quoting && eff.retainTokens === k ? "true" : "false",
+                      "data-active": !quoting && retainValue === k ? "true" : "false",
                       disabled: retainLocked,
                       onClick: function () {
                         var m = {}; m[p.id] = { retainTokens: k };
@@ -4599,6 +4642,7 @@ window.__ModuleLoader__.load({
       bundleWritesInFlight = 0;
       bundleWriteErrors = Object.create(null);
       bundleWriteChain = Promise.resolve();
+      pendingContexts.clear();
       try { if (bundleSaveTimer) window.clearTimeout(bundleSaveTimer); } catch (e) {}
       bundleSaveTimer = null;
       var ctrlsToAbort = [];

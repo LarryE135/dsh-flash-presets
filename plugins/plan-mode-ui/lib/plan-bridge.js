@@ -3,7 +3,7 @@
 
 import { headlessForced, headlessPromptOnly } from "./fs-lock.js?api=2";
 import { capSet } from "./plan-paths.js?api=4";
-import { sessionKey } from "./plan-store.js?api=4";
+import { sessionKey } from "./plan-store.js?api=5";
 
 // 跳出 session/event append 重入栈再执行 commands.execute（第 4 参数 AbortSignal 必需）
 export function defer(fn) {
@@ -386,6 +386,11 @@ export function createNativeBridge(deps) {
     return true;
   }
 
+  function refreshOwnership(key) {
+    // 命令通道在派发之前已乐观记录档位，此时磁盘上没有归属是正常的。
+    if (store.refreshSessions() && !store.bridgeOwned.has(key) && !commandFlights.has(key)) bridgeTier.delete(key);
+  }
+
   function clearSession(key) {
     commandFlights.delete(key);
     bridgeTier.delete(key);
@@ -423,6 +428,7 @@ export function createNativeBridge(deps) {
     nativeEnter,
     nativeLeave,
     releaseIfOff,
+    refreshOwnership,
     clearSession,
   };
 }

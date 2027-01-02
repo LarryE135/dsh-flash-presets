@@ -4,6 +4,7 @@ const SHELL = new Set(["bash", "pwsh", "fl_bash"]);
 export const isShell = name => SHELL.has(name);
 const BLOCKED = new Set(["APPROVAL_REJECTED", "APPROVAL_CANCELLED", "APPROVAL_UNAVAILABLE"]);
 const MAX_ROWS = 24;
+const MAX_PLAN_CHARS = 65536;
 const APPROVED = "Plan approved — plan mode exited; carry out the plan starting with your next step.";
 
 const SPILL_WARNING_RE = /^(?:(?:full (?:stdout|stderr) (?:not saved|saved only)|could not save the full (?:stdout|stderr))[^;]*)(?:;\s*(?:full (?:stdout|stderr) (?:not saved|saved only)|could not save the full (?:stdout|stderr))[^;]*)*$/;
@@ -109,18 +110,33 @@ function planRows(markdown) {
   if (typeof markdown !== "string") return [];
   const subChecks = [], topChecks = [], boxes = [], steps = [];
   let fence = "", acceptanceLevel = 0, inTopAcceptance = false, topTitleOpen = false, topHasOtherSubheading = false, seenHeading = false;
-  for (const line of markdown.slice(0, 65536).split(/\r?\n/)) {
+  let pending;
+  function flush(cut = false) {
+    if (!pending) return;
+    // 解析上限可能恰好落在命令末尾。被截断的项目不能与独立命令或已完成待办相匹配。
+    const item = pending.parts.join(" ") + (cut ? "…" : "");
+    if (acceptanceLevel) {
+      if (subChecks.length <= MAX_ROWS) subChecks.push(item);
+    } else {
+      if (inTopAcceptance && topChecks.length <= MAX_ROWS) topChecks.push(item);
+      const list = pending.box ? boxes : steps;
+      if (list.length <= MAX_ROWS) list.push(item);
+    }
+    pending = undefined;
+  }
+  for (const line of markdown.slice(0, MAX_PLAN_CHARS).split(/\r?\n/)) {
     if (!fence) {
       const openMatch = /^\s*(?:(`{3,})[^`]*$|(~{3,}))/.exec(line);
       const openDelim = openMatch?.[1] ?? openMatch?.[2];
-      if (openDelim) { fence = openDelim; continue; }
+      if (openDelim) { flush(); fence = openDelim; continue; }
     } else {
       const closeDelim = /^\s*(`{3,}|~{3,})\s*$/.exec(line)?.[1];
       if (closeDelim && closeDelim[0] === fence[0] && closeDelim.length >= fence.length) fence = "";
       continue;
     }
-    const heading = /^\s*(#{1,6})(?:\s|$)/.exec(line);
+    const heading = /^ {0,3}(#{1,6})(?:\s|$)/.exec(line);
     if (heading) {
+      flush();
       const level = heading[1].length;
       const matches = ACCEPTANCE_RE.test(line);
       if (level === 1) {
@@ -151,18 +167,24 @@ function planRows(markdown) {
       seenHeading = true;
       continue;
     }
-    const match = /^\s*(?:[-*+]|\d+[.)、])\s+(?:\[([ xX])\]\s+)?(.+)/.exec(line);
-    if (!match) continue;
-    const item = match[2].trim();
-    if (!item) continue;
-    if (acceptanceLevel) {
-      if (subChecks.length <= MAX_ROWS) subChecks.push(item);
-    } else {
-      if (inTopAcceptance && topChecks.length <= MAX_ROWS) topChecks.push(item);
-      const list = match[1] !== undefined ? boxes : steps;
-      if (list.length <= MAX_ROWS) list.push(item);
+    // 四空格或制表符缩进的代码示例不能另起验收项。
+    const match = /^( {0,3}(?:[-*+]|\d+[.)、])\s+)(?:\[([ xX])\]\s+)?(.+)/.exec(line);
+    if (match) {
+      flush();
+      const item = match[3].trim();
+      if (item) pending = { box: match[2] !== undefined, indent: match[1].length, parts: [item] };
+    } else if (pending) {
+      const text = line.trim();
+      if (!text) pending.blank = true;
+      else if (/^ {0,3}(?:#|>|-{3,}\s*$)/.test(line)
+          || (pending.blank && line.search(/\S/) < pending.indent)) flush();
+      else {
+        pending.parts.push(text);
+        pending.blank = false;
+      }
     }
   }
+  flush(markdown.length > MAX_PLAN_CHARS);
   const checks = subChecks.length ? subChecks : (!topHasOtherSubheading && topChecks.length ? topChecks : []);
   return checks.length ? checks : boxes.length ? boxes : steps;
 }
@@ -173,14 +195,14 @@ function commandFor(label) {
 }
 
 export function createChecklist() {
-  let plan = [], todos = [], planTruncated = false, todosTruncated = false;
+  let plan = [], todos = [], planTruncated = false, todosTruncated = false, sourceTruncated = false;
   const completed = new Map();
   const commands = new Map();
   function reset() {
     plan = [];
     todos = [];
     completed.clear();
-    planTruncated = todosTruncated = false;
+    planTruncated = todosTruncated = sourceTruncated = false;
     commands.clear();
   }
   function trackCommands() {
@@ -222,6 +244,7 @@ export function createChecklist() {
           // 只清掉审批前的命令结论。纯正文或代码块没有计划项时仍显示本轮的待办。
           commands.clear();
           const rows = planRows(call.args?.plan);
+          sourceTruncated = typeof call.args?.plan === "string" && call.args.plan.length > MAX_PLAN_CHARS;
           planTruncated = rows.length > MAX_ROWS;
           plan = rows.slice(0, MAX_ROWS);
           trackCommands();
@@ -237,7 +260,7 @@ export function createChecklist() {
     },
     view() {
       const labels = plan.length ? plan : todos.map(t => t.content.trim());
-      const truncated = plan.length ? planTruncated : todosTruncated;
+      const rowsTruncated = plan.length ? planTruncated : todosTruncated;
       const rows = labels.map((label, i) => {
         const evidence = commands.get(commandFor(label))?.evidence;
         // 同名待办可以有不同状态。映射到计划时，只有全部同名项完成才标记。
@@ -245,7 +268,8 @@ export function createChecklist() {
         const status = claimed ? "claimed" : "unchecked";
         return { label: label.length > 180 ? label.slice(0, 179) + "…" : label, status, ...evidence };
       });
-      return { source: plan.length ? "plan" : rows.length ? "todos" : "none", truncated, rows };
+      return { source: plan.length ? "plan" : rows.length ? "todos" : "none",
+        truncated: sourceTruncated || rowsTruncated, sourceTruncated, rowsTruncated, rows };
     },
   };
 }

@@ -1,5 +1,5 @@
 // 会话诊断只在面板请求时折叠，绝不订阅 token 流、修改历史或投递提示。
-import { createChecklist, isShell, resultId } from "./acceptance.js?api=3";
+import { createChecklist, isShell, resultId } from "./acceptance.js?api=4";
 
 const count = n => Number.isSafeInteger(n) && n >= 0;
 const isPtcRunner = name => name === "run_code" || name === "cua_run_code";
@@ -62,6 +62,7 @@ function createFold(evidence) {
     calls: 0, timed: 0, toolMs: 0, failures: 0, ptcRuns: 0, ptcActions: 0, ptcFailures: 0,
     repeatedFailures: 0, redeclarations: 0, ptcResetPairs: 0,
   };
+  let completedRunActions = 0;
   const calls = new Map(), nested = new Map();
   const reads = new Map(), pruned = new Set(), summaries = new Set();
   const lastReads = new Map();
@@ -117,6 +118,8 @@ function createFold(evidence) {
     const marker = shell && /\[exit code: (?!0\])\-?\d+\]\s*$/.test(tail);
     const failed = result.isError === true || fact?.status === "failed" || fact?.status === "blocked" || (!fact && marker);
     if (inner) {
+      // 子调用有完整起止就同时计总量与失败量，外层跨窗口或尚未结束也一样。
+      stats.ptcActions++;
       if (failed) stats.ptcFailures++;
       const outer = calls.get(call.root);
       if (isPtcRunner(outer?.name)) outer.actions = (outer.actions ?? 0) + 1;
@@ -129,7 +132,7 @@ function createFold(evidence) {
       }
       if (isPtcRunner(call.name)) {
         stats.ptcRuns++;
-        stats.ptcActions += call.actions ?? 0;
+        completedRunActions += call.actions ?? 0;
       }
       if (call.reads.length) reads.set(event.seq, call.reads);
     }
@@ -209,7 +212,10 @@ function createFold(evidence) {
       case "tool/ptc-dispatch": finish(d, event, true); break;
     }
   }
-  return { push, view: () => ({ stats, usage: usage.view(), acceptance: checklist.view() }) };
+  return { push, view: () => ({
+    stats, usage: usage.view(), acceptance: checklist.view(),
+    ptcActionsPerRun: stats.ptcRuns ? completedRunActions / stats.ptcRuns : null,
+  }) };
 }
 
 // 取一次 seq 水位，逐页读当前分支自己的事件。0.2.x 没有异步 API 才用其同步快照。
