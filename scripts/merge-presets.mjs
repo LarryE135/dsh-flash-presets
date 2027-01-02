@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // 跨平台 profile 补丁托管块合并器（install.sh 与 install.ps1 共用；--patch / --remove / --check；exit 3=非块状数组）。
 import { BUNDLE_ONLY_PRESET_IDS, STANDALONE_PRESET_IDS } from '../lib/preset-catalog.js';
-import { BEGIN, END, assertEquivalent, stripBlock } from './lib/managed-block.mjs';
+import { BEGIN, END, assertEquivalent, insertTarget, stripBlock } from './lib/managed-block.mjs';
 import { readOptions } from './lib/cli-options.mjs';
-import { tryDshVersion } from './lib/run-dsh.mjs';
+import { isHistoricalInstallerRow } from './lib/standalone-history.mjs';
 import { backupPatch, replacePatch } from './lib/patch-file.mjs';
 import { withoutRuntimeBlock } from './lib/runtime-block.mjs';
 import { spawnSync } from 'node:child_process';
@@ -13,7 +13,7 @@ import { composedRows, PRESET_PLUGIN, presetDefinitions, readProfileBundles } fr
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { standaloneCompaction, resolvePlatformTags } from './platform-tags.mjs';
+import { standaloneCompaction, standaloneHost, resolvePlatformTags } from './platform-tags.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url)); // never URL.pathname on Windows
 const pkgInstallSpec = (() => {
@@ -64,12 +64,7 @@ function detectEol(s) {
   return crlf > lf ? '\r\n' : '\n';
 }
 
-// 独立安装只能写普通 YAML。保留完整宿主版本，用于选择展示层和压缩策略。
-// 只在安装器运行时查询一次 CLI，离线合并和未安装 CLI 时沿用旧格式。
-const version = opts.installer && !opts.remove && tryDshVersion({ timeout: 10000 });
-const host = /^v?(\d+)\.(\d+)\./.exec(version ?? '');
-const modern = host && (Number(host[1]) > 0 || Number(host[2]) >= 4) ? version : false;
-function standaloneBody(source, userBasicCfg, modernHost = modern) {
+function standaloneBody(source, userBasicCfg, modernHost) {
   const body = resolvePlatformTags(source, process.platform, process.env, userBasicCfg, modernHost);
   return body.replace(
     /^([ \t]*)- id: tool-presentation\n\1  name: 'dsh-flash-presets\/hybrid'\s*$/m,
@@ -127,9 +122,7 @@ function idOfBody(body) {
   return m === null ? '' : m[1];
 }
 
-// opts.skipIds：用户改过的那几条 id —— 不再写我们的一份，否则同 id 会有两张卡。
-function buildBlock(eol = '\n', opts = {}) {
-  const skip = opts.skipIds instanceof Set ? opts.skipIds : new Set(opts.skipIds || []);
+function buildBodies(opts) {
   const userBasicCfg = opts.userBasicCfg ?? null;
   const bodies = FILES.map(name => {
     const file = path.join(presetsDir, name);
@@ -139,21 +132,18 @@ function buildBlock(eol = '\n', opts = {}) {
     if (!m) throw new Error(name + ': 找不到行首的 - insert: 条目');
     // 落盘前把 !!js 平台标签解成布尔，并将混合展示层转为宿主原生 PTC：用户机器上的独立补丁必须是普通 YAML
     return standaloneBody(text.slice(m.index + m[0].length).replace(/\s+$/, ''), userBasicCfg, opts.modern);
-  }).filter((body) => !skip.has(idOfBody(body)));
-  if (opts.legacyV3 === true) {
-    const v3 = buildV3CompatBody(userBasicCfg, opts.modern);
-    if (!skip.has(idOfBody(v3))) bodies.push(v3);
-  }
-  if (opts.legacyLite === true) {
-    const lite = buildLiteCompatBody(userBasicCfg, opts.modern);
-    if (!skip.has(idOfBody(lite))) bodies.push(lite);
-  }
-  if (opts.legacyBalance === true) {
-    const bal = buildBalanceCompatBody(userBasicCfg, opts.modern);
-    if (!skip.has(idOfBody(bal))) bodies.push(bal);
-  }
-  if (bodies.length === 0) return '';   // 全被 skipIds 跳过：不写空块，写出来是 insert: null
-  return (BEGIN + '\n- insert:\n' + bodies.join('\n') + '\n' + END + '\n').replace(/\n/g, eol);
+  });
+  if (opts.legacyV3) bodies.push(buildV3CompatBody(userBasicCfg, opts.modern));
+  if (opts.legacyLite) bodies.push(buildLiteCompatBody(userBasicCfg, opts.modern));
+  if (opts.legacyBalance) bodies.push(buildBalanceCompatBody(userBasicCfg, opts.modern));
+  return new Map(bodies.map(body => [idOfBody(body), body]));
+}
+
+function buildBlock(eol, bodies, target = {}) {
+  if (!bodies.size) return ''; // 不写空块，写出来是 insert: null
+  const fields = Object.entries(target).map(([key, value]) => key + ': ' + JSON.stringify(value));
+  const header = '- ' + [...fields, 'insert:'].join('\n  ');
+  return [BEGIN, header, ...bodies.values(), END, ''].join('\n').replace(/\n/g, eol);
 }
 
 const INSTALLER_IDS = new Set([
@@ -165,62 +155,128 @@ const INSTALLER_IDS = new Set([
 // 比较解析后的完整行，包括数组顺序、规则正文和布尔开关。认领与生成采用独立版本选择。
 function knownInstallerRows(userBasicCfg) {
   return [false, '0.4.0-alpha.1', '0.4.0-rc.2'].flatMap(modern => {
-    const block = buildBlock('\n', { modern, legacyV3: true, legacyLite: true, legacyBalance: true, userBasicCfg });
+    const block = buildBlock('\n', buildBodies({ modern, legacyV3: true, legacyLite: true, legacyBalance: true, userBasicCfg }));
     return readItems(block)[0].insert;
   });
 }
 
-function adoptForeignRows(text, anchor, userBasicCfg) {
+// 只遍历实际插入的插件组。预设内部的工具列表和顶层条件覆盖都不是注册位置。
+function* insertionLists(doc) {
+  const seen = new Set();
+  function* visit(owner, key, parent) {
+    const rows = owner[key];
+    if (seen.has(rows)) throw new Error('插件组循环或重复引用，无法确定预设位置。');
+    seen.add(rows);
+    yield { owner, key, rows, parent };
+    for (const row of rows) {
+      if (row?.group === true && Array.isArray(row.config)) yield* visit(row, 'config', parent);
+    }
+  }
+  for (const patch of doc) if (patch.insert) yield* visit(patch, 'insert', patch.id);
+}
+
+function adoptForeignRows(previous, userBasicCfg) {
+  let { text, anchor, target } = previous;
   const lines = text.split(/(?<=\n)/);
   const ranges = new WeakMap();
   const doc = readItems(text, { ranges });
-  const drop = new Set(), removed = [], expected = [];
+  const sources = [];
   let known;
   function installerRow(row, inInsert) {
     if (!INSTALLER_IDS.has(row?.id) || row.name !== PRESET_PLUGIN || row.id !== 'preset-' + row.config?.id) return false;
     // 仅 insert 内的历史四行存根是定义。顶层仅凭 name/config.id 不能区分条件覆盖。
     if (inInsert && isDeepStrictEqual(row, { id: row.id, name: row.name, config: { id: row.config.id } })) return true;
+    if (isHistoricalInstallerRow(row)) return true;
     known ??= knownInstallerRows(userBasicCfg);
     return known.some(other => isDeepStrictEqual(row, other));
   }
-  function erase(item) {
+
+  const custom = new Set(), conditional = [];
+  for (const { owner, key, rows, parent } of insertionLists(doc)) {
+    const mine = rows.filter(row => installerRow(row, true));
+    if (mine.length) sources.push({ owner, key, mine });
+    for (const row of rows) {
+      if (row?.name !== PRESET_PLUGIN || !INSTALLER_IDS.has('preset-' + row.config?.id)) continue;
+      if (!mine.includes(row)) custom.add('preset-' + row.config.id);
+      if (parent) conditional.push({ parent, row });
+    }
+  }
+  for (const owner of doc)
+    if (!owner.insert && installerRow(owner, false)) sources.push({ owner, mine: [owner] });
+  const adopted = sources.flatMap(({ mine }) => mine);
+  const prior = [...(previous.managed ?? []), ...adopted];
+  const bodies = new Map();
+  if (!opts.remove) {
+    // 不把几个位置的定义折叠到第一处。夹在其中的覆盖、父组和条件可能不同。
+    if (sources.length + Number(!!previous.managed) > 1 || new Set(prior.map(row => row.id)).size !== prior.length)
+      throw new Error('历史安装行分散或重复，无法确定原有分组和顺序，请先手动核对。');
+    const registrations = composedRows(doc, { patch: true, skipDisabledGroups: false, honorDelete: false });
+    const existing = presetDefinitions(registrations, { includeDisabled: true });
+    for (const { parent, row } of conditional) {
+      if (existing.get(row.config.id)?.id !== row.id)
+        throw new Error('无法确认原有父组 ' + parent + ' 中的预设，取消写入。');
+    }
+    for (const id of existing.keys()) {
+      if (id.startsWith('flash-lean-ptc') && !adopted.some(row => row.config.id === id))
+        custom.add('preset-' + id);
+    }
+    const modern = standaloneHost(prior, { probeCli: opts.installer });
+    const generated = buildBodies({ modern, userBasicCfg,
+      legacyV3: keepLegacyV3, legacyLite: keepLegacyLite, legacyBalance: keepLegacyBalance });
+    // 保留原有安装行之间的相对顺序，新增预设排在原有行之后。
+    for (const id of [...prior.map(row => row.id), ...generated.keys()]) {
+      if (!custom.has(id) && generated.has(id)) bodies.set(id, generated.get(id));
+    }
+  }
+
+  function replace(item, replacement = '') {
     const range = ranges.get(item);
     if (!range || !/^\s*-(?:\s|$)/.test(lines[range[0]])) throw new Error('无法确定历史安装行的源范围，取消写入。');
     const [start, after] = range;
     // 不吞掉相邻条目的独立注释。删除后的结构还要与预期节点逐项比对。
     for (let i = start; i < Math.min(after, lines.length); i++) {
-      if (lines[i].trimStart().startsWith('#')) continue;
-      drop.add(i);
+      if (!lines[i].trimStart().startsWith('#')) lines[i] = '';
     }
+    lines[start] = replacement;
   }
-  for (const patch of doc) {
-    if (Array.isArray(patch.insert)) {
-      const mine = patch.insert.filter(row => installerRow(row, true));
-      if (mine.length) {
-        anchor ??= ranges.get(patch)?.[0];
-        removed.push(...mine.map(row => row.id));
-        if (mine.length === patch.insert.length) {
-          if (Object.keys(patch).some(key => !['id', 'before', 'after', 'insert'].includes(key)))
-            throw new Error('历史安装行含未知包装字段，取消写入。');
-          erase(patch);
-        } else {
-          mine.forEach(erase);
-          expected.push({ ...patch, insert: patch.insert.filter(row => !mine.includes(row)) });
+  const expected = doc.slice();
+  for (const { owner, key, mine } of sources) {
+    if (!key || (key === 'insert' && mine.length === owner.insert.length)) {
+      if (key) target = insertTarget(owner);
+      anchor = ranges.get(owner)?.[0];
+      replace(owner);
+      expected.splice(expected.indexOf(owner), 1);
+    } else {
+      // 混合数组不能抽出另建根块。只替换对应行，不让托管标记包住用户的兄弟节点。
+      const extra = [...bodies.keys()].filter(id => !mine.some(row => row.id === id));
+      owner[key] = owner[key].flatMap(row => {
+        if (!mine.includes(row)) return [row];
+        const ids = [...(bodies.has(row.id) ? [row.id] : []), ...(row === mine.at(-1) ? extra : [])];
+        const content = ids.map(id => bodies.get(id)).join('\n');
+        const rows = content ? readItems('- insert:\n' + content)[0].insert : [];
+        if (!isDeepStrictEqual(rows, [row])) {
+          const start = ranges.get(row)?.[0];
+          const indent = lines[start]?.match(/^ */)?.[0];
+          const formatted = content.replace(/^    /gm, indent).replace(/\n/g, eol);
+          replace(row, formatted ? formatted + eol : '');
         }
-        continue;
+        return rows;
+      });
+      if (key === 'config' && !owner.config.length) {
+        // 卸载组内最后一项也要保留父组的空数组和用户注释。
+        let i = ranges.get(mine[0])[0] - 1;
+        while (i >= 0 && (!lines[i].trim() || lines[i].trimStart().startsWith('#'))) i--;
+        if (!/^ *config: *(?:#.*)?\s*$/.test(lines[i])) throw new Error('无法定位父组的 config，取消写入。');
+        lines[i] = lines[i].replace('config:', 'config: []');
       }
-    } else if (installerRow(patch, false)) {
-      anchor ??= ranges.get(patch)?.[0];
-      removed.push(patch.id);
-      erase(patch);
-      continue;
+      bodies.clear();
     }
-    expected.push(patch);
   }
-  const rest = lines.filter((_, i) => !drop.has(i)).join('');
+  const rest = lines.join('');
   assertEquivalent(rest, expected);
-  const pos = anchor === undefined ? undefined : lines.slice(0, anchor).filter((_, i) => !drop.has(i)).join('').length;
-  return { text: rest, removed, pos, expected };
+  const pos = anchor === undefined ? undefined : lines.slice(0, anchor).join('').length;
+  return { text: rest, removed: adopted.map(row => row.id), custom: [...custom], pos, expected,
+    block: buildBlock(eol, bodies, target), target };
 }
 
 const original = fs.existsSync(patchPath) ? fs.readFileSync(patchPath) : null;
@@ -262,9 +318,9 @@ try {
   }
   previous = stripBlock(raw);
   for (const row of previous.managed ?? []) legacyDefinitions.add(row.config.id);
-  for (const row of readItems(previous.text)) {
-    for (const item of row.insert ?? [])
-      if (item.name === PRESET_PLUGIN && item.id === 'preset-' + item.config?.id)
+  for (const { rows } of insertionLists(readItems(previous.text))) {
+    for (const item of rows)
+      if (item?.name === PRESET_PLUGIN && item.id === 'preset-' + item.config?.id)
         legacyDefinitions.add(item.config.id);
   }
 } catch (error) {
@@ -322,7 +378,8 @@ let adopted = [];
 let keptCustom = [];
 try {
   const userBasicCfg = standaloneCompaction(previous.text);
-  const adopt = adoptForeignRows(previous.text, previous.anchor, userBasicCfg);
+  const adopt = adoptForeignRows(previous, userBasicCfg);
+  keptCustom = adopt.custom;
   raw = adopt.text;
   adopted = adopt.removed;
   if (flag('--remove')) {
@@ -335,16 +392,7 @@ try {
     }
   } else {
     const body = raw.split(/\r?\n/).filter(l => l.trim() && !l.trimStart().startsWith('#'));
-    const registrations = composedRows(adopt.expected, { patch: true, skipDisabledGroups: false, honorDelete: false });
-    const existing = presetDefinitions(registrations, { includeDisabled: true });
-    keptCustom = [...existing.keys()].filter(id => id.startsWith('flash-lean-ptc')).map(id => 'preset-' + id);
-    const block = buildBlock(eol, {
-      legacyV3: keepLegacyV3,
-      legacyLite: keepLegacyLite,
-      legacyBalance: keepLegacyBalance,
-      skipIds: new Set(keptCustom),
-      userBasicCfg,
-    });
+    const block = adopt.block;
     if (adopt.pos !== undefined && block && !body.some(isEmptyArray)) {
       out = raw.slice(0, adopt.pos) + block + raw.slice(adopt.pos);
     } else if (body.length === 0 || (body.length === 1 && isEmptyArray(body[0]))) {
@@ -365,7 +413,10 @@ try {
     }
   }
   // 安装与卸载均在写盘前重新解析，确认只改了已认领节点，缺少 js-yaml 时同样执行。
-  assertEquivalent(stripBlock(out).text, adopt.expected);
+  const candidate = stripBlock(out);
+  assertEquivalent(candidate.text, adopt.expected);
+  if (adopt.block && !isDeepStrictEqual(candidate.target, adopt.target ?? {}))
+    throw new Error('原有预设的父组或定位条件发生变化，取消写入。');
   if (!opts.remove) {
     const result = composedRows(readItems(out), { patch: true, honorDelete: false, skipDisabledGroups: false });
     const installed = presetDefinitions(result, { includeDisabled: true });
@@ -388,13 +439,13 @@ if (!looksLikeYamlArray(out)) {
 
 const rows = [...out.matchAll(/^\s+- id: ['"]?(preset-[^\s'"]+)['"]?\s*(?:#.*)?$/gm)].map(m => m[1]);
 if (adopted.length > 0) {
-  console.log('已认领托管块外的历史残留: ' + adopted.join(', ') + '（内容与安装器写入的一致，已由托管块取代）');
+  console.log('已认领托管块外的历史残留: ' + adopted.join(', ') + (opts.remove ? '（卸载）' : '（按原位置更新）'));
 }
 if (keptCustom.length > 0) {
   const managed = keptCustom.filter((id) => INSTALLER_IDS.has(id));
   const foreign = keptCustom.filter((id) => !managed.includes(id));
   if (managed.length > 0) {
-    console.log('你改过这几条 → 本次不覆盖、也不另写一份（同 id 只留你的）：' + managed.join(', '));
+    console.log('以下行未匹配安装器原文，已保留，请手动核对：' + managed.join(', '));
   }
   if (foreign.length > 0) {
     console.log('已保留你自己加的预设行: ' + foreign.join(', ') + '（不在安装器管理的 id 内；不动它）');

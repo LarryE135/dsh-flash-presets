@@ -5,3 +5,8 @@ export const readmeVersionPrefixes = {
   "README.ru.md": "Текущая версия: ",
 };
 export const readmeFiles = Object.keys(readmeVersionPrefixes);
+
+// Shields 静态徽章用双连字符表示版本中的一个连字符。
+export const dshBadge = /(?<=<img [^>\n]*src=")https:\/\/img\.shields\.io\/badge\/DSH-[^"\n]+/g;
+export const dshBadgeUrl = range =>
+  "https://img.shields.io/badge/DSH-" + encodeURIComponent(range).replaceAll("-", "--") + "-181f1b?style=flat-square";

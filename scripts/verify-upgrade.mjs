@@ -200,7 +200,7 @@ async function loadHotUpgrade(dir) {
     'tool-concurrency.js': 'export const installToolConcurrency = () => { throw new Error("stale tool-concurrency"); }; export const sessionTools = () => [];',
   };
   const legacyApis = {
-    'fl-bash.js': [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+    'fl-bash.js': [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
     'fl-bash/approval-ui.js': [2, 3],
     'fl-bash/env.js': [2, 3],
     'fl-bash/runtime-bin.js': [2],
@@ -208,29 +208,29 @@ async function loadHotUpgrade(dir) {
     'fl-bash/standby.js': [2, 3, 4, 5, 6, 7],
     'alias-plugin.js': [2, 3, 4, 5],
     'core.js': [2, 3, 4, 5, 6],
-    'index.js': [2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
-    'delivery-gate.js': [2, 3, 4, 5, 6, 7],
+    'index.js': [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
+    'delivery-gate.js': [2, 3, 4, 5, 6, 7, 8],
     'package-integrity.js': [2, 3],
-    'settings-route.js': [2, 3, 4, 5, 6, 7],
-    'settings-store.js': [2, 3],
+    'settings-route.js': [2, 3, 4, 5, 6, 7, 8, 9],
+    'settings-store.js': [2, 3, 4, 5],
     'preset-alias.js': [2, 3, 4, 5],
-    'row-overrides.js': [2, 3, 4],
+    'row-overrides.js': [2, 3, 4, 5],
     'host-auth.js': [2],
     'tool-concurrency.js': [2, 3, 4, 5],
-    'monitor-route.js': [2, 3],
+    'monitor-route.js': [2, 3, 4],
     'plan-paths.js': [2, 3],
-    'plan-bridge.js': [2, 3, 4, 5, 6, 7],
-    'plan-routes.js': [2, 3, 4, 5, 6, 7, 8, 9],
-    'insights-route.js': [2, 3, 4, 5, 6, 7],
-    'insights.js': [2, 3],
+    'plan-bridge.js': [2, 3, 4, 5, 6, 7, 8],
+    'plan-routes.js': [2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+    'insights-route.js': [2, 3, 4, 5, 6, 7, 8],
+    'insights.js': [2, 3, 4],
     'prompt-cache.js': [2, 3],
     'fl-bash/coordinator.js': [2, 3],
-    'fl-bash/jobs.js': [2, 3, 4],
-    'plan-store.js': [2],
+    'fl-bash/jobs.js': [2, 3, 4, 5],
+    'plan-store.js': [2, 3, 4],
     'review-guard.js': [2],
-    'acceptance.js': [2],
+    'acceptance.js': [2, 3],
     'shell-preference.js': [2, 3, 4],
-    'compaction-config.js': [2, 3],
+    'compaction-config.js': [2, 3, 4],
     'compaction-budget.js': [2, 3],
     'plan-copy.js': [2],
   };
@@ -242,15 +242,15 @@ async function loadHotUpgrade(dir) {
   }
   // 单独预热 guidance 的旧版本，避免污染裸模块。
   fs.writeFileSync(path.join(lib, 'guidance.js'), 'export const isHybridGuidanceEnabled = () => false; export default { name: "old-guidance", apply() {} };');
-  for (const ver of [2, 3, 4, 5, 6, 7, 8, 9, 10]) await load('guidance.js', '?api=' + ver);
+  for (const ver of [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]) await load('guidance.js', '?api=' + ver);
   fs.cpSync(path.join(repo, 'lib'), lib, { recursive: true });
   fs.mkdirSync(path.join(dir, 'plan-mode-ui'));
   fs.writeFileSync(path.join(dir, 'plan-mode-ui/state.json'), '{"default":{"tier":"assess"}}');
-  const { createPlanStore } = await load('plan-store.js', '?api=3');
+  const { createPlanStore } = await load('plan-store.js', '?api=5');
   assert.equal(createPlanStore().getState().default.tier, 'assess');
   fs.mkdirSync(path.join(dir, 'flash-presets'));
   fs.writeFileSync(path.join(dir, 'flash-presets/settings.json'), '{"context":{"presets":{"flash-lean-ptc-v3-5":{"retainTokens":12345}}}}');
-  const { createSettingsStore } = await load('settings-store.js', '?api=4');
+  const { createSettingsStore } = await load('settings-store.js', '?api=6');
   const store = createSettingsStore({ env: { DSH_HOME: dir } });
   assert.equal(store.getState().context.presets['flash-lean-ptc-v3-5'].retainTokens, 12345);
   const bundleMod = await load('bundle.js');

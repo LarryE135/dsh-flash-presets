@@ -4,12 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolvePlatformTags, standaloneCompaction } from './platform-tags.mjs';
+import { resolvePlatformTags, standaloneCompaction, standaloneHost } from './platform-tags.mjs';
 import { readItems } from './lib/patch-yaml.mjs';
 import { stripBlock } from './lib/managed-block.mjs';
 import { composedRows, presetDefinitions, readProfileBundles } from './lib/preset-profile.mjs';
 import { resolveCompactionConfig } from '../lib/compaction-config.js';
-import { tryDshVersion } from './lib/run-dsh.mjs';
 
 // 必须用 fileURLToPath，避免 Windows 下 URL.pathname 生成 /D:/...
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -309,10 +308,10 @@ if (bundleInstalled === undefined) {
   check(scriptBlock, 'profile 补丁里有托管块标记');
   try {
     const manual = standaloneCompaction(text);
-    const hostVersion = tryDshVersion({ timeout: 10000 }) || 'unknown';
     const definitions = presetDefinitions(composedRows(readItems(text), {
       patch: true, honorDelete: false, skipDisabledGroups: false,
     }), { includeDisabled: true });
+    const hostVersion = standaloneHost([definitions.get('flash-lean-ptc-v3-5')], { probeCli: true });
     for (const [name, exp] of Object.entries(EXPECT)) {
       const preset = definitions.get(name)?.config;
       if (!preset) {
@@ -339,9 +338,9 @@ if (bundleInstalled === undefined) {
       check(!plugin('tool-workflow') && plugin('tool-subagent-control')?.config?.interrupt === false, '不挂载 workflow 与 interrupt_agent');
       const ptc = plugin('tool-presentation');
       const modern = ptc?.name === '@deepseek-ai/dsh-tool-registry-ptc';
-      check(!ptc?.disabled && (modern || (ptc?.name === '@deepseek-ai/dsh-agent-tool-presentation' && ptc.config?.mode === 'ptc')),
+      check(!ptc?.disabled && (hostVersion ? modern : ptc?.name === '@deepseek-ai/dsh-agent-tool-presentation' && ptc.config?.mode === 'ptc'),
             '宿主原生 PTC 展示层');
-      if (modern) check(cfg?.retainTail === expected.retainTail && cfg?.quoteTokens === expected.quoteTokens,
+      check(cfg?.retainTail === expected.retainTail && cfg?.quoteTokens === expected.quoteTokens,
             '实际保留开关和摘录预算符合宿主版本与手动配置');
       check(!/\/(home|Users)\/[^ ]*\/\.dsh\//.test(JSON.stringify(preset)), '已装预设里未写入本机 DSH_HOME 绝对路径');
     }

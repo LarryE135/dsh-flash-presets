@@ -111,10 +111,12 @@ try {
 
 // 5) 模拟宿主分阶段启动、超时与插件失败，无需安装 DSH。
 run("宿主启动探针、历史兼容与办公基准校验", "node", ["--test", "tools/probe/host-boot-ready.test.mjs", "scripts/test-audit-guards.mjs"]);
+run("面板设置与 JS 作业调用层", "node", ["--test", "scripts/test-panel-settings.mjs", "plugins/flash-sh/test/js-jobs.mjs"]);
 
 // 6) 端到端自测（含「README 必须有当前版本小节」这类断言，CI 里挂在 Self-test 步）
 // 显式清除父进程 DSH_HOME 并固定 DSH_PROFILE=web，确保与桌面宿主环境彻底隔离。
 if (hasBash) {
+  run("A/B 预检与批处理", "node", ["--test", "scripts/test-ab-run.mjs"], { AB_TEST_BASH: BASH_BIN });
   run("Self-test（bash 端到端）", BASH_BIN, ["scripts/selftest.sh"], { DSH_HOME: undefined, DSH_PROFILE: "web" });
   run("整体组合自测", BASH_BIN, ["scripts/selftest-integration.sh"], { DSH_HOME: undefined, DSH_PROFILE: "web" });
 } else {

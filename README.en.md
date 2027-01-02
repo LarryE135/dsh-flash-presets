@@ -15,7 +15,7 @@
   <a href="https://www.npmjs.com/package/dsh-flash-presets"><img alt="npm version" src="https://img.shields.io/npm/v/dsh-flash-presets?style=flat-square&color=0a976a"></a>
   <a href="https://www.npmjs.com/package/dsh-flash-presets"><img alt="npm downloads" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FLarryE135%2Fdsh-flash-presets%2Fbadges%2Fbadges%2Fdownloads.json&style=flat-square"></a>
   <a href="https://github.com/LarryE135/dsh-flash-presets/actions/workflows/verify.yml"><img alt="CI Verify" src="https://img.shields.io/github/actions/workflow/status/LarryE135/dsh-flash-presets/verify.yml?branch=main&style=flat-square&label=CI"></a>
-  <a href="docs/版本与兼容性.md"><img alt="DSH compatibility" src="https://img.shields.io/badge/DSH-%3E%3D0.2.1--rc.5-181f1b?style=flat-square"></a>
+  <a href="docs/版本与兼容性.md"><img alt="DSH compatibility" src="https://img.shields.io/badge/DSH-%3E%3D0.4.0--rc.2-181f1b?style=flat-square"></a>
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/LarryE135/dsh-flash-presets?style=flat-square&color=5d6762"></a>
 </p>
 

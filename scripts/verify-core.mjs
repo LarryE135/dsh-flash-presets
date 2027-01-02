@@ -1991,6 +1991,10 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
       const vResetFalse = ss.validateContextPatch({ context: { resetAll: false, presets: { "flash-lean-ptc-v3-5": { thresholdRatio: 0.42 } } } });
       check(vResetFalse.ok === true && vResetFalse.resetAll === false && vResetFalse.presets["flash-lean-ptc-v3-5"]?.thresholdRatio === 0.42,
         "settings-store：resetAll: false 搭配 presets 时正常校验并保留 presets 变更", JSON.stringify(vResetFalse));
+      assert.equal(fs.existsSync(store.filePath()), false);
+      store.update(base => ss.applyContextPatch(base, vResetFalse));
+      assert.equal(ss.createSettingsStore({ env }).presetRow("flash-lean-ptc-v3-5").thresholdRatio, 0.42);
+      check(true, "FR01 设置文件首次写入可初始化并重新加载");
 
       // 写入磁盘并保留未知未来 features 命名空间
       fs.mkdirSync(path.join(sHome, "flash-presets"), { recursive: true });
@@ -2051,6 +2055,7 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
         },
       };
       const syncer = sr.createCompactionSynchronizer(fakeCtx, { getPresetCompactionById: () => byId });
+      let notifications = 0;
       const handler = sr.createSettingsHandler({
         version: pkgJ.version,
         store,
@@ -2058,6 +2063,7 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
         userBasicCfg: null,
         env,
         onSettingsChanged: (nextState, opts) => {
+          notifications++;
           for (const id of Object.keys(byId)) {
             const r = cc.resolveCompactionConfig({}, env, null, id, nextState);
             byId[id] = { auto: r.auto, thresholdRatio: r.thresholdRatio, retainTokens: r.retainTokens, sources: r.sources };
@@ -2125,6 +2131,76 @@ check(flashRow.includes("name: 'dsh-flash-presets'") && flashRow.includes(expect
         }
         assert.equal((await get()).status, 200);
         check(true, "PLAN-15 设置不可读时不发布空快照，恢复后继续同步");
+      }
+      {
+        const file = store.filePath(), original = fs.readFileSync(file);
+        const [a, b] = Object.keys(byId);
+        const owner = { peer: { principal: { kind: "owner" } } };
+        const get = () => callRoute("GET", undefined, owner);
+        const post = () => callRoute("POST", { context: { presets: { [a]: { thresholdRatio: 0.61 } } } }, owner);
+        const row = { auto: false, thresholdRatio: 0.72, retainTokens: 9000 };
+        const presets = { [a]: { thresholdRatio: 0.46 }, [b]: row };
+        const features = { sample: 12, future: [{ nested: [true, null] }] };
+        const good = { schemaVersion: 1, context: { presets }, features };
+        fs.writeFileSync(file, JSON.stringify(good));
+        assert.equal((await get()).status, 200);
+        const active = store.getState(), count = notifications;
+        const bad = [
+          [good], null, false, {}, { ...good, context: [] }, { ...good, context: {} },
+          { ...good, context: { presets: [presets] } }, { ...good, context: { presets: null } },
+          { ...good, features: [] }, { ...good, features: null }, { ...good, features: { nested: [{ constructor: 1 }] } },
+          { ...good, schemaVersion: "1" }, { ...good, schemaVersion: null }, { ...good, schemaVersion: 2 },
+          { ...good, updatedAt: 1 }, { ...good, extra: 42 }, { ...good, context: { presets, extra: 42 } },
+          { ...good, context: { presets: { ...presets, unknown: row } } },
+          ...[[row], null, {}, false, { ...row, extra: 42 }, { ...row, auto: 0 }, { ...row, thresholdRatio: 0 },
+            { ...row, retainTokens: "2.5" }].map(value => ({ ...good, context: { presets: { ...presets, [b]: value } } })),
+        ];
+        const verifyRejected = async (bytes) => {
+          assert.equal((await post()).status, 503);
+          assert.equal(store.getState(), active);
+          assert.equal(notifications, count);
+          assert.deepEqual(fs.readFileSync(file), bytes);
+        };
+        for (const text of ["{", ...bad.map(value => JSON.stringify(value))]) {
+          const bytes = Buffer.from(text);
+          fs.writeFileSync(file, bytes);
+          assert.equal((await get()).status, 503, text);
+          assert.deepEqual(store.load(), active);
+          await verifyRejected(bytes);
+        }
+        assert.throws(() => ss.createSettingsStore({ env }).save());
+        assert.equal(byId[b].thresholdRatio, 0.72);
+        assert.equal(byId[b].auto, false);
+        check(true, "FR01 异常根、版本、容器、行或字段拒绝 GET/POST，原文件、最后快照和回调次数不变");
+
+        // 提交前锁丢失，重试也失败，不能提交内存或广播已应用的假象。
+        const bytes = Buffer.from(JSON.stringify(good));
+        fs.writeFileSync(file, bytes);
+        const update = store.update;
+        try {
+          store.update = mutate => update(base => {
+            fs.unlinkSync(file + ".lock");
+            return mutate(base);
+          });
+          await verifyRejected(bytes);
+        } finally { store.update = update; }
+
+        // 文件修复后直接 POST。较早的实例须在锁内读到另一实例最近保存的 B。
+        const legacy = { context: { presets: { [b]: { thresholdRatio: "0.99", retainTokens: "600000" } } }, features };
+        fs.writeFileSync(file, JSON.stringify(legacy));
+        const other = ss.createSettingsStore({ env });
+        other.update(base => ss.applyContextPatch(base, ss.validateContextPatch({ context: { presets: { [b]: { auto: false } } } })));
+        assert.equal((await post()).status, 200);
+        assert.equal(notifications, count + 1);
+        const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+        assert.equal(saved.schemaVersion, 1);
+        assert.equal(saved.context.presets[a].thresholdRatio, 0.61);
+        assert.deepEqual(saved.context.presets[b], { auto: false, thresholdRatio: 0.99, retainTokens: 600000 });
+        assert.deepEqual(saved.features, features);
+        assert.deepEqual(store.presetRow(b), saved.context.presets[b]);
+        fs.writeFileSync(file, original);
+        assert.equal((await get()).status, 200);
+        check(true, "FR01 提交失败不广播，恢复后保留旧格式数值、嵌套 features 和其他实例的更新");
       }
 
       // 第十四轮 P1-11：buildSettingsSnapshot 输出 fallback / fallbackRatio（清掉 panel 层后的真实回退值）

@@ -1,4 +1,4 @@
-# 手动触发的安全发版流水线（两阶段权限隔离：verify 无发版凭据 + publish-npm 零第三方依赖 OIDC / npm publish --provenance）。
+# 手动触发的安全发版流水线。仅 publish-npm 有 OIDC 权限，上传后的只读复核可独立重跑。
 #
 # 从已合入 main 的签名版本标签派发，ref 和输入 tag 必须相同。dry_run 默认为 true。
 # 发布前须将 GitHub release 环境限制为受审的 v* 标签，并在 npm Trusted Publisher 绑定该环境。
@@ -15,6 +15,11 @@ on:
         description: "仅演练（执行全套门禁 + --dry-run，不实际发布到 npm）"
         required: true
         default: true
+        type: boolean
+      verify_only:
+        description: "仅复核已上传版本（优先于 dry_run，不执行发布，需选择原渠道）"
+        required: false
+        default: false
         type: boolean
       dist_tag:
         description: "目标 npm dist-tag（auto：预发布走 next、正式版走 latest；仍受版本序检查门禁约束）"
@@ -123,6 +128,7 @@ jobs:
           echo "✓ tag $INPUT_TAG ($TAG_SHA) 在 origin/main 上且与 package.json / publishedVersion / README / 安装器 ($PKG_VER) 一致"
 
       - name: 核对该提交的 verify.yml CI 全部通过且无失败/进行中 run
+        if: ${{ !inputs.verify_only }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -132,6 +138,7 @@ jobs:
             | node scripts/check-release-ci.mjs
 
       - name: 安装锁版 js-yaml@4.1.0 并运行全量发版前门禁
+        if: ${{ !inputs.verify_only }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -144,6 +151,7 @@ jobs:
           bash scripts/selftest.sh
 
       - name: 核对随包 flash-sh.exe 与 LarryE135/fl-bash Release 逐字节一致
+        if: ${{ !inputs.verify_only }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -155,6 +163,7 @@ jobs:
         shell: bash
         env:
           INPUT_DIST_TAG: ${{ inputs.dist_tag || 'auto' }}
+          VERIFY_ONLY: ${{ inputs.verify_only }}
         run: |
           set -euo pipefail
           case "$INPUT_DIST_TAG" in
@@ -168,11 +177,14 @@ jobs:
               echo "✖ 非法 dist_tag：$INPUT_DIST_TAG" >&2
               exit 1 ;;
           esac
-          npm view dsh-flash-presets versions dist-tags --json --registry=https://registry.npmjs.org/ --prefer-online --fetch-retries=0 \
-            | node scripts/check-publish-version.mjs "$PKG_VER" "$DIST_TAG"
+          if [ "$VERIFY_ONLY" != true ]; then
+            npm view dsh-flash-presets versions dist-tags --json --registry=https://registry.npmjs.org/ --prefer-online --fetch-retries=0 \
+              | node scripts/check-publish-version.mjs "$PKG_VER" "$DIST_TAG"
+          fi
           echo "dist_tag=$DIST_TAG" >> "$GITHUB_OUTPUT"
 
       - name: 从标签试打包并核验 Release 附件清单
+        if: ${{ !inputs.verify_only }}
         shell: bash
         run: |
           set -euo pipefail
@@ -186,7 +198,7 @@ jobs:
   publish-npm:
     name: publish-npm (${{ inputs.tag }}, dry_run=${{ inputs.dry_run }})
     needs: verify
-    if: github.ref_type == 'tag' && github.ref_name == inputs.tag && github.sha == needs.verify.outputs.tag_sha
+    if: github.ref_type == 'tag' && github.ref_name == inputs.tag && github.sha == needs.verify.outputs.tag_sha && !inputs.verify_only
     environment: release
     env:
       RELEASE_TAG_OBJECT: ${{ needs.verify.outputs.tag_object }}
@@ -308,10 +320,29 @@ jobs:
           fi
           redact_log "$TMP_LOG" | grep -vE '^(npm verbose|npm http)' || true
 
+  # 阶段 3：只读作业，可单独重跑，也可在相同标签上手动选择 verify_only。
+  verify-published:
+    needs: [verify, publish-npm]
+    if: >-
+      needs.verify.result == 'success' && !cancelled() &&
+      (inputs.verify_only || (!inputs.dry_run && needs.publish-npm.result == 'success'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.tag_sha }}
+          fetch-depth: 1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
       - name: 发布后复核 registry 生效、包内容、gitHead 与 attestations
-        if: env.DRY_RUN == 'false'
         shell: bash
         env:
+          RELEASE_TAG_OBJECT: ${{ needs.verify.outputs.tag_object }}
           GH_TOKEN: ${{ github.token }}
           PKG_VER: ${{ needs.verify.outputs.pkg_ver }}
           TAG_SHA: ${{ needs.verify.outputs.tag_sha }}
@@ -320,6 +351,6 @@ jobs:
           set -euo pipefail
           node scripts/verify-release-hygiene.mjs --publish
           npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP" >/dev/null
-          node scripts/verify-published.mjs --version "$PKG_VER" --tag "$NPM_DIST_TAG" --commit "$TAG_SHA" \
+          node scripts/verify-published.mjs --timeout 600 --version "$PKG_VER" --tag "$NPM_DIST_TAG" --commit "$TAG_SHA" \
             --tarball "$RUNNER_TEMP/dsh-flash-presets-$PKG_VER.tgz"
           node scripts/verify-release-hygiene.mjs --publish

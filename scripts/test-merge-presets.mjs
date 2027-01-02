@@ -22,6 +22,8 @@ import { withoutRuntimeBlock } from "./lib/runtime-block.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { readItems } from "./lib/patch-yaml.mjs";
 import { blockRows, composedRows, presetDefinitions, resolveProfileRow } from "./lib/preset-profile.mjs";
+import { compactionExpression } from '../lib/compaction-config.js';
+import { readmeFiles } from './readme-locales.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const REPO = join(here, "..");
@@ -31,6 +33,7 @@ const PRESETS = join(REPO, "presets");
 const dir = mkdtempSync(join(tmpdir(), "merge-presets-test-"));
 process.env.DSH_HOME = dir;
 process.env.DSH_PROFILE = "web";
+delete process.env.DSH_INSTALL_DIR;
 for (const key of Object.keys(process.env)) if (key.startsWith('DSH_FLASH_PRESETS_')) delete process.env[key];
 const effective = text => presetDefinitions(composedRows(readItems(text), { patch: true }));
 const insertRow = text => '- insert:\n' + text.replace(/^(?=.)/gm, '    ');
@@ -431,7 +434,7 @@ const v35Bare = (v35 === null ? "" : v35[1]).replace(/^    /gm, "");
   check("P2-18 - before: + insert: 未改存根被认领并替换为完整托管块",
     rBefore.code === 0 && verifyOk(rBefore.verifyCode)
     && idCount(rBefore.after, "flash-lean-ptc-v3-5") === 1
-    && !/- before:/.test(rBefore.after)
+    && readItems(rBefore.after)[0]?.before === "preset-ptc"
     && /suffix/.test(managedBlock(rBefore.after) || ""),
     "code=" + rBefore.code + " " + rBefore.err);
 
@@ -626,17 +629,13 @@ const v35Bare = (v35 === null ? "" : v35[1]).replace(/^    /gm, "");
 
     const groupStub = "- id: custom-group\n  insert:\n    - id: preset-flash-lean-ptc-v3-5\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: flash-lean-ptc-v3-5\n";
     const rGrpStub = run(groupStub, [], "group-insert-stub");
-    check("R14 P2-15 - id: <group> + insert: 未改存根被认领且无重复",
-      rGrpStub.code === 0 && verifyOk(rGrpStub.verifyCode)
-      && idCount(rGrpStub.after, "flash-lean-ptc-v3-5") === 1
-      && !/custom-group/.test(rGrpStub.after)
-      && /suffix/.test(managedBlock(rGrpStub.after) || ""),
-      "code=" + rGrpStub.code + " count=" + idCount(rGrpStub.after, "flash-lean-ptc-v3-5"));
+    check("FR06 父组不存在时不能把存根提升到根层",
+      rGrpStub.code !== 0 && rGrpStub.after === groupStub, rGrpStub.err);
 
     const groupCustom = "- id: custom-group\n  insert:\n    - id: preset-flash-lean-ptc-v3-5\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: flash-lean-ptc-v3-5\n        order: 77\n";
     const missing = run(groupCustom, [], "group-insert-missing");
-    check("INSTALL-05 缺失组中的条件插入原样保留，补充一份真正生效的定义",
-      missing.code === 0 && missing.after.startsWith(groupCustom) && effective(missing.after).get("flash-lean-ptc-v3-5")?.config.order === 27,
+    check("FR06 不在缺失父组的自定义行之外新增根层定义",
+      missing.code !== 0 && missing.after === groupCustom,
       missing.err);
     const rGrpCustom = run("- insert:\n    - id: custom-group\n      group: true\n" + groupCustom, [], "group-insert-custom");
     check("R14 P2-15 - id: <group> + insert: 用户自定义预设保留且不重复写入",
@@ -811,6 +810,52 @@ const v35Bare = (v35 === null ? "" : v35[1]).replace(/^    /gm, "");
     remove.code === 0 && remove.after === reordered, remove.err);
 }
 
+// FR06 保留父组条件、覆盖顺序和同一 insert 内的用户行，反复执行不得提升或复制。
+{
+  const id = 'flash-lean-ptc-v3-5';
+  const group = "- insert:\n    - id: holding\n      name: cordis:group\n      group: true\n      disabled: true\n      config: []\n";
+  const target = "- id: holding\n  name: cordis:group\n  after: other\n  insert:\n";
+  const stub = "    - id: preset-" + id + "\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: " + id + "\n";
+  const other = "    - id: other\n      name: plugin-a\n";
+  const last = "    - id: last\n      name: plugin-b\n";
+  const tail = "- id: holding\n  disabled: true\n";
+  for (const [name, body] of [['存根', stub], ['完整行', blockText.slice('- insert:\n'.length)], ['混合数组', other + stub + last]]) {
+    const input = group + target + body + tail;
+    const result = run(input, ['--installer'], 'nested');
+    const items = readItems(result.after);
+    const parent = items[1];
+    const second = run(result.after, ['--installer'], 'nested-again');
+    const uninstalled = run(result.after, ['--installer', '--remove'], 'nested-remove');
+    const kept = name === '混合数组' ? target + other + last : '';
+    check('FR06 ' + name + ' 仍在原停用组内，前后条件及兄弟顺序不变',
+      result.code === 0 && verifyOk(result.verifyCode) && items.length === 3 &&
+      parent.id === 'holding' && parent.name === 'cordis:group' && parent.after === 'other' &&
+      result.after.startsWith(group) && result.after.endsWith(tail) && !effective(result.after).has(id) &&
+      parent.insert.some(row => row.config?.id === id && row.config.order === 27) &&
+      parent.insert.map(p => p.id).join(',') === (kept ? 'other,preset-' + id + ',last' : 'preset-' + id),
+      result.err);
+    check('FR06 ' + name + ' 重装幂等，卸载只移除预设',
+      second.code === 0 && second.after === result.after && uninstalled.code === 0 &&
+      isDeepStrictEqual(readItems(uninstalled.after), readItems(group + kept + tail)), second.err + uninstalled.err);
+  }
+  for (const input of [group + target + stub + '- insert:\n' + stub,
+    group + target.replace('  insert:', '  unrecognized: true\n  insert:') + stub]) {
+    const result = run(input, ['--installer'], 'ambiguous');
+    check('FR06 分组重复或条件不明时拒绝写入', result.code !== 0 && result.after === input, result.err);
+  }
+  const nested = group.replace('      config: []\n', '      config:\n' +
+    '        - id: inner\n          name: cordis:group\n          group: true\n          config: # keep\n');
+  const inside = nested + stub.replace(/^    /gm, '            ');
+  const upgraded = run(inside, ['--installer'], 'inline-group');
+  const inner = readItems(upgraded.after)[0].insert[0].config[0];
+  const removed = run(upgraded.after, ['--installer', '--remove'], 'inline-group-remove');
+  check('FR06 两层内嵌 group.config 原位升级，保留父组开关和空组',
+    upgraded.code === 0 && upgraded.after.startsWith(nested) && inner.config[0]?.config?.order === 27 &&
+    !effective(upgraded.after).has(id) && removed.code === 0 && removed.after.includes('config: [] # keep') &&
+    isDeepStrictEqual(readItems(removed.after), readItems(nested.replace('config: # keep', 'config: [] # keep'))),
+    upgraded.err + removed.err);
+}
+
 // INSTALL-07 / 11 / 16：直接执行 doctor 输出的本平台命令，使用真实安装器及隔离 home。
 {
   const win = process.platform === 'win32';
@@ -831,6 +876,8 @@ const v35Bare = (v35 === null ? "" : v35[1]).replace(/^    /gm, "");
   const original = managedBlock(base.after);
   writeFileSync(patch, original);
   const doc = script('doctor', '--profile', profile, '--warn-only');
+  check('F05 doctor 区分可认领的旧行和需要手动核对的自定义行',
+    doc.stdout.includes('自定义内容请手动核对') && !doc.stdout.includes('重装即可自动认领'));
   const command = doc.stdout.match(/认领残留、重建托管块：([^\r\n]+)/)?.[1] ?? '';
   const repair = spawnSync(win ? 'powershell.exe' : 'bash',
     win ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', command] : ['-c', command],
@@ -852,6 +899,73 @@ const v35Bare = (v35 === null ? "" : v35[1]).replace(/^    /gm, "");
     '- id: compaction-basic\n  config:\n    auto: False\n    retainTail: FALSE\n    thresholdRatio: 0.5\n    retainTokens: 30000\n';
   writeFileSync(patch, manual);
   const install = () => script('merge-presets', '--installer', '--patch', patch);
+  const cli = join(bin, win ? 'dsh.cmd' : 'dsh');
+  const setVersion = version => writeFileSync(cli,
+    (win ? '@' : '#!/bin/sh\n') + (version ? 'echo ' + version : win ? 'exit /b 1' : 'exit 1') + '\n', { mode: 0o755 });
+  const originalPath = env.PATH;
+  const pathOnly = path => { env.PATH = path; if (win) env.Path = path; };
+  const read = () => readFileSync(patch, 'utf8');
+  const write = text => writeFileSync(patch, text);
+  const runtime = () => script('verify-runtime', patch, '--standalone');
+  setVersion('0.4.0-rc.2');
+  write('[]\n');
+  const rc = install();
+  const modern = read();
+  for (const scenario of ['缺失', '失败', '非法版本']) {
+    pathOnly(scenario === '缺失' ? '' : bin);
+    setVersion(scenario === '非法版本' ? '0.4.bad' : null);
+    write(modern);
+    check('F04 CLI ' + scenario + ' 时离线核验和重装不降级',
+      rc.status === 0 && modern.includes('quoteTokens: 5000') && runtime().status === 0 &&
+      script('verify-presets', '--all').status === 0 && install().status === 0 && read() === modern);
+  }
+  for (const changed of [modern.replace('quoteTokens: 5000', 'quoteTokens: 1'),
+    modern.replace('retainTail: false', 'retainTail: true'), modern.replace(/^ +quoteTokens: 5000\n/m, '')]) {
+    write(changed);
+    check('F04 离线时不能把错误预算或开关当作期望', changed !== modern && runtime().status === 1);
+  }
+  pathOnly('');
+  env.DSH_INSTALL_DIR = join(dir, 'desktop');
+  mkdirSync(env.DSH_INSTALL_DIR);
+  writeFileSync(join(env.DSH_INSTALL_DIR, 'package.json'), '\uFEFF{"name":"@deepseek-ai/dsh","version":"0.4.0-rc.2"}');
+  write(base.after);
+  check('F04 Desktop 宿主清单比旧补丁优先', runtime().status === 1 && install().status === 0 && read() === modern);
+  delete env.DSH_INSTALL_DIR;
+  pathOnly(originalPath);
+  setVersion('0.3.0-rc.4');
+  check('F04 导出文件不沿用另一台机器的 CLI，安装时恢复真实旧宿主适配',
+    runtime().status === 0 && install().status === 0 && read().includes('dsh-agent-tool-presentation'));
+  setVersion('0.4.0-rc.2');
+  check('F04 CLI 恢复后可重新升级', install().status === 0 && read() === modern);
+
+  // 真实 v0.4.5 Windows 静态安装结果（与 alpha1 相同），非 Windows 只交换两个平台开关。
+  let stable = readFileSync(join(here, 'fixtures/standalone-v0.4.5.yml'), 'utf8');
+  if (!win) stable = stable.replace(/(- id: tool-(?:bash|pwsh)\n[^\n]+\n +disabled: )(true|false)/g,
+    (_, head, flag) => head + (flag === 'true' ? 'false' : 'true'));
+  const bare = managedBlock(stable);
+  for (const [name, input] of [['有标记', stable], ['无标记', bare], ['无标记 CRLF', bare.replaceAll('\n', '\r\n')]]) {
+    write(input);
+    const up = install();
+    check('F05 ' + name + ' 的 0.4.5 升级为当前托管块', up.status === 0 && !!managedBlock(read()) &&
+      read().includes('quoteTokens: 5000') && !read().includes('id: tool-ralph') && runtime().status === 0, up.stderr);
+    write(input);
+    const remove = script('merge-presets', '--installer', '--remove', '--patch', patch);
+    check('F05 ' + name + ' 的 0.4.5 可直接卸载', remove.status === 0 && readItems(read()).length === 0, remove.stderr);
+  }
+  for (const changed of [bare.replace('order: 27', 'order: 28'),
+    bare.replace('1. Turn budget', '1. My own rule'),
+    bare.replace('retainTail: true', 'retainTail: false'), bare.replace('modelDiscovery: true', 'modelDiscovery: 1'),
+    bare.replace(/(          - id: tool-bash\n[\s\S]+?)(          - id: tool-pwsh\n[\s\S]+?)(?=          - id: tool-fs\n)/, '$2$1'),
+    bare.replace('效率最高的预设', '我的预设')]) {
+    write(changed);
+    const up = install();
+    const preserved = read() === changed;
+    const remove = script('merge-presets', '--installer', '--remove', '--patch', patch);
+    check('F05 旧行的用户修改在升级和卸载中都原样保留并提示核对', changed !== bare && preserved &&
+      up.status === 0 && remove.status === 0 && read() === changed &&
+      up.stdout.includes('手动核对') && remove.stdout.includes('手动核对'), up.stderr + remove.stderr);
+  }
+  write(manual);
   const custom = install();
   const literal = managedBlock(readFileSync(patch, 'utf8')) ?? '';
   check('INSTALL-11 支持 False/FALSE，尊重手动压缩值，两种校验一致', custom.status === 0 &&
@@ -879,6 +993,67 @@ const v35Bare = (v35 === null ? "" : v35[1]).replace(/^    /gm, "");
   const corrupt = script('verify-presets');
   check('INSTALL-16 损坏清单与未声明组合包区分', corrupt.status === 1 && corrupt.stdout.includes('清单损坏') &&
     !corrupt.stdout.includes('有托管块标记'));
+}
+
+// 面板读取新增 BOM 处理后，已发行的组合包仍可验证。不能借用另一预设的表达式。
+{
+  const fixture = join(dir, 'published-bundle.yml');
+  const lean = compactionExpression('flash-lean-ptc-v3-5');
+  const balance = compactionExpression('flash-lean-ptc-v3-5-balance');
+  const old = expression => expression.replace('JSON.parse(r.replace(/^\\uFEFF/,""))', 'JSON.parse(r)');
+  const bundle = readFileSync(join(REPO, 'cordis.patch.yml'), 'utf8');
+  const alpha2 = bundle.replace(lean, old(lean)).replace(balance, old(balance));
+  const verify = text => {
+    writeFileSync(fixture, text);
+    return spawnSync(process.execPath, [join(here, 'verify-runtime.mjs'), fixture],
+      { windowsHide: true, encoding: 'utf8' }).status;
+  };
+  check('F04 识别 alpha2 两个已发行的压缩表达式', alpha2 !== bundle && verify(alpha2) === 0);
+  for (const [name, from, to] of [['Lean', old(lean), old(balance)], ['Balance', old(balance), old(lean)]]) {
+    check('F04 ' + name + ' 拒绝另一预设的已发行表达式', verify(alpha2.replace(from, to)) === 1);
+    check('F04 ' + name + ' 拒绝已发行表达式被改写', verify(alpha2.replace(from, from + '+1')) === 1);
+  }
+}
+
+// 在隔离副本里更换声明下限，独立解码三种语言的实际生成结果。
+{
+  const root = join(dir, 'badge-demo');
+  mkdirSync(join(root, 'scripts'), { recursive: true });
+  const range = '>=0.8.2-beta.1';
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ version: '1.2.3', publishedVersion: '1.2.3', engines: { dsh: range } }));
+  for (const file of ['scripts/readme-locales.mjs', 'scripts/sync-published-version.mjs', ...readmeFiles])
+    writeFileSync(join(root, file), readFileSync(join(REPO, file)));
+  const synced = spawnSync(process.execPath, [join(root, 'scripts/sync-published-version.mjs')], { windowsHide: true });
+  for (const file of readmeFiles) {
+    const text = readFileSync(join(root, file), 'utf8');
+    const encoded = /\/badge\/DSH-([^"]+)-181f1b\?/.exec(text)?.[1];
+    check('F11 ' + file + ' 徽章与版本行跟随 engines.dsh，历史内容不变',
+      synced.status === 0 && decodeURIComponent(encoded).replaceAll('--', '-') === range &&
+      text.includes('DSH ' + range.replace('>', '&gt;') + '</sub>') &&
+      text.split('</sub>')[1] === readFileSync(join(REPO, file), 'utf8').split('</sub>')[1]);
+  }
+}
+
+// 实际经过发布入口的 PowerShell 函数和原生命令边界。只提取函数和查询语句，不运行发布脚本。
+if (process.platform === 'win32') {
+  const source = readFileSync(join(here, 'publish.ps1'), 'utf8');
+  const wrapper = /^  function Invoke-Gh \{[\s\S]*?^  \}$/m.exec(source)?.[0];
+  const query = /Invoke-Gh run list [^}\r\n]+/.exec(source)?.[0];
+  const command = [
+    "$ErrorActionPreference = 'Stop'",
+    "$ghProxy = 'disabled'; $GhUser = 'test'; $Repo = 'fixture'; $tagCommit = 'abcdef'",
+    'function gh { & node.exe -p "JSON.stringify(process.argv.slice(1))" -- @args }',
+    wrapper, query,
+  ].join('\n');
+  for (const shell of ['powershell.exe', 'pwsh.exe']) {
+    const result = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-Command', command],
+      { encoding: 'utf8', windowsHide: true, timeout: 15000 });
+    if (shell === 'pwsh.exe' && result.error?.code === 'ENOENT' && !process.env.CI) continue;
+    const want = ['run', 'list', '-R', 'test/fixture', '--workflow', 'verify.yml', '--commit', 'abcdef',
+      '--limit', '100', '--json', 'conclusion,status,event,createdAt,databaseId'];
+    check('F10 ' + shell + ' --json 字段作为单个原生实参', wrapper && query &&
+      result.status === 0 && result.stdout.trim() === JSON.stringify(want), result.stderr || result.stdout);
+  }
 }
 
 const pass = rows.filter((r) => r.ok).length;

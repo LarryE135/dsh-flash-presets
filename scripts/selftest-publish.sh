@@ -16,7 +16,7 @@ tar -czf - -C "$work" package > "$work/fixture.tgz"
 asset=dsh-flash-presets-1.2.3.tgz
 green='[{"status":"completed","event":"push","conclusion":"success"}]'
 runs="$green"
-unset NPM_TOKEN NPM_TOKEN_FILE ALLOW_RELEASE_DIFF ALLOW_UNKNOWN_CI NPM_DIST_TAG TAG RELEASE_NOTES SKIP_PREPUBLISH
+unset NPM_TOKEN NPM_TOKEN_FILE ALLOW_RELEASE_DIFF ALLOW_UNKNOWN_CI NPM_DIST_TAG TAG RELEASE_NOTES SKIP_PREPUBLISH PUBLISH_VERIFY_TIMEOUT
 export GH_PROXY=disabled TMPDIR="$work/temp dir"
 
 git() {
@@ -199,10 +199,17 @@ const url = "https://registry.npmjs.org/-/npm/v1/attestations/" + spec;
 const predicateType = "https://slsa.dev/provenance/v1";
 const bad = process.env.BAD_SOURCE;
 let polls = 0;
+let elapsed = 0, proofs = 0, downloads = 0;
+// 虚拟时钟覆盖历史上约 247 秒的同步间隔，证明和下载也要共用预算。
+if (bad) {
+  Date.now = () => 1700000000000 + elapsed;
+  Atomics.wait = (_array, _index, _value, ms) => { elapsed += ms; return 'timed-out'; };
+}
 cp.execFileSync = (file, args) => {
   if (file === 'git' && args[0] === 'rev-parse') return commit;
   const cmd = Array.isArray(args) ? args.join(' ') : file;
   if (!cmd.includes('--registry=https://registry.npmjs.org/')) throw Error('registry');
+  if (bad === 'slow' && elapsed < 247000) return 'null';
   if (cmd.includes('dist-tags.latest')) return ++polls === 1 && !bad ? '"1.0.0"' : '"1.2.3"';
   return JSON.stringify({ version: '1.2.3', gitHead: bad === 'commit' ? 'b'.repeat(40) : commit, dist: {
     integrity: 'sha512-' + hash.toString('base64'),
@@ -213,7 +220,8 @@ cp.execFileSync = (file, args) => {
 globalThis.fetch = async (request, opts) => {
   if (opts.redirect !== "error") throw Error("redirect permitted");
   if (request === url) {
-    if (bad === "unavailable") return new Response("", { status: 404 });
+    proofs++;
+    if (bad === "unavailable" || (bad === 'slow' && proofs === 1)) return new Response("", { status: 404 });
     const repository = "https://github.com/LarryE135/dsh-flash-presets";
     const ref = bad === "branch" ? "refs/heads/main" : "refs/tags/v1.2.3";
     const statement = { predicateType, subject: [{ name: "pkg:npm/" + spec, digest: { sha512: bad === "digest" ? "0".repeat(128) : hash.toString('hex') } }],
@@ -223,16 +231,33 @@ globalThis.fetch = async (request, opts) => {
     return Response.json({ attestations: [{ predicateType, bundle: { dsseEnvelope: { payload, signatures: [{ sig: "fixture" }] } } }] });
   }
   if (request !== "https://registry.npmjs.org/dsh-flash-presets/-/fixture.tgz") throw Error("unexpected tarball request");
+  downloads++;
+  if (bad === 'download' || (bad === 'slow' && downloads === 1)) return new Response("", { status: 503 });
+  if (bad === 'slow' && downloads === 2) throw new TypeError('fetch failed');
+  if (bad === 'tar-digest') return new Response('corrupt');
   return new Response(fixture);
 };
 require('node:module').syncBuiltinESMExports();
 process.on('exit', () => { if (!bad && polls !== (process.argv.includes('--historical') ? 0 : 2)) process.exitCode = 1; });
+process.on('exit', () => { if (bad) console.log({ elapsed, proofs, downloads }); });
 EOF
 verify_fixture() {
   node -r "$work/registry.cjs" scripts/verify-published.mjs --version 1.2.3 --tag latest --timeout "${2:-3}" --tarball "$1"
 }
 verify_fixture "$work/fixture.tgz" > "$work/registry.log"
 grep -q '逐文件一致' "$work/registry.log"
+BAD_SOURCE=slow node -r "$work/registry.cjs" scripts/verify-published.mjs --version 1.2.3 --tag latest --tarball "$work/fixture.tgz" > "$work/registry.log"
+grep -q '逐文件一致' "$work/registry.log"
+grep -q 'elapsed: 265000, proofs: 4, downloads: 3' "$work/registry.log"
+if BAD_SOURCE=download verify_fixture "$work/fixture.tgz" 0.25 > "$work/registry.log" 2>&1; then exit 1; fi
+grep -q 'HTTP 503' "$work/registry.log"
+grep -q 'elapsed: 250,' "$work/registry.log"
+for err in digest tar-digest; do
+  if BAD_SOURCE="$err" verify_fixture "$work/fixture.tgz" 600 > "$work/registry.log" 2>&1; then exit 1; fi
+  grep -q 'SHA-512' "$work/registry.log"
+  grep -q 'elapsed: 0,' "$work/registry.log"
+done
+echo '✓ 延迟 247 秒、证明和下载瞬态失败恢复，持续不可用按预算退出，摘要错误立即拒绝'
 node -r "$work/registry.cjs" scripts/verify-published.mjs --historical --version 1.2.3 --tarball "$work/fixture.tgz" > "$work/registry.log"
 grep -q '逐文件一致' "$work/registry.log"
 if BAD_SOURCE=commit node -r "$work/registry.cjs" scripts/verify-published.mjs --historical --version 1.2.3 > "$work/registry.log" 2>&1; then exit 1; fi

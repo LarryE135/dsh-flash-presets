@@ -3,7 +3,7 @@
 // 开关：DSH_FL_BASH（兼容 DSH_FLASH_SH）> config.enabled > 默认 false；安全面均为 fail-closed（见 README）。
 import fs from "node:fs";
 import { stageRuntimeBinary } from "./fl-bash/runtime-bin.js?api=4";
-import { BACKGROUND_SCHEMA, PROMOTED_SCHEMA, startBackground } from "./fl-bash/jobs.js?api=5";
+import { BACKGROUND_SCHEMA, PROMOTED_SCHEMA, startBackground } from "./fl-bash/jobs.js?api=6";
 import os from "node:os";
 import path from "node:path";
 // 同进程升级时与旧版 ESM 缓存隔离。待命池必须和入口共用同一份输出、环境模块。
@@ -6503,6 +6503,10 @@ export async function gate(ctx, cfg, exec, command, where, memory, log, opts = {
 
 // 输出捕获、待命池与 runFlashSh 已拆至 ./fl-bash/spill.js 与 ./fl-bash/standby.js
 
+function nativeDrivePath(value) {
+  return isMsysDrive(value) ? value[1].toUpperCase() + ":" + (value.slice(2) || "\\") : value;
+}
+
 // 解析 workdir（兼容 MSYS /d/x；拒绝不在当前共享根下的 UNC/设备路径与 Windows 盘符相对/根相对路径，防触发隐式 SMB 认证或意外目录）
 export function resolveWorkdir(workdir, base, workspace, platform = process.platform, tmpdir = os.tmpdir(), homedir = os.homedir()) {
   if (typeof workdir !== "string" || workdir.trim() === "") return base;
@@ -6510,10 +6514,11 @@ export function resolveWorkdir(workdir, base, workspace, platform = process.plat
   const P = win ? path.win32 : path.posix;
   let wd = workdir;
   if (wd === "~" || wd.startsWith("~/") || (win && wd.startsWith("~\\"))) {
-    wd = P.join(homedir, wd.slice(2) || ".");
+    wd = P.join(win ? nativeDrivePath(homedir) : homedir, wd.slice(2) || ".");
   }
-  if (win && isMsysDrive(wd)) wd = wd[1].toUpperCase() + ":" + (wd.slice(2) || "\\");
-  if (win && (wd === "/tmp" || wd.startsWith("/tmp/"))) wd = P.join(tmpdir, wd.slice(4) || ".");
+  // win32.join 会先把 /F/... 折成根相对路径，必须在拼接子目录之前转换盘符。
+  if (win && (wd === "/tmp" || wd.startsWith("/tmp/"))) wd = P.join(nativeDrivePath(tmpdir), wd.slice(4) || ".");
+  else if (win) wd = nativeDrivePath(wd);
   if (win && /^\/(?!\/)/.test(wd)) {
     throw new Error("fl_bash: ambiguous POSIX-style workdir on Windows (use /c/... or C:\\... or a relative path): " + workdir);
   }
@@ -6558,16 +6563,20 @@ const hasJobsApi = (j) => typeof j?.start === "function" && typeof j?.kill === "
 
 // The registry can be global while a preset omits or restricts its job tools.
 // Only hand off work that this agent can still inspect and cancel.
-function canPromote(ctx, exec, jobs) {
+function canManageJob(ctx, exec, jobs) {
   const agent = exec.agent;
-  if (typeof agent?.id !== "string" || !agent.id || !hasJobsApi(jobs)
-    || !["wait", "detach", "remove", "read"].every(key => typeof jobs[key] === "function")) return false;
+  if (typeof agent?.id !== "string" || !agent.id || !hasJobsApi(jobs)) return false;
   const tools = serviceOf(ctx, exec, "tools");
   try {
     return !!(tools?.get?.("job_output", agent) && tools.get("job_kill", agent));
   } catch {
     return false;
   }
+}
+
+function canPromote(ctx, exec, jobs) {
+  return canManageJob(ctx, exec, jobs)
+    && ["wait", "detach", "remove", "read"].every(key => typeof jobs[key] === "function");
 }
 
 export function toolDefinition(ctx, cfg, bin, opts = {}) {
@@ -6622,6 +6631,9 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
       if (a.run_in_background !== undefined && typeof a.run_in_background !== "boolean") throw new Error("fl_bash: run_in_background must be boolean");
       const background = a.run_in_background === true;
       if (background && !supportsJobs) throw new Error("fl_bash: background jobs unavailable in this host");
+      if (background && !canManageJob(ctx, exec, serviceOf(ctx, exec, "jobs"))) {
+        throw new Error("fl_bash: background execution requires a live agent with job_output and job_kill");
+      }
       const encoding = a.encoding === undefined ? cfg.encoding : a.encoding;
       if (!OUTPUT_ENCODINGS.includes(encoding)) throw new Error("fl_bash: encoding must be utf-8 or raw");
       const justification = a.sandbox_permissions === undefined && typeof a.justification === "string" && a.justification.trim() === "" ? undefined : a.justification;
@@ -6655,7 +6667,7 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
       const base = workspace ?? process.cwd();
       // flash-sh 在 Windows 上按 TMPDIR、TMP、TEMP 解析 /tmp。workspace-write
       // 还可能在 confine 返回时指定本次私有目录，在那之前不要 stat 宿主同名子目录。
-      const hostTemp = process.platform === "win32" ? process.env.TMPDIR || process.env.TMP || os.tmpdir() : os.tmpdir();
+      const hostTemp = process.platform === "win32" ? nativeDrivePath(process.env.TMPDIR || process.env.TMP || os.tmpdir()) : os.tmpdir();
       const tempWorkdir = process.platform === "win32" && typeof a.workdir === "string" && /^\/tmp(?:\/|$)/.test(a.workdir);
       const cwd = resolveWorkdir(a.workdir, base, workspace, process.platform, hostTemp);
       const checkDirectory = dir => {
@@ -6679,7 +6691,7 @@ export function toolDefinition(ctx, cfg, bin, opts = {}) {
         exec.signal?.throwIfAborted();
         if (!managed) return run(runOptions);
         const jobs = serviceOf(ctx, exec, "jobs");
-        if (!background && !canPromote(ctx, exec, jobs)) {
+        if (!(background ? canManageJob(ctx, exec, jobs) : canPromote(ctx, exec, jobs))) {
           throw new Error("fl_bash: not run — DSH job controls changed while preparing the command");
         }
         return startBackground(jobs, exec, runOptions, a.description, opts.signalFor, run, {

@@ -137,7 +137,7 @@ try {
   # ③b 标签提交在 verify.yml 上的 CI 必须是绿的（fail-closed；与 publish.sh 同口径，共用 Node 检查器，兼容 PS 5.1）
   $gh = Get-Command gh -ErrorAction SilentlyContinue
   if ($gh) {
-    $runsRaw = (Invoke-NativeQuiet { Invoke-Gh run list -R "$GhUser/$Repo" --workflow verify.yml --commit $tagCommit --limit 100 --json conclusion,status,event,createdAt,databaseId }) -join "`n"
+    $runsRaw = (Invoke-NativeQuiet { Invoke-Gh run list -R "$GhUser/$Repo" --workflow verify.yml --commit $tagCommit --limit 100 --json 'conclusion,status,event,createdAt,databaseId' }) -join "`n"
     if ($LASTEXITCODE -eq 0 -and $runsRaw.Trim().Length -gt 0) {
       $ciRes = Invoke-NativeCapture { $runsRaw | & node scripts/check-release-ci.mjs --limit 100 }
       $ciMsg = $ciRes.Output
@@ -219,7 +219,7 @@ try {
     if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
       throw '找不到 node，无法复核 npm 上是否已生效（确实不发 npm 请传 -AllowMissingNpm）'
     }
-    $verifyArgs = @('scripts/verify-published.mjs', '--version', $pkgVer, '--timeout', '30', '--quiet')
+    $verifyArgs = @('scripts/verify-published.mjs', '--version', $pkgVer, '--quiet')
     if ($mainSha -ne $headSha) { $verifyArgs += '--historical' }
     if ($DistTag) { $verifyArgs += @('--tag', $DistTag) }
     $null = Invoke-NativeQuiet { & node @verifyArgs }

@@ -4,9 +4,9 @@
 import { headlessForced } from "./fs-lock.js?api=2";
 import { sendJson, readBody, admitHostRequest, sameOrigin } from "./host-auth.js?api=3";
 import { capSet } from "./plan-paths.js?api=4";
-import { SCOPES, UNSAFE_KEYS, isSafeSessionId, pickTier, sidOfKey } from "./plan-store.js?api=3";
-import { defer } from "./plan-bridge.js?api=8";
-import { longTaskCount } from "./monitor-route.js?api=4";
+import { SCOPES, UNSAFE_KEYS, isSafeSessionId, pickTier, sidOfKey } from "./plan-store.js?api=5";
+import { defer } from "./plan-bridge.js?api=9";
+import { longTaskCount } from "./monitor-route.js?api=5";
 
 export function createStateHandler(deps) {
   const {
@@ -40,6 +40,16 @@ export function createStateHandler(deps) {
   const resolveAgent = typeof agentFor === "function" ? agentFor : (_ctx, k) => agents.get(k);
   const checkAlive = typeof isAlive === "function" ? isAlive : () => true;
   const guardAlive = typeof captureAlive === "function" ? captureAlive : () => checkAlive;
+  const settingsUnavailable = res => sendJson(res, 503, {
+    ok: false, code: "PLAN_SETTINGS_UNAVAILABLE", message: "plan settings unavailable",
+  });
+  function trySave(commit) {
+    try { return store.withStateLock(commit); }
+    catch (error) {
+      console.error("[plan-mode-ui] settings commit failed:", error);
+      return false;
+    }
+  }
   return async function handleState(req, res, ctx, peer, stillAlive = guardAlive()) {
     try {
       if (!stillAlive()) return sendJson(res, 409, { ok: false, message: "plugin detached" });
@@ -113,7 +123,7 @@ export function createStateHandler(deps) {
           await new Promise(resolve => defer(resolve));
           if (!stillAlive() || resolveAgent(ctx, key) !== agent) return sendJson(res, 409, { ok: false, message: "agent detached" });
           const prevOrigin = tierOrigins.get(key);
-          const wasNativeOrPending = bridge.nativeOf(ctx, requested) || bridge.nativePending(ctx, key) === true;
+          const wasNative = bridge.nativeOf(ctx, requested);
           capAdd(bridge.cancelIntent, key, stateMapCap);
           const outcome = await bridge.nativeLeave(ctx, agent, key, true);
           if (!stillAlive() || resolveAgent(ctx, key) !== agent) return sendJson(res, 409, { ok: false, message: "agent detached" });
@@ -123,7 +133,8 @@ export function createStateHandler(deps) {
           }
           if (tierOrigins.get(key) === prevOrigin) {
             if (prevOrigin !== undefined) supersedeTier(key);
-            else if (!wasNativeOrPending) capSet(tierOrigins, key, { manualOff: true }, stateMapCap);
+            // 撤销 pending 进入时宿主不会再发 plan/mode。与手动 /plan off 一样抑制一次自动重进。
+            else if (!wasNative) capSet(tierOrigins, key, { manualOff: true }, stateMapCap);
           }
           clearAssessCycle(key);
           const pending = outcome === "queued" || native;
@@ -131,10 +142,11 @@ export function createStateHandler(deps) {
         }
         if (patch.reset === true && requested === null) return sendJson(res, 400, { ok: false, message: "session required for reset" });
         if (patch.reset === true && keys.length > 0) return sendJson(res, 400, { ok: false, message: "reset cannot be combined with tier/scope/max/autoApprove" });
-        if (keys.length > 0 || patch.reset === true) store.withStateLock(() => {
+        const needsWrite = keys.length > 0 || patch.reset === true;
+        const saved = !needsWrite || trySave(() => {
           if (!stillAlive()) throw new Error("plugin detached");
-          const baseState = store.load({ strict: true }); // 以磁盘现状为底，瞬态 I/O 错误直接中止而非以空表覆写磁盘
-          store.setState(baseState);
+          if (!store.refresh()) return false;
+          const baseState = store.getState();
           const prevTier = requested === null ? baseState.default.tier : store.settingsFor("id:" + requested).tier;
           let nextState = baseState;
           if (requested === null) {
@@ -193,9 +205,11 @@ export function createStateHandler(deps) {
               }
             }
           }
+          return true;
         });
+        if (!saved) return settingsUnavailable(res);
       } else if (!store.refresh()) {
-        return sendJson(res, 503, { ok: false, message: "plan settings unavailable" });
+        return settingsUnavailable(res);
       }
       // 按会话取阶段：客户端带 ?session=<id> 时只返回那一会话的阶段；
       // 不带时退回“最近活跃会话”，并附上全部活跃会话的快照。

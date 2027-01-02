@@ -5,7 +5,7 @@
 import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readmeFiles, readmeVersionPrefixes } from "./readme-locales.mjs";
+import { dshBadge, dshBadgeUrl, readmeFiles, readmeVersionPrefixes } from "./readme-locales.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 const problems = [];
@@ -76,6 +76,8 @@ for (const file of readmeFiles) {
   check(line.startsWith(prefix + base + " ·"), file + " 顶部版本 = " + base, line);
   check(line.includes(" " + plugin + " ·"), file + " 版本行含插件版本 " + plugin, line);
   check(line.includes("DSH " + dshRange.replace(">", "&gt;") + "</sub>"), file + " 标明 DSH 下限 " + dshRange, line);
+  const badges = body.match(dshBadge) ?? [];
+  check(badges.length === 1 && badges[0] === dshBadgeUrl(dshRange), file + " DSH 徽章 = " + dshRange, badges.join(", "));
   const missing = readmeFiles.filter((other) => other !== file && !body.includes('href="' + other + '"'));
   check(!missing.length, file + " 包含其他语言的入口", missing.join(", "));
 }

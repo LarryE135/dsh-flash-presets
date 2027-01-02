@@ -73,6 +73,11 @@ jobs:
         timeout-minutes: 5
         run: node --test benchmarks/first-call/test.mjs benchmarks/first-call/*.test.mjs tools/probe/host-boot-ready.test.mjs scripts/test-audit-guards.mjs
 
+      - name: A/B 预检、面板设置与 JS 作业调用层
+        shell: bash
+        timeout-minutes: 5
+        run: node --test scripts/test-ab-run.mjs scripts/test-panel-settings.mjs plugins/flash-sh/test/js-jobs.mjs
+
       - name: flash-sh.exe 命令替换、路径与 grep 字节回归（Windows）
         if: runner.os == 'Windows' && !cancelled()
         timeout-minutes: 5

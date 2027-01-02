@@ -565,7 +565,7 @@ const ok = (cond, msg, detail = "") => {
 
 // ── 5. P2-08 & P3-7: monitor-route abort 失效缓存 + PowerShell CIM 命令与 4MiB maxBuffer ──
 {
-  const { createMonitorHandler } = await import("../lib/monitor-route.js?api=4");
+  const { createMonitorHandler } = await import("../lib/monitor-route.js?api=5");
   const monSrc = readFileSync(join(libDir, "monitor-route.js"), "utf8");
   const prefIdx = monSrc.indexOf("$ProgressPreference='SilentlyContinue';");
   const cimIdx = monSrc.indexOf("Get-CimInstance Win32_Process");
@@ -674,7 +674,7 @@ const ok = (cond, msg, detail = "") => {
 
 // ── 6. P2-10: plan-store 无 id 会话对象键不落盘为 "[object Object]" 且重载不驱逐 ──
 {
-  const { createPlanStore, sessionKey } = await import("../lib/plan-store.js?api=3");
+  const { createPlanStore, sessionKey } = await import("../lib/plan-store.js?api=5");
   const { mergeSessionMap } = await import("../lib/fs-lock.js");
   const home = mkdtempSync(join(tmpdir(), "pmui-a14-store-"));
   const oldHome = process.env.DSH_HOME;

@@ -11,7 +11,11 @@
  * 组合包安装时由 DSH 加载器在运行期动态求值（支持环境变量与 profile 层 `id: flash-presets` 覆写），
  * 脚本安装与医生工具在写盘前调用本模块，把 !!js 定型为普通 YAML 字面量。
  */
+import fs from 'node:fs';
+import path from 'node:path';
 import { readItems, parseYamlBool } from './lib/patch-yaml.mjs';
+import { composedRows } from './lib/preset-profile.mjs';
+import { resolveDsh, tryDshVersion } from './lib/run-dsh.mjs';
 import { PRESET_IDS, defaultRatioFor } from '../lib/preset-catalog.js';
 import { autoExpression, compactionExpression, resolveCompactionConfig, retainTokensExpression, thresholdRatioExpression } from '../lib/compaction-config.js';
 
@@ -124,6 +128,42 @@ export function extractUserCompactionBasic(rawText, { replaceConfig = false } = 
 }
 
 export const standaloneCompaction = text => extractUserCompactionBasic(text, { replaceConfig: true });
+
+// false 表示旧展示层，0.4 起传入完整版本给压缩策略。外部导出不能借用调用机的 CLI。
+// 离线仅推断已有预设支持的字段，不把预算、开关等实际值当作校验期望。
+export function standaloneHost(presets, { probeCli = false } = {}) {
+  const version = /^v?(\d+)\.(\d+)\.\d+(?:-[\w-]+(?:\.[\w-]+)*)?(?:\+[\w.-]+)?$/;
+  const cli = probeCli && !resolveDsh().how.endsWith('-fallback') && tryDshVersion({ timeout: 10000, windowsHide: true });
+  const install = process.env.DSH_INSTALL_DIR;
+  let host = cli;
+  if (!version.test(host) && install && path.isAbsolute(install)) {
+    for (const root of [install, path.join(install, 'node_modules/@deepseek-ai/dsh')]) {
+      try {
+        const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8').replace(/^\uFEFF+/, ''));
+        if (pkg?.name === '@deepseek-ai/dsh' && typeof pkg.version === 'string' && version.test(pkg.version)) {
+          host = pkg.version;
+          break;
+        }
+      } catch { /* Desktop 可没有 npm 清单，继续检查补丁。 */ }
+    }
+  }
+  const match = version.exec(host);
+  if (match) return +match[1] > 0 || +match[2] >= 4 ? host : false;
+
+  const generations = new Set();
+  for (const row of presets) {
+    if (!Array.isArray(row?.config?.plugins)) continue;
+    const plugins = composedRows(row.config.plugins, { patch: false });
+    const ptc = plugins.find(p => p.id === 'tool-presentation')?.name;
+    if (ptc === '@deepseek-ai/dsh-agent-tool-presentation') generations.add(false);
+    if (ptc === '@deepseek-ai/dsh-tool-registry-ptc') {
+      const cfg = plugins.find(p => p.id === 'compaction-basic')?.config;
+      generations.add(Object.hasOwn(cfg ?? {}, 'quoteTokens') ? '0.4.0-rc.2' : '0.4.0-alpha.1');
+    }
+  }
+  if (generations.size > 1) throw new Error('已有预设的宿主能力不一致，请指定 DSH_INSTALL_DIR 或恢复 CLI 后重试。');
+  return generations.values().next().value ?? false;
+}
 
 export function resolvePlatformTags(text, platform = process.platform, env = process.env, userBasicCfg = null, hostVersion = false) {
   const compaction = resolveCompactionConfig(null, env, userBasicCfg);

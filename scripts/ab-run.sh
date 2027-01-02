@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# A/B 跑批：同一批题、两臂、逐题交错（减少环境漂移）；开跑前先做金丝雀确认两臂规则数不同。
+# A/B 跑批：逐题交错；先校验全部题面和两臂实际生效的提示正文（允许规则数相同）。
 #   bash scripts/ab-run.sh --treat path/to/variant.patch.yml --out /tmp/ab --reps 2
 #   --route 可选（自定义模型路由）；SCORE_CMD 可选（{deliverables} 占位）。
+#   --out 须为新目录或空目录。模型退出码记录在 runs.jsonl，批次自身出错则非零退出。
 set -uo pipefail
+set -f
+unset CDPATH
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 
 TASKS="O01 O02 O03 O04 O05 O06 O07 O08"
@@ -15,6 +18,11 @@ PROFILE="headless"
 BENCH="benchmarks/office/base-v1"
 DSH_BIN="${DSH_BIN:-dsh}"
 SCORE_CMD="${SCORE_CMD:-}"
+# 每一臂都会 cd 到答题目录，带相对路径的本地 CLI 也必须与预检用同一份。
+case "$DSH_BIN" in
+  /*|[A-Za-z]:/*) ;;
+  */*) DSH_BIN="$PWD/$DSH_BIN" ;;
+esac
 
 need_val() {
   if [ "$1" -lt 2 ] || [ -z "${3:-}" ]; then
@@ -43,25 +51,31 @@ case "$REPS" in
 esac
 
 [ -n "$TREAT" ] || { echo "必须给 --treat <候选 patch>" >&2; exit 2; }
+# 只按空白分词，禁用文件名展开。后续预检、派发和验账使用同一份任务列表。
+set -- $TASKS
 AUTO_OUT=0
 if [ -z "$OUT" ]; then
-  OUT="$(mktemp -d)"
+  OUT="$(mktemp -d)" || exit 1
   AUTO_OUT=1
+else
+  mkdir -p -- "$OUT" || exit 1
 fi
-AB_FINISHED=0
-cleanup_auto_out() {
-  if [ "$AUTO_OUT" = "1" ] && [ "$AB_FINISHED" = "0" ] && [ -n "$OUT" ]; then
-    rm -rf "$OUT"
-  fi
-}
-trap cleanup_auto_out EXIT
-mkdir -p "$OUT/overlays" "$OUT/runs"
 # 转为绝对路径，防止后续子 shell `cd "$dir"` 后相对路径失效
-OUT="$(cd "$OUT" && pwd)"
+OUT="$(cd -- "$OUT" && pwd -P)" || exit 1
+CLAIMED=0
+cleanup_preflight() {
+  if [ "$CLAIMED" = 1 ]; then
+    rm -f "$OUT/overlays/base.overlay.yml" "$OUT/overlays/treat.overlay.yml"
+    rmdir "$OUT/overlays"
+  fi
+  if [ "$AUTO_OUT" = 1 ]; then rmdir "$OUT"; fi
+}
+trap cleanup_preflight EXIT
+node scripts/ab-batch.mjs prepare "$OUT" "$REPS" "$BENCH" "$@" || exit 1
+CLAIMED=1
 if [ -n "$ROUTE" ]; then
-  ROUTE="$(node -e "console.log(require('node:path').resolve(process.argv[1]))" "$ROUTE")"
+  ROUTE="$(node -e "console.log(require('node:path').resolve(process.argv[1]))" -- "$ROUTE")" || exit 1
 fi
-: > "$OUT/runs.jsonl"
 
 node scripts/ab-overlay.mjs --from "$BASE"  --out "$OUT/overlays/base.overlay.yml"  || exit 1
 node scripts/ab-overlay.mjs --from "$TREAT" --out "$OUT/overlays/treat.overlay.yml" || exit 1
@@ -71,21 +85,25 @@ if cmp -s "$OUT/overlays/base.overlay.yml" "$OUT/overlays/treat.overlay.yml"; th
   exit 1
 fi
 
-dump_arm() {
-  local arm="$1"
+check_arm() {
+  local arm="$1"; shift
   local args=(--profile "$PROFILE")
   [ -n "$ROUTE" ] && args+=(--patch "$ROUTE")
   args+=(--patch "$OUT/overlays/$arm.overlay.yml" --dump-config)
-  "$DSH_BIN" "${args[@]}" 2>/dev/null
+  # pipefail 保证转储写出一部分甚至完整 YAML 后报错也会中止。
+  "$DSH_BIN" "${args[@]}" 2>/dev/null |
+    node scripts/ab-canary.mjs "$OUT/overlays/$arm.overlay.yml" "$@"
 }
 
-nb=$(dump_arm base  | grep -cE '^[[:space:]]+[0-9]+\. ' || true)
-nt=$(dump_arm treat | grep -cE '^[[:space:]]+[0-9]+\. ' || true)
+nb=$(check_arm base) || { echo "✖ base 臂配置转储或校验失败" >&2; exit 1; }
+nt=$(check_arm treat "$OUT/overlays/base.overlay.yml") || { echo "✖ treat 臂配置转储或校验失败" >&2; exit 1; }
 echo "金丝雀：base 规则 ${nb} 条，treat 规则 ${nt} 条"
-if [ "${nb:-0}" -lt 1 ]; then echo "✖ base 臂没有注入规则，中止" >&2; exit 1; fi
-if [ "${nt:-0}" -lt 1 ]; then
-  echo "✖ treat 臂没有注入规则，中止" >&2; exit 1
-fi
+
+# 派发后即使出错，也保留已经产生的账本和答卷，包括自动分配的目录。
+trap - EXIT
+echo "实验目录：$OUT"
+mkdir "$OUT/runs" || exit 1
+(set -C; : > "$OUT/runs.jsonl") || exit 1
 
 run_with_timeout() {
   local secs="$1"; shift
@@ -106,50 +124,52 @@ run_with_timeout() {
   fi
 }
 
-for rep in $(seq 1 "$REPS"); do
-  for task in $TASKS; do
+root="$(pwd)" || exit 1
+for ((rep=1; rep<=10#$REPS; rep++)); do
+  for task in "$@"; do
     for arm in base treat; do
       dir="$OUT/runs/$arm/$task/r$rep"
-      rm -rf "$dir"; mkdir -p "$dir"
-      cp -r "$BENCH/$task/." "$dir/" 2>/dev/null || { echo "✖ 找不到题目 $BENCH/$task" >&2; exit 1; }
-      root="$(pwd)"
+      mkdir -p "$OUT/runs/$arm/$task" && mkdir "$dir" || exit 1
+      cp -R -- "$BENCH/$task/." "$dir/" || exit 1
       (
         cd "$dir" || exit 9
-        if [ ! -r "任务说明.md" ]; then
+        if [ ! -f "任务说明.md" ] || [ ! -r "任务说明.md" ]; then
           echo "✖ 题目目录缺少可读的 任务说明.md：$BENCH/$task" >&2
           exit 1
         fi
-        task_prompt="$(cat "任务说明.md")"
+        task_prompt="$(cat "任务说明.md")" || exit 1
+        [[ "$task_prompt" =~ [^[:space:]] ]] || exit 1
         args=(--profile "$PROFILE")
         [ -n "$ROUTE" ] && args+=(--patch "$ROUTE")
         args+=(--patch "$OUT/overlays/$arm.overlay.yml" --json)
-        start=$(date +%s)
-        DSH_PERMISSION_MODE=danger-full-access run_with_timeout 2400 "$DSH_BIN" "${args[@]}" "$task_prompt" \
-          > events.jsonl 2> stderr.txt
-        rc=$?
-        secs=$(( $(date +%s) - start ))
-        read -r tok turns fin <<< "$(node "$root/scripts/ab-usage.mjs" events.jsonl)"
+        start=$(date +%s) || exit 1
+        {
+          DSH_PERMISSION_MODE=danger-full-access run_with_timeout 2400 "$DSH_BIN" "${args[@]}" "$task_prompt"
+          rc=$?
+        } > events.jsonl 2> stderr.txt || exit 1
+        end=$(date +%s) || exit 1
+        secs=$((end - start))
+        usage="$(node "$root/scripts/ab-usage.mjs" events.jsonl)" || exit 1
         score=""
+        score_failed=0
         if [ -n "$SCORE_CMD" ] && [ -d deliverables ]; then
           # 通过环境变量传入路径与任务名并双引号保护，避免路径含空格拆词或注入
-          cmd="${SCORE_CMD//\"\{deliverables\}\"/\"\$AB_DELIVERABLES\"}"
+          # 开头双引号保留到原命令里的闭引号，兼容 "{deliverables}/文件"。
+          cmd="${SCORE_CMD//\"\{deliverables\}/\"\$AB_DELIVERABLES}"
           cmd="${cmd//\'\{deliverables\}\'/\"\$AB_DELIVERABLES\"}"
           cmd="${cmd//\{deliverables\}/\"\$AB_DELIVERABLES\"}"
-          cmd="${cmd//\"\{task\}\"/\"\$AB_TASK\"}"
+          cmd="${cmd//\"\{task\}/\"\$AB_TASK}"
           cmd="${cmd//\'\{task\}\'/\"\$AB_TASK\"}"
           cmd="${cmd//\{task\}/\"\$AB_TASK\"}"
-          score="$(AB_DELIVERABLES="$dir/deliverables" AB_TASK="$task" bash -c "$cmd" 2>/dev/null | tail -1)"
+          score="$(AB_DELIVERABLES="$dir/deliverables" AB_TASK="$task" bash -c "$cmd" 2>/dev/null | tail -1)" \
+            || { score=""; score_failed=1; }
         fi
-        node -e '
-          const [arm, task, rep, rc, secs, tok, turns, fin, score] = process.argv.slice(1);
-          const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
-          console.log(JSON.stringify({ arm, task, rep: num(rep), exit: num(rc), seconds: num(secs), tokens: num(tok), turns: num(turns), final: fin, score }));
-        ' "$arm" "$task" "$rep" "$rc" "$secs" "$tok" "$turns" "$fin" "$score" >> "$OUT/runs.jsonl"
-        echo "arm=$arm task=$task rep=$rep exit=$rc ${secs}s tok=$tok turns=$turns score=$score"
-      )
+        node "$root/scripts/ab-batch.mjs" record "$OUT" "$arm" "$task" "$rep" "$rc" "$secs" "$usage" "$score" || exit 1
+        if [ "$score_failed" = 1 ]; then echo "✖ SCORE_CMD 执行失败" >&2; exit 1; fi
+      ) || { echo "✖ 批次中止：arm=$arm task=$task rep=$rep" >&2; exit 1; }
     done
   done
 done
 
-AB_FINISHED=1
+node scripts/ab-batch.mjs verify "$OUT" "$REPS" "$@" || exit 1
 echo "结果：$OUT/runs.jsonl"

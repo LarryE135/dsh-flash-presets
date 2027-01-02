@@ -164,7 +164,7 @@ export function compareTgz(pathA, pathB, labelA = 'remote', labelB = 'local', op
   return { ok: diffs.length === 0, count: a.files.size, diffs };
 }
 
-export async function downloadNpmTarball(rawUrl, destPath) {
+export async function downloadNpmTarball(rawUrl, destPath, timeoutMs = 60000) {
   let u;
   try {
     u = new URL(rawUrl);
@@ -177,8 +177,8 @@ export async function downloadNpmTarball(rawUrl, destPath) {
   if (!destPath || typeof destPath !== 'string') {
     throw new Error('missing download destination');
   }
-  const res = await fetch(u.href, { signal: AbortSignal.timeout(60000), redirect: 'error' });
-  if (!res.ok) throw new Error('HTTP ' + res.status);
+  const res = await fetch(u.href, { signal: AbortSignal.timeout(timeoutMs), redirect: 'error' });
+  if (!res.ok) throw Object.assign(new Error('HTTP ' + res.status), { status: res.status });
   const ab = await res.arrayBuffer();
   fs.writeFileSync(destPath, Buffer.from(ab));
 }
