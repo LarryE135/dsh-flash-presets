@@ -211,8 +211,8 @@ async function loadHotUpgrade(dir) {
     'index.js': [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     'delivery-gate.js': [2, 3, 4, 5, 6, 7],
     'package-integrity.js': [2, 3],
-    'settings-route.js': [2, 3, 4, 5, 6, 7],
-    'settings-store.js': [2, 3],
+    'settings-route.js': [2, 3, 4, 5, 6, 7, 8],
+    'settings-store.js': [2, 3, 4],
     'preset-alias.js': [2, 3, 4, 5],
     'row-overrides.js': [2, 3, 4],
     'host-auth.js': [2],
@@ -250,7 +250,7 @@ async function loadHotUpgrade(dir) {
   assert.equal(createPlanStore().getState().default.tier, 'assess');
   fs.mkdirSync(path.join(dir, 'flash-presets'));
   fs.writeFileSync(path.join(dir, 'flash-presets/settings.json'), '{"context":{"presets":{"flash-lean-ptc-v3-5":{"retainTokens":12345}}}}');
-  const { createSettingsStore } = await load('settings-store.js', '?api=4');
+  const { createSettingsStore } = await load('settings-store.js', '?api=5');
   const store = createSettingsStore({ env: { DSH_HOME: dir } });
   assert.equal(store.getState().context.presets['flash-lean-ptc-v3-5'].retainTokens, 12345);
   const bundleMod = await load('bundle.js');
